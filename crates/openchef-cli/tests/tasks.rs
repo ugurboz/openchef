@@ -1,6 +1,5 @@
 //! Ported from `internal/cli/{tasks,daemon}_test.go`: the task and daemon commands
 //! against an in-process daemon with a fake agent instead of real CLIs.
-#![cfg(unix)] // the daemon socket arrives on Windows with R3.3
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
