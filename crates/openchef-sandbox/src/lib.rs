@@ -18,6 +18,7 @@
 mod env;
 #[cfg(target_os = "linux")]
 mod linux;
+mod owner;
 mod policy;
 #[cfg(any(target_os = "macos", test))]
 mod seatbelt;
@@ -27,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 pub use env::{CACHE_VARS, sandbox_env};
 use openchef_procs::Spec;
+pub use owner::restrict_to_owner;
 pub use policy::{AgentCli, Policy, agent_state};
 
 /// The hidden subcommand of the `openchef` binary that confines itself and execs
