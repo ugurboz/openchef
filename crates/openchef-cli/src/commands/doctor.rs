@@ -1,10 +1,13 @@
-//! `openchef doctor`: installed agent CLIs, logins and configuration.
+//! `openchef doctor`: installed agent CLIs, logins, configuration and a running
+//! daemon's quota probes.
 
 use std::io::Write;
 
+use openchef_api::{Client, ProbeStatus, QuotaParams};
 use openchef_config::{Config, Error as ConfigError, Login, Paths, RuntimeStatus};
 use serde::Serialize;
 
+use crate::commands::daemon::{CLIENT_NAME, client_runtime};
 use crate::output::{or_dash, table};
 use crate::{Deps, exit};
 
@@ -29,6 +32,9 @@ pub(crate) struct Report {
     pub(crate) config: ConfigReport,
     pub(crate) runtimes: Vec<RuntimeStatus>,
     pub(crate) sandbox: SandboxReport,
+    /// The running daemon's quota probes (§10.2); empty without a daemon.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) probes: Vec<ProbeStatus>,
     pub(crate) healthy: bool,
 }
 
@@ -86,8 +92,29 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
         config,
         runtimes,
         sandbox: sandbox(deps),
+        probes: daemon_probes(paths),
         healthy,
     }
+}
+
+/// Asks a running daemon for its quota probes, so a probe that disabled itself after
+/// a response changed shape shows here (§10.2). `doctor` never starts a daemon: no
+/// daemon, or one that cannot answer, means no probes to report.
+fn daemon_probes(paths: &Paths) -> Vec<ProbeStatus> {
+    let Ok(rt) = client_runtime() else {
+        return Vec::new();
+    };
+    rt.block_on(async {
+        let Ok(c) = Client::dial(&paths.socket, CLIENT_NAME).await else {
+            return Vec::new();
+        };
+        let probes = c
+            .quota(&QuotaParams::default())
+            .await
+            .map_or_else(|_| Vec::new(), |r| r.probes);
+        c.close();
+        probes
+    })
 }
 
 pub(crate) fn run(
@@ -155,6 +182,7 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         ]);
     }
     write!(out, "\n{}", table(&rows))?;
+    render_probes(out, &r.probes)?;
     if r.sandbox.available {
         writeln!(out, "\nSandbox: available ({})", r.sandbox.detail)?;
     } else {
@@ -178,4 +206,67 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// One row per quota probe with its problem, or `-` when it is fine.
+fn render_probes(out: &mut dyn Write, probes: &[ProbeStatus]) -> anyhow::Result<()> {
+    if probes.is_empty() {
+        return Ok(());
+    }
+    let mut rows = vec![vec![
+        "Quota probe".to_owned(),
+        "Pool".to_owned(),
+        "Status".to_owned(),
+    ]];
+    for p in probes {
+        rows.push(vec![
+            p.name.clone(),
+            p.pool.clone(),
+            or_dash(p.problem.as_deref()),
+        ]);
+    }
+    write!(out, "\n{}", table(&rows))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_shows_disabled_probes() {
+        let home = tempfile::tempdir().unwrap();
+        let r = Report {
+            paths: Paths::in_home(home.path()).unwrap(),
+            config: ConfigReport {
+                status: ConfigStatus::Valid,
+                problems: Vec::new(),
+            },
+            runtimes: Vec::new(),
+            sandbox: SandboxReport {
+                available: true,
+                detail: "test".to_owned(),
+            },
+            probes: vec![
+                ProbeStatus {
+                    name: "claude".to_owned(),
+                    pool: "claude-max".to_owned(),
+                    problem: Some("quota: probe response changed shape; probe disabled".to_owned()),
+                },
+                ProbeStatus {
+                    name: "chatgpt".to_owned(),
+                    pool: "chatgpt".to_owned(),
+                    problem: None,
+                },
+            ],
+            healthy: true,
+        };
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("changed shape") && out.contains("chatgpt"),
+            "doctor:\n{out}"
+        );
+    }
 }
