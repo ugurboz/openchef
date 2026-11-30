@@ -105,4 +105,12 @@ growing upward through the phases (plan → implement → review → done). A de
 
 ## R7 Unattended — risk classes and deferred queue (Uğur), keep-awake (İbo), report (Elif), sandbox defaults and overnight e2e (Lead)
 
+| Card | Title | Owner |
+|---|---|---|
+| [R7.1](tasks/R7.1-unattended-risk.md) | `--unattended`, risk classes, deferred requests, away answers (D-044) | Uğur |
+| [R7.2](tasks/R7.2-deferred-approve.md) | Approving a deferred request resumes the step and re-verifies | Lead |
+| [R7.3](tasks/R7.3-keep-awake.md) | Keep-awake while an unattended task is active; `doctor` sleep checks | İbo |
+| [R7.4](tasks/R7.4-report.md) | Unattended report: `openchef report`, notification, TUI view | Elif |
+| [R7.5](tasks/R7.5-sandbox-defaults-e2e.md) | Sandbox defaults and the overnight e2e (R7 exit) | Lead |
+
 ## R8 Release — `cargo-dist` + Homebrew tap (Uğur), winget/Scoop + Windows signing (İbo), docs and examples (Elif), security notes and v1.0.0 (Lead)

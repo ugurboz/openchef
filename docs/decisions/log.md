@@ -1009,3 +1009,56 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the TUI and `logs -f` format events separately (styled lines versus
   plain text) from the same event vocabulary; a `task/updated` notification can replace
   the polling later without touching `update`.
+
+## D-044 — Unattended mode: deterministic risk classes, a deferred status, an away answer
+*2026-11-30 · R7.1*
+
+- **Context:** §21 lets a pipeline finish while the user is away: after plan approval
+  nothing may block on a person. Today every `ask` verdict and every `ask_user` question
+  waits in the queue (D-022) and expires after 15 min as a denial, so an overnight task
+  stalls or fails on the first unexpected command. Go had no unattended mode.
+- **Options (deciding an `ask`):** (a) an LLM judge, (b) allow everything inside the
+  sandbox, (c) deterministic classes over the parsed command and resolved paths.
+  **(Critical requests):** (d) deny and forget, (e) deny now, store as `deferred`, and
+  let the user approve later (R7.2). **(Questions):** (f) let them expire, (g) answer at
+  once with an "away" answer and record it.
+- **Challenge:** (a) is non-deterministic, costs quota and can be talked into approving
+  by the agent it judges. (b) leaves the network open (§21.3): `curl … | sh` and
+  `git push` would run. (c) is auditable and testable; anything it does not model is
+  `critical`, so it fails closed. (d) loses the work the request stood for; (e) keeps it
+  with its context, and the agent continues around it. (f) wastes 15 min per question.
+- **Decision:** (c), (e), (g).
+  - `openchef-permissions::risk::classify(request, workspace, classes)` → `Routine` or
+    `Critical`. A shell command is routine only when **every** simple command is
+    (parser of §9.2; unparseable → critical). Built-in routine: `Read`/`Glob`/`Grep`;
+    edits whose resolved paths stay in the workspace; build/test/lint/format commands
+    (`cargo build|test|check|clippy|fmt|nextest|doc`, `npm|pnpm|yarn test|run …`,
+    `go build|test|vet|fmt`, `pytest`, `ruff`, `tsc`, `eslint`, `prettier`, `make`
+    without `install`); read-only git (`status`, `diff`, `log`, `show`, `rev-parse`,
+    `ls-files`, `blame`, `branch` without flags); file utilities on workspace paths
+    (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `find` without `-exec`/`-delete`,
+    `sed` without `-i`, `mkdir`, `touch`, `cp`, `mv`, `rm` without `-r`). Everything
+    else is critical, explicitly: network (`curl`, `wget`, `ssh`, `scp`, `git
+    push|fetch|pull|clone`, `WebFetch`, `WebSearch`), installs and lockfile writes,
+    `sudo`/`su`/`chmod`/`chown`, `env`/`printenv`/`export`, recursive deletes, any path
+    outside the workspace, mode changes and MCP tools.
+  - `[unattended] routine = [...]` and `critical = [...]` (rule syntax of §9.1) are
+    checked before the built-ins; a request matching both is critical.
+  - A task carries `unattended` (`run|pipeline --unattended`). Plan approval stays up
+    front. `bypassPermissions` + `--unattended` requires `--sandbox` (§9.3).
+  - The approver, on `Ask` for an unattended task: routine → allow, recorded as an
+    approval settled `allowed` by `unattended`; critical → a new status `deferred`
+    (final for the agent, open for the user), recorded with the session's running
+    attempt, and the agent is told: "This needs the user, who is away; it has been
+    deferred. Continue with the remaining work and leave a clear TODO where it
+    belongs." Deny rules and invariants still decide first, unchanged.
+  - `ask_user` on an unattended task is answered at once: "The user is away. Make the
+    most reasonable assumption, state it in your final answer, and continue." The
+    question is recorded `answered` by `unattended`.
+  - `openchef deferred` lists deferred items; `openchef deferred reject <id>` closes
+    one (`rejected`). Approving resumes the work (R7.2).
+- **Consequences:** migration 0008 rebuilds `approvals` (statuses `deferred` and
+  `rejected`, decider `unattended`, nullable `attempt_id`) and adds
+  `tasks.unattended`. The report (R7.4) reads everything from the approvals table. A
+  routine classification is never stronger than a deny rule, and it never fires for an
+  attended task.
