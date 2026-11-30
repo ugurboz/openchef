@@ -1079,9 +1079,13 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   (they move to other pools or wait, `waiting_quota`), so what is left serves Chef;
   (2) under pressure Chef economises before it ever stops: longer heartbeat, digests
   limited to triggers, effort one level down, then a cheaper model of the same
-  provider; (3) if its pool still runs dry, Chef moves to the pool with the most
-  headroom, carrying its state summary; (4) only when every pool is exhausted does the
-  pre-Chef fallback apply, and Chef resumes on the first reset.
+  provider; (3) if its provider still runs dry, OpenChef **forces the user to switch
+  Chef's provider** (maintainer, same day): a blocking Chef-provider dialog in the TUI
+  (a notice on every CLI command) lists the other providers with their remaining quota;
+  until one is chosen no new worker turn starts and requests go to the user. In an
+  `--unattended` run nobody can answer, so Chef moves to the provider with the most
+  headroom by itself and the report says so; (4) only when every provider is exhausted
+  does the pre-Chef fallback apply, and Chef resumes on the first reset.
 - **Consequences:** new crate-level actor `chef` in the daemon with one long-lived
   session that is rotated with a state summary when its context fills; a Chef quota line
   in the TUI; approvals gain `decided_by = chef` with a reason; R7.1's PolicyApprover

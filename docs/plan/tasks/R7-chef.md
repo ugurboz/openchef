@@ -40,9 +40,16 @@ host-critical actions.
    heartbeat ×3, triggers only (no heartbeat), effort −1, the next cheaper model of the
    same provider (`[models.*.chef]` pin respected as the ceiling). Each step is an
    event; the ladder unwinds as quota recovers.
-3. **Pool move:** if Chef's pool has less than one Chef turn's estimated cost left, the
-   session rotates (state summary) onto the configured pool with the most headroom
-   that has an agent of at least `standard` tier.
+3. **Forced provider switch:** if Chef's provider has less than one Chef turn's
+   estimated cost left (after the ladder), the daemon pauses new worker turns and
+   emits `chef_provider_needed`. The TUI opens a blocking dialog (it cannot be
+   dismissed, only answered) listing every other provider with an agent of at least
+   `standard` tier and its remaining 5-hour/weekly quota; the choice writes
+   `[models.<profile>.chef]` for the session (`ctrl+s` also to config) and Chef rotates
+   onto it with its state summary, then workers resume. CLI commands print the same
+   notice and `openchef chef use <agent>` answers it. Meanwhile requests go to the
+   user. `--unattended`: no dialog; Chef moves to the provider with the most headroom
+   and the event and the report say so.
 4. **Fallback** only when every pool is exhausted; Chef restarts from its last summary
    on the first reset.
 
@@ -82,5 +89,6 @@ actions with reasons; Chef's pool in the quota column.
 - [ ] No Chef turn while idle; heartbeat bounded; rotation keeps decisions.
 - [ ] `/chef off` falls back immediately; status line shows the state.
 - [ ] Reserve: with Chef's pool at the reserve a worker step is routed elsewhere or
-      waits, while Chef's own turn is admitted; economy ladder steps and unwinds; pool
-      move carries the summary; all pools exhausted → fallback, resume on reset.
+      waits, while Chef's own turn is admitted; economy ladder steps and unwinds; provider
+      exhausted → workers paused + `chef_provider_needed`, the choice resumes them with
+      the summary; unattended → automatic move; all pools exhausted → fallback, resume on reset.
