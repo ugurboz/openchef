@@ -237,7 +237,7 @@ impl CodexSession {
             None => RawLog::discard(),
         };
         let process_spec = Spec {
-            program: options.binary.clone(),
+            program: crate::program::start_program(super::NAME, &options.binary)?,
             args: options.args.iter().map(Into::into).collect(),
             dir: Some(spec.dir.clone()),
             env: spec.env.iter().map(|(k, v)| (k.into(), v.into())).collect(),
