@@ -33,7 +33,7 @@ hosting = "github"
 # installer; no separate updater binary.
 install-updater = false
 # Pull requests only run `dist plan` (cheap); full builds happen on version tags.
-pr-run-mode = "upload"
+pr-run-mode = "plan"
 # Publishing runs only when a version tag (`v*`) is pushed; none is pushed before the
 # release is approved. The tap push needs the HOMEBREW_TAP_TOKEN secret.
 publish-jobs = ["homebrew"]
