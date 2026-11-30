@@ -1,0 +1,16 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 60, 12)"
+---
+┌ task aaaaaaaaa1 ─────────────────────────────────────────┐
+│◆ running  pipeline, team, high importance                │
+│openchef/aaaaaaaaa1  steps 1/2  debate 2/8                │
+│add rate limiting                                         │
+│▸ Step 2: two                                             │
+│  ● Bash  cargo test                                      │
+│  All tests pass.                                         │
+│  Done                                                    │
+│                                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+↑↓ scroll  pgup/pgdn page  home/end  esc tasks  ctrl-c quit

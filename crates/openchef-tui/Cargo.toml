@@ -8,5 +8,21 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+crossterm.workspace = true
+openchef-api.workspace = true
+openchef-engine.workspace = true
+openchef-runtime.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+openchef-core.workspace = true
+time.workspace = true
+
 [lints]
 workspace = true

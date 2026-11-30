@@ -106,7 +106,7 @@ type Running = (CancellationToken, std::thread::JoinHandle<()>);
 /// A repository, a home directory and a daemon that starts on demand, with a fake
 /// agent instead of real CLIs.
 struct CliEnv {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     repo: PathBuf,
     claude: FakeRuntime,
     /// The reviewer's runtime, when the env has one.
@@ -358,7 +358,7 @@ impl CliEnv {
         deps.start_daemon = Some(start);
         deps.cwd = Some(repo.clone());
         Self {
-            _dir: dir,
+            dir,
             repo,
             claude,
             codex,
@@ -1457,4 +1457,100 @@ fn e2e_stagnation_escalates_then_needs_attention() {
     let (_, detail, _) = e.cli(&["status", &id]);
     assert!(detail.contains("status   needs_attention"), "{detail}");
     assert_eq!(codex.turns().len(), 1, "one escalation turn");
+}
+
+/// R6.1: the TUI over the in-process daemon: it lists a task started from the CLI,
+/// opens it like a user (Enter) and shows its events live until it is done; quitting
+/// leaves the daemon running.
+#[test]
+fn tui_lists_and_follows_a_task() {
+    use openchef_tui::{App, Control, Msg};
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    // The TUI dials a running daemon; start it as the CLI would.
+    (e.deps.start_daemon.clone().unwrap())(&paths).unwrap();
+    e.claude.push([Turn::editing("all done", |d: &Path| {
+        std::fs::write(d.join("tui.txt"), "x").map_err(|e| e.to_string())
+    })]);
+    let socket = paths.socket.clone();
+    let connect: openchef_tui::Connect = Arc::new(move || {
+        let socket = socket.clone();
+        Box::pin(async move {
+            openchef_api::Client::dial(&socket, "tui-test")
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
+    let started = std::sync::Mutex::new(false);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let app = rt.block_on(async {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let (sender, messages) = tokio::sync::mpsc::channel(64);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let observe = |app: &App| {
+            assert!(
+                Instant::now() < deadline,
+                "the TUI never showed the task done: {app:?}"
+            );
+            let mut started = started.lock().unwrap();
+            if app.link == openchef_tui::Link::Up && !*started {
+                *started = true;
+                // The CLI runs its own runtime: off this one's thread.
+                let (code, out, err) = std::thread::scope(|s| {
+                    s.spawn(|| e.cli(&["run", "--detach", "write tui.txt"]))
+                        .join()
+                        .unwrap()
+                });
+                assert_eq!(code, exit::OK, "{err}{out}");
+            }
+            match &app.opened {
+                None if !app.tasks.is_empty() => {
+                    Control::Inject(Msg::Key(crossterm::event::KeyEvent::new(
+                        crossterm::event::KeyCode::Enter,
+                        crossterm::event::KeyModifiers::NONE,
+                    )))
+                }
+                Some(o)
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done"))
+                        // The list refresh that the status change triggers, too.
+                        && app.tasks.first().is_some_and(|t| t.status == "done") =>
+                {
+                    Control::Stop
+                }
+                _ => Control::Continue,
+            }
+        };
+        openchef_tui::session(
+            &mut terminal,
+            App::default(),
+            sender,
+            messages,
+            connect,
+            observe,
+        )
+        .await
+        .unwrap()
+    });
+    let o = app.opened.unwrap();
+    let text: Vec<String> = o
+        .transcript
+        .lines()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        text.iter().any(|l| l.starts_with("▸ Step 1"))
+            && text.iter().any(|l| l.contains("✓ step 1 done")),
+        "{text:#?}"
+    );
+    assert_eq!(app.tasks[0].status, "done");
+    let (code, _, err) = e.cli(&["status"]);
+    assert_eq!(code, exit::OK, "the daemon outlives the TUI: {err}");
 }

@@ -25,8 +25,16 @@ pub(crate) fn dispatch(
     deps: &Deps,
 ) -> anyhow::Result<i32> {
     match cli.command {
-        // Until the TUI exists (R6), running without a command prints help.
+        // Like `claude` and `codex`: no command opens the TUI on a terminal; anywhere else
+        // (a pipe, a script) it prints help.
         None => {
+            use std::io::IsTerminal as _;
+            if deps.interactive && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+            {
+                let paths = deps.paths(cli.home.as_ref())?;
+                openchef_tui::run(tasks::tui_connect(deps, &paths))?;
+                return Ok(exit::OK);
+            }
             write!(out, "{}", Cli::command().render_long_help())?;
             Ok(exit::OK)
         }

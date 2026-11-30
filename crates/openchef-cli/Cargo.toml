@@ -28,6 +28,7 @@ openchef-engine.workspace = true
 openchef-quota.workspace = true
 openchef-runtime.workspace = true
 openchef-sandbox.workspace = true
+openchef-tui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["local-offset"] }
@@ -35,7 +36,9 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "signal", "time
 tokio-util.workspace = true
 
 [dev-dependencies]
+crossterm.workspace = true
 insta = { workspace = true, features = ["json"] }
+ratatui.workspace = true
 openchef-fake.workspace = true
 openchef-store.workspace = true
 tempfile.workspace = true

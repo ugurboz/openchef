@@ -1,0 +1,283 @@
+//! A task's events as styled lines, the way `logs -f` prints them (§12.1): streamed text
+//! as it comes, one line per tool call, step and verification outcomes, the debate.
+
+use openchef_engine::{Event, EventKind};
+use openchef_runtime::{EventBody, ToolCall};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+/// The lines of one task's events.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Transcript {
+    lines: Vec<Line<'static>>,
+    /// The last line is agent text still being streamed.
+    mid_text: bool,
+}
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+
+fn bold(color: Color) -> Style {
+    Style::new().fg(color).add_modifier(Modifier::BOLD)
+}
+
+/// Drops control characters a terminal would act on.
+#[must_use]
+pub fn sanitize(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            c == '\t' || !(c < '\u{20}' || c == '\u{7f}' || ('\u{80}'..'\u{a0}').contains(&c))
+        })
+        .collect()
+}
+
+/// The first line, sanitized and cut to `limit` characters.
+#[must_use]
+pub fn first_line(s: &str, limit: usize) -> String {
+    let line = s.trim().lines().next().unwrap_or("");
+    let clean = sanitize(line);
+    if clean.chars().count() > limit {
+        let cut: String = clean.chars().take(limit.saturating_sub(1)).collect();
+        format!("{cut}…")
+    } else {
+        clean
+    }
+}
+
+/// The most telling argument of a tool call: the command for Bash, the path for file
+/// tools.
+fn tool_summary(tc: &ToolCall) -> String {
+    ["command", "file_path", "path", "pattern", "url", "query"]
+        .iter()
+        .find_map(|k| tc.input[*k].as_str().filter(|v| !v.is_empty()))
+        .map_or_else(String::new, |v| first_line(v, 100))
+}
+
+fn short_sha(s: &str) -> String {
+    let (sha, rest) = s.split_once(' ').map_or((s, None), |(a, b)| (a, Some(b)));
+    let sha = sha.get(..12).unwrap_or(sha);
+    rest.map_or_else(|| sha.to_owned(), |r| format!("{sha} {r}"))
+}
+
+impl Transcript {
+    /// How many lines there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// The lines.
+    #[must_use]
+    pub fn lines(&self) -> &[Line<'static>] {
+        &self.lines
+    }
+
+    /// Adds a dim note of the TUI's own.
+    pub fn note(&mut self, text: &str) {
+        self.add(Line::styled(format!("· {text}"), dim()));
+    }
+
+    fn add(&mut self, line: Line<'static>) -> usize {
+        self.mid_text = false;
+        self.lines.push(line);
+        1
+    }
+
+    fn text(&mut self, s: &str, style: Style) -> usize {
+        self.add(Line::styled(sanitize(s), style))
+    }
+
+    /// Appends `ev`; returns how many lines were added.
+    pub fn push(&mut self, ev: &Event) -> usize {
+        let msg = ev.message.as_deref().unwrap_or("");
+        let step = ev.step.unwrap_or(0);
+        let agent = ev.agent.as_deref().unwrap_or("");
+        let status = ev.status.as_deref().unwrap_or("");
+        match ev.kind {
+            EventKind::TaskStatus => self.status(status, msg),
+            EventKind::StepStarted => {
+                self.text(&format!("▸ Step {step}: {msg}"), bold(Color::Cyan))
+            }
+            EventKind::AttemptStarted => self.text(&format!("  agent {agent}"), dim()),
+            EventKind::Agent => match &ev.runtime {
+                Some(r) => self.agent(&r.body),
+                None => 0,
+            },
+            EventKind::VerifyStarted => self.text(&format!("  ▶ verify  {msg}"), dim()),
+            EventKind::VerifyFinished => match &ev.verify {
+                Some(v) if v.passed => self.text(
+                    &format!("  ✓ verification {}", v.summary()),
+                    Style::new().fg(Color::Green),
+                ),
+                Some(v) => self.text(
+                    &format!("  ✗ verification {}", v.summary()),
+                    Style::new().fg(Color::Red),
+                ),
+                None => 0,
+            },
+            EventKind::AttemptEnded if status == "succeeded" => 0,
+            EventKind::AttemptEnded => self.text(
+                &format!("  agent {agent} stopped: {}", first_line(msg, 120)),
+                Style::new().fg(Color::Yellow),
+            ),
+            EventKind::StepFinished if status == "verified" => self.text(
+                &format!("  ✓ step {step} done ({})", short_sha(msg)),
+                Style::new().fg(Color::Green),
+            ),
+            EventKind::StepFinished => self.text(
+                &format!("  ✗ step {step} failed: {}", first_line(msg, 120)),
+                Style::new().fg(Color::Red),
+            ),
+            EventKind::Notice => self.text(&format!("  · {}", first_line(msg, 160)), dim()),
+            EventKind::ApprovalRequested => self.text(
+                &format!("  ? {agent} asks: {}", first_line(msg, 120)),
+                bold(Color::Yellow),
+            ),
+            EventKind::ApprovalDecided => {
+                self.text(&format!("  · decided: {}", first_line(msg, 120)), dim())
+            }
+            EventKind::ReviewStarted => self.text(
+                &format!("  ◇ review by {agent} ({msg})"),
+                Style::new().fg(Color::Magenta),
+            ),
+            EventKind::ReviewFinished => self.debate("review", status, msg),
+            EventKind::CouncilStarted => self.text(
+                &format!("  ◇ plan critique by {agent} ({msg})"),
+                Style::new().fg(Color::Magenta),
+            ),
+            EventKind::CouncilFinished => self.debate("plan council", status, msg),
+            EventKind::ArbitrationStarted => self.text(
+                &format!("  ◇ arbiter {agent} rules on {msg}"),
+                Style::new().fg(Color::Magenta),
+            ),
+            EventKind::ArbitrationFinished => self.debate("arbiter", status, msg),
+            EventKind::Stagnated => self.text(
+                &format!("  ! step {step} stagnated: {}", first_line(msg, 120)),
+                bold(Color::Yellow),
+            ),
+            EventKind::StepIntegrated => self.integrated(step, status, msg),
+            EventKind::AuditStarted => self.text(
+                &format!("◇ integration audit by {agent}"),
+                Style::new().fg(Color::Magenta),
+            ),
+            EventKind::AuditFinished => self.debate("integration audit", status, msg),
+        }
+    }
+
+    fn status(&mut self, status: &str, msg: &str) -> usize {
+        let (text, style) = match status {
+            "running" if msg.is_empty() || msg == "created" => return 0,
+            "running" => (format!("◆ running ({msg})"), dim()),
+            "done" => ("✔ done".to_owned(), bold(Color::Green)),
+            "awaiting_approval" => (format!("⏸ awaiting approval {msg}"), bold(Color::Yellow)),
+            "waiting_quota" => (format!("⏸ waiting for quota: {msg}"), bold(Color::Yellow)),
+            "needs_attention" => (format!("! needs attention: {msg}"), bold(Color::Red)),
+            "failed" => (format!("✖ failed: {msg}"), bold(Color::Red)),
+            "cancelled" => ("✖ cancelled".to_owned(), bold(Color::Red)),
+            other => (format!("◆ {other}"), dim()),
+        };
+        self.text(text.trim_end(), style)
+    }
+
+    fn agent(&mut self, body: &EventBody) -> usize {
+        match body {
+            EventBody::Text(t) if !t.is_empty() => self.stream(t),
+            EventBody::ToolCall(tc) => self.add(Line::from(vec![
+                Span::styled("  ● ", Style::new().fg(Color::Blue)),
+                Span::styled(tc.name.clone(), bold(Color::Blue)),
+                Span::raw(format!("  {}", tool_summary(tc))),
+            ])),
+            EventBody::ToolResult(r) if r.is_error => self.text(
+                &format!("    ⎿ error: {}", first_line(&r.output, 120)),
+                Style::new().fg(Color::Red),
+            ),
+            EventBody::Quota(q) if q.exhausted => {
+                self.text("  · quota exhausted", Style::new().fg(Color::Yellow))
+            }
+            EventBody::TurnFailed(f) => self.text(
+                &format!(
+                    "  · turn ended: {} {}",
+                    f.kind.as_str(),
+                    first_line(&f.message, 120)
+                ),
+                Style::new().fg(Color::Yellow),
+            ),
+            EventBody::Text(_)
+            | EventBody::ToolResult(_)
+            | EventBody::Quota(_)
+            | EventBody::TurnCompleted(_) => 0,
+        }
+    }
+
+    /// Streamed text: continues the open line until a newline; blank lines are dropped
+    /// to keep the stream compact.
+    fn stream(&mut self, t: &str) -> usize {
+        let mut added = 0;
+        for (i, part) in t.split('\n').enumerate() {
+            if i > 0 {
+                self.mid_text = false;
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let clean = sanitize(part);
+            match self.lines.last_mut() {
+                Some(last) if self.mid_text => last.spans.push(Span::raw(clean)),
+                _ => {
+                    self.lines.push(Line::raw(format!("  {clean}")));
+                    added += 1;
+                    self.mid_text = true;
+                }
+            }
+        }
+        added
+    }
+
+    fn debate(&mut self, what: &str, status: &str, msg: &str) -> usize {
+        let (text, style) = match status {
+            "clean" | "locked" => (
+                format!("  ◇ {what}: no blockers ({msg})"),
+                Style::new().fg(Color::Magenta),
+            ),
+            "skipped" => (
+                format!("  ◇ {what} skipped: {}", first_line(msg, 120)),
+                dim(),
+            ),
+            "fixing" => (
+                format!("  ! {what}: {}", first_line(msg, 160)),
+                bold(Color::Yellow),
+            ),
+            _ => (
+                format!("  ◇ {what}: {}", first_line(msg, 160)),
+                Style::new().fg(Color::Magenta),
+            ),
+        };
+        self.text(&text, style)
+    }
+
+    fn integrated(&mut self, step: u32, status: &str, msg: &str) -> usize {
+        match status {
+            "integrated" => self.text(
+                &format!("  ⇢ step {step} integrated ({msg})"),
+                Style::new().fg(Color::Green),
+            ),
+            "conflict" => self.text(
+                &format!("  ! step {step} conflicts in {msg}; sent back"),
+                Style::new().fg(Color::Yellow),
+            ),
+            _ => self.text(
+                &format!(
+                    "  ! step {step} fails verification on the integrated work ({msg}); sent back"
+                ),
+                Style::new().fg(Color::Yellow),
+            ),
+        }
+    }
+}
