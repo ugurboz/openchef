@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 pub use env::{CACHE_VARS, sandbox_env};
 use openchef_procs::Spec;
-pub use owner::restrict_to_owner;
+pub use owner::{restrict_dir_to_owner, restrict_to_owner};
 pub use policy::{AgentCli, Policy, agent_state};
 
 /// The hidden subcommand of the `openchef` binary that confines itself and execs

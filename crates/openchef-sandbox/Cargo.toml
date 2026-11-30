@@ -19,13 +19,14 @@ libc.workspace = true
 seccompiler.workspace = true
 serde_json.workspace = true
 
-# Owner-only DACLs (`restrict_to_owner`, R3.3).
+# Owner-only DACLs (`restrict_to_owner`, `restrict_dir_to_owner`, R3.3).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 

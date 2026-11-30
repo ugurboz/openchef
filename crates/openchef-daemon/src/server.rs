@@ -354,10 +354,18 @@ async fn serve(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::io("remove stale socket", e)),
     }
+    // The socket accepts connections as soon as it is bound, before the file's own
+    // permissions can be tightened. Its directory makes it born owner-only: mode 0700
+    // on Unix; on Windows inheritable owner-only ACEs, because a directory ACL alone
+    // does not protect the file (S3 Part C).
+    if let Some(dir) = paths.socket.parent() {
+        openchef_sandbox::restrict_dir_to_owner(dir)
+            .map_err(|e| Error::io("restrict socket directory", std::io::Error::other(e)))?;
+    }
     let mut listener = listener::Listener::bind(&paths.socket)
         .map_err(|e| Error::io(format!("listen on {}", paths.socket.display()), e))?;
-    // Mode 0600 on Unix; on Windows a DACL for the current user alone, on the socket
-    // file itself, because a directory ACL does not protect it (S3 Part C).
+    // Mode 0600 on Unix; on Windows a protected DACL for the current user alone, which
+    // also drops the SYSTEM ACE the file inherited.
     openchef_sandbox::restrict_to_owner(&paths.socket)
         .map_err(|e| Error::io("restrict socket", std::io::Error::other(e)))?;
     let stop = shutdown.child_token();
@@ -386,7 +394,7 @@ async fn serve(
             },
         }
     }
-    listener.close();
+    listener.close().await;
     shutdown_server(&server, on_stop).await
 }
 
@@ -419,7 +427,11 @@ mod listener {
         }
 
         /// Stops listening.
-        pub(super) fn close(self) {
+        #[expect(
+            clippy::unused_async,
+            reason = "same signature as the Windows listener, whose close blocks"
+        )]
+        pub(super) async fn close(self) {
             drop(self);
         }
     }
@@ -476,17 +488,27 @@ mod listener {
                 .unwrap_or_else(|| Err(io::Error::other("accept thread ended")))
         }
 
-        /// Stops listening and waits until the socket is closed.
-        pub(super) fn close(mut self) {
+        /// Stops listening and waits until the socket is closed. The wake-up connect
+        /// and the join block, so they run on the blocking pool, not on a runtime
+        /// worker.
+        pub(super) async fn close(mut self) {
             self.closing.store(true, Ordering::SeqCst);
             // Closing the channel first unblocks a thread waiting on a full backlog.
             self.accepted.close();
-            // The wake-up connection fails only when the thread has already ended (an
-            // accept error); either way it is about to exit.
-            drop(Stream::connect(&self.path));
-            if let Some(thread) = self.thread.take() {
-                // A panicked accept thread leaves nothing to clean up.
-                drop(thread.join());
+            let path = self.path.clone();
+            let thread = self.thread.take();
+            let joined = tokio::task::spawn_blocking(move || {
+                // The wake-up connection fails only when the thread has already ended
+                // (an accept error); either way it is about to exit.
+                drop(Stream::connect(&path));
+                if let Some(thread) = thread {
+                    // A panicked accept thread leaves nothing to clean up.
+                    drop(thread.join());
+                }
+            })
+            .await;
+            if let Err(e) = joined {
+                super::eprintln_note(&format!("daemon: close listener: {e}"));
             }
         }
     }
