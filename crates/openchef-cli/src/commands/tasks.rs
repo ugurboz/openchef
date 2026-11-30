@@ -366,11 +366,12 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         )?;
     }
     writeln!(out)?;
-    // Step 0: the planner and the plan council.
-    let council = latest_findings(&d.findings, 0);
-    if !council.is_empty() || d.attempts.iter().any(|a| a.step == 0) {
+    // Step 0: the planner and the plan council; the audit follows the steps.
+    let council = latest_findings(&d.findings, 0, "council");
+    let audit = AttemptRole::Audit.as_str();
+    if !council.is_empty() || d.attempts.iter().any(|a| a.step == 0 && a.role != audit) {
         writeln!(out, "plan")?;
-        write_attempts(out, d, 0)?;
+        write_attempts(out, d, 0, |role| role != audit)?;
         write_findings(out, &council)?;
     }
     for s in &d.steps {
@@ -379,15 +380,30 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
             write!(out, "  ({})", short_sha(commit))?;
         }
         writeln!(out)?;
-        write_attempts(out, d, s.index)?;
-        write_findings(out, &latest_findings(&d.findings, s.index))?;
+        write_attempts(out, d, s.index, |_| true)?;
+        write_findings(out, &latest_findings(&d.findings, s.index, "review"))?;
+    }
+    let audited = latest_findings(&d.findings, 0, "audit");
+    if !audited.is_empty() || d.attempts.iter().any(|a| a.role == audit) {
+        writeln!(out, "audit")?;
+        write_attempts(out, d, 0, |role| role == audit)?;
+        write_findings(out, &audited)?;
     }
     Ok(())
 }
 
 /// The attempts at `step`, with their role unless they implement.
-fn write_attempts(out: &mut dyn Write, d: &TaskDetail, step: u32) -> std::io::Result<()> {
-    for a in d.attempts.iter().filter(|a| a.step == step) {
+fn write_attempts(
+    out: &mut dyn Write,
+    d: &TaskDetail,
+    step: u32,
+    role: impl Fn(&str) -> bool,
+) -> std::io::Result<()> {
+    for a in d
+        .attempts
+        .iter()
+        .filter(|a| a.step == step && role(&a.role))
+    {
         write!(out, "  attempt {}  ", a.id)?;
         if a.role != AttemptRole::Implement.as_str() {
             write!(out, "{} ", a.role)?;
@@ -405,9 +421,13 @@ fn write_attempts(out: &mut dyn Write, d: &TaskDetail, step: u32) -> std::io::Re
 
 /// Each finding of step `step` as its latest round left it: a finding the reviewer
 /// reports again in a later round keeps its id.
-pub(crate) fn latest_findings(all: &[FindingWire], step: u32) -> Vec<&FindingWire> {
+pub(crate) fn latest_findings<'f>(
+    all: &'f [FindingWire],
+    step: u32,
+    phase: &str,
+) -> Vec<&'f FindingWire> {
     let mut latest: Vec<&FindingWire> = Vec::new();
-    for f in all.iter().filter(|f| f.step == step) {
+    for f in all.iter().filter(|f| f.step == step && f.phase() == phase) {
         match latest.iter_mut().find(|l| l.id == f.id) {
             Some(l) if f.round >= l.round => *l = f,
             Some(_) => {}

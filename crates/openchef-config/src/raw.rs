@@ -137,6 +137,8 @@ struct RawDepth {
     council_rounds: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_rounds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audit: Option<bool>,
 }
 
 /// Which keys a table may hold. `Free` tables take any key (names chosen by the user).
@@ -176,6 +178,7 @@ const DEPTH: Schema = Schema::Keys(&[
     ("council_critics", Schema::Leaf),
     ("council_rounds", Schema::Leaf),
     ("review_rounds", Schema::Leaf),
+    ("audit", Schema::Leaf),
 ]);
 const DEBATE: Schema = Schema::Keys(&[
     ("max_turns_per_task", Schema::Leaf),
@@ -538,6 +541,9 @@ fn validate_debate(raw: &RawDebate, p: &mut Problems) -> Debate {
         if let Some(n) = count(&format!("{key}.review_rounds"), r.review_rounds, p) {
             d.review_rounds = n;
         }
+        if let Some(audit) = r.audit {
+            d.audit = audit;
+        }
         for problem in d.problems() {
             p.add(format!("{key}: {problem}"));
         }
@@ -559,6 +565,7 @@ fn encode_debate(debate: &Debate) -> RawDebate {
                 council_critics: Some(i64::from(d.council_critics)),
                 council_rounds: Some(i64::from(d.council_rounds)),
                 review_rounds: Some(i64::from(d.review_rounds)),
+                audit: Some(d.audit),
             });
         }
     }

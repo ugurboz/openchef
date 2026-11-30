@@ -17,22 +17,25 @@ pub struct DebateDepth {
     pub council_rounds: u32,
     /// Review–fix rounds of a step at most.
     pub review_rounds: u32,
+    /// The pipeline is audited after its last step (§7.5 phase 5, D-042).
+    pub audit: bool,
 }
 
 impl DebateDepth {
     /// The §7.5 table, frugal because most users are on entry plans.
     #[must_use]
     pub const fn table(importance: Importance) -> Self {
-        let (council_critics, council_rounds, review_rounds) = match importance {
-            Importance::Low => (0, 0, 0),
-            Importance::Normal => (0, 0, 1),
-            Importance::High => (1, 2, 2),
-            Importance::Critical => (2, 3, 3),
+        let (council_critics, council_rounds, review_rounds, audit) = match importance {
+            Importance::Low => (0, 0, 0, false),
+            Importance::Normal => (0, 0, 1, false),
+            Importance::High => (1, 2, 2, true),
+            Importance::Critical => (2, 3, 3, true),
         };
         Self {
             council_critics,
             council_rounds,
             review_rounds,
+            audit,
         }
     }
 
@@ -135,6 +138,7 @@ mod tests {
     fn table_budget_and_lowering() {
         let d = Debate::default();
         assert_eq!(d.depth(Importance::Normal).review_rounds, 1);
+        assert!(!d.depth(Importance::Normal).audit && d.depth(Importance::High).audit);
         assert_eq!(d.depth(Importance::Critical).council_critics, 2);
         assert_eq!(d.budget(3), 10, "2 × steps + 4");
         let mut custom = d.clone();
@@ -149,6 +153,7 @@ mod tests {
             council_critics: 4,
             council_rounds: 0,
             review_rounds: 6,
+            audit: false,
         };
         assert_eq!(bad.problems().len(), 3, "{:?}", bad.problems());
     }

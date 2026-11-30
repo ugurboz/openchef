@@ -525,12 +525,12 @@ nits go to the report.
 **Debate depth by importance** (configurable in `[debate]`; the defaults are frugal
 because most users are on entry plans):
 
-| Importance | Plan council | Step review | Review–fix rounds |
-|---|---|---|---|
-| `low` | — | none | 0 |
-| `normal` | — | 1 reviewer, other provider | 1 |
-| `high` | 1 critic, other provider, ≤ 2 rounds | 1 reviewer, other provider | 2 |
-| `critical` | 2 critics, two other providers if available, ≤ 3 rounds | 1 frontier reviewer, other provider | 3 |
+| Importance | Plan council | Step review | Review–fix rounds | Integration audit |
+|---|---|---|---|---|
+| `low` | — | none | 0 | — |
+| `normal` | — | 1 reviewer, other provider | 1 | — |
+| `high` | 1 critic, other provider, ≤ 2 rounds | 1 reviewer, other provider | 2 | yes |
+| `critical` | 2 critics, two other providers if available, ≤ 3 rounds | 1 frontier reviewer, other provider | 3 | yes |
 
 The plan council uses the task's importance (the `--importance` floor, else the highest
 step importance the planner proposes). In `auto` effort profile a pool under pressure
@@ -568,7 +568,10 @@ above the table.
 5. **Integration audit** (`high` and `critical` tasks). After the last step the task's
    verification runs on the integration branch, then one reviewer from a provider that
    wrote none of the steps reads the whole diff. Blockers get one fix round; everything
-   else goes to the report.
+   else goes to the report. The task is `reviewing` meanwhile. The verification is every
+   distinct step command; a failure is a blocker. The fix round is one step appended to
+   the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
+   again, and the task is audited once (D-042).
 
 **Circuit breakers** (always on):
 
