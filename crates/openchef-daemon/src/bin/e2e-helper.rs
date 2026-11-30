@@ -3,12 +3,13 @@
 //! `internal/e2e/procfake_test.go`.
 //!
 //! `e2e-helper <home> <flag> [stubborn]` serves `home` until stopped. Each agent
-//! session is a real child process (`sh`), so the test can check that no agent outlives
-//! a killed daemon. A turn completes once the `flag` file exists, writing `done.txt`
-//! with the turn's prompt into the workspace; until then it waits, like an agent
-//! thinking. A stubborn agent ignores SIGTERM and stdin EOF and starts a grandchild
-//! whose pid it writes to `<home>/grandchild.pid`, so only the restarted daemon's sweep
-//! of the recorded process group can clean up.
+//! session is a real child process (`sh` on Unix, this program's `agent` mode on
+//! Windows), so the test can check that no agent outlives a killed daemon. A turn
+//! completes once the `flag` file exists, writing `done.txt` with the turn's prompt into
+//! the workspace; until then it waits, like an agent thinking. A stubborn agent ignores
+//! SIGTERM and stdin EOF and starts a grandchild whose pid it writes to
+//! `<home>/grandchild.pid`. On Unix only the restarted daemon's sweep of the recorded
+//! process group can clean up; on Windows the Job Object kills both with the daemon.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -35,11 +36,64 @@ use tokio_util::sync::CancellationToken;
 
 /// The polite agent: reads turns until stdin closes (as real CLIs do when their parent
 /// dies, §5.1), then exits.
+#[cfg(unix)]
 const AGENT: &str = "exec cat >/dev/null";
 
 /// The stubborn agent: survives its daemon together with a grandchild.
+#[cfg(unix)]
 const STUBBORN: &str = "trap '' TERM HUP; sleep 3600 & echo $! > \"$GRANDCHILD_PID_FILE\"; \
     cat >/dev/null; sleep 3600";
+
+/// The agent process to start: `sh -c <script>` on Unix.
+#[cfg(unix)]
+fn agent_command(stubborn: bool) -> (PathBuf, Vec<OsString>) {
+    let script = if stubborn { STUBBORN } else { AGENT };
+    ("sh".into(), vec!["-c".into(), script.into()])
+}
+
+/// The agent process to start on Windows, which has no `sh`: this program in `agent`
+/// mode.
+#[cfg(windows)]
+fn agent_command(stubborn: bool) -> (PathBuf, Vec<OsString>) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("e2e-helper"));
+    let mut args: Vec<OsString> = vec!["agent".into()];
+    if stubborn {
+        args.push("stubborn".into());
+    }
+    (exe, args)
+}
+
+/// `agent [stubborn]` and `sleep`, the agent processes on Windows. The polite agent
+/// reads stdin until EOF and exits. The stubborn one first starts a sleeping grandchild
+/// and writes its pid to `GRANDCHILD_PID_FILE`, then ignores EOF.
+fn agent_main(args: &[OsString]) -> ExitCode {
+    const HOUR: Duration = Duration::from_secs(3600);
+    if args.first().is_some_and(|a| a == "sleep") {
+        std::thread::sleep(HOUR);
+        return ExitCode::SUCCESS;
+    }
+    let stubborn = args.get(1).is_some_and(|a| a == "stubborn");
+    if stubborn {
+        let (Ok(exe), Some(pid_file)) = (
+            std::env::current_exe(),
+            std::env::var_os("GRANDCHILD_PID_FILE"),
+        ) else {
+            return ExitCode::from(2);
+        };
+        let Ok(child) = std::process::Command::new(exe).arg("sleep").spawn() else {
+            return ExitCode::from(3);
+        };
+        if std::fs::write(pid_file, child.id().to_string()).is_err() {
+            return ExitCode::from(3);
+        }
+    }
+    // Reading ends at EOF or on a read error; both mean the daemon is gone.
+    let _drained = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+    if stubborn {
+        std::thread::sleep(HOUR);
+    }
+    ExitCode::SUCCESS
+}
 
 struct AllowAll;
 
@@ -64,7 +118,7 @@ impl Approver for AllowAll {
 #[derive(Debug, Clone)]
 struct ProcRuntime {
     flag: PathBuf,
-    script: &'static str,
+    stubborn: bool,
     pid_file: PathBuf,
     next: Arc<AtomicU64>,
 }
@@ -73,9 +127,10 @@ impl ProcRuntime {
     async fn start(&self, spec: SessionSpec, id: String) -> Result<ProcSession, Error> {
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         env.push(("GRANDCHILD_PID_FILE".into(), self.pid_file.clone().into()));
+        let (program, args) = agent_command(self.stubborn);
         let mut process = Process::start(Spec {
-            program: "sh".into(),
-            args: vec!["-c".into(), self.script.into()],
+            program,
+            args,
             dir: Some(spec.dir.clone()),
             env,
             ..Spec::default()
@@ -278,6 +333,9 @@ async fn services(paths: Paths, runtime: ProcRuntime) -> Result<Services, String
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "agent" || a == "sleep") {
+        return agent_main(&args);
+    }
     let (Some(home), Some(flag)) = (args.first(), args.get(1)) else {
         return ExitCode::from(2);
     };
@@ -287,7 +345,7 @@ async fn main() -> ExitCode {
     let stubborn = args.get(2).is_some_and(|a| a == "stubborn");
     let runtime = ProcRuntime {
         flag: PathBuf::from(flag),
-        script: if stubborn { STUBBORN } else { AGENT },
+        stubborn,
         pid_file: paths.home.join("grandchild.pid"),
         next: Arc::new(AtomicU64::new(1)),
     };

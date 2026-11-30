@@ -1,5 +1,5 @@
-//! Ported from `internal/daemon/daemon_test.go`. Unix only until the Windows socket
-//! (R3.3); the lock test runs everywhere.
+//! Ported from `internal/daemon/daemon_test.go`, on Unix and Windows (R3.3); the lock
+//! test runs everywhere.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -24,15 +24,14 @@ fn lock_is_exclusive() {
     again.release().unwrap();
 }
 
-#[cfg(unix)]
-mod unix {
+#[cfg(any(unix, windows))]
+mod socket {
     use openchef_api::{
         CODE_NOT_INITIALIZED, CODE_VERSION_MISMATCH, Client, InitializeParams, METHOD_INITIALIZE,
         METHOD_STATUS,
     };
     use openchef_runtime::linerpc::{self, CODE_METHOD_NOT_FOUND};
     use serde_json::{Value, json};
-    use std::os::unix::fs::PermissionsExt as _;
 
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -45,13 +44,44 @@ mod unix {
 
     use super::{Error, Lock};
 
-    /// A home whose socket path stays under the Unix limit (temp dirs on macOS are long).
+    /// A home whose socket path stays under the socket path limit (temp dirs on macOS
+    /// are long).
     fn short_home() -> (Paths, tempfile::TempDir) {
+        #[cfg(unix)]
         let dir = tempfile::Builder::new()
             .prefix("oc")
             .tempdir_in("/tmp")
             .unwrap();
+        #[cfg(windows)]
+        let dir = tempfile::Builder::new().prefix("oc").tempdir().unwrap();
         (Paths::in_home(&dir.path().join("h")).unwrap(), dir)
+    }
+
+    /// Only the owner may use the socket: mode 0600.
+    #[cfg(unix)]
+    fn assert_owner_only(socket: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(socket).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "socket must be owner-only: {mode:o}");
+    }
+
+    /// Only the owner may use the socket: a protected DACL with one full-control ACE
+    /// for the current user, nothing inherited (the counterpart of 0600).
+    #[cfg(windows)]
+    fn assert_owner_only(socket: &std::path::Path) {
+        let out = std::process::Command::new("icacls")
+            .arg(socket)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let aces: Vec<&str> = text.lines().take_while(|l| !l.trim().is_empty()).collect();
+        let user = std::env::var("USERNAME").unwrap().to_lowercase();
+        assert!(
+            aces.len() == 1
+                && aces[0].ends_with(":(F)")
+                && aces[0].to_lowercase().contains(&format!("\\{user}:")),
+            "socket must be owner-only: {text}"
+        );
     }
 
     struct Running {
@@ -135,11 +165,7 @@ mod unix {
         );
         // The refused second daemon must not have removed the first one's socket.
         c.status().await.unwrap();
-        let mode = std::fs::metadata(&r.paths.socket)
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0, "socket must be owner-only: {mode:o}");
+        assert_owner_only(&r.paths.socket);
         c.close();
         r.shutdown.cancel();
         r.done.await.unwrap().unwrap();

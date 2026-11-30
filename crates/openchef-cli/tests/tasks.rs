@@ -1,6 +1,5 @@
 //! Ported from `internal/cli/{tasks,daemon}_test.go`: the task and daemon commands
 //! against an in-process daemon with a fake agent instead of real CLIs.
-#![cfg(unix)] // the daemon socket arrives on Windows with R3.3
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -330,6 +329,9 @@ impl CliEnv {
             &["init", "--quiet", "--initial-branch=main"][..],
             &["config", "user.name", "Test"],
             &["config", "user.email", "t@example.com"],
+            // Windows runners set core.autocrlf=true globally; the tests compare
+            // file contents byte for byte after git rewrites them.
+            &["config", "core.autocrlf", "false"],
             &["commit", "--quiet", "--allow-empty", "-m", "initial"],
         ] {
             git(&repo, args);

@@ -1890,6 +1890,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "uds_windows",
 ]
 
 [[package]]
@@ -1940,6 +1941,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "uds_windows",
 ]
 
 [[package]]
@@ -2066,6 +2068,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3632,6 +3635,17 @@ name = "ucd-trie"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
+
+[[package]]
+name = "uds_windows"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
+dependencies = [
+ "memoffset",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "unarray"
