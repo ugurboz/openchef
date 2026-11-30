@@ -2,7 +2,7 @@
 
 | Owner | Milestone | Depends on | Size |
 |---|---|---|---|
-| **Lead** | R7 | R7.1 (risk classes), R6.7d (`[models.*.chef]`) | L, four PRs |
+| **Lead** | R7 | R7.1 (risk classes), R6.7d (`[models.*.chef]`) | L, five PRs |
 
 ## Goal
 
@@ -28,6 +28,23 @@ host-critical actions.
    session is replaced and starts from it.
 4. `[chef] enabled = true`, `heartbeat`, `stall_after`; `/chef off|on`, `openchef chef
    status|off|on`.
+
+### R7.C1b — Chef never runs dry (automatic quota)
+
+1. **Reserve:** `[chef] reserve = 0.15`. When the 5-hour or weekly window of Chef's
+   pool has at most that share left, the admission gate (R4.4) refuses new worker
+   turns on that pool: the router picks another pool, or the step waits
+   (`waiting_quota`). Running worker turns finish. The TUI quota bar shows the reserve
+   as a marker and `reserved for Chef` when it is active.
+2. **Economy ladder** while Chef's pool is `yellow` or below the reserve, in order:
+   heartbeat ×3, triggers only (no heartbeat), effort −1, the next cheaper model of the
+   same provider (`[models.*.chef]` pin respected as the ceiling). Each step is an
+   event; the ladder unwinds as quota recovers.
+3. **Pool move:** if Chef's pool has less than one Chef turn's estimated cost left, the
+   session rotates (state summary) onto the configured pool with the most headroom
+   that has an agent of at least `standard` tier.
+4. **Fallback** only when every pool is exhausted; Chef restarts from its last summary
+   on the first reset.
 
 ### R7.C2 — Chef's tools (OpenChef MCP server, Chef session only)
 
@@ -64,3 +81,6 @@ actions with reasons; Chef's pool in the quota column.
       `cancel` stops the task cleanly.
 - [ ] No Chef turn while idle; heartbeat bounded; rotation keeps decisions.
 - [ ] `/chef off` falls back immediately; status line shows the state.
+- [ ] Reserve: with Chef's pool at the reserve a worker step is routed elsewhere or
+      waits, while Chef's own turn is admitted; economy ladder steps and unwinds; pool
+      move carries the summary; all pools exhausted → fallback, resume on reset.

@@ -1072,6 +1072,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   overrule or switch Chef off (`/chef off`) at any time. If Chef is unavailable (quota,
   crash, switched off) requests fall back to the pre-Chef path (user, or deferred when
   unattended). Its model and effort come from `[models.<profile>.chef]`.
+  **Chef's quota is managed automatically and protected** (maintainer, 2026-11-30: "Chef's
+  tokens must never run out; when little is left it goes to Chef, not to the workers"):
+  (1) a reserve on Chef's pool: once a window's remaining share drops to
+  `[chef] reserve` (default 15 %), admission stops starting worker turns on that pool
+  (they move to other pools or wait, `waiting_quota`), so what is left serves Chef;
+  (2) under pressure Chef economises before it ever stops: longer heartbeat, digests
+  limited to triggers, effort one level down, then a cheaper model of the same
+  provider; (3) if its pool still runs dry, Chef moves to the pool with the most
+  headroom, carrying its state summary; (4) only when every pool is exhausted does the
+  pre-Chef fallback apply, and Chef resumes on the first reset.
 - **Consequences:** new crate-level actor `chef` in the daemon with one long-lived
   session that is rotated with a state summary when its context fills; a Chef quota line
   in the TUI; approvals gain `decided_by = chef` with a reason; R7.1's PolicyApprover
