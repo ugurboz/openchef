@@ -7,20 +7,53 @@ members = ["cargo:."]
 cargo-dist-version = "0.34.0"
 # CI backends to support
 ci = "github"
-# The installers to generate for each app
-installers = ["shell", "powershell"]
-# Target platforms to build apps for (Rust target-triple syntax)
-targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+# The installers to generate for each app: `curl | sh`, `irm | iex`, and a Homebrew
+# formula pushed to the tap below (D-042).
+installers = ["shell", "powershell", "homebrew"]
+# Homebrew tap repository; `brew install ugurboz/tap/openchef`.
+tap = "ugurboz/homebrew-tap"
+# Target platforms to build apps for (Rust target-triple syntax). The musl build is a
+# static fallback the shell installer picks on Linux systems whose glibc is older than
+# the gnu build needs.
+targets = [
+  "aarch64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
+# Apache-2.0 requires NOTICE to travel with the binaries.
+include = ["NOTICE"]
 # Where to host releases
 hosting = "github"
-# Whether to install an updater program
+# Updates come from the package manager (`brew upgrade`) or by re-running the
+# installer; no separate updater binary.
 install-updater = false
 # Pull requests only run `dist plan` (cheap); full builds happen on version tags.
 pr-run-mode = "plan"
-# Nothing is published until R8 (Homebrew tap, winget/Scoop): only version tags
-# (`v*`) trigger a release, and none are pushed before v1.0.0.
-publish-jobs = []
-# Apache-2.0 requires NOTICE to travel with the binaries.
-include = ["NOTICE"]
+# Publishing runs only when a version tag (`v*`) is pushed; none is pushed before the
+# release is approved. The tap push needs the HOMEBREW_TAP_TOKEN secret.
+publish-jobs = ["homebrew"]
+# The full CI suite (ci.yml, reusable) runs on the tagged commit before anything is
+# built or published.
+plan-jobs = ["./ci"]
+# dist 0.34 renders a local plan job as `uses: $/.github/...`, so release.yml carries a
+# one-line hand fix (`./.github/...`, commented above the job) and dist must not treat
+# it as stale. To regenerate: comment this line out, run `dist generate --mode=ci`,
+# restore it and re-apply the fix.
+allow-dirty = ["ci"]
+# Build provenance (Sigstore, keyless) for every artifact: `gh attestation verify`.
+github-attestations = true
+# Embed the dependency tree in each binary (`cargo audit bin`) and ship a CycloneDX SBOM.
+cargo-auditable = true
+cargo-cyclonedx = true
+
+# Pin every third-party action to a commit, like the other workflows.
+[dist.github-action-commits]
+"actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803" # v6.1.0
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
