@@ -1728,7 +1728,15 @@ fn tui_approves_a_plan() {
             match (&app.modal, status) {
                 (None, Some("awaiting_approval")) => press('p'),
                 (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
-                (None, Some("done")) => Control::Stop,
+                // The detail can report done before the event reaches the transcript.
+                (None, Some("done"))
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done")) =>
+                {
+                    Control::Stop
+                }
                 _ => Control::Continue,
             }
         };
