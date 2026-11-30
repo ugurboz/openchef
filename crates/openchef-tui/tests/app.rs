@@ -59,7 +59,10 @@ fn notice(id: &str, text: &str) -> Event {
 /// An app connected to a daemon with two tasks.
 fn connected() -> App {
     let mut app = App::default();
-    assert_eq!(app.update(Msg::Connected), [Cmd::RefreshTasks]);
+    assert_eq!(
+        app.update(Msg::Connected),
+        [Cmd::RefreshTasks, Cmd::RefreshApprovals]
+    );
     app.update(Msg::Tasks(vec![
         task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
         task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
@@ -160,14 +163,19 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
     app.update(key(KeyCode::Enter));
     assert_eq!(
         app.update(Msg::Tick),
-        [Cmd::RefreshTasks, Cmd::Get(A.into())]
+        [Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Get(A.into())]
     );
     app.update(Msg::Disconnected("gone".into()));
     assert_eq!(app.link, Link::Down("gone".into()));
     assert_eq!(app.update(Msg::Tick), Vec::new());
     assert_eq!(
         app.update(Msg::Connected),
-        [Cmd::RefreshTasks, Cmd::Watch(A.into()), Cmd::Get(A.into())]
+        [
+            Cmd::RefreshTasks,
+            Cmd::RefreshApprovals,
+            Cmd::Watch(A.into()),
+            Cmd::Get(A.into())
+        ]
     );
 }
 
@@ -391,5 +399,175 @@ fn help_popup() {
     let mut app = connected();
     app.update(key(KeyCode::Char('/')));
     typed(&mut app, "help");
+    insta::assert_snapshot!(screen(&app, 100, 24));
+}
+
+fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_core::Approval {
+    serde_json::from_value(json!({
+        "id": id, "task": A, "agent": "opus", "kind": kind, "status": "pending",
+        "tool": (kind == "command").then_some("Bash"), "summary": summary,
+        "options": options, "created_at": "2026-11-30T10:00:00Z",
+        "expires_at": "2026-11-30T10:15:00Z"
+    }))
+    .unwrap()
+}
+
+fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
+    Cmd::Decide(openchef_api::DecideParams {
+        id,
+        verdict,
+        text: text.map(str::to_owned),
+    })
+}
+
+/// R6.3: waiting requests are answered only in their focused box: `a` opens it, `y`/`n`
+/// settle a permission, a number or typed text answers a question.
+#[test]
+fn requests_are_answered_in_their_box() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![
+        request(7, "command", "cargo test", &[]),
+        request(8, "question", "Which database?", &["sqlite", "postgres"]),
+    ]));
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        Vec::new(),
+        "no global approvals"
+    );
+    app.update(key(KeyCode::Char('a')));
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals { index: 0, .. })
+    ));
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        [decide(7, openchef_api::Verdict::Allow, None)]
+    );
+    let mut allowed = request(7, "command", "cargo test", &[]);
+    allowed.status = openchef_core::ApprovalStatus::Allowed;
+    assert_eq!(
+        app.update(Msg::Decided(Box::new(allowed))),
+        [Cmd::RefreshApprovals]
+    );
+    assert_eq!(app.approvals.len(), 1);
+    assert!(
+        matches!(
+            app.modal,
+            Some(openchef_tui::Modal::Approvals { index: 0, .. })
+        ),
+        "the box moves on to the next request"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('2'))),
+        [decide(8, openchef_api::Verdict::Answer, Some("postgres"))]
+    );
+    for c in "mysql".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(8, openchef_api::Verdict::Answer, Some("mysql"))]
+    );
+    app.update(Msg::Approvals(Vec::new()));
+    assert!(app.modal.is_none(), "nothing left to answer");
+}
+
+#[test]
+fn request_box() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which database?",
+        &["sqlite", "postgres"],
+    )]));
+    app.update(key(KeyCode::Char('a')));
+    app.update(key(KeyCode::Char('m')));
+    insta::assert_snapshot!(screen(&app, 100, 20));
+}
+
+fn plan_result(id: &str) -> openchef_api::PlanResult {
+    serde_json::from_value(json!({
+        "task": serde_json::to_value(task(id, "awaiting_approval", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
+        "plan": {"title": "Rate limiting", "steps": [
+            {"title": "middleware", "prompt": "p", "files": ["src/limit.rs"], "verify": "cargo test",
+             "size": "small", "importance": "high", "reason": "the core of it"}]},
+        "findings": [{"step": 0, "round": 2, "id": "gpt/F1", "severity": "major",
+            "claim": "no burst limit", "evidence": "e", "fix": "f", "status": "open"}]
+    }))
+    .unwrap()
+}
+
+/// R6.3: a plan awaiting approval is reviewed in its box: approve, reject, or edit in
+/// the editor; an edited document is stored, anything else is refused.
+#[test]
+fn a_plan_is_approved_rejected_or_edited_in_its_box() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.update(key(KeyCode::Char('p'))), Vec::new());
+    assert!(app.notice.as_deref().unwrap().contains("no plan waiting"));
+    let mut d = detail(A);
+    d.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(d)));
+    assert_eq!(
+        app.update(key(KeyCode::Char('p'))),
+        [Cmd::GetPlan(A.into())]
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        Vec::new(),
+        "not before it is read"
+    );
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    let cmds = app.update(key(KeyCode::Char('e')));
+    let [Cmd::EditPlan { id, text }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(id, A);
+    assert!(text.contains("\"middleware\""));
+    let saved = app.update(Msg::Edited {
+        id: A.into(),
+        result: Ok(text.replace("middleware", "limiter")),
+    });
+    assert!(
+        matches!(saved.as_slice(), [Cmd::SavePlan(p)] if p.plan.steps[0].title == "limiter"),
+        "{saved:?}"
+    );
+    assert_eq!(
+        app.update(Msg::Edited {
+            id: A.into(),
+            result: Ok("not json".into())
+        }),
+        Vec::new()
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("not a plan document")
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        [Cmd::ApprovePlan(A.into())]
+    );
+    assert!(app.modal.is_none());
+    app.update(key(KeyCode::Char('p')));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert_eq!(
+        app.update(key(KeyCode::Char('x'))),
+        [Cmd::RejectPlan(A.into())]
+    );
+}
+
+#[test]
+fn plan_box() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    let mut d = detail(A);
+    d.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(d)));
+    app.update(key(KeyCode::Char('p')));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
     insta::assert_snapshot!(screen(&app, 100, 24));
 }

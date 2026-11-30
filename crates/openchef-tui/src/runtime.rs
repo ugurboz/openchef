@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
-    Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, QuotaParams,
-    WatchEnded, WatchParams, friendly,
+    ApprovalListParams, Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
+    PipelineParams, QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
 };
 use openchef_engine::Event;
 use openchef_runtime::BoxFuture;
@@ -24,6 +24,10 @@ use crate::app::{App, Cmd, LIST_LIMIT, Msg};
 /// Dials the daemon (starting it when needed, as the CLI does); the error is for the
 /// user.
 pub type Connect = Arc<dyn Fn() -> BoxFuture<'static, Result<Client, String>> + Send + Sync>;
+
+/// Lets the user edit text in their editor (`$VISUAL`, `$EDITOR`) and returns the
+/// result; the terminal belongs to the editor meanwhile.
+pub type Editor = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 /// What a [`session`]'s observer wants after each batch of messages.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +62,7 @@ pub async fn session<B: Backend>(
     sender: mpsc::Sender<Msg>,
     mut messages: mpsc::Receiver<Msg>,
     connect: Connect,
+    editor: Editor,
     mut observe: impl FnMut(&App) -> Control,
 ) -> Result<App, Error>
 where
@@ -88,6 +93,16 @@ where
             }
             for m in batch {
                 for c in app.update(m) {
+                    if let Cmd::EditPlan { id, text } = c {
+                        // The editor owns the terminal until it exits; redraw everything.
+                        let edit = Arc::clone(&editor);
+                        let result = tokio::task::block_in_place(|| edit(&text));
+                        terminal
+                            .clear()
+                            .map_err(|e| Error::Terminal(e.to_string()))?;
+                        drop(sender_for_observer.try_send(Msg::Edited { id, result }));
+                        continue;
+                    }
                     // A full queue means the daemon is slow or gone; the dropped call is
                     // a refresh or a watch the next tick or reconnect repeats.
                     drop(cmds.try_send(c));
@@ -195,6 +210,7 @@ fn notification(method: &str, params: serde_json::Value) -> Option<Msg> {
 }
 
 /// Runs one daemon call; its answer or failure as a message.
+#[allow(clippy::too_many_lines, reason = "one short arm per daemon call")]
 async fn call(client: &Client, cmd: Cmd) -> Msg {
     let failed = |e: &openchef_api::Error| Msg::Failed(friendly(e));
     match cmd {
@@ -262,6 +278,41 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),
         },
+        Cmd::RefreshApprovals => match client.approvals(&ApprovalListParams::default()).await {
+            Ok(list) => Msg::Approvals(list),
+            Err(e) => failed(&e),
+        },
+        Cmd::Decide(p) => match client.decide(&p).await {
+            Ok(a) => Msg::Decided(Box::new(a)),
+            Err(e) => failed(&e),
+        },
+        Cmd::GetPlan(id) => match client.plan(&id).await {
+            Ok(p) => Msg::Plan(Box::new(p)),
+            Err(e) => failed(&e),
+        },
+        Cmd::ApprovePlan(id) => match client.approve_plan(&id).await {
+            Ok(t) => Msg::Acted(format!("plan of {} approved; its steps run", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::RejectPlan(id) => match client
+            .reject_plan(&RejectParams {
+                id,
+                reason: Some("rejected in the TUI".into()),
+            })
+            .await
+        {
+            Ok(t) => Msg::Acted(format!("plan of {} rejected; the task is cancelled", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::SavePlan(p) => match client.edit_plan(&p).await {
+            Ok(r) => Msg::Plan(Box::new(r)),
+            Err(e) => failed(&e),
+        },
+        // The session runs the editor itself; this never reaches the actor.
+        Cmd::EditPlan { id, .. } => Msg::Edited {
+            id,
+            result: Err("the editor runs in the TUI, not the daemon connection".into()),
+        },
     }
 }
 
@@ -282,6 +333,8 @@ fn merged(m: &MergeResult) -> String {
 /// Reads keys and resizes on its own thread (crossterm's reads block) until stopped.
 pub struct Input {
     stop: Arc<AtomicBool>,
+    /// Set while an editor owns the terminal, so its keys are not read here.
+    paused: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -293,11 +346,17 @@ impl Input {
     /// When the thread cannot start.
     pub fn start(sender: mpsc::Sender<Msg>) -> Result<Self, Error> {
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let hold = Arc::clone(&paused);
         let thread = std::thread::Builder::new()
             .name("openchef-tui-input".into())
             .spawn(move || {
                 while !flag.load(Ordering::Relaxed) {
+                    if hold.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
                     // Polling with a timeout lets the thread notice `stop`.
                     match crossterm::event::poll(Duration::from_millis(100)) {
                         Ok(false) => continue,
@@ -318,8 +377,62 @@ impl Input {
             .map_err(|e| Error::Terminal(format!("start the input thread: {e}")))?;
         Ok(Self {
             stop,
+            paused,
             thread: Some(thread),
         })
+    }
+
+    /// The flag that pauses reading while an editor runs.
+    #[must_use]
+    pub fn pause_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.paused)
+    }
+}
+
+/// The real editor: leaves the TUI's screen, runs `$VISUAL` or `$EDITOR` (else `vi`,
+/// `notepad` on Windows) on a temporary file and comes back.
+fn system_editor(paused: Arc<AtomicBool>) -> Editor {
+    Arc::new(move |text: &str| {
+        paused.store(true, Ordering::Relaxed);
+        // Let the input thread finish its current poll before the editor reads keys.
+        std::thread::sleep(Duration::from_millis(120));
+        restore();
+        let result = run_editor(text);
+        let back = crossterm::terminal::enable_raw_mode().and_then(|()| {
+            crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+        });
+        paused.store(false, Ordering::Relaxed);
+        back.map_err(|e| format!("terminal: {e}"))?;
+        result
+    })
+}
+
+fn run_editor(text: &str) -> Result<String, String> {
+    let default = if cfg!(windows) { "notepad" } else { "vi" };
+    let command = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| default.to_owned());
+    let mut words = command.split_whitespace();
+    let program = words.next().unwrap_or(default);
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let file = std::env::temp_dir().join(format!(
+        "openchef-plan-{}-{unique}.json",
+        std::process::id()
+    ));
+    std::fs::write(&file, text).map_err(|e| format!("write {}: {e}", file.display()))?;
+    let status = std::process::Command::new(program)
+        .args(words)
+        .arg(&file)
+        .status();
+    let read = std::fs::read_to_string(&file);
+    // The temporary file is ours; failing to remove it leaves only clutter.
+    drop(std::fs::remove_file(&file));
+    match status {
+        Ok(s) if s.success() => read.map_err(|e| format!("read the plan back: {e}")),
+        Ok(s) => Err(format!("{program} exited with {s}")),
+        Err(e) => Err(format!("start {program}: {e}")),
     }
 }
 
@@ -392,6 +505,7 @@ pub fn run(connect: Connect, prefill: Option<&str>) -> Result<(), Error> {
             Terminal::new(backend).map_err(|e| Error::Terminal(format!("terminal: {e}")))?;
         let (sender, messages) = mpsc::channel(QUEUE);
         let input = Input::start(sender.clone())?;
+        let editor = system_editor(input.pause_flag());
         let mut app = App {
             cwd: std::env::current_dir()
                 .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned()),
@@ -405,9 +519,15 @@ pub fn run(connect: Connect, prefill: Option<&str>) -> Result<(), Error> {
             app.input.set(text);
             app.focus = crate::app::Focus::Input;
         }
-        let result = session(&mut terminal, app, sender, messages, connect, |_| {
-            Control::Continue
-        })
+        let result = session(
+            &mut terminal,
+            app,
+            sender,
+            messages,
+            connect,
+            editor,
+            |_| Control::Continue,
+        )
         .await;
         drop(input);
         drop(guard);
