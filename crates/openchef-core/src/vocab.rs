@@ -34,6 +34,16 @@ string_enum! {
 }
 
 string_enum! {
+    /// How a task's integration audit ended (§7.5 phase 5, D-042).
+    pub enum Audit: "audit state" {
+        /// Nothing to fix (or the review was skipped and verification passed).
+        Clean => "clean",
+        /// Blockers were found; the fix step was appended.
+        Fixing => "fixing",
+    }
+}
+
+string_enum! {
     /// Where a task's agents and verification run (§8.1, §21.3).
     pub enum Backend: "execution backend" {
         /// Directly on the host, in worktrees.
