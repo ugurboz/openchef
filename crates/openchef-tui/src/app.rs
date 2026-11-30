@@ -196,6 +196,8 @@ pub struct Opened {
     pub transcript: Transcript,
     /// Lines scrolled back from the end; 0 follows new events.
     pub back: usize,
+    /// The debate view instead of the events (`d`).
+    pub debate: bool,
 }
 
 /// The whole TUI state.
@@ -483,7 +485,13 @@ impl App {
             self.focus = Focus::List;
             return;
         };
-        let max = o.transcript.len();
+        let max = if o.debate {
+            o.detail
+                .as_ref()
+                .map_or(0, |d| crate::debate::lines(d).len())
+        } else {
+            o.transcript.len()
+        };
         match code {
             KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') | KeyCode::Tab => {
                 self.focus = Focus::List;
@@ -494,6 +502,17 @@ impl App {
             KeyCode::PageDown => o.back = o.back.saturating_sub(page),
             KeyCode::Home | KeyCode::Char('g') => o.back = max,
             KeyCode::End | KeyCode::Char('G') => o.back = 0,
+            KeyCode::Char('d') => {
+                o.debate = !o.debate;
+                // The debate reads from the top, the events from the newest.
+                o.back = if o.debate {
+                    o.detail
+                        .as_ref()
+                        .map_or(0, |d| crate::debate::lines(d).len())
+                } else {
+                    0
+                };
+            }
             _ => {}
         }
     }
@@ -525,6 +544,7 @@ impl App {
             detail: None,
             transcript: Transcript::default(),
             back: 0,
+            debate: false,
         });
         self.notice = None;
         cmds.push(Cmd::Watch(id.clone()));

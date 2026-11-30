@@ -571,3 +571,103 @@ fn plan_box() {
     app.update(Msg::Plan(Box::new(plan_result(A))));
     insta::assert_snapshot!(screen(&app, 100, 24));
 }
+
+/// A task whose debate went through every phase.
+fn debated() -> TaskDetail {
+    let mut d = detail(A);
+    let attempts = json!([
+        {"id": 2, "step": 0, "role": "council", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 4, "step": 1, "role": "review", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 5, "step": 1, "role": "review", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 9, "step": 0, "role": "audit", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"}
+    ]);
+    d.attempts = serde_json::from_value(attempts).unwrap();
+    let f = |step: u32,
+             phase: &str,
+             round: u32,
+             attempt: Option<i64>,
+             id: &str,
+             sev: &str,
+             status: &str,
+             note: Option<&str>| {
+        json!({"step": step, "phase": phase, "round": round, "attempt": attempt, "id": id,
+            "severity": sev, "file": "src/limit.rs", "line": 12, "claim": format!("{id} is wrong"),
+            "evidence": "e", "fix": "f", "status": status, "note": note})
+    };
+    d.findings = serde_json::from_value(json!([
+        f(0, "council", 1, Some(2), "gpt/F1", "major", "fixed", None),
+        f(1, "review", 1, Some(4), "F1", "blocker", "fixed", None),
+        f(
+            1,
+            "review",
+            1,
+            Some(4),
+            "F2",
+            "major",
+            "disputed",
+            Some("the test covers it")
+        ),
+        f(
+            1,
+            "review",
+            2,
+            Some(5),
+            "F3",
+            "major",
+            "dismissed",
+            Some("arbiter: not a defect")
+        ),
+        f(0, "audit", 1, None, "V1", "blocker", "open", None),
+        f(0, "audit", 1, Some(9), "F1", "nit", "nit", None)
+    ]))
+    .unwrap();
+    d
+}
+
+/// R6.4: `d` switches the task pane to the debate: phases, rounds, who raised each
+/// finding and how it ended.
+#[test]
+fn debate_view() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(debated())));
+    app.update(key(KeyCode::Char('d')));
+    assert!(app.opened.as_ref().unwrap().debate);
+    insta::assert_snapshot!(screen(&app, 120, 26));
+    app.update(key(KeyCode::Char('d')));
+    assert!(
+        !app.opened.as_ref().unwrap().debate,
+        "d goes back to the events"
+    );
+}
+
+/// R6.4: an edit in the stream shows its diff, cut to a few lines a side.
+#[test]
+fn edits_show_a_short_diff() {
+    let mut t = openchef_tui::transcript::Transcript::default();
+    let mut call = ev(A, EventKind::Agent);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Edit".into(),
+            input: json!({"file_path": "src/a.rs", "old_string": "let x = 1;",
+                "new_string": "let x = 2;\nlet y = 3;\na\nb\nc\nd"}),
+            signature: String::new(),
+        }),
+    });
+    assert_eq!(t.push(&call), 7);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ● Edit  src/a.rs",
+            "    - let x = 1;",
+            "    + let x = 2;",
+            "    + let y = 3;",
+            "    + a",
+            "    + b",
+            "    + … 2 more"
+        ]
+    );
+}

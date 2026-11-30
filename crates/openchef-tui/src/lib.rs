@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod approving;
+pub mod debate;
 pub mod input;
 mod prompting;
 mod runtime;

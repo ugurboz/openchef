@@ -1314,6 +1314,18 @@ fn e2e_high_pipeline_isolated_across_providers() {
         !plan.contains("F1"),
         "the audit's findings are not the plan's:\n{plan}"
     );
+    let (_, json_out, _) = e.cli(&["status", &id, "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    let audit = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["phase"] == "audit")
+        .unwrap();
+    assert!(
+        audit["attempt"].as_i64().is_some(),
+        "who raised it: {audit}"
+    );
     let (code, merged, err) = e.cli(&["merge", &id]);
     assert_eq!(code, exit::OK, "{err}");
     assert!(merged.starts_with("fast-forwarded"), "{merged}");
