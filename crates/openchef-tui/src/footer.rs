@@ -106,6 +106,59 @@ pub fn status_line(app: &App) -> Line<'static> {
     Line::from(spans)
 }
 
+/// A notable event as one line for the event line and `ctrl+e`: integration, failover,
+/// stagnation, quota waits, requests, task endings. Agent output is not notable.
+#[must_use]
+pub fn happening(ev: &openchef_engine::Event) -> Option<String> {
+    use openchef_engine::EventKind;
+    let msg = ev.message.as_deref().unwrap_or("");
+    let status = ev.status.as_deref().unwrap_or("");
+    let step = ev.step.map_or_else(String::new, |s| format!(" step {s}"));
+    let what = match ev.kind {
+        EventKind::StepIntegrated => format!("{step} integrated ({status})"),
+        EventKind::Stagnated => format!("{step} stagnated: {msg}"),
+        EventKind::ApprovalRequested => {
+            format!(" {} asks: {msg}", ev.agent.as_deref().unwrap_or("an agent"))
+        }
+        EventKind::ApprovalDecided => format!(" decided: {msg}"),
+        EventKind::TaskStatus => match status {
+            "waiting_quota" => format!(" waiting for quota: {msg}"),
+            "done" => " done".to_owned(),
+            "failed" => format!(" failed: {msg}"),
+            "needs_attention" => format!(" needs attention: {msg}"),
+            "awaiting_approval" => " plan ready for approval".to_owned(),
+            _ => return None,
+        },
+        EventKind::Notice if msg.contains("failover") || msg.contains("switch") => {
+            format!(" {msg}")
+        }
+        EventKind::AttemptStarted
+        | EventKind::Agent
+        | EventKind::StepStarted
+        | EventKind::VerifyStarted
+        | EventKind::VerifyFinished
+        | EventKind::AttemptEnded
+        | EventKind::StepFinished
+        | EventKind::Notice
+        | EventKind::ReviewStarted
+        | EventKind::ReviewFinished
+        | EventKind::CouncilStarted
+        | EventKind::CouncilFinished
+        | EventKind::ArbitrationStarted
+        | EventKind::ArbitrationFinished
+        | EventKind::AuditStarted
+        | EventKind::AuditFinished => return None,
+    };
+    let at = ev
+        .at
+        .format(time::macros::format_description!("[hour]:[minute]"))
+        .unwrap_or_default();
+    Some(crate::transcript::first_line(
+        &format!("{at} {}{what}", ev.task),
+        160,
+    ))
+}
+
 /// The custom status line's lines, dim, under the built-in one.
 #[must_use]
 pub fn extra_lines(app: &App) -> Vec<Line<'static>> {

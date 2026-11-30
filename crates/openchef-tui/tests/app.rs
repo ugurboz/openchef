@@ -932,3 +932,68 @@ fn agent_cells_show_how_long_they_ran() {
     assert!(s.contains("4m12s"), "claude started 10:01: {s}");
     assert!(s.contains("2m12s"), "agy started 10:03");
 }
+
+/// R6.7e: codex's request waits: its cell carries the question, the task list a badge.
+#[test]
+fn a_waiting_request_marks_its_agent() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    let mut r = request(7, "file_change", "prisma/migrations/0012_refund.sql", &[]);
+    r.agent = "codex".into();
+    r.tool = Some("Edit".into());
+    app.update(Msg::Approvals(vec![r]));
+    insta::assert_snapshot!("agents_request", screen(&app, 140, 24));
+}
+
+#[test]
+fn notable_events_show_above_the_input_and_ctrl_e_lists_them() {
+    let mut app = with_agents();
+    let mut integrated = ev(A, EventKind::StepIntegrated);
+    (integrated.step, integrated.status) = (Some(1), Some("integrated".into()));
+    app.update(Msg::Event(Box::new(integrated)));
+    let mut said = ev(A, EventKind::Agent);
+    said.attempt = Some(1);
+    app.update(Msg::Event(Box::new(said)));
+    assert_eq!(
+        app.happenings,
+        [format!("00:00 {A} step 1 integrated (integrated)")]
+    );
+    app.notice = None;
+    let s = screen(&app, 140, 24);
+    assert!(
+        s.contains(&format!(" event 00:00 {A} step 1 integrated")),
+        "{s}"
+    );
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(app.popup.as_ref().unwrap().lines.len(), 1);
+}
+
+#[test]
+fn welcome_when_there_is_nothing_yet() {
+    let mut app = App::default();
+    app.update(Msg::Connected);
+    app.update(Msg::Tasks(Vec::new()));
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("welcome", screen(&app, 120, 24));
+}
+
+#[test]
+fn no_color_drops_every_colour() {
+    let mut app = with_agents();
+    app.no_color = true;
+    let mut t = Terminal::new(TestBackend::new(140, 24)).unwrap();
+    t.draw(|f| openchef_tui::view::view(&app, f)).unwrap();
+    let buf = t.backend().buffer();
+    assert!(
+        buf.content
+            .iter()
+            .all(|c| c.fg == ratatui::style::Color::Reset && c.bg == ratatui::style::Color::Reset)
+    );
+    app.no_color = false;
+    let plain = screen(&app, 140, 24);
+    app.no_color = true;
+    assert_eq!(screen(&app, 140, 24), plain, "the same glyphs and text");
+}

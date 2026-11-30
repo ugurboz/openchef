@@ -277,7 +277,15 @@ pub struct App {
     pub status_extra: Vec<String>,
     /// The command is running; the next run waits for it.
     pub status_busy: bool,
+    /// Draw without colours (`NO_COLOR`); states stay readable through their glyphs.
+    pub no_color: bool,
+    /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
+    /// newest shows above the input.
+    pub happenings: Vec<String>,
 }
+
+/// The most notable events kept for `ctrl+e`.
+pub const HAPPENINGS: usize = 50;
 
 /// Permission modes `shift+tab` cycles through, as Claude Code (§9.1); `dontAsk` and
 /// `bypassPermissions` come only from flags or settings.
@@ -319,6 +327,8 @@ impl Default for App {
             statusline: None,
             status_extra: Vec::new(),
             status_busy: false,
+            happenings: Vec::new(),
+            no_color: false,
         }
     }
 }
@@ -554,6 +564,11 @@ impl App {
     }
 
     fn event(&mut self, ev: &Event) -> Vec<Cmd> {
+        if let Some(line) = crate::footer::happening(ev) {
+            self.happenings.push(line);
+            let over = self.happenings.len().saturating_sub(HAPPENINGS);
+            self.happenings.drain(..over);
+        }
         if let Some(attempt) = ev.attempt {
             let _added = self.streams.entry(attempt).or_default().push(ev);
         }
@@ -610,6 +625,17 @@ impl App {
             }
             if k.code == KeyCode::Char('b') {
                 self.side = !self.side;
+                return Vec::new();
+            }
+            if k.code == KeyCode::Char('e') {
+                self.popup = Some(crate::app::Popup {
+                    title: "events".to_owned(),
+                    lines: if self.happenings.is_empty() {
+                        vec!["nothing notable yet".to_owned()]
+                    } else {
+                        self.happenings.iter().rev().cloned().collect()
+                    },
+                });
                 return Vec::new();
             }
         }
