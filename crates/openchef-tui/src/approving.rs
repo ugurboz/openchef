@@ -95,6 +95,11 @@ impl App {
         match self.modal.take() {
             Some(Modal::Approvals { index, answer }) => self.approval_key(k, index, answer),
             Some(Modal::Plan { id, plan, scroll }) => self.plan_key(k.code, id, plan, scroll),
+            Some(Modal::Model {
+                settings,
+                row,
+                column,
+            }) => self.model_key(k, settings, row, column),
             None => Vec::new(),
         }
     }

@@ -997,3 +997,84 @@ fn no_color_drops_every_colour() {
     app.no_color = true;
     assert_eq!(screen(&app, 140, 24), plain, "the same glyphs and text");
 }
+
+fn settings() -> openchef_api::SettingsWire {
+    serde_json::from_value(json!({
+        "targets": ["chef", "claude", "codex"],
+        "models": [["opus", "sonnet"], ["opus", "sonnet"], []],
+        "pins": [{"column": "quality", "target": "claude", "model": "opus", "effort": "high"}],
+        "preview": [
+            {"column": "economy", "target": "chef", "model": "opus", "effort": "medium"},
+            {"column": "economy", "target": "claude", "model": "sonnet", "effort": "low"},
+            {"column": "economy", "target": "codex", "model": "", "effort": "low"},
+            {"column": "balanced", "target": "chef", "model": "opus", "effort": "high"},
+            {"column": "balanced", "target": "claude", "model": "sonnet", "effort": "medium"},
+            {"column": "balanced", "target": "codex", "model": "", "effort": "medium"},
+            {"column": "quality", "target": "chef", "model": "opus", "effort": "max"},
+            {"column": "quality", "target": "claude", "model": "opus", "effort": "high"},
+            {"column": "quality", "target": "codex", "model": "", "effort": "high"}
+        ]
+    }))
+    .unwrap()
+}
+
+/// R6.7d: `/model` reads the matrix, edits cells with m/e, applies or saves.
+#[test]
+fn the_model_picker_edits_and_applies_the_matrix() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "model"), [Cmd::GetSettings]);
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(key(KeyCode::Down)); // chef → claude
+    app.update(key(KeyCode::Char('m'))); // economy · claude: auto → opus
+    app.update(key(KeyCode::Char('m'))); // → sonnet
+    app.update(key(KeyCode::Char('e'))); // auto → low
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up)); // profile row
+    app.update(key(KeyCode::Right)); // auto → minimal
+    app.update(key(KeyCode::Right)); // → economy
+    let cmds = app.update(key(KeyCode::Enter));
+    let [
+        Cmd::SetSettings {
+            settings,
+            persist: false,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(settings.profile.as_deref(), Some("economy"));
+    let pin = settings
+        .pins
+        .iter()
+        .find(|p| p.column == "economy" && p.target == "claude")
+        .unwrap();
+    assert_eq!(
+        (pin.model.as_deref(), pin.effort.as_deref()),
+        (Some("sonnet"), Some("low"))
+    );
+    let cmds = app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('s'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::SetSettings { persist: true, .. }]
+    ));
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn model_picker() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "model");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    insta::assert_snapshot!(screen(&app, 120, 24));
+}

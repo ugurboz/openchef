@@ -15,10 +15,10 @@ expression: "screen(&app, 100, 24)"
             │                              permission mode of new tasks               │
             │ /quota                       each pool's health and resets              │
             │ /layout grid|tabs|list       how the running agents are arranged        │
+            │ /model                       model and effort per profile and CLI       │
             │ /cancel                      cancel the opened task                     │
             │ /retry                       retry the opened task                      │
             │ /merge                       bring the opened task into your branch     │
-            │ /help                        this list                                  │
             └─────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
