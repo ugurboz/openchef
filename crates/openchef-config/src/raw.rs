@@ -35,11 +35,19 @@ struct RawConfig {
 struct RawTui {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    statusline: Option<RawStatusLine>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawStatusLine {
+    #[serde(default)]
+    command: String,
 }
 
 impl RawTui {
     const fn is_empty(&self) -> bool {
-        self.layout.is_none()
+        self.layout.is_none() && self.statusline.is_none()
     }
 }
 
@@ -201,7 +209,8 @@ const DEBATE: Schema = Schema::Keys(&[
     ("high", DEPTH),
     ("critical", DEPTH),
 ]);
-const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf)]);
+const STATUS_LINE: Schema = Schema::Keys(&[("command", Schema::Leaf)]);
+const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf), ("statusline", STATUS_LINE)]);
 const ROOT: Schema = Schema::Keys(&[
     ("pools", Schema::Named(&POOL)),
     ("agents", Schema::Named(&AGENT)),
@@ -516,6 +525,13 @@ fn validate_tui(raw: &RawTui, p: &mut Problems) -> Tui {
     {
         tui.layout = layout;
     }
+    if let Some(s) = &raw.statusline {
+        if s.command.trim().is_empty() {
+            p.add("tui.statusline.command: must not be empty");
+        } else {
+            tui.statusline = Some(s.command.clone());
+        }
+    }
     tui
 }
 
@@ -662,7 +678,12 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         },
         debate: encode_debate(&config.debate),
         tui: RawTui {
-            layout: (config.tui != Tui::default()).then(|| config.tui.layout.to_string()),
+            layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
+            statusline: config
+                .tui
+                .statusline
+                .as_ref()
+                .map(|c| RawStatusLine { command: c.clone() }),
         },
     };
     toml::to_string(&raw).map_err(|e| Error::Encode(e.to_string()))

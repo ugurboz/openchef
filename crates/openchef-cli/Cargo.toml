@@ -23,6 +23,7 @@ clap.workspace = true
 openchef-api.workspace = true
 openchef-config.workspace = true
 openchef-core.workspace = true
+openchef-permissions.workspace = true
 openchef-daemon.workspace = true
 openchef-engine.workspace = true
 openchef-quota.workspace = true

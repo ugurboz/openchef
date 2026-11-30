@@ -8,5 +8,5 @@ daemon unreachable: connection refused; retrying
 ──────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands (i to start typing)
 ──────────────────────────────────────────────────────────────────────────────────────────
- ↑↓ select · enter open · tab agents · / command · i request · q quit
- grid
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter open · tab agents · q quit
+ ◉ Chef — · grid · 0 agents

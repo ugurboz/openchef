@@ -94,6 +94,17 @@ where
             app.now = Some(time::OffsetDateTime::now_utc());
             for m in batch {
                 for c in app.update(m) {
+                    if let Cmd::StatusLine(input) = c {
+                        // Off the daemon actor: a slow command must not hold up calls.
+                        if let Some(command) = app.statusline.clone() {
+                            let back = sender_for_observer.clone();
+                            drop(tokio::spawn(async move {
+                                let out = run_status_line(&command, input).await;
+                                drop(back.send(Msg::StatusLine(out)).await);
+                            }));
+                        }
+                        continue;
+                    }
                     if let Cmd::EditPlan { id, text } = c {
                         // The editor owns the terminal until it exits; redraw everything.
                         let edit = Arc::clone(&editor);
@@ -310,6 +321,8 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Err(e) => failed(&e),
         },
         // The session runs the editor itself; this never reaches the actor.
+        // The session runs the status line command itself; this never reaches the actor.
+        Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),
@@ -388,6 +401,51 @@ impl Input {
     pub fn pause_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.paused)
     }
+}
+
+/// How long the custom status line command may take.
+const STATUS_LINE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Runs the custom status line command through the shell with `input` on stdin, as
+/// Claude Code's `statusLine`; its stdout lines, or why it failed.
+async fn run_status_line(command: &str, input: String) -> Result<Vec<String>, String> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C").arg(command);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let run = async {
+        let mut child = cmd.spawn().map_err(|e| format!("cannot start: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A command that ignores its input closes the pipe early; that is fine.
+            drop(stdin.write_all(input.as_bytes()).await);
+        }
+        let out = child
+            .wait_with_output()
+            .await
+            .map_err(|e| format!("failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("exited with {}", out.status));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(2)
+            .map(str::to_owned)
+            .collect())
+    };
+    tokio::time::timeout(STATUS_LINE_TIMEOUT, run)
+        .await
+        .map_err(|_| "took longer than 1 s".to_owned())?
 }
 
 /// The real editor: leaves the TUI's screen, runs `$VISUAL` or `$EDITOR` (else `vi`,
@@ -489,17 +547,21 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Opens the TUI on this terminal until the user quits, arranging the agents as
-/// `layout` (`[tui] layout`).
+/// What the TUI starts with, from the user's configuration.
+#[derive(Debug, Clone, Default)]
+pub struct Start {
+    /// `[tui]` from `config.toml`.
+    pub tui: openchef_config::Tui,
+    /// The permission mode new tasks get by default (settings `defaultMode`).
+    pub permissions: String,
+}
+
+/// Opens the TUI on this terminal until the user quits, set up from `start`.
 ///
 /// # Errors
 ///
 /// When the terminal or the runtime cannot be set up, or drawing fails.
-pub fn run(
-    connect: Connect,
-    prefill: Option<&str>,
-    layout: openchef_config::Layout,
-) -> Result<(), Error> {
+pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), Error> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -515,7 +577,9 @@ pub fn run(
         let mut app = App {
             cwd: std::env::current_dir()
                 .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned()),
-            layout,
+            layout: start.tui.layout,
+            statusline: start.tui.statusline,
+            default_permissions: start.permissions,
             ..App::default()
         };
         if let Ok(size) = terminal.size() {
@@ -540,4 +604,56 @@ pub fn run(
         drop(guard);
         result.map(drop)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::run_status_line;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_line_command_output_timeout_and_failure() {
+        let out = run_status_line(
+            "read -r j; echo \"got ${#j}\"; echo; echo two; echo three",
+            "{}".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            out,
+            ["got 2", "two"],
+            "stdin read, blank lines skipped, two kept"
+        );
+        assert_eq!(
+            run_status_line("sleep 3", String::new()).await,
+            Err("took longer than 1 s".to_owned())
+        );
+        assert!(
+            run_status_line("exit 3", String::new())
+                .await
+                .unwrap_err()
+                .starts_with("exited with")
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn status_line_command_output_timeout_and_failure() {
+        let out = run_status_line("echo one& echo two& echo three", String::new())
+            .await
+            .unwrap();
+        assert_eq!(out, ["one", "two"]);
+        assert_eq!(
+            run_status_line("ping -n 4 127.0.0.1 >nul", String::new()).await,
+            Err("took longer than 1 s".to_owned())
+        );
+        assert!(
+            run_status_line("exit 3", String::new())
+                .await
+                .unwrap_err()
+                .starts_with("exited with")
+        );
+    }
 }

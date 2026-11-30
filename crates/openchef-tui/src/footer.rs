@@ -1,0 +1,160 @@
+//! The footer under the input (R6.7c, D-045): the mode line (permission and workspace
+//! mode of the next task, as Claude Code shows them), the status line, and the JSON a
+//! custom status line command reads (`[tui.statusline] command`).
+
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use serde_json::json;
+
+use crate::app::{App, Focus};
+use crate::view::ACCENT;
+
+const DIM: Color = Color::DarkGray;
+
+/// A permission mode as the mode line shows it: glyph, words, colour.
+fn permission_badge(mode: &str) -> (&'static str, String, Style) {
+    match mode {
+        "acceptEdits" => (
+            "⏵⏵ ",
+            "accept edits".to_owned(),
+            Style::new().fg(Color::Indexed(141)),
+        ),
+        "plan" => (
+            "⏸ ",
+            "plan mode".to_owned(),
+            Style::new().fg(Color::Indexed(73)),
+        ),
+        "auto" => (
+            "⏵⏵ ",
+            "auto mode".to_owned(),
+            Style::new().fg(Color::Indexed(110)),
+        ),
+        "bypassPermissions" => (
+            "⏵⏵ ",
+            "bypass permissions".to_owned(),
+            Style::new().fg(Color::Red),
+        ),
+        "dontAsk" => ("⊘ ", "don't ask".to_owned(), Style::new().fg(Color::Yellow)),
+        other => ("", other.to_owned(), Style::new()),
+    }
+}
+
+/// The keys of the focused region.
+fn keys(app: &App) -> &'static str {
+    match app.focus {
+        Focus::Agents if app.zoom => "esc all agents · tab tasks",
+        Focus::Agents => "←→ agent · enter full · tab tasks · ctrl+l layout",
+        Focus::List => "↑↓ select · enter open · tab agents · q quit",
+        Focus::Task => "↑↓ scroll · d debate · esc tasks · tab agents",
+        Focus::Input => "enter submit · ↑↓ history · tab complete · esc back",
+    }
+}
+
+/// `⏵⏵ accept edits · shift+tab · isolated · ctrl+t   <keys of the focused region>`.
+#[must_use]
+pub fn mode_line(app: &App) -> Line<'static> {
+    let (glyph, words, style) = permission_badge(app.permissions());
+    let dim = Style::new().fg(DIM);
+    Line::from(vec![
+        Span::styled(format!(" {glyph}{words}"), style),
+        Span::styled(" (shift+tab)", dim),
+        Span::styled(" · ", dim),
+        Span::styled(
+            app.mode().to_owned(),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" (ctrl+t)", dim),
+        Span::styled(format!("   {}", keys(app)), dim),
+    ])
+}
+
+/// `◉ Chef — · <layout> · N agents · ⚠ N waiting`; the Chef segment shows the
+/// supervising agent once it exists (D-046).
+#[must_use]
+pub fn status_line(app: &App) -> Line<'static> {
+    let dim = Style::new().fg(DIM);
+    let sep = || Span::styled(" · ", dim);
+    let agents = app.agents().len();
+    let mut spans = vec![
+        Span::styled(" ◉ Chef", Style::new().fg(ACCENT)),
+        Span::styled(" —", dim),
+        sep(),
+        Span::styled(app.layout.to_string(), dim),
+        sep(),
+        Span::styled(
+            format!("{agents} agent{}", if agents == 1 { "" } else { "s" }),
+            dim,
+        ),
+    ];
+    for extra in [
+        app.options.agent.as_deref(),
+        app.options.importance.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        spans.push(sep());
+        spans.push(Span::styled(extra.to_owned(), dim));
+    }
+    if !app.approvals.is_empty() {
+        spans.push(sep());
+        spans.push(Span::styled(
+            format!("⚠ {} waiting · a to answer", app.approvals.len()),
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+    }
+    Line::from(spans)
+}
+
+/// The custom status line's lines, dim, under the built-in one.
+#[must_use]
+pub fn extra_lines(app: &App) -> Vec<Line<'static>> {
+    app.status_extra
+        .iter()
+        .map(|l| Line::styled(format!(" {l}"), Style::new().fg(DIM)))
+        .collect()
+}
+
+/// What the custom status line command reads on stdin.
+#[must_use]
+pub fn status_input(app: &App) -> String {
+    let agents: Vec<serde_json::Value> = app
+        .agents()
+        .iter()
+        .map(|a| {
+            json!({
+                "task": a.task.task.id, "attempt": a.attempt.id, "step": a.attempt.step,
+                "role": a.attempt.role, "runtime": a.attempt.runtime, "model": a.attempt.model,
+            })
+        })
+        .collect();
+    let focused = agents.get(app.cell_index(agents.len())).cloned();
+    let quota: Vec<serde_json::Value> = app
+        .quota
+        .iter()
+        .flat_map(|q| q.pools.iter())
+        .map(|p| {
+            json!({
+                "pool": p.state.pool,
+                "health": p.health.to_string(),
+                "windows": p.state.windows.iter().map(|w| json!({
+                    "name": w.name, "utilization": w.utilization,
+                    "resetsAt": w.resets_at.and_then(|t| t
+                        .format(&time::format_description::well_known::Rfc3339).ok()),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "cwd": app.cwd,
+        "layout": app.layout.to_string(),
+        "permissionMode": app.permissions(),
+        "workspaceMode": app.mode(),
+        "agents": agents,
+        "focusedAgent": focused,
+        "openTasks": app.tasks.iter().filter(|t| !openchef_api::finished(&t.status)).count(),
+        "approvals": app.approvals.len(),
+        "quota": quota,
+    })
+    .to_string()
+}

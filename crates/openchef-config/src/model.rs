@@ -126,10 +126,13 @@ openchef_core::string_enum! {
 }
 
 /// Terminal UI preferences (`[tui]`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tui {
     /// The layout the TUI opens with.
     pub layout: Layout,
+    /// A command whose output is shown under the status line, as Claude Code's
+    /// `statusLine` (`[tui.statusline] command`).
+    pub statusline: Option<String>,
 }
 
 /// The content of `config.toml`.

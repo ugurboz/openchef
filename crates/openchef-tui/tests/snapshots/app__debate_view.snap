@@ -26,5 +26,5 @@ Integration audit                                                               
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands (i to start typing)
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ↑↓ scroll · pgup/pgdn · d debate · esc tasks · tab agents
- grid
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · d debate · esc tasks · tab agents
+ ◉ Chef — · grid · 0 agents

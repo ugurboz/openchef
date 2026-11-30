@@ -30,6 +30,8 @@ pub enum Msg {
     Disconnected(String),
     /// The task list.
     Tasks(Vec<TaskWire>),
+    /// The custom status line's output, or why it failed.
+    StatusLine(Result<Vec<String>, String>),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -119,6 +121,9 @@ pub enum Cmd {
     },
     /// Store an edited plan.
     SavePlan(Box<openchef_api::EditParams>),
+    /// Run the custom status line command with this JSON on its stdin (handled by the
+    /// session, not the daemon).
+    StatusLine(String),
 }
 
 /// Which pane keys go to.
@@ -264,7 +269,19 @@ pub struct App {
     pub quota: Option<QuotaResult>,
     /// `/quota` asked for the popup with the next answer.
     pub quota_popup: bool,
+    /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
+    pub default_permissions: String,
+    /// The custom status line command (`[tui.statusline] command`).
+    pub statusline: Option<String>,
+    /// Its last output (at most two lines), or why it failed.
+    pub status_extra: Vec<String>,
+    /// The command is running; the next run waits for it.
+    pub status_busy: bool,
 }
+
+/// Permission modes `shift+tab` cycles through, as Claude Code (§9.1); `dontAsk` and
+/// `bypassPermissions` come only from flags or settings.
+pub const PERMISSION_CYCLE: [&str; 4] = ["manual", "acceptEdits", "plan", "auto"];
 
 /// Ticks between two quota refreshes.
 pub const QUOTA_EVERY: u64 = 15;
@@ -298,6 +315,10 @@ impl Default for App {
             ticks: 0,
             quota: None,
             quota_popup: false,
+            default_permissions: "manual".to_owned(),
+            statusline: None,
+            status_extra: Vec::new(),
+            status_busy: false,
         }
     }
 }
@@ -332,13 +353,10 @@ impl App {
                 self.rows = rows;
                 Vec::new()
             }
-            Msg::Tick => {
-                self.ticks += 1;
-                let mut cmds = self.refresh();
-                if !cmds.is_empty() && self.ticks.is_multiple_of(QUOTA_EVERY) {
-                    cmds.push(Cmd::Quota);
-                }
-                cmds
+            Msg::Tick => self.tick(),
+            Msg::StatusLine(out) => {
+                self.status_line_done(out);
+                Vec::new()
             }
             Msg::Connected => {
                 self.link = Link::Up;
@@ -577,7 +595,15 @@ impl App {
         if self.popup.take().is_some() {
             return Vec::new(); // any key closes the box
         }
+        if k.code == KeyCode::BackTab && self.modal.is_none() {
+            self.cycle_permissions();
+            return Vec::new();
+        }
         if k.modifiers.contains(KeyModifiers::CONTROL) && self.modal.is_none() {
+            if k.code == KeyCode::Char('t') {
+                self.toggle_mode();
+                return Vec::new();
+            }
             if k.code == KeyCode::Char('l') {
                 self.set_layout(next_layout(self.layout));
                 return Vec::new();
@@ -688,6 +714,67 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// One second passed: refresh, now and then the quota, and the status line command
+    /// when it is not still running.
+    fn tick(&mut self) -> Vec<Cmd> {
+        self.ticks += 1;
+        let mut cmds = self.refresh();
+        if !cmds.is_empty() && self.ticks.is_multiple_of(QUOTA_EVERY) {
+            cmds.push(Cmd::Quota);
+        }
+        if self.statusline.is_some() && !self.status_busy {
+            self.status_busy = true;
+            cmds.push(Cmd::StatusLine(crate::footer::status_input(self)));
+        }
+        cmds
+    }
+
+    /// Keeps the status line command's first two lines, or says why it failed.
+    fn status_line_done(&mut self, out: Result<Vec<String>, String>) {
+        self.status_busy = false;
+        self.status_extra = match out {
+            Ok(lines) => lines.into_iter().take(2).collect(),
+            Err(why) => vec![format!("status line: {why}")],
+        };
+    }
+
+    /// The permission mode the next task starts with.
+    #[must_use]
+    pub fn permissions(&self) -> &str {
+        self.options
+            .permissions
+            .as_deref()
+            .unwrap_or(&self.default_permissions)
+    }
+
+    /// The workspace mode the next pipeline starts with.
+    #[must_use]
+    pub fn mode(&self) -> &str {
+        self.options.mode.as_deref().unwrap_or("isolated")
+    }
+
+    /// `shift+tab`: the next permission mode for new tasks, as Claude Code cycles.
+    fn cycle_permissions(&mut self) {
+        let at = PERMISSION_CYCLE
+            .iter()
+            .position(|m| *m == self.permissions());
+        let next = at.map_or(0, |i| (i + 1) % PERMISSION_CYCLE.len());
+        self.options.permissions = Some(PERMISSION_CYCLE[next].to_owned());
+    }
+
+    /// `ctrl+t`: isolated ↔ team for new pipelines; running tasks keep theirs.
+    fn toggle_mode(&mut self) {
+        let next = if self.mode() == "team" {
+            "isolated"
+        } else {
+            "team"
+        };
+        self.options.mode = Some(next.to_owned());
+        self.notice = Some(format!(
+            "new pipelines start in {next} mode; running tasks keep theirs"
+        ));
     }
 
     /// Sets the layout and says so.
