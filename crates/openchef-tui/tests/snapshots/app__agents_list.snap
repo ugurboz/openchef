@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 140, 24)"
+---
+ ◉ OpenChef · /work/repo                                                                                                ● 1 task · 3 agents
+›✻ claude · sonnet      │›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                         │ Tasks
+   aaaaaaaaa1 › step 2/…│    Moving the refund rule into the service.                                   │ ● aaaaaaaaa1 add rate limiting
+ ◆ codex · gpt-5        │                                                                               │ ✓ bbbbbbbbb2 older but finished
+   aaaaaaaaa1 › step 1/…│                                                                               │
+ ● agy · gemini         │                                                                               │
+   aaaaaaaaa1 › plan › …│                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+                        │                                                                               │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ←→ agent · enter full screen · tab tasks · ctrl+l layout · ctrl+b side · / command
+ list

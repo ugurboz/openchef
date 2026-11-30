@@ -1,8 +1,11 @@
 //! The TUI's state and how it changes (D-043): `update` turns a message into new state
 //! and the daemon calls to make. No I/O happens here.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use openchef_api::{DecideParams, PlanResult, QuotaResult, RunParams, TaskDetail, TaskWire};
+use openchef_config::Layout;
 use openchef_core::Approval;
 use openchef_engine::{Event, EventKind};
 
@@ -121,6 +124,8 @@ pub enum Cmd {
 /// Which pane keys go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    /// The running agents in the centre.
+    Agents,
     /// The task list.
     List,
     /// The opened task.
@@ -233,6 +238,20 @@ pub struct App {
     pub approvals: Vec<Approval>,
     /// The focused box, if open.
     pub modal: Option<Modal>,
+    /// How the centre arranges the agents (D-045).
+    pub layout: Layout,
+    /// The right column is shown (`ctrl+b`).
+    pub side: bool,
+    /// The detail of every unfinished task, for the agents and their places.
+    pub details: BTreeMap<String, TaskDetail>,
+    /// Each running attempt's events, by attempt id.
+    pub streams: BTreeMap<i64, Transcript>,
+    /// Tasks this connection watches.
+    pub watching: BTreeSet<String>,
+    /// The focused agent (index into [`App::agents`]).
+    pub cell: usize,
+    /// The focused agent fills the centre.
+    pub zoom: bool,
 }
 
 impl Default for App {
@@ -240,19 +259,26 @@ impl Default for App {
         Self {
             tasks: Vec::new(),
             selected: 0,
-            focus: Focus::List,
+            focus: Focus::Agents,
             opened: None,
             link: Link::Connecting,
             notice: None,
             rows: 24,
             quit: false,
             input: input::Line::default(),
-            back_to: Focus::List,
+            back_to: Focus::Agents,
             options: Options::default(),
             cwd: String::new(),
             popup: None,
             approvals: Vec::new(),
             modal: None,
+            layout: Layout::Grid,
+            side: true,
+            details: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            watching: BTreeSet::new(),
+            cell: 0,
+            zoom: false,
         }
     }
 }
@@ -260,6 +286,11 @@ impl Default for App {
 /// Whether a task status is final (`done`, `failed`, `cancelled`).
 fn terminal(status: &str) -> bool {
     matches!(status, "done" | "failed" | "cancelled")
+}
+
+/// Whether a task has agents at work, so the centre follows it.
+fn active(status: &str) -> bool {
+    !openchef_api::finished(status)
 }
 
 impl App {
@@ -286,9 +317,11 @@ impl App {
             Msg::Connected => {
                 self.link = Link::Up;
                 self.notice = None;
+                // A new connection has no watches: the task list re-establishes them.
+                self.watching.clear();
                 let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals];
                 if let Some(o) = &self.opened {
-                    // A new connection has no watches: watch again from the start.
+                    self.watching.insert(o.id.clone());
                     cmds.push(Cmd::Watch(o.id.clone()));
                     cmds.push(Cmd::Get(o.id.clone()));
                 }
@@ -300,9 +333,10 @@ impl App {
             }
             Msg::Tasks(tasks) => {
                 self.set_tasks(tasks);
-                Vec::new()
+                self.follow()
             }
             Msg::Detail(d) => {
+                self.set_detail(&d);
                 if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
                     o.detail = Some(*d);
                 }
@@ -313,6 +347,7 @@ impl App {
                 events,
                 omitted,
             } => {
+                self.replay_streams(&events);
                 if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
                     o.transcript = Transcript::default();
                     if omitted > 0 {
@@ -328,6 +363,7 @@ impl App {
             }
             Msg::Event(ev) => self.event(&ev),
             Msg::WatchEnded { id, reason } => {
+                self.watching.remove(&id);
                 if self.opened.as_ref().is_some_and(|o| o.id == id) {
                     self.notice = Some(format!("stopped following {id}: {reason}"));
                 }
@@ -364,16 +400,95 @@ impl App {
         }
     }
 
-    /// The periodic refresh: the list, and the opened task's header.
+    /// The periodic refresh: the list, the requests, and the detail of every task the
+    /// centre follows or the task pane shows.
     pub(crate) fn refresh(&self) -> Vec<Cmd> {
         if self.link != Link::Up {
             return Vec::new();
         }
         let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals];
-        if let Some(o) = &self.opened {
-            cmds.push(Cmd::Get(o.id.clone()));
+        let opened = self.opened.as_ref().map(|o| o.id.clone());
+        for id in self.details.keys().chain(opened.iter()) {
+            let get = Cmd::Get(id.clone());
+            if !cmds.contains(&get) {
+                cmds.push(get);
+            }
         }
         cmds
+    }
+
+    /// Watches every unfinished task and stops watching the others (the opened task
+    /// stays watched), so each running agent's events arrive.
+    fn follow(&mut self) -> Vec<Cmd> {
+        let want: BTreeSet<String> = self
+            .tasks
+            .iter()
+            .filter(|t| active(&t.status))
+            .map(|t| t.id.clone())
+            .collect();
+        let opened = self.opened.as_ref().map(|o| o.id.clone());
+        let mut cmds = Vec::new();
+        for id in &want {
+            if self.watching.insert(id.clone()) {
+                cmds.push(Cmd::Watch(id.clone()));
+                cmds.push(Cmd::Get(id.clone()));
+            }
+        }
+        let stale: Vec<String> = self
+            .watching
+            .iter()
+            .filter(|id| !want.contains(*id) && opened.as_ref() != Some(*id))
+            .cloned()
+            .collect();
+        for id in stale {
+            self.watching.remove(&id);
+            cmds.push(Cmd::Unwatch(id));
+        }
+        self.details.retain(|id, _| want.contains(id));
+        self.prune_streams();
+        cmds
+    }
+
+    /// Whether the centre follows task `id` (it is unfinished), so it stays watched.
+    fn followed(&self, id: &str) -> bool {
+        self.tasks.iter().any(|t| t.id == id && active(&t.status))
+    }
+
+    /// Keeps the detail of an unfinished task for the centre.
+    fn set_detail(&mut self, d: &TaskDetail) {
+        if active(&d.task.status) {
+            self.details.insert(d.task.id.clone(), d.clone());
+        } else {
+            self.details.remove(&d.task.id);
+        }
+        self.prune_streams();
+    }
+
+    /// Drops the streams of attempts that no longer run.
+    fn prune_streams(&mut self) {
+        let live: BTreeSet<i64> = self
+            .details
+            .values()
+            .flat_map(|d| d.attempts.iter())
+            .filter(|a| crate::agents::running(a))
+            .map(|a| a.id)
+            .collect();
+        self.streams.retain(|id, _| live.contains(id));
+    }
+
+    /// A watch's replay rebuilds the streams of the attempts it mentions.
+    fn replay_streams(&mut self, events: &[Event]) {
+        let mut seen = BTreeSet::new();
+        for ev in events {
+            if let Some(attempt) = ev.attempt {
+                if seen.insert(attempt) {
+                    self.streams.insert(attempt, Transcript::default());
+                }
+                if let Some(t) = self.streams.get_mut(&attempt) {
+                    let _added = t.push(ev);
+                }
+            }
+        }
     }
 
     /// Sorts the list (unfinished first, newest first) and keeps the selected task.
@@ -392,14 +507,30 @@ impl App {
     }
 
     fn event(&mut self, ev: &Event) -> Vec<Cmd> {
+        if let Some(attempt) = ev.attempt {
+            let _added = self.streams.entry(attempt).or_default().push(ev);
+        }
+        let follows = self.followed(ev.task.as_str());
         let Some(o) = self.opened.as_mut().filter(|o| o.id == ev.task.as_str()) else {
-            return Vec::new();
+            // A new attempt or a status change of a followed task: read its detail again.
+            return if follows
+                && matches!(
+                    ev.kind,
+                    EventKind::TaskStatus | EventKind::AttemptStarted | EventKind::AttemptEnded
+                ) {
+                vec![Cmd::Get(ev.task.to_string()), Cmd::RefreshTasks]
+            } else {
+                Vec::new()
+            };
         };
         let added = o.transcript.push(ev);
         if o.back > 0 {
             o.back += added; // keep what the user scrolled to in place
         }
-        if ev.kind == EventKind::TaskStatus {
+        if matches!(
+            ev.kind,
+            EventKind::TaskStatus | EventKind::AttemptStarted | EventKind::AttemptEnded
+        ) {
             return vec![Cmd::Get(o.id.clone()), Cmd::RefreshTasks];
         }
         Vec::new()
@@ -416,6 +547,16 @@ impl App {
         }
         if self.popup.take().is_some() {
             return Vec::new(); // any key closes the box
+        }
+        if k.modifiers.contains(KeyModifiers::CONTROL) && self.modal.is_none() {
+            if k.code == KeyCode::Char('l') {
+                self.set_layout(next_layout(self.layout));
+                return Vec::new();
+            }
+            if k.code == KeyCode::Char('b') {
+                self.side = !self.side;
+                return Vec::new();
+            }
         }
         if self.modal.is_some() {
             return self.modal_key(k);
@@ -443,6 +584,7 @@ impl App {
             return Vec::new();
         }
         match self.focus {
+            Focus::Agents => self.agents_key(k.code),
             Focus::List => self.list_key(k.code),
             Focus::Task => {
                 self.task_key(k.code);
@@ -468,6 +610,7 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => return self.open(),
             KeyCode::Tab if self.opened.is_some() => self.focus = Focus::Task,
+            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Agents,
             KeyCode::Char('r') => return self.refresh(),
             KeyCode::Char('q') => self.quit = true,
             _ => {}
@@ -493,9 +636,10 @@ impl App {
             o.transcript.len()
         };
         match code {
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') | KeyCode::Tab => {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                 self.focus = Focus::List;
             }
+            KeyCode::Tab => self.focus = Focus::Agents,
             KeyCode::Up | KeyCode::Char('k') => o.back = (o.back + 1).min(max),
             KeyCode::Down | KeyCode::Char('j') => o.back = o.back.saturating_sub(1),
             KeyCode::PageUp => o.back = (o.back + page).min(max),
@@ -517,6 +661,36 @@ impl App {
         }
     }
 
+    /// Sets the layout and says so.
+    pub(crate) fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.notice = Some(format!("layout: {layout}"));
+    }
+
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: keys without a binding do nothing"
+    )]
+    fn agents_key(&mut self, code: KeyCode) -> Vec<Cmd> {
+        let count = self.agents().len();
+        let at = self.cell_index(count);
+        match code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h' | 'k') => {
+                self.cell = at.saturating_sub(1);
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l' | 'j') => {
+                self.cell = (at + 1).min(count.saturating_sub(1));
+            }
+            KeyCode::Enter if count > 0 => self.zoom = true,
+            KeyCode::Esc => self.zoom = false,
+            KeyCode::Tab => self.focus = Focus::List,
+            KeyCode::Char('r') => return self.refresh(),
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+        Vec::new()
+    }
+
     /// Opens the selected task: watch it (and stop watching the previous one).
     fn open(&mut self) -> Vec<Cmd> {
         let Some(id) = self.selected_task().map(|t| t.id.clone()) else {
@@ -536,7 +710,11 @@ impl App {
             return Vec::new();
         }
         let mut cmds = Vec::new();
-        if let Some(old) = self.opened.take() {
+        if let Some(old) = self.opened.take()
+            && !self.followed(&old.id)
+        {
+            // A task the centre follows stays watched.
+            self.watching.remove(&old.id);
             cmds.push(Cmd::Unwatch(old.id));
         }
         self.opened = Some(Opened {
@@ -547,8 +725,23 @@ impl App {
             debate: false,
         });
         self.notice = None;
-        cmds.push(Cmd::Watch(id.clone()));
+        if self.watching.insert(id.clone()) {
+            cmds.push(Cmd::Watch(id.clone()));
+        } else {
+            // Already watched for the centre: the task pane needs the replay too.
+            cmds.push(Cmd::Unwatch(id.clone()));
+            cmds.push(Cmd::Watch(id.clone()));
+        }
         cmds.push(Cmd::Get(id));
         cmds
+    }
+}
+
+/// The layout `ctrl+l` switches to.
+const fn next_layout(l: Layout) -> Layout {
+    match l {
+        Layout::Grid => Layout::Tabs,
+        Layout::Tabs => Layout::List,
+        Layout::List => Layout::Grid,
     }
 }

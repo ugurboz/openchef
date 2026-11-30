@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 140, 24)"
+---
+ ◉ OpenChef · /work/repo                                                                                                ● 1 task · 3 agents
+›◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review                                                       │ Tasks
+    Blocker: the migration adds a NOT NULL column.                                                      │ ● aaaaaaaaa1 add rate limiting
+                                                                                                        │ ✓ bbbbbbbbb2 older but finished
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ esc back to all agents · tab tasks · ctrl+l layout
+ grid

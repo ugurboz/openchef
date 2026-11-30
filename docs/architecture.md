@@ -810,11 +810,17 @@ it does not cancel the task (`openchef cancel` does). The renderer is the same o
 
 ### 12.2 TUI (v1, second milestone)
 
-`ratatui` + `crossterm`. Layout borrows from Claude Code and Codex rather than inventing one: a task
-list, a focused task view with a readable event stream (tool calls collapsed, diffs
-rendered), a bottom input with slash commands (`/agent`, `/mode`, `/permissions`,
-`/quota`, `/help`), a debate view (findings per round, who raised them, how they were
-resolved), and approvals shown as a modal that must be focused to answer (no global
+`ratatui` + `crossterm`. The look follows Claude Code (D-045): thin rules, dim labels,
+one accent colour. The centre shows the running agents, one cell per running attempt
+(`runtime · model`, `task › step › role`, its latest events), arranged as a grid
+(default), tabs or a list beside the focused agent (`ctrl+l`, `/layout`, `[tui] layout`
+in `config.toml`); a grid that does not fit falls back to tabs. The right column holds
+the task list (and, from R6.7b, the quota per CLI and the stage tree); `ctrl+b` hides it
+and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
+collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
+they were resolved) in the centre. At the bottom: the input between two rules with slash
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`), a key line
+and a status line. Approvals are a modal that must be focused to answer (no global
 single-key approvals).
 
 Graphical clients (a Tauri desktop app, a local web view, an editor extension) are
