@@ -90,7 +90,7 @@ jobs:
   # Hand fixes (dist-workspace.toml): dist 0.34 renders this path as `$/.github/...`,
   # and the gate runs only for a tag; pull requests already run ci.yml themselves.
   custom-ci:
-    if: ${{ !github.event.pull_request }}
+    if: true # TEMPORARY: verify the gate and the builds on this PR
     uses: ./.github/workflows/ci.yml
     secrets: inherit
 
