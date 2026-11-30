@@ -1,0 +1,38 @@
+---
+title: OpenChef
+description: A local orchestrator for AI coding agents. Plan, verify and review across Claude Code, Codex and Antigravity, on the subscriptions you already pay for.
+template: splash
+hero:
+  tagline: One workflow for the coding agents you already use. Agents from different providers plan, implement and review each other's work; OpenChef verifies every step itself and moves on when a subscription runs out.
+  actions:
+    - text: Install
+      link: start/install/
+      icon: right-arrow
+    - text: View on GitHub
+      link: https://github.com/ugurboz/openchef
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, Code } from '@astrojs/starlight/components';
+
+<Code lang="sh" code="brew install ugurboz/tap/openchef" />
+
+<CardGrid>
+  <Card title="The kernel decides" icon="approve-check">
+    A step is done when the verification command you named passes in its worktree, run
+    by OpenChef. An agent saying "done" is not evidence.
+  </Card>
+  <Card title="Bounded review" icon="comment-alt">
+    A reviewer from a different provider reads every diff. Blocking findings get a fixed
+    number of fix rounds, each re-verified. Nothing turns into an endless chat.
+  </Card>
+  <Card title="Subscription-first" icon="random">
+    Runs Claude Code, Codex and Antigravity with the logins you already have. When one
+    plan runs out of quota, the step moves to another and continues.
+  </Card>
+  <Card title="Your tree stays yours" icon="seti:git">
+    Agents work in git worktrees on `openchef/<task>` branches. Nothing reaches your
+    branch until you run `openchef merge`.
+  </Card>
+</CardGrid>
