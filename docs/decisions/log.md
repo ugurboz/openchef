@@ -1086,7 +1086,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   names its own successor ahead of time (when the economy ladder starts) and the dialog
   preselects it; if the user does not answer within `[chef] switch_after` (default
   2 min), or the run is `--unattended`, Chef moves to that successor by itself (or the
-  provider with the most headroom if none was named) and the event and report say so; (4) only when every provider is exhausted
+  provider with the most headroom if none was named) and the event and report say so.
+  **A switch is temporary** (maintainer: "when the chosen Chef's tokens are renewed it must
+  switch back, above all overnight"): the user's chosen Chef stays recorded as the home
+  agent, and when its window resets (known reset time, or the next probe shows headroom
+  above the reserve) Chef rotates back to it with its state summary, also in unattended
+  runs; only an explicit choice with `ctrl+s` changes the home agent; (4) only when every provider is exhausted
   does the pre-Chef fallback apply, and Chef resumes on the first reset.
 - **Consequences:** new crate-level actor `chef` in the daemon with one long-lived
   session that is rotated with a state summary when its context fills; a Chef quota line

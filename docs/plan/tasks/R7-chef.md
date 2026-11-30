@@ -53,7 +53,15 @@ host-critical actions.
    it with a countdown and after `[chef] switch_after` (default 2 min) without an
    answer, or in `--unattended` runs, Chef rotates onto the successor by itself; the
    event and the report say so.
-4. **Fallback** only when every pool is exhausted; Chef restarts from its last summary
+4. **Back home after the reset:** the agent chosen in `[models.<profile>.chef]` (or by
+   the user with `ctrl+s`) is Chef's *home*; a quota switch, the dialog's session-only
+   choice and the unattended move are temporary. The daemon schedules a check at the
+   home pool's known reset time (and re-checks on every quota observation): once the
+   home pool is above the reserve again, Chef rotates back with its state summary,
+   unwinds the economy ladder, emits `chef_returned`, and the report lists the round
+   trip. This works unattended (the whole point for overnight runs); a switch never
+   becomes permanent by itself.
+5. **Fallback** only when every pool is exhausted; Chef restarts from its last summary
    on the first reset.
 
 ### R7.C2 — Chef's tools (OpenChef MCP server, Chef session only)
@@ -95,4 +103,5 @@ actions with reasons; Chef's pool in the quota column.
       waits, while Chef's own turn is admitted; economy ladder steps and unwinds; provider
       exhausted → workers paused + `chef_provider_needed`, the choice resumes them with
       the summary; no answer within `switch_after` or unattended → automatic move to the
-      nominated successor; all pools exhausted → fallback, resume on reset.
+      nominated successor; after the home pool resets Chef returns to its home agent
+      (also unattended), and a session-only choice does not change home; all pools exhausted → fallback, resume on reset.
