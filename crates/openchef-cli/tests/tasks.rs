@@ -1554,3 +1554,79 @@ fn tui_lists_and_follows_a_task() {
     let (code, _, err) = e.cli(&["status"]);
     assert_eq!(code, exit::OK, "the daemon outlives the TUI: {err}");
 }
+
+/// R6.2: a `/run` typed in the TUI starts a task, which opens and is followed to done.
+#[test]
+fn tui_starts_a_run_from_the_input_line() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use openchef_tui::{App, Control, Msg};
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    (e.deps.start_daemon.clone().unwrap())(&paths).unwrap();
+    e.claude.push([Turn::editing("done", |d: &Path| {
+        std::fs::write(d.join("typed.txt"), "x").map_err(|e| e.to_string())
+    })]);
+    let socket = paths.socket.clone();
+    let connect: openchef_tui::Connect = Arc::new(move || {
+        let socket = socket.clone();
+        Box::pin(async move {
+            openchef_api::Client::dial(&socket, "tui-test")
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
+    let mut keys: std::collections::VecDeque<KeyCode> = "/run write typed.txt"
+        .chars()
+        .map(KeyCode::Char)
+        .chain([KeyCode::Enter])
+        .collect();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let app = rt.block_on(async {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let (sender, messages) = tokio::sync::mpsc::channel(64);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let start = App {
+            cwd: e.repo.to_string_lossy().into_owned(),
+            ..App::default()
+        };
+        let observe = move |app: &App| {
+            assert!(
+                Instant::now() < deadline,
+                "the typed task never finished: {app:?}"
+            );
+            if app.link != openchef_tui::Link::Up {
+                return Control::Continue;
+            }
+            if let Some(k) = keys.pop_front() {
+                return Control::Inject(Msg::Key(KeyEvent::new(k, KeyModifiers::NONE)));
+            }
+            match &app.opened {
+                Some(o)
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done")) =>
+                {
+                    Control::Stop
+                }
+                _ => Control::Continue,
+            }
+        };
+        openchef_tui::session(&mut terminal, start, sender, messages, connect, observe)
+            .await
+            .unwrap()
+    });
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("started run")),
+        "{:?}",
+        app.notice
+    );
+    let id = app.opened.unwrap().id;
+    assert!(task_files(&e, &id).contains(&"typed.txt".to_owned()));
+}

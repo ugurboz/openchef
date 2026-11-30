@@ -2,9 +2,10 @@
 //! and the daemon calls to make. No I/O happens here.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use openchef_api::{TaskDetail, TaskWire};
+use openchef_api::{QuotaResult, RunParams, TaskDetail, TaskWire};
 use openchef_engine::{Event, EventKind};
 
+use crate::input;
 use crate::transcript::Transcript;
 
 /// The most tasks the list asks the daemon for.
@@ -47,6 +48,12 @@ pub enum Msg {
     },
     /// A daemon call failed; the message is for the user.
     Failed(String),
+    /// A task was started from the input line.
+    Started(Box<TaskWire>),
+    /// A task action finished; what to tell the user.
+    Acted(String),
+    /// The pools' quota, for `/quota`.
+    Quota(Box<QuotaResult>),
 }
 
 /// A daemon call to make.
@@ -60,6 +67,21 @@ pub enum Cmd {
     Watch(String),
     /// Stop watching a task.
     Unwatch(String),
+    /// Start a pipeline (`pipeline`) or a single-step run.
+    Start {
+        /// A pipeline rather than a run.
+        pipeline: bool,
+        /// The request.
+        params: RunParams,
+    },
+    /// Cancel a task.
+    Cancel(String),
+    /// Retry a task.
+    Retry(String),
+    /// Merge a done task into the user's branch.
+    Merge(String),
+    /// Read the pools' quota.
+    Quota,
 }
 
 /// Which pane keys go to.
@@ -69,6 +91,31 @@ pub enum Focus {
     List,
     /// The opened task.
     Task,
+    /// The input line.
+    Input,
+}
+
+/// Options for the tasks the input line starts (`/agent`, `/mode`, …); `None` leaves
+/// the daemon's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// A pinned agent.
+    pub agent: Option<String>,
+    /// `isolated` or `team`.
+    pub mode: Option<String>,
+    /// The importance floor.
+    pub importance: Option<String>,
+    /// The permission mode.
+    pub permissions: Option<String>,
+}
+
+/// A box over the panes (`/help`, `/quota`); any key closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Popup {
+    /// Its title.
+    pub title: String,
+    /// Its lines.
+    pub lines: Vec<String>,
 }
 
 /// The state of the daemon connection.
@@ -114,6 +161,16 @@ pub struct App {
     pub rows: u16,
     /// Leave the TUI.
     pub quit: bool,
+    /// The input line.
+    pub input: input::Line,
+    /// Where keys go after the input line.
+    pub back_to: Focus,
+    /// Options of new tasks.
+    pub options: Options,
+    /// The directory new tasks run on (the TUI's working directory).
+    pub cwd: String,
+    /// A box over the panes.
+    pub popup: Option<Popup>,
 }
 
 impl Default for App {
@@ -127,6 +184,11 @@ impl Default for App {
             notice: None,
             rows: 24,
             quit: false,
+            input: input::Line::default(),
+            back_to: Focus::List,
+            options: Options::default(),
+            cwd: String::new(),
+            popup: None,
         }
     }
 }
@@ -211,11 +273,25 @@ impl App {
                 self.notice = Some(why);
                 Vec::new()
             }
+            Msg::Started(t) => {
+                let mut cmds = self.open_id(&t.id);
+                self.notice = Some(format!("started {} {}", t.kind, t.id));
+                cmds.push(Cmd::RefreshTasks);
+                cmds
+            }
+            Msg::Acted(text) => {
+                self.notice = Some(text);
+                self.refresh()
+            }
+            Msg::Quota(q) => {
+                self.popup = Some(crate::prompting::quota_popup(&q));
+                Vec::new()
+            }
         }
     }
 
     /// The periodic refresh: the list, and the opened task's header.
-    fn refresh(&self) -> Vec<Cmd> {
+    pub(crate) fn refresh(&self) -> Vec<Cmd> {
         if self.link != Link::Up {
             return Vec::new();
         }
@@ -264,12 +340,27 @@ impl App {
             self.quit = true;
             return Vec::new();
         }
+        if self.popup.take().is_some() {
+            return Vec::new(); // any key closes the box
+        }
+        if self.focus != Focus::Input
+            && matches!(k.code, KeyCode::Char('/' | 'i'))
+            && !k.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            self.back_to = self.focus;
+            self.focus = Focus::Input;
+            if k.code == KeyCode::Char('/') {
+                self.input.set("/");
+            }
+            return Vec::new();
+        }
         match self.focus {
             Focus::List => self.list_key(k.code),
             Focus::Task => {
                 self.task_key(k.code);
                 Vec::new()
             }
+            Focus::Input => self.input_key(k),
         }
     }
 
@@ -326,6 +417,15 @@ impl App {
         let Some(id) = self.selected_task().map(|t| t.id.clone()) else {
             return Vec::new();
         };
+        self.open_id(&id)
+    }
+
+    /// Opens task `id` in the task pane.
+    pub(crate) fn open_id(&mut self, id: &str) -> Vec<Cmd> {
+        let id = id.to_owned();
+        if let Some(i) = self.tasks.iter().position(|t| t.id == id) {
+            self.selected = i;
+        }
         self.focus = Focus::Task;
         if self.opened.as_ref().is_some_and(|o| o.id == id) {
             return Vec::new();

@@ -16,6 +16,7 @@ openchef-runtime.workspace = true
 ratatui.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 tokio-util.workspace = true
 
