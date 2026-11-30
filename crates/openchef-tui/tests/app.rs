@@ -61,7 +61,7 @@ fn connected() -> App {
     let mut app = App::default();
     assert_eq!(
         app.update(Msg::Connected),
-        [Cmd::RefreshTasks, Cmd::RefreshApprovals]
+        [Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Quota]
     );
     assert_eq!(
         app.update(Msg::Tasks(vec![
@@ -186,6 +186,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
         [
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
+            Cmd::Quota,
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
         ]

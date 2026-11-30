@@ -815,8 +815,12 @@ one accent colour. The centre shows the running agents, one cell per running att
 (`runtime · model`, `task › step › role`, its latest events), arranged as a grid
 (default), tabs or a list beside the focused agent (`ctrl+l`, `/layout`, `[tui] layout`
 in `config.toml`); a grid that does not fit falls back to tabs. The right column holds
-the task list (and, from R6.7b, the quota per CLI and the stage tree); `ctrl+b` hides it
-and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
+the quota per pool (5-hour and weekly bars, percent, reset countdown; `~` marks cost
+estimates), the task list with each running attempt and quota waits under its task, and
+the stage tree of the opened or newest active task: a fixed four-level tree of 15 nodes
+(plan: prompt, proposal, critique, decision; delivery: first and last half of the steps,
+review, merge) that fills in post-order, the current node pulsing while agents work.
+`ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
 collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
 they were resolved) in the centre. At the bottom: the input between two rules with slash
 commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`), a key line
