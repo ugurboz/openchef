@@ -713,10 +713,13 @@ fn progress_tree() {
             .style
             .fg
     };
-    use ratatui::style::Color;
     assert_eq!(
         [colour(6, 0), colour(6, 1), colour(6, 2)],
-        [Some(Color::Yellow), Some(Color::Green), Some(Color::Cyan)],
+        [
+            Some(ratatui::style::Color::Yellow),
+            Some(ratatui::style::Color::Green),
+            Some(ratatui::style::Color::Cyan)
+        ],
         "failed over (waiting for quota), done, working"
     );
     let mut app = connected();
