@@ -923,7 +923,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   restarts; `openchef status` shows the turns spent. The budget is never refilled, not
   even by `retry`: a person who wants more debate raises the limit.
 
-## D-042 — Distribution and documentation site: cargo-dist + Homebrew tap, Starlight on GitHub Pages
+## D-043 — Distribution and documentation site: cargo-dist + Homebrew tap, Starlight on GitHub Pages
 *2026-11-30 · R8 (prepared early)*
 
 - **Context:** v1 needs an install path, release integrity and user documentation (§15,

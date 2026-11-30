@@ -1,5 +1,5 @@
 // The OpenChef site. Served from GitHub Pages at /openchef until the project has its own
-// domain (D-042): moving it is a change of `site` and `base` here and nothing else,
+// domain (D-043): moving it is a change of `site` and `base` here and nothing else,
 // because every link in the content is relative.
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
