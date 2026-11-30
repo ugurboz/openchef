@@ -2,7 +2,8 @@
 //! and the daemon calls to make. No I/O happens here.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use openchef_api::{QuotaResult, RunParams, TaskDetail, TaskWire};
+use openchef_api::{DecideParams, PlanResult, QuotaResult, RunParams, TaskDetail, TaskWire};
+use openchef_core::Approval;
 use openchef_engine::{Event, EventKind};
 
 use crate::input;
@@ -54,6 +55,19 @@ pub enum Msg {
     Acted(String),
     /// The pools' quota, for `/quota`.
     Quota(Box<QuotaResult>),
+    /// The requests waiting for the user (pending only).
+    Approvals(Vec<Approval>),
+    /// A request was settled.
+    Decided(Box<Approval>),
+    /// A pipeline's plan (read, or stored after an edit).
+    Plan(Box<PlanResult>),
+    /// The plan text the user edited, or why editing failed.
+    Edited {
+        /// The task.
+        id: String,
+        /// The edited JSON, or the error.
+        result: Result<String, String>,
+    },
 }
 
 /// A daemon call to make.
@@ -82,6 +96,26 @@ pub enum Cmd {
     Merge(String),
     /// Read the pools' quota.
     Quota,
+    /// List the pending requests.
+    RefreshApprovals,
+    /// Settle a request.
+    Decide(DecideParams),
+    /// Read a pipeline's plan.
+    GetPlan(String),
+    /// Approve a plan.
+    ApprovePlan(String),
+    /// Reject a plan (cancels the task).
+    RejectPlan(String),
+    /// Let the user edit the plan text in `$EDITOR` (handled by the session, which
+    /// gives the terminal to the editor).
+    EditPlan {
+        /// The task.
+        id: String,
+        /// The plan as pretty JSON.
+        text: String,
+    },
+    /// Store an edited plan.
+    SavePlan(Box<openchef_api::EditParams>),
 }
 
 /// Which pane keys go to.
@@ -107,6 +141,28 @@ pub struct Options {
     pub importance: Option<String>,
     /// The permission mode.
     pub permissions: Option<String>,
+}
+
+/// A focused box that acts: the waiting requests, or a plan awaiting approval (§12.2:
+/// nothing is approved without it).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Modal {
+    /// The requests waiting for the user; `index` is the one shown.
+    Approvals {
+        /// The request shown.
+        index: usize,
+        /// A question's typed answer.
+        answer: input::Line,
+    },
+    /// A pipeline's plan.
+    Plan {
+        /// The task.
+        id: String,
+        /// The plan, once read.
+        plan: Option<Box<PlanResult>>,
+        /// Lines scrolled down.
+        scroll: usize,
+    },
 }
 
 /// A box over the panes (`/help`, `/quota`); any key closes it.
@@ -171,6 +227,10 @@ pub struct App {
     pub cwd: String,
     /// A box over the panes.
     pub popup: Option<Popup>,
+    /// The requests waiting for the user.
+    pub approvals: Vec<Approval>,
+    /// The focused box, if open.
+    pub modal: Option<Modal>,
 }
 
 impl Default for App {
@@ -189,6 +249,8 @@ impl Default for App {
             options: Options::default(),
             cwd: String::new(),
             popup: None,
+            approvals: Vec::new(),
+            modal: None,
         }
     }
 }
@@ -222,7 +284,7 @@ impl App {
             Msg::Connected => {
                 self.link = Link::Up;
                 self.notice = None;
-                let mut cmds = vec![Cmd::RefreshTasks];
+                let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals];
                 if let Some(o) = &self.opened {
                     // A new connection has no watches: watch again from the start.
                     cmds.push(Cmd::Watch(o.id.clone()));
@@ -287,6 +349,16 @@ impl App {
                 self.popup = Some(crate::prompting::quota_popup(&q));
                 Vec::new()
             }
+            Msg::Approvals(list) => {
+                self.set_approvals(list);
+                Vec::new()
+            }
+            Msg::Decided(a) => self.decided(&a),
+            Msg::Plan(p) => {
+                self.got_plan(p);
+                Vec::new()
+            }
+            Msg::Edited { id, result } => self.edited(&id, result),
         }
     }
 
@@ -295,7 +367,7 @@ impl App {
         if self.link != Link::Up {
             return Vec::new();
         }
-        let mut cmds = vec![Cmd::RefreshTasks];
+        let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals];
         if let Some(o) = &self.opened {
             cmds.push(Cmd::Get(o.id.clone()));
         }
@@ -342,6 +414,20 @@ impl App {
         }
         if self.popup.take().is_some() {
             return Vec::new(); // any key closes the box
+        }
+        if self.modal.is_some() {
+            return self.modal_key(k);
+        }
+        if self.focus != Focus::Input && k.code == KeyCode::Char('a') && !self.approvals.is_empty()
+        {
+            self.modal = Some(Modal::Approvals {
+                index: 0,
+                answer: input::Line::default(),
+            });
+            return Vec::new();
+        }
+        if self.focus != Focus::Input && k.code == KeyCode::Char('p') {
+            return self.open_plan();
         }
         if self.focus != Focus::Input
             && matches!(k.code, KeyCode::Char('/' | 'i'))

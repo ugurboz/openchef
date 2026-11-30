@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 crossterm.workspace = true
 openchef-api.workspace = true
+openchef-core.workspace = true
 openchef-engine.workspace = true
 openchef-runtime.workspace = true
 ratatui.workspace = true
@@ -22,7 +23,6 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-openchef-core.workspace = true
 time.workspace = true
 
 [lints]

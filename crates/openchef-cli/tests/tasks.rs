@@ -1533,6 +1533,7 @@ fn tui_lists_and_follows_a_task() {
             sender,
             messages,
             connect,
+            no_editor(),
             observe,
         )
         .await
@@ -1616,9 +1617,17 @@ fn tui_starts_a_run_from_the_input_line() {
                 _ => Control::Continue,
             }
         };
-        openchef_tui::session(&mut terminal, start, sender, messages, connect, observe)
-            .await
-            .unwrap()
+        openchef_tui::session(
+            &mut terminal,
+            start,
+            sender,
+            messages,
+            connect,
+            no_editor(),
+            observe,
+        )
+        .await
+        .unwrap()
     });
     assert!(
         app.notice
@@ -1629,4 +1638,92 @@ fn tui_starts_a_run_from_the_input_line() {
     );
     let id = app.opened.unwrap().id;
     assert!(task_files(&e, &id).contains(&"typed.txt".to_owned()));
+}
+
+/// An editor for TUI tests that never runs.
+fn no_editor() -> openchef_tui::Editor {
+    Arc::new(|_: &str| Err("no editor in tests".to_owned()))
+}
+
+/// R6.3: a pipeline's plan is reviewed and approved in the TUI's plan box, and the TUI
+/// follows the task to done.
+#[test]
+fn tui_approves_a_plan() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use openchef_tui::{App, Control, Modal, Msg};
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    e.claude.push([
+        Turn::completed(plan_json(&["write it"])),
+        Turn::editing("done", |d: &Path| {
+            std::fs::write(d.join("out.txt"), "x").map_err(|e| e.to_string())
+        }),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--detach", "plan then write"]);
+    assert_eq!(code, exit::OK, "{err}{out}");
+    let id = task_id_from(&out);
+    let socket = paths.socket.clone();
+    let connect: openchef_tui::Connect = Arc::new(move || {
+        let socket = socket.clone();
+        Box::pin(async move {
+            openchef_api::Client::dial(&socket, "tui-test")
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
+    let press = |c: char| {
+        Control::Inject(Msg::Key(KeyEvent::new(
+            KeyCode::Char(c),
+            KeyModifiers::NONE,
+        )))
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let app = rt.block_on(async {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let (sender, messages) = tokio::sync::mpsc::channel(64);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let observe = |app: &App| {
+            assert!(
+                Instant::now() < deadline,
+                "the plan was never approved: {app:?}"
+            );
+            let Some(o) = &app.opened else {
+                return if app.tasks.iter().any(|t| t.id == id) {
+                    Control::Inject(Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)))
+                } else {
+                    Control::Continue
+                };
+            };
+            let status = o.detail.as_ref().map(|d| d.task.status.as_str());
+            match (&app.modal, status) {
+                (None, Some("awaiting_approval")) => press('p'),
+                (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
+                (None, Some("done")) => Control::Stop,
+                _ => Control::Continue,
+            }
+        };
+        openchef_tui::session(
+            &mut terminal,
+            App::default(),
+            sender,
+            messages,
+            connect,
+            no_editor(),
+            observe,
+        )
+        .await
+        .unwrap()
+    });
+    assert!(
+        app.opened
+            .unwrap()
+            .transcript
+            .lines()
+            .iter()
+            .any(|l| l.to_string().contains("✔ done"))
+    );
 }

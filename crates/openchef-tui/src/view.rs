@@ -88,6 +88,74 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     if let Some(p) = &app.popup {
         popup(p, f, main);
     }
+    if let Some(m) = &app.modal {
+        modal(app, m, f, main);
+    }
+}
+
+/// The focused box: a waiting request, or a plan awaiting approval.
+fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
+    use crate::app::Modal;
+    let (title, lines) = match m {
+        Modal::Approvals { index, answer } => {
+            let Some(a) = app.approvals.get(*index) else {
+                return;
+            };
+            let question = a.kind == openchef_core::ApprovalKind::Question;
+            let keys = if question {
+                "1-9 choose · type an answer · enter send"
+            } else {
+                "y allow · n deny"
+            };
+            let mut lines = crate::approving::request_lines(a);
+            if question {
+                lines.push(format!("› {}", answer.text()));
+            }
+            (
+                format!(
+                    "request {} of {} — {keys} · tab next · esc close",
+                    index + 1,
+                    app.approvals.len()
+                ),
+                lines,
+            )
+        }
+        Modal::Plan { plan, scroll, .. } => {
+            let lines = plan.as_ref().map_or_else(
+                || vec!["loading the plan…".to_owned()],
+                |p| crate::approving::plan_lines(p),
+            );
+            let shown = lines.into_iter().skip(*scroll).collect();
+            (
+                "plan — y approve · x reject · e edit · ↑↓ scroll · esc close".to_owned(),
+                shown,
+            )
+        }
+    };
+    let width = lines
+        .iter()
+        .map(|l| l.chars().count())
+        .chain([title.chars().count()])
+        .max()
+        .unwrap_or(0)
+        .saturating_add(6);
+    let wide = u16::try_from(width).unwrap_or(u16::MAX).min(area.width);
+    let high = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let r = Rect::new(
+        area.x + (area.width - wide) / 2,
+        area.y + (area.height - high) / 2,
+        wide,
+        high,
+    );
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(Color::Yellow))
+        .title(format!(" {title} "));
+    let body: Vec<Line<'_>> = lines.iter().map(|l| Line::raw(format!(" {l}"))).collect();
+    frame.render_widget(Clear, r);
+    frame.render_widget(Paragraph::new(body).block(block), r);
 }
 
 /// The input line, with matching slash commands above it while one is typed.
@@ -263,6 +331,15 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
         t.branch.clone().unwrap_or_else(|| format!("openchef/{id}")),
         Style::new().fg(Color::DarkGray),
     )];
+    if t.status == "awaiting_approval" {
+        second.insert(
+            0,
+            Span::styled(
+                "press p to review the plan  ",
+                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+        );
+    }
     let verified = d.steps.iter().filter(|s| s.status == "verified").count();
     if !d.steps.is_empty() {
         second.push(Span::raw(format!("  steps {verified}/{}", d.steps.len())));
@@ -295,12 +372,26 @@ fn status_bar(app: &App, f: &mut Frame<'_>, area: Rect) {
     } else {
         format!("{keys}   new tasks: {options}")
     };
+    let waiting = (!app.approvals.is_empty()).then(|| {
+        Span::styled(
+            format!("⚠ {} waiting · a  ", app.approvals.len()),
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        )
+    });
     let line = match &app.notice {
         Some(n) => Line::from(vec![
             Span::styled(first_line(n, 100), Style::new().fg(Color::Yellow)),
             Span::styled(format!("   {keys}"), Style::new().fg(Color::DarkGray)),
         ]),
         None => Line::styled(keys, Style::new().fg(Color::DarkGray)),
+    };
+    let line = match waiting {
+        Some(w) => {
+            let mut spans = vec![w];
+            spans.extend(line.spans);
+            Line::from(spans)
+        }
+        None => line,
     };
     f.render_widget(Paragraph::new(line), area);
 }

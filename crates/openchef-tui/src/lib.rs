@@ -2,14 +2,15 @@
 //! the tasks and follows one live. Closing it never stops work (§3).
 
 pub mod app;
+pub mod approving;
 pub mod input;
 mod prompting;
 mod runtime;
 pub mod transcript;
 pub mod view;
 
-pub use app::{App, Cmd, Focus, Link, Msg, Opened, Options, Popup};
-pub use runtime::{Connect, Control, Input, TerminalGuard, run, session};
+pub use app::{App, Cmd, Focus, Link, Modal, Msg, Opened, Options, Popup};
+pub use runtime::{Connect, Control, Editor, Input, TerminalGuard, run, session};
 
 /// Why the TUI could not run.
 #[derive(Debug, thiserror::Error)]
