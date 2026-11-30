@@ -1884,3 +1884,279 @@ async fn pressure_lowers_the_debate() {
     );
     stop(&s).await;
 }
+
+/// R5.5: a team pipeline with the given `(title, files)` steps, low importance (no
+/// review), no verification, awaiting approval.
+async fn team_pipeline(e: &Env, s: &Service, steps: &[(&str, &[&str])]) -> TaskId {
+    let steps: Vec<serde_json::Value> = steps
+        .iter()
+        .map(|(title, files)| {
+            serde_json::json!({"title": title, "prompt": format!("Do: {title}"), "files": files,
+                "size": "small", "importance": "low", "reason": "r"})
+        })
+        .collect();
+    let plan = serde_json::json!({"title": "Team", "steps": steps});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let mut req = e.run("team work");
+    req.mode = Some(openchef_core::Mode::Team);
+    req.importance = Some(openchef_core::Importance::Low);
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    t.id
+}
+
+/// The step a team worker's worktree belongs to (`<task>.step-N`).
+fn worker_step(dir: &Path) -> u32 {
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    name.rsplit_once(".step-")
+        .and_then(|(_, n)| n.parse().ok())
+        .unwrap_or_else(|| panic!("not a worker worktree: {name}"))
+}
+
+/// The files on a branch of the env's repository.
+fn branch_files(e: &Env, branch: &str) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["ls-tree", "-r", "--name-only", branch])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn integrations(s: &Service, id: &TaskId) -> Vec<String> {
+    events_of(s, id, EventKind::StepIntegrated)
+        .await
+        .into_iter()
+        .map(|ev| ev.status.unwrap_or_default())
+        .collect()
+}
+
+/// Two steps with disjoint scopes work at the same time, each in its own worktree, and
+/// both land on the task's branch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn team_runs_disjoint_steps_side_by_side() {
+    let e = env().await;
+    let s = e.service();
+    let id = team_pipeline(&e, &s, &[("a", &["a.txt"]), ("b", &["b.txt"])]).await;
+    let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let together = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let turn = || {
+        let (arrived, together) = (Arc::clone(&arrived), Arc::clone(&together));
+        Turn::editing("done", move |dir: &Path| {
+            use std::sync::atomic::Ordering::SeqCst;
+            arrived.fetch_add(1, SeqCst);
+            // Both agents are in a turn at once only if the steps run side by side.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while arrived.load(SeqCst) < 2 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if arrived.load(SeqCst) >= 2 {
+                together.fetch_add(1, SeqCst);
+            }
+            let n = worker_step(dir);
+            std::fs::write(
+                dir.join(format!("{}.txt", ["a", "b"][n as usize - 1])),
+                "x\n",
+            )
+            .map_err(|e| e.to_string())
+        })
+    };
+    e.claude.push([turn(), turn()]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(together.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let files = branch_files(&e, &format!("openchef/{id}"));
+    assert!(
+        files.contains(&"a.txt".into()) && files.contains(&"b.txt".into()),
+        "{files:?}"
+    );
+    let d = s.get(&id).await.unwrap();
+    assert!(
+        d.steps
+            .iter()
+            .all(|st| st.status == openchef_core::StepStatus::Verified),
+        "{d:?}"
+    );
+    assert_eq!(d.task.mode, openchef_core::Mode::Team);
+    assert_eq!(integrations(&s, &id).await, ["integrated", "integrated"]);
+    stop(&s).await;
+}
+
+/// A step whose scope overlaps an earlier one starts after it is integrated, from the
+/// integrated work.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_runs_overlapping_steps_in_order() {
+    let e = env().await;
+    let s = e.service();
+    let id = team_pipeline(&e, &s, &[("a", &["src"]), ("b", &["src/b.txt"])]).await;
+    let saw_first = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&saw_first);
+    e.claude.push([
+        Turn::editing("one", |dir: &Path| {
+            std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("src/a.txt"), "a\n").map_err(|e| e.to_string())
+        }),
+        Turn::editing("two", move |dir: &Path| {
+            seen.store(
+                worker_step(dir) == 2 && dir.join("src/a.txt").exists(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            std::fs::write(dir.join("src/b.txt"), "b\n").map_err(|e| e.to_string())
+        }),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert!(
+        saw_first.load(std::sync::atomic::Ordering::SeqCst),
+        "step 2 started from step 1's integrated work"
+    );
+    let files = branch_files(&e, &format!("openchef/{id}"));
+    assert!(files.contains(&"src/b.txt".into()), "{files:?}");
+    stop(&s).await;
+}
+
+/// Two steps whose scopes claim to be disjoint edit the same file: the second to
+/// finish conflicts, goes back to its agent with the conflict, and the retry lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_conflict_sends_the_step_back() {
+    let e = env().await;
+    let s = e.service();
+    let id = team_pipeline(&e, &s, &[("a", &["a.txt"]), ("b", &["b.txt"])]).await;
+    let shared = |dir: &Path| {
+        let n = worker_step(dir);
+        std::fs::write(dir.join("shared.txt"), format!("from step {n}\n"))
+            .map_err(|e| e.to_string())
+    };
+    e.claude.push([
+        Turn::editing("one", shared),
+        Turn::editing("two", shared),
+        Turn::editing("redone", |dir: &Path| {
+            let mut text = std::fs::read_to_string(dir.join("shared.txt")).unwrap_or_default();
+            text.push_str("and the other step\n");
+            std::fs::write(dir.join("shared.txt"), text).map_err(|e| e.to_string())
+        }),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let turns = e.claude.turns();
+    let retry = turns.last().unwrap();
+    assert!(
+        retry.contains("conflicted in: shared.txt") && retry.contains("integration-1.patch"),
+        "{retry}"
+    );
+    assert_eq!(
+        integrations(&s, &id).await,
+        ["integrated", "conflict", "integrated"]
+    );
+    let d = s.get(&id).await.unwrap();
+    assert!(d.steps.iter().any(|st| st.retries == 1), "{d:?}");
+    stop(&s).await;
+}
+
+/// A failing step does not stop an independent one; its dependent never starts and the
+/// task needs attention with the failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_failing_step_leaves_the_others() {
+    let e = env().await;
+    let s = e.service();
+    let id = team_pipeline(
+        &e,
+        &s,
+        &[("a", &["a.txt"]), ("b", &["b.txt"]), ("c", &["a.txt"])],
+    )
+    .await;
+    // Whichever worker gets a turn: step 1 crashes (twice: once more after its resume).
+    let turn = || {
+        Turn::editing("done", |dir: &Path| match worker_step(dir) {
+            1 => Err("step one breaks".into()),
+            n => std::fs::write(dir.join(format!("{n}.txt")), "x\n").map_err(|e| e.to_string()),
+        })
+    };
+    e.claude.push([turn(), turn(), turn()]);
+    let _approved = s.approve(&id).await.unwrap();
+    let parked = e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    assert!(
+        parked
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("failed twice"),
+        "{parked:?}"
+    );
+    wait_for(async || !s.get(&id).await.unwrap().driving).await;
+    let d = s.get(&id).await.unwrap();
+    let status: Vec<_> = d.steps.iter().map(|st| st.status).collect();
+    assert_eq!(
+        status,
+        [
+            openchef_core::StepStatus::Failed,
+            openchef_core::StepStatus::Verified,
+            openchef_core::StepStatus::Pending
+        ]
+    );
+    stop(&s).await;
+}
+
+/// A daemon restart during team work resumes the unfinished step and does not repeat
+/// the integrated one.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_resumes_after_restart() {
+    let e = env().await;
+    let first = e.service();
+    let id = team_pipeline(&e, &first, &[("a", &["src"]), ("b", &["src/b.txt"])]).await;
+    e.claude.push([
+        Turn::editing("one", |dir: &Path| {
+            std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("src/a.txt"), "a\n").map_err(|e| e.to_string())
+        }),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let _approved = first.approve(&id).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 3).await;
+    stop(&first).await;
+    let d = e.store.steps(&id).await.unwrap();
+    assert_eq!(d[0].status, openchef_core::StepStatus::Verified);
+    e.claude.push([Turn::editing("two", |dir: &Path| {
+        std::fs::write(dir.join("src/b.txt"), "b\n").map_err(|e| e.to_string())
+    })]);
+    let second = e.service();
+    second.start().await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let turns = e.claude.turns();
+    assert_eq!(
+        turns.iter().filter(|t| t.contains("Step 1 of 2")).count(),
+        1,
+        "step 1 ran once: {turns:?}"
+    );
+    let files = branch_files(&e, &format!("openchef/{id}"));
+    assert!(
+        files.contains(&"src/a.txt".into()) && files.contains(&"src/b.txt".into()),
+        "{files:?}"
+    );
+    stop(&second).await;
+}
+
+/// Team mode is for pipelines, and never with bypassPermissions.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_mode_requests_are_checked() {
+    let e = env().await;
+    let s = e.service();
+    let mut run = e.run("solo");
+    run.mode = Some(openchef_core::Mode::Team);
+    assert!(matches!(s.run(run).await, Err(Error::Invalid(_))));
+    let mut bypass = e.run("risky");
+    bypass.mode = Some(openchef_core::Mode::Team);
+    bypass.permissions = Some(PermissionMode::BypassPermissions);
+    assert!(matches!(
+        s.pipeline(bypass, false).await,
+        Err(Error::Invalid(_))
+    ));
+    stop(&s).await;
+}

@@ -1039,6 +1039,36 @@ async fn done_requires_finished_work() {
         .unwrap();
 }
 
+/// A team worker's implementer succeeds once its step is committed on the step branch,
+/// with the step still running until the merge queue integrates it (D-041).
+#[tokio::test]
+async fn team_implementer_succeeds_before_integration() {
+    let db = open_domain().await;
+    let (mut task, mut steps) = new_run_task();
+    task.mode = Mode::Team;
+    steps[0].status = StepStatus::Running;
+    let task = db.create_task(task, steps).await.unwrap().0;
+    let a = db
+        .start_attempt(NewAttempt {
+            task_id: task.id.clone(),
+            step_index: 1,
+            role: openchef_core::AttemptRole::Implement,
+            agent: "opus".to_owned(),
+            runtime: "claude".to_owned(),
+            model: String::new(),
+            pool: "claude-max".to_owned(),
+        })
+        .await
+        .unwrap();
+    db.end_attempt(a.id, AttemptStatus::Succeeded, "committed")
+        .await
+        .unwrap();
+    assert_eq!(
+        db.steps(&task.id).await.unwrap()[0].status,
+        StepStatus::Running
+    );
+}
+
 /// The recovery flow of §5.3: the old process is killed and its session closed, the
 /// interrupted turn is found, and a new session continues the same conversation.
 #[tokio::test]
