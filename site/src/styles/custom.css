@@ -1,0 +1,11 @@
+/* OpenChef accent: a warm kitchen orange on Starlight's neutral greys. */
+:root {
+  --sl-color-accent-low: #3a1606;
+  --sl-color-accent: #e8590c;
+  --sl-color-accent-high: #ffd8a8;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #ffe8cc;
+  --sl-color-accent: #d9480f;
+  --sl-color-accent-high: #6e2a05;
+}

@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose a change to what OpenChef does.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        OpenChef follows the conventions of Claude Code and Codex where it can, and its
+        design is recorded in docs/architecture.md. Proposals that fit that design are the
+        most likely to be accepted.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and why the current behaviour gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What OpenChef should do instead. Commands, flags or config you would expect.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Workarounds you use today, or how other tools solve it.
