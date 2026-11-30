@@ -103,8 +103,66 @@ pub(crate) fn handoff_prompt(
     b
 }
 
-fn short(sha: &str) -> &str {
+/// The first 12 characters of a commit id.
+pub(crate) fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
+}
+
+/// Why the merge queue sent a team step back (D-041).
+pub(crate) enum Rejected<'a> {
+    /// Rebasing onto the integration branch conflicted in these files.
+    Conflict(&'a [String]),
+    /// The step's verification failed on top of the integration branch.
+    Verify(&'a Outcome),
+}
+
+/// The turn after the merge queue rejected a step's commit: the workspace is at the
+/// integration branch's tip, with the step's earlier change saved as a patch.
+pub(crate) fn integration_prompt(
+    t: &Task,
+    s: &Step,
+    total: usize,
+    tip: &str,
+    why: &Rejected<'_>,
+    patch: Option<&str>,
+) -> String {
+    let mut b = format!(
+        "Other steps of this task were integrated while you worked, and your finished change for this step no          longer fits on top of them. The workspace has been reset to the integrated work, commit {}.",
+        short(tip)
+    );
+    match why {
+        Rejected::Conflict(files) => {
+            let _w = write!(
+                b,
+                " Applying your change conflicted in: {}.",
+                files.join(", ")
+            );
+        }
+        Rejected::Verify(o) => {
+            let _w = write!(
+                b,
+                " On top of them, verification {}.
+
+Output of {}:
+```
+{}
+```
+",
+                o.summary(),
+                s.verify.as_deref().unwrap_or(""),
+                o.output.trim_end_matches('\n')
+            );
+        }
+    }
+    if let Some(p) = patch {
+        let _w = write!(
+            b,
+            " Your earlier change is saved in {p}; read it and redo the step on the current code, keeping the              other steps' work."
+        );
+    }
+    b.push_str("\n\n");
+    b.push_str(&restate(t, s, total));
+    b
 }
 
 /// The escalation turn (§7.5, D-040): another agent's loop on this step stopped making

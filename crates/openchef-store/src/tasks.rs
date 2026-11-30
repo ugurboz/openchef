@@ -92,7 +92,12 @@ pub(crate) fn scan_step(r: &Row<'_>) -> Result<Step, Error> {
     })
 }
 
-fn insert_step(tx: &Transaction<'_>, id: &TaskId, s: &Step, now: &str) -> Result<(), Error> {
+pub(crate) fn insert_step(
+    tx: &Transaction<'_>,
+    id: &TaskId,
+    s: &Step,
+    now: &str,
+) -> Result<(), Error> {
     let files = serde_json::to_string(&s.files)
         .map_err(|e| Error::Invalid(format!("step {} files: {e}", s.index)))?;
     let _ = tx.execute(

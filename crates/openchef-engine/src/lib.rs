@@ -6,6 +6,8 @@
 
 pub mod arbiter;
 mod arbitrating;
+pub mod audit;
+mod auditing;
 pub mod breakers;
 pub mod council;
 mod councilling;
@@ -24,6 +26,7 @@ mod runtimes;
 pub mod service;
 mod session;
 mod step;
+mod team;
 mod turn;
 pub mod verify;
 

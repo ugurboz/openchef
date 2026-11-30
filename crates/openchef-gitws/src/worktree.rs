@@ -206,6 +206,33 @@ impl Worktree {
             .collect())
     }
 
+    /// Everything committed on the branch since `base` (`git diff base HEAD`), cut at
+    /// `limit` bytes: the whole task for the integration audit (D-042).
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn diff_from(&self, base: &str, limit: usize) -> Result<String, Error> {
+        let from = format!("{base}^{{commit}}");
+        let out = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &["diff", "--no-color", "--no-ext-diff", &from, "HEAD", "--"],
+            )
+            .await?;
+        let mut text = String::from_utf8_lossy(&out).into_owned();
+        if text.len() > limit {
+            let mut cut = limit;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+        }
+        Ok(text)
+    }
+
     /// The step's uncommitted change for a reviewer: `git diff HEAD` of tracked files and
     /// the contents of untracked ones, cut at `limit` bytes. Read-only: the index is not
     /// touched.

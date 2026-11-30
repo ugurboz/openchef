@@ -78,6 +78,12 @@ pub(crate) enum Command {
     Cancel(TaskArgs),
     /// Retry a task that needs attention or waits for quota.
     Retry(TaskArgs),
+    /// Bring a done task's branch into your current branch.
+    ///
+    /// Fast-forwards your branch to the task's branch when it can, else makes a merge
+    /// commit. Refuses a detached HEAD or uncommitted changes to tracked files; a
+    /// conflict is aborted and its files listed, leaving your branch as it was.
+    Merge(TaskArgs),
     /// List requests and questions waiting for you.
     ///
     /// Lists what agents are waiting for: permission requests (answer with `openchef
@@ -203,6 +209,10 @@ pub(crate) struct RunArgs {
     /// sandbox cannot apply.
     #[arg(long)]
     pub(crate) sandbox: bool,
+    /// How much a mistake would hurt: sets debate depth, the reviewer's tier and effort
+    /// (default normal).
+    #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]
+    pub(crate) importance: Option<String>,
     /// Print only the final result.
     #[arg(short, long)]
     pub(crate) quiet: bool,
@@ -221,6 +231,11 @@ pub(crate) struct PipelineArgs {
     /// Run a valid plan without waiting for approval.
     #[arg(long)]
     pub(crate) yes: bool,
+    /// isolated: steps one after another in one worktree (default). team: steps whose
+    /// files do not overlap run side by side, each in its own worktree, and are merged
+    /// one at a time.
+    #[arg(long, value_name = "MODE", value_parser = ["isolated", "team"])]
+    pub(crate) mode: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -352,9 +367,5 @@ pub(crate) enum OnOff {
 }
 
 /// Commands of §12.1 that later milestones build, and the milestone that does.
-pub(crate) const PENDING: &[(&str, &str)] = &[
-    ("merge", "R5"),
-    ("deferred", "R7"),
-    ("report", "R7"),
-    ("attach", "R3"),
-];
+pub(crate) const PENDING: &[(&str, &str)] =
+    &[("deferred", "R7"), ("report", "R7"), ("attach", "R3")];

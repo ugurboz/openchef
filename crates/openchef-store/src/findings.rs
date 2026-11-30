@@ -14,8 +14,10 @@ pub struct FindingRow {
     pub id: i64,
     /// The task.
     pub task_id: TaskId,
-    /// The step; 0 for the plan council.
+    /// The step; 0 for the plan council and the integration audit.
     pub step_index: u32,
+    /// `council`, `review` (a step's) or `audit` (D-042).
+    pub phase: String,
     /// The review round, from 1.
     pub round: u32,
     /// The reviewer's attempt.
@@ -44,6 +46,7 @@ pub struct FindingRow {
 
 const SEVERITIES: [&str; 3] = ["blocker", "major", "nit"];
 const STATUSES: [&str; 5] = ["open", "fixed", "disputed", "dismissed", "nit"];
+const PHASES: [&str; 3] = ["council", "review", "audit"];
 
 impl Store {
     /// Stores a review round's findings (their `id` is ignored and assigned).
@@ -53,11 +56,14 @@ impl Store {
     /// [`Error::Invalid`] for an unknown severity or status.
     pub async fn record_findings(&self, rows: Vec<FindingRow>) -> Result<(), Error> {
         for r in &rows {
-            if !SEVERITIES.contains(&r.severity.as_str()) || !STATUSES.contains(&r.status.as_str())
+            if !SEVERITIES.contains(&r.severity.as_str())
+                || !STATUSES.contains(&r.status.as_str())
+                || !PHASES.contains(&r.phase.as_str())
+                || (r.phase == "review") != (r.step_index > 0)
             {
                 return Err(Error::Invalid(format!(
-                    "finding {}: severity {:?}, status {:?}",
-                    r.finding, r.severity, r.status
+                    "finding {}: step {}, phase {:?}, severity {:?}, status {:?}",
+                    r.finding, r.step_index, r.phase, r.severity, r.status
                 )));
             }
         }
@@ -66,12 +72,12 @@ impl Store {
             for r in &rows {
                 let _ = tx.execute(
                     "INSERT INTO findings (task_id, step_idx, round, attempt_id, finding, severity, file, line, contract, \
-                     claim, evidence, fix, status, note, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+                     claim, evidence, fix, status, note, created_at, updated_at, phase) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)",
                     params![
                         r.task_id.as_str(), r.step_index, r.round, r.attempt_id, r.finding, r.severity,
                         r.file.as_deref().and_then(non_empty), r.line, r.contract.as_deref().and_then(non_empty),
-                        r.claim, r.evidence, r.fix, r.status, r.note.as_deref().and_then(non_empty), now
+                        r.claim, r.evidence, r.fix, r.status, r.note.as_deref().and_then(non_empty), now, r.phase
                     ],
                 )?;
             }
@@ -130,7 +136,8 @@ impl Store {
             for (id, note) in &ids {
                 changed += tx.execute(
                     "UPDATE findings SET status = ?1, note = COALESCE(?2, note), updated_at = ?3 \
-                     WHERE task_id = ?4 AND step_idx = ?5 AND round = ?6 AND finding = ?7 AND status = ?8",
+                     WHERE task_id = ?4 AND step_idx = ?5 AND round = ?6 AND finding = ?7 AND status = ?8 \
+                     AND phase <> 'audit'",
                     params![to, note.as_deref().and_then(non_empty), now, task.as_str(), step, round, id, from],
                 )?;
             }
@@ -149,7 +156,7 @@ impl Store {
         self.read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, task_id, step_idx, round, attempt_id, finding, severity, file, line, contract, claim, \
-                 evidence, fix, status, note FROM findings WHERE task_id = ?1 ORDER BY step_idx, round, id",
+                 evidence, fix, status, note, phase FROM findings WHERE task_id = ?1 ORDER BY step_idx, round, id",
             )?;
             let mut rows = stmt.query([task.as_str()])?;
             let mut out = Vec::new();
@@ -170,6 +177,7 @@ impl Store {
                     fix: r.get(12)?,
                     status: r.get(13)?,
                     note: r.get(14)?,
+                    phase: r.get(15)?,
                 });
             }
             Ok(out)

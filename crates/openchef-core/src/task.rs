@@ -11,6 +11,8 @@ use crate::{
 
 /// The largest number of steps a plan may have (§4: keeps plans reviewable).
 pub const MAX_STEPS: usize = 7;
+/// The integration audit's fix step may follow a plan of [`MAX_STEPS`] (D-042).
+pub const MAX_STEPS_WITH_AUDIT: usize = MAX_STEPS + 1;
 
 /// One user request.
 #[derive(Debug, Clone, PartialEq, Eq)]

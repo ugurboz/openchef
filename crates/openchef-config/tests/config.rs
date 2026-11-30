@@ -355,11 +355,12 @@ fn debate_table_and_budget() {
         "defaults are not written out"
     );
     let cfg = Config::parse(&format!(
-        "{base}[debate]\nmax_turns_per_task = 12\n[debate.normal]\nreview_rounds = 2\n[debate.high]\ncouncil_critics = 2\n"
+        "{base}[debate]\nmax_turns_per_task = 12\n[debate.normal]\nreview_rounds = 2\naudit = true\n[debate.high]\ncouncil_critics = 2\n"
     ))
     .unwrap();
     assert_eq!(cfg.debate.max_turns_per_task, Some(12));
     assert_eq!(cfg.debate.depth(Importance::Normal).review_rounds, 2);
+    assert!(cfg.debate.depth(Importance::Normal).audit);
     let high = cfg.debate.depth(Importance::High);
     assert_eq!(
         (

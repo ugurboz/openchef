@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 100, 24)"
+---
+┌ tasks ────┌ help — any key closes ──────────────────────────────────────────────────┐────────────┐
+│◆ aaaaaaaaa│ Type a request and press Enter to start a pipeline.                     │            │
+│✔ bbbbbbbbb│                                                                         │            │
+│           │ /run <prompt>                start a single-step task (no plan)         │            │
+│           │ /agent <name>|auto           pin an agent for new tasks, or route again │            │
+│           │ /mode isolated|team          workspace mode of new pipelines            │            │
+│           │ /importance low|normal|high|critical                                    │            │
+│           │                              debate depth of new tasks                  │            │
+│           │ /permissions manual|acceptEdits|plan|auto|dontAsk|bypassPermissions     │            │
+│           │                              permission mode of new tasks               │            │
+│           │ /quota                       each pool's health and resets              │            │
+│           │ /cancel                      cancel the opened task                     │            │
+│           │ /retry                       retry the opened task                      │            │
+│           │ /merge                       bring the opened task into your branch     │            │
+│           │ /help                        this list                                  │            │
+│           │ /quit                        leave (tasks keep running)                 │            │
+│           │                                                                         │            │
+│           │ Keys: ↑↓ move · enter open · esc back · / or i type · ctrl-c quit       │            │
+│           └─────────────────────────────────────────────────────────────────────────┘            │
+└──────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
+┌ request ─────────────────────────────────────────────────────────────────────────────────────────┐
+│press / for commands or i to type a request                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+↑↓ select  enter open  / command  i request  q quit

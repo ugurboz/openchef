@@ -1,0 +1,536 @@
+//! The TUI's I/O (D-043): the terminal, a thread reading keys, an actor owning the
+//! daemon connection, and the loop that feeds their messages to [`App::update`].
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crossterm::event::Event as TermEvent;
+use openchef_api::{
+    ApprovalListParams, Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
+    PipelineParams, QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
+};
+use openchef_engine::Event;
+use openchef_runtime::BoxFuture;
+use ratatui::Terminal;
+use ratatui::backend::Backend;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::Error;
+use crate::app::{App, Cmd, LIST_LIMIT, Msg};
+
+/// Dials the daemon (starting it when needed, as the CLI does); the error is for the
+/// user.
+pub type Connect = Arc<dyn Fn() -> BoxFuture<'static, Result<Client, String>> + Send + Sync>;
+
+/// Lets the user edit text in their editor (`$VISUAL`, `$EDITOR`) and returns the
+/// result; the terminal belongs to the editor meanwhile.
+pub type Editor = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// What a [`session`]'s observer wants after each batch of messages.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Control {
+    /// Keep going.
+    Continue,
+    /// Apply this message next (tests drive the TUI like a user).
+    Inject(Msg),
+    /// End the session.
+    Stop,
+}
+
+/// Messages waiting for the loop at most.
+const QUEUE: usize = 1024;
+/// Daemon calls waiting for the actor at most; more are dropped (they are refreshes or
+/// watches a reconnect repeats).
+const CMD_QUEUE: usize = 64;
+/// The slowest redial.
+const MAX_BACKOFF: Duration = Duration::from_secs(5);
+
+/// Runs `app` on `terminal` until it quits: draws, waits for a message (a key, the
+/// daemon, the one-second tick) and applies it. `messages` carries keys from the input
+/// thread; `sender` is the same channel's sender for the actor. `observe` sees the state
+/// after every batch (the TUI passes `|_| Control::Continue`). Returns the final state.
+///
+/// # Errors
+///
+/// [`Error::Terminal`] when drawing fails.
+pub async fn session<B: Backend>(
+    terminal: &mut Terminal<B>,
+    mut app: App,
+    sender: mpsc::Sender<Msg>,
+    mut messages: mpsc::Receiver<Msg>,
+    connect: Connect,
+    editor: Editor,
+    mut observe: impl FnMut(&App) -> Control,
+) -> Result<App, Error>
+where
+    B::Error: std::fmt::Display,
+{
+    let stop = CancellationToken::new();
+    let (cmds, cmd_rx) = mpsc::channel(CMD_QUEUE);
+    let sender_for_observer = sender.clone();
+    let actor = tokio::spawn(connection(connect, cmd_rx, sender, stop.clone()));
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let result = async {
+        loop {
+            terminal
+                .draw(|f| crate::view::view(&app, f))
+                .map_err(|e| Error::Terminal(e.to_string()))?;
+            let first = tokio::select! {
+                m = messages.recv() => m,
+                _ = tick.tick() => Some(Msg::Tick),
+            };
+            let Some(first) = first else {
+                return Ok(());
+            };
+            // Apply everything already waiting before drawing again.
+            let mut batch = vec![first];
+            while let Ok(m) = messages.try_recv() {
+                batch.push(m);
+            }
+            for m in batch {
+                for c in app.update(m) {
+                    if let Cmd::EditPlan { id, text } = c {
+                        // The editor owns the terminal until it exits; redraw everything.
+                        let edit = Arc::clone(&editor);
+                        let result = tokio::task::block_in_place(|| edit(&text));
+                        terminal
+                            .clear()
+                            .map_err(|e| Error::Terminal(e.to_string()))?;
+                        drop(sender_for_observer.try_send(Msg::Edited { id, result }));
+                        continue;
+                    }
+                    // A full queue means the daemon is slow or gone; the dropped call is
+                    // a refresh or a watch the next tick or reconnect repeats.
+                    drop(cmds.try_send(c));
+                }
+            }
+            if app.quit {
+                return Ok(());
+            }
+            match observe(&app) {
+                Control::Continue => {}
+                Control::Stop => return Ok(()),
+                // Queued behind what is waiting, as a key would be.
+                Control::Inject(m) => drop(sender_for_observer.try_send(m)),
+            }
+        }
+    }
+    .await;
+    stop.cancel();
+    drop(cmds);
+    // The actor ends at once on `stop`; a panic in it changes nothing for the user now.
+    drop(actor.await);
+    result.map(|()| app)
+}
+
+/// Owns the daemon connection: dials (with backoff), runs calls one at a time and
+/// forwards notifications, all as messages.
+async fn connection(
+    connect: Connect,
+    mut cmds: mpsc::Receiver<Cmd>,
+    msgs: mpsc::Sender<Msg>,
+    stop: CancellationToken,
+) {
+    let mut backoff = Duration::from_millis(250);
+    loop {
+        let dialled = tokio::select! {
+            c = connect() => c,
+            () = stop.cancelled() => return,
+        };
+        let mut client = match dialled {
+            Ok(c) => c,
+            Err(why) => {
+                if msgs.send(Msg::Disconnected(why)).await.is_err() {
+                    return;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(backoff) => {}
+                    () = stop.cancelled() => return,
+                }
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+                continue;
+            }
+        };
+        backoff = Duration::from_millis(250);
+        if msgs.send(Msg::Connected).await.is_err() {
+            client.close();
+            return;
+        }
+        loop {
+            let next = tokio::select! {
+                () = stop.cancelled() => None,
+                n = client.notification() => Some(n.map_or_else(
+                    || Some(Msg::Disconnected("the daemon closed the connection".into())),
+                    |n| notification(&n.method, n.params),
+                )),
+                c = cmds.recv() => match c {
+                    Some(c) => Some(Some(call(&client, c).await)),
+                    None => None,
+                },
+            };
+            let Some(msg) = next else {
+                client.close();
+                return;
+            };
+            let Some(msg) = msg else {
+                continue;
+            };
+            let lost = matches!(msg, Msg::Disconnected(_));
+            if msgs.send(msg).await.is_err() {
+                client.close();
+                return;
+            }
+            if lost {
+                break;
+            }
+        }
+    }
+}
+
+/// A daemon notification as a message; `None` for methods of later API versions.
+fn notification(method: &str, params: serde_json::Value) -> Option<Msg> {
+    match method {
+        NOTIFY_EVENT => serde_json::from_value::<Event>(params)
+            .ok()
+            .map(|e| Msg::Event(Box::new(e))),
+        NOTIFY_WATCH_ENDED => {
+            serde_json::from_value::<WatchEnded>(params)
+                .ok()
+                .map(|w| Msg::WatchEnded {
+                    id: w.id,
+                    reason: w.reason,
+                })
+        }
+        _ => None,
+    }
+}
+
+/// Runs one daemon call; its answer or failure as a message.
+#[allow(clippy::too_many_lines, reason = "one short arm per daemon call")]
+async fn call(client: &Client, cmd: Cmd) -> Msg {
+    let failed = |e: &openchef_api::Error| Msg::Failed(friendly(e));
+    match cmd {
+        Cmd::RefreshTasks => match client
+            .list(&ListParams {
+                active: false,
+                limit: Some(LIST_LIMIT),
+            })
+            .await
+        {
+            Ok(tasks) => Msg::Tasks(tasks),
+            Err(e) => failed(&e),
+        },
+        Cmd::Get(id) => match client.get(&id).await {
+            Ok(d) => Msg::Detail(Box::new(d)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Watch(id) => match client
+            .watch(&WatchParams {
+                id: id.clone(),
+                replay: true,
+            })
+            .await
+        {
+            Ok(w) => Msg::Watched {
+                id,
+                events: w.events,
+                omitted: w.omitted,
+            },
+            Err(e) => failed(&e),
+        },
+        Cmd::Unwatch(id) => match client.unwatch(&id).await {
+            Ok(()) => Msg::Tick,
+            Err(e) => failed(&e),
+        },
+        Cmd::Start { pipeline, params } => {
+            let started = if pipeline {
+                client
+                    .pipeline(&PipelineParams {
+                        run: params,
+                        yes: false,
+                    })
+                    .await
+            } else {
+                client.run(&params).await
+            };
+            match started {
+                Ok(t) => Msg::Started(Box::new(t)),
+                Err(e) => failed(&e),
+            }
+        }
+        Cmd::Cancel(id) => match client.cancel(&id).await {
+            Ok(t) => Msg::Acted(format!("task {} cancelled", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Retry(id) => match client.retry(&id).await {
+            Ok(t) => Msg::Acted(format!("task {} restarted", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Merge(id) => match client.merge(&id).await {
+            Ok(m) => Msg::Acted(merged(&m)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Quota => match client.quota(&QuotaParams::default()).await {
+            Ok(q) => Msg::Quota(Box::new(q)),
+            Err(e) => failed(&e),
+        },
+        Cmd::RefreshApprovals => match client.approvals(&ApprovalListParams::default()).await {
+            Ok(list) => Msg::Approvals(list),
+            Err(e) => failed(&e),
+        },
+        Cmd::Decide(p) => match client.decide(&p).await {
+            Ok(a) => Msg::Decided(Box::new(a)),
+            Err(e) => failed(&e),
+        },
+        Cmd::GetPlan(id) => match client.plan(&id).await {
+            Ok(p) => Msg::Plan(Box::new(p)),
+            Err(e) => failed(&e),
+        },
+        Cmd::ApprovePlan(id) => match client.approve_plan(&id).await {
+            Ok(t) => Msg::Acted(format!("plan of {} approved; its steps run", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::RejectPlan(id) => match client
+            .reject_plan(&RejectParams {
+                id,
+                reason: Some("rejected in the TUI".into()),
+            })
+            .await
+        {
+            Ok(t) => Msg::Acted(format!("plan of {} rejected; the task is cancelled", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::SavePlan(p) => match client.edit_plan(&p).await {
+            Ok(r) => Msg::Plan(Box::new(r)),
+            Err(e) => failed(&e),
+        },
+        // The session runs the editor itself; this never reaches the actor.
+        Cmd::EditPlan { id, .. } => Msg::Edited {
+            id,
+            result: Err("the editor runs in the TUI, not the daemon connection".into()),
+        },
+    }
+}
+
+/// What `merge` did, for the status bar.
+fn merged(m: &MergeResult) -> String {
+    let branch = m.task.branch.as_deref().unwrap_or("the task's branch");
+    let commit = m.commit.as_deref().map_or("", |c| c.get(..12).unwrap_or(c));
+    match m.outcome.as_str() {
+        "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
+        "merge" => format!("merged {branch} ({commit})"),
+        _ => format!(
+            "merging {branch} conflicts in {}; nothing was changed",
+            m.conflicts.join(", ")
+        ),
+    }
+}
+
+/// Reads keys and resizes on its own thread (crossterm's reads block) until stopped.
+pub struct Input {
+    stop: Arc<AtomicBool>,
+    /// Set while an editor owns the terminal, so its keys are not read here.
+    paused: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Input {
+    /// Starts reading into `sender`.
+    ///
+    /// # Errors
+    ///
+    /// When the thread cannot start.
+    pub fn start(sender: mpsc::Sender<Msg>) -> Result<Self, Error> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let hold = Arc::clone(&paused);
+        let thread = std::thread::Builder::new()
+            .name("openchef-tui-input".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    if hold.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    // Polling with a timeout lets the thread notice `stop`.
+                    match crossterm::event::poll(Duration::from_millis(100)) {
+                        Ok(false) => continue,
+                        Ok(true) => {}
+                        Err(_) => return,
+                    }
+                    let msg = match crossterm::event::read() {
+                        Ok(TermEvent::Key(k)) => Msg::Key(k),
+                        Ok(TermEvent::Resize(_, rows)) => Msg::Resize(rows),
+                        Ok(_) => continue,
+                        Err(_) => return,
+                    };
+                    if sender.blocking_send(msg).is_err() {
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| Error::Terminal(format!("start the input thread: {e}")))?;
+        Ok(Self {
+            stop,
+            paused,
+            thread: Some(thread),
+        })
+    }
+
+    /// The flag that pauses reading while an editor runs.
+    #[must_use]
+    pub fn pause_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.paused)
+    }
+}
+
+/// The real editor: leaves the TUI's screen, runs `$VISUAL` or `$EDITOR` (else `vi`,
+/// `notepad` on Windows) on a temporary file and comes back.
+fn system_editor(paused: Arc<AtomicBool>) -> Editor {
+    Arc::new(move |text: &str| {
+        paused.store(true, Ordering::Relaxed);
+        // Let the input thread finish its current poll before the editor reads keys.
+        std::thread::sleep(Duration::from_millis(120));
+        restore();
+        let result = run_editor(text);
+        let back = crossterm::terminal::enable_raw_mode().and_then(|()| {
+            crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+        });
+        paused.store(false, Ordering::Relaxed);
+        back.map_err(|e| format!("terminal: {e}"))?;
+        result
+    })
+}
+
+fn run_editor(text: &str) -> Result<String, String> {
+    let default = if cfg!(windows) { "notepad" } else { "vi" };
+    let command = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| default.to_owned());
+    let mut words = command.split_whitespace();
+    let program = words.next().unwrap_or(default);
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let file = std::env::temp_dir().join(format!(
+        "openchef-plan-{}-{unique}.json",
+        std::process::id()
+    ));
+    std::fs::write(&file, text).map_err(|e| format!("write {}: {e}", file.display()))?;
+    let status = std::process::Command::new(program)
+        .args(words)
+        .arg(&file)
+        .status();
+    let read = std::fs::read_to_string(&file);
+    // The temporary file is ours; failing to remove it leaves only clutter.
+    drop(std::fs::remove_file(&file));
+    match status {
+        Ok(s) if s.success() => read.map_err(|e| format!("read the plan back: {e}")),
+        Ok(s) => Err(format!("{program} exited with {s}")),
+        Err(e) => Err(format!("start {program}: {e}")),
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            // A panicked input thread has nothing left to clean up.
+            drop(t.join());
+        }
+    }
+}
+
+/// Puts the terminal in raw mode on the alternate screen and restores it on drop and
+/// on a panic, so the user's shell is never left broken.
+pub struct TerminalGuard;
+
+/// Leaves raw mode and the alternate screen; errors are ignored because there is no
+/// better terminal to report them on.
+fn restore() {
+    drop(crossterm::terminal::disable_raw_mode());
+    drop(crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::LeaveAlternateScreen,
+        crossterm::cursor::Show
+    ));
+}
+
+impl TerminalGuard {
+    /// Enters raw mode and the alternate screen and installs the panic hook.
+    ///
+    /// # Errors
+    ///
+    /// When the terminal refuses.
+    pub fn enter() -> Result<Self, Error> {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore();
+            previous(info);
+        }));
+        crossterm::terminal::enable_raw_mode()
+            .map_err(|e| Error::Terminal(format!("raw mode: {e}")))?;
+        let guard = Self;
+        crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+            .map_err(|e| Error::Terminal(format!("alternate screen: {e}")))?;
+        Ok(guard)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        restore();
+    }
+}
+
+/// Opens the TUI on this terminal until the user quits.
+///
+/// # Errors
+///
+/// When the terminal or the runtime cannot be set up, or drawing fails.
+pub fn run(connect: Connect, prefill: Option<&str>) -> Result<(), Error> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| Error::Terminal(format!("runtime: {e}")))?;
+    rt.block_on(async {
+        let guard = TerminalGuard::enter()?;
+        let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
+        let mut terminal =
+            Terminal::new(backend).map_err(|e| Error::Terminal(format!("terminal: {e}")))?;
+        let (sender, messages) = mpsc::channel(QUEUE);
+        let input = Input::start(sender.clone())?;
+        let editor = system_editor(input.pause_flag());
+        let mut app = App {
+            cwd: std::env::current_dir()
+                .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned()),
+            ..App::default()
+        };
+        if let Ok(size) = terminal.size() {
+            app.rows = size.height;
+        }
+        if let Some(text) = prefill {
+            // `openchef "<request>"`: the request waits in the input line for Enter.
+            app.input.set(text);
+            app.focus = crate::app::Focus::Input;
+        }
+        let result = session(
+            &mut terminal,
+            app,
+            sender,
+            messages,
+            connect,
+            editor,
+            |_| Control::Continue,
+        )
+        .await;
+        drop(input);
+        drop(guard);
+        result.map(drop)
+    })
+}

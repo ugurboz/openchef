@@ -7,6 +7,7 @@
 
 mod approvals;
 mod attempts;
+mod audit;
 mod db;
 mod debate;
 mod error;

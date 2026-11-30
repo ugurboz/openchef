@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 100, 24)"
+---
+┌ tasks ───────────────────────────┐┌ task aaaaaaaaa1 ─────────────────────────────────────────────┐
+│◆ aaaaaaaaa1 add rate limiting    ││⏸ awaiting_approval  pipeline, team, high importance          │
+│✔ bbbbbbbbb2 older but finished   ││press p to review the plan  openchef/aaaaaaaaa1  steps 1/2  de│
+│                                  ││add rate limiting                                             │
+│                ┌ plan — y approve · x reject · e edit · ↑↓ scroll · esc close ──┐                │
+│                │ Rate limiting                                                  │                │
+│                │                                                                │                │
+│                │ 1. middleware  [high]                                          │                │
+│                │    files   src/limit.rs                                        │                │
+│                │    verify  cargo test                                          │                │
+│                │    why     the core of it                                      │                │
+│                │                                                                │                │
+│                │ Open council findings:                                         │                │
+│                │   gpt/F1 [major] no burst limit                                │                │
+│                └────────────────────────────────────────────────────────────────┘                │
+│                                  ││                                                              │
+│                                  ││                                                              │
+│                                  ││                                                              │
+│                                  ││                                                              │
+└──────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
+┌ request ─────────────────────────────────────────────────────────────────────────────────────────┐
+│press / for commands or i to type a request                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+↑↓ scroll  pgup/pgdn  d debate  esc tasks  / command

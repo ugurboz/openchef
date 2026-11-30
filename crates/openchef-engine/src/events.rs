@@ -51,6 +51,15 @@ pub enum EventKind {
     /// `step`, `attempt`, `agent` (the implementer), `message` (why): the step stopped
     /// making progress; an escalation follows or the task needs attention (§7.5).
     Stagnated,
+    /// `step`, `status` (`integrated`, `conflict`, `verify_failed`), `message` (the
+    /// commit, the conflicting files or the verification summary): the `team` merge
+    /// queue's verdict on a finished step (D-041).
+    StepIntegrated,
+    /// `attempt`, `agent` (the auditor): the integration audit's review starts (D-042).
+    AuditStarted,
+    /// `status` (`clean`, `fixing`, `skipped`), `message` (the blockers sent to the fix
+    /// step, or why the review was skipped): the integration audit's outcome.
+    AuditFinished,
 }
 
 impl EventKind {
@@ -76,6 +85,9 @@ impl EventKind {
             Self::ArbitrationStarted => "arbitration_started",
             Self::ArbitrationFinished => "arbitration_finished",
             Self::Stagnated => "stagnated",
+            Self::StepIntegrated => "step_integrated",
+            Self::AuditStarted => "audit_started",
+            Self::AuditFinished => "audit_finished",
         }
     }
 }
