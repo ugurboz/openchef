@@ -956,3 +956,30 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a plan without scopes behaves as `isolated`; parallel steps share
   the task's debate budget through its atomic counter (D-040); a restart rebuilds the
   queue from branches. `pipeline` gains `--mode` and `--importance` (#52).
+
+## D-043 — TUI: an Elm-style client with a connection actor and an input thread
+*2026-11-30 · R6.1*
+
+- **Context:** §12.2 asks for a `ratatui` TUI that is only a client (§3): closing it never
+  stops work. Go had no TUI. The daemon API offers calls and per-task event
+  notifications (`task/watch`); there is no task-list notification yet.
+- **Options (structure):** (a) widgets holding their own state and calling the daemon,
+  or (b) one `App` state changed only by `update(app, msg) -> Vec<Cmd>`, drawn by a pure
+  `view(app, frame)`, with side effects as commands. **(I/O):** (c) crossterm's
+  `EventStream` (needs a `futures` dependency), or (d) a thread on
+  `crossterm::event::poll/read` feeding a channel. **(task list freshness):** (e) a new
+  daemon notification, or (f) polling `task/list` while the TUI is open.
+- **Challenge:** (a) spreads I/O through drawing code and cannot be tested without a
+  daemon and a terminal. (b) makes every behaviour a unit test on plain data and every
+  screen a `TestBackend` snapshot, and keeps the daemon behind one actor (D-030). (c) adds
+  a dependency for what a 60-line thread does. (e) is the better end state but changes the
+  API for one client; (f) costs one local call per second.
+- **Decision:** (b), (d), (f). The connection actor owns the `Client`, executes `Cmd`s
+  one at a time and turns results and notifications into `Msg`s; the input thread stops
+  on a flag. The terminal is restored on every exit path, a panic included. Keys follow
+  Claude Code and Codex: arrows/`j` `k` move, Enter opens, Esc goes back, PgUp/PgDn
+  scroll, Ctrl-C quits (it never cancels a task). `openchef` with no arguments opens the
+  TUI when stdout is a terminal and prints help otherwise.
+- **Consequences:** the TUI and `logs -f` format events separately (styled lines versus
+  plain text) from the same event vocabulary; a `task/updated` notification can replace
+  the polling later without touching `update`.

@@ -88,6 +88,15 @@ Exit: every `testdata/` replay passes; one turn + resume live on each runtime.
 
 ## R6 TUI — Elif (lead UI), Uğur (slash commands, approvals modal), İbo (Windows terminal parity)
 
+| Card | Title | Owner |
+|---|---|---|
+| R6.1 | TUI skeleton: app loop, daemon connection, task list, live task view | Elif |
+| R6.2 | Input line, submitting tasks, slash commands | Uğur |
+| R6.3 | Approvals and questions modal; plan approval with edit | Uğur |
+| R6.4 | Debate view (findings by phase and round) and diff rendering | Elif |
+| R6.5 | Progress tree widget | Elif |
+| R6.6 | Windows terminal parity | İbo |
+
 R6 includes the **progress tree** (maintainer idea, 2026-11-27): a small widget in the
 bottom-right corner of the TUI, one leaf per agent session of the task (up to 8), leaf
 colour = session state (idle, working, done, failed, waiting for quota), and the tree
