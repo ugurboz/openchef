@@ -119,6 +119,8 @@ pub struct RunRequest {
     pub permissions: Option<PermissionMode>,
     /// Runs the agents and verification inside OpenChef's OS sandbox (§21.3).
     pub sandbox: bool,
+    /// The workspace mode; `None` is isolated. `team` is for pipelines only (§8.1).
+    pub mode: Option<Mode>,
 }
 
 /// Everything known about one task.
@@ -329,10 +331,24 @@ impl Service {
             check()
                 .map_err(|why| Error::Invalid(format!("--sandbox is not available here: {why}")))?;
         }
+        let mode = req.mode.unwrap_or(Mode::Isolated);
+        if mode == Mode::Team && kind != Kind::Pipeline {
+            return Err(Error::Invalid(
+                "team mode runs a plan's steps side by side; use `openchef pipeline --mode team`"
+                    .into(),
+            ));
+        }
         let repo = Repo::open(&req.dir)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let permissions = self.inner.permissions(&repo.root, req.permissions)?;
+        if mode == Mode::Team && permissions == PermissionMode::BypassPermissions {
+            // Team workers share the integration branch's refs; bypass stays in one
+            // isolated worktree (§9.3).
+            return Err(Error::Invalid(
+                "bypassPermissions is only allowed in an isolated worktree".into(),
+            ));
+        }
         let importance = req.importance.unwrap_or(Importance::Normal);
         let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
         let now = self.inner.now();
@@ -343,7 +359,7 @@ impl Service {
             prompt: prompt.clone(),
             repo_root: repo.root.clone(),
             base_commit: None,
-            mode: Mode::Isolated,
+            mode,
             backend: if req.sandbox {
                 Backend::Sandbox
             } else {

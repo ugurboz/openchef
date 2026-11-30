@@ -64,7 +64,22 @@ pub(crate) fn pipeline(
     paths: &Paths,
     args: &PipelineArgs,
 ) -> anyhow::Result<i32> {
-    start(out, deps, paths, &args.run, Some(args.yes))
+    start(
+        out,
+        deps,
+        paths,
+        &args.run,
+        Some(&Pipeline {
+            yes: args.yes,
+            mode: args.mode.clone(),
+        }),
+    )
+}
+
+/// What a pipeline adds to a run.
+struct Pipeline {
+    yes: bool,
+    mode: Option<String>,
 }
 
 /// Starts a run (`pipeline` is `None`) or a pipeline and follows it.
@@ -73,7 +88,7 @@ fn start(
     deps: &Deps,
     paths: &Paths,
     args: &RunArgs,
-    pipeline: Option<bool>,
+    pipeline: Option<&Pipeline>,
 ) -> anyhow::Result<i32> {
     let dir = match &deps.cwd {
         Some(d) => d.clone(),
@@ -89,10 +104,18 @@ fn start(
             agent: args.agent.clone(),
             permission_mode: args.permission_mode.clone(),
             sandbox: args.sandbox,
+            importance: args.importance.clone(),
+            mode: pipeline.and_then(|p| p.mode.clone()),
         };
         let started = match pipeline {
             None => c.run(&params).await,
-            Some(yes) => c.pipeline(&PipelineParams { run: params, yes }).await,
+            Some(p) => {
+                c.pipeline(&PipelineParams {
+                    run: params,
+                    yes: p.yes,
+                })
+                .await
+            }
         };
         let t = match started {
             Ok(t) => t,
@@ -113,7 +136,7 @@ fn start(
         if !args.json {
             writeln!(out, "task {} on branch openchef/{}", t.id, t.id)?;
         }
-        let through_approval = pipeline == Some(true);
+        let through_approval = pipeline.is_some_and(|p| p.yes);
         let code = {
             let mut r = Renderer::new(out, args.json, args.quiet);
             follow(&mut c, &t.id, &mut r, through_approval).await
@@ -312,7 +335,14 @@ fn short_time(rfc3339: &str) -> String {
 
 fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
     let t = &d.task;
-    write!(out, "task     {} ({})\nstatus   {}", t.id, t.kind, t.status)?;
+    write!(out, "task     {} ({}", t.id, t.kind)?;
+    if t.mode != "isolated" {
+        write!(out, ", {}", t.mode)?;
+    }
+    if t.importance != "normal" {
+        write!(out, ", {} importance", t.importance)?;
+    }
+    write!(out, ")\nstatus   {}", t.status)?;
     if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
         write!(out, ": {reason}")?;
     }

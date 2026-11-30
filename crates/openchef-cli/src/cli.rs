@@ -203,6 +203,10 @@ pub(crate) struct RunArgs {
     /// sandbox cannot apply.
     #[arg(long)]
     pub(crate) sandbox: bool,
+    /// How much a mistake would hurt: sets debate depth, the reviewer's tier and effort
+    /// (default normal).
+    #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]
+    pub(crate) importance: Option<String>,
     /// Print only the final result.
     #[arg(short, long)]
     pub(crate) quiet: bool,
@@ -221,6 +225,11 @@ pub(crate) struct PipelineArgs {
     /// Run a valid plan without waiting for approval.
     #[arg(long)]
     pub(crate) yes: bool,
+    /// isolated: steps one after another in one worktree (default). team: steps whose
+    /// files do not overlap run side by side, each in its own worktree, and are merged
+    /// one at a time.
+    #[arg(long, value_name = "MODE", value_parser = ["isolated", "team"])]
+    pub(crate) mode: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]

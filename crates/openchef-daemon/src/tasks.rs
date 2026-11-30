@@ -241,6 +241,20 @@ fn plan_result(
     }
 }
 
+/// An optional vocabulary value; empty is none, anything unknown is refused.
+fn parse_opt<T>(v: Option<&str>) -> Result<Option<T>, RpcError>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    v.filter(|v| !v.is_empty())
+        .map(|v| {
+            v.parse::<T>()
+                .map_err(|e| rpc_error(CODE_TASK_INVALID, e.to_string()))
+        })
+        .transpose()
+}
+
 /// A run or pipeline request from its parameters.
 fn request(p: RunParams) -> Result<RunRequest, RpcError> {
     let dir = PathBuf::from(&p.dir);
@@ -250,21 +264,14 @@ fn request(p: RunParams) -> Result<RunRequest, RpcError> {
             "dir must be an absolute path",
         ));
     }
-    let permissions = p
-        .permission_mode
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .map(|m| {
-            m.parse::<PermissionMode>()
-                .map_err(|e| rpc_error(CODE_TASK_INVALID, e.to_string()))
-        })
-        .transpose()?;
+    let permissions: Option<PermissionMode> = parse_opt(p.permission_mode.as_deref())?;
     let req = RunRequest {
         prompt: p.prompt,
         dir,
         verify: p.verify,
         agent: p.agent,
-        importance: None,
+        importance: parse_opt(p.importance.as_deref())?,
+        mode: parse_opt(p.mode.as_deref())?,
         permissions,
         sandbox: p.sandbox,
     };
