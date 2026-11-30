@@ -536,3 +536,25 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
         })
     })
 }
+
+/// How the TUI dials the daemon: like the task commands, starting it when it is not
+/// running (§3); errors are the user-facing text.
+pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
+    let (start, paths) = (deps.start_daemon.clone(), paths.clone());
+    std::sync::Arc::new(move || {
+        let (start, paths) = (start.clone(), paths.clone());
+        Box::pin(async move {
+            match Client::dial(&paths.socket, CLIENT_NAME).await {
+                Err(openchef_api::Error::NotRunning) => {}
+                other => return other.map_err(|e| friendly(&e)),
+            }
+            match start {
+                Some(start) => start(&paths).map_err(|e| format!("{e:#}"))?,
+                None => drop(launch(&paths).await.map_err(|e| format!("{e:#}"))?),
+            }
+            Client::dial(&paths.socket, CLIENT_NAME)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    })
+}

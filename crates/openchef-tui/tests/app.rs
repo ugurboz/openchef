@@ -1,0 +1,255 @@
+//! D-043: the TUI's behaviour as plain data: messages in, state and daemon calls out,
+//! and the screens as `TestBackend` snapshots.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::wildcard_enum_match_arm
+)]
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use openchef_api::{TaskDetail, TaskWire};
+use openchef_core::TaskId;
+use openchef_engine::{Event, EventKind};
+use openchef_tui::{App, Cmd, Focus, Link, Msg};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
+
+const A: &str = "aaaaaaaaa1";
+const B: &str = "bbbbbbbbb2";
+
+fn task(id: &str, status: &str, created: &str, prompt: &str) -> TaskWire {
+    serde_json::from_value(json!({
+        "id": id, "kind": "pipeline", "mode": "team", "importance": "high", "status": status,
+        "prompt": prompt, "repo": "/r", "permissionMode": "manual",
+        "createdAt": created, "updatedAt": created
+    }))
+    .unwrap()
+}
+
+fn detail(id: &str) -> TaskDetail {
+    serde_json::from_value(json!({
+        "task": serde_json::to_value(task(id, "running", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
+        "steps": [{"index": 1, "title": "one", "status": "verified", "retries": 0},
+                  {"index": 2, "title": "two", "status": "running", "retries": 0}],
+        "attempts": [], "debate_turns": 2, "debate_budget": 8, "driving": true
+    }))
+    .unwrap()
+}
+
+fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ev(id: &str, kind: EventKind) -> Event {
+    Event::new(
+        &id.parse::<TaskId>().unwrap(),
+        time::OffsetDateTime::UNIX_EPOCH,
+        kind,
+    )
+}
+
+fn notice(id: &str, text: &str) -> Event {
+    let mut e = ev(id, EventKind::Notice);
+    e.message = Some(text.into());
+    e
+}
+
+/// An app connected to a daemon with two tasks.
+fn connected() -> App {
+    let mut app = App::default();
+    assert_eq!(app.update(Msg::Connected), [Cmd::RefreshTasks]);
+    app.update(Msg::Tasks(vec![
+        task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
+        task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
+    ]));
+    app
+}
+
+#[test]
+fn unfinished_tasks_come_first_and_the_selection_is_kept() {
+    let mut app = connected();
+    assert_eq!(app.tasks[0].id, A, "running before done");
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.selected_task().unwrap().id, B);
+    app.update(Msg::Tasks(vec![
+        task(B, "done", "2026-11-30T09:00:00Z", "x"),
+        task(A, "running", "2026-11-30T08:00:00Z", "x"),
+        task("ccccccccc3", "running", "2026-11-30T11:00:00Z", "new"),
+    ]));
+    assert_eq!(
+        app.selected_task().unwrap().id,
+        B,
+        "a refresh keeps the selection"
+    );
+    app.update(key(KeyCode::Char('j')));
+    assert_eq!(
+        app.selected_task().unwrap().id,
+        B,
+        "the last row stays selected"
+    );
+}
+
+#[test]
+fn opening_watches_and_switching_unwatches() {
+    let mut app = connected();
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Watch(A.into()), Cmd::Get(A.into())]
+    );
+    assert_eq!(app.focus, Focus::Task);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        Vec::new(),
+        "keys go to the task now"
+    );
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.focus, Focus::List);
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new(), "already open");
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Down));
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [
+            Cmd::Unwatch(A.into()),
+            Cmd::Watch(B.into()),
+            Cmd::Get(B.into())
+        ]
+    );
+}
+
+#[test]
+fn events_replay_then_follow_and_scrolling_holds_still() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: (0..30).map(|i| notice(A, &format!("past {i}"))).collect(),
+        omitted: 5,
+    });
+    let o = app.opened.as_ref().unwrap();
+    assert_eq!(o.transcript.len(), 31, "the omitted note and 30 events");
+    app.update(Msg::Event(Box::new(notice(B, "another task"))));
+    assert_eq!(app.opened.as_ref().unwrap().transcript.len(), 31);
+    app.update(key(KeyCode::PageUp));
+    let back = app.opened.as_ref().unwrap().back;
+    assert!(back > 0);
+    app.update(Msg::Event(Box::new(notice(A, "live"))));
+    assert_eq!(
+        app.opened.as_ref().unwrap().back,
+        back + 1,
+        "a scrolled view keeps its place"
+    );
+    app.update(key(KeyCode::End));
+    assert_eq!(app.opened.as_ref().unwrap().back, 0, "End follows again");
+    app.update(key(KeyCode::Home));
+    assert_eq!(app.opened.as_ref().unwrap().back, 32);
+    let mut status = ev(A, EventKind::TaskStatus);
+    status.status = Some("done".into());
+    assert_eq!(
+        app.update(Msg::Event(Box::new(status))),
+        [Cmd::Get(A.into()), Cmd::RefreshTasks],
+        "a status change refreshes the header and the list"
+    );
+}
+
+#[test]
+fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        app.update(Msg::Tick),
+        [Cmd::RefreshTasks, Cmd::Get(A.into())]
+    );
+    app.update(Msg::Disconnected("gone".into()));
+    assert_eq!(app.link, Link::Down("gone".into()));
+    assert_eq!(app.update(Msg::Tick), Vec::new());
+    assert_eq!(
+        app.update(Msg::Connected),
+        [Cmd::RefreshTasks, Cmd::Watch(A.into()), Cmd::Get(A.into())]
+    );
+}
+
+#[test]
+fn quitting_never_cancels() {
+    let mut app = connected();
+    let cmds = app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(app.quit && cmds.is_empty());
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Char('q')));
+    assert!(!app.quit, "q only quits from the list");
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Char('q')));
+    assert!(app.quit);
+}
+
+fn screen(app: &App, w: u16, h: u16) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let buf = t.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..h {
+        let line: String = (0..w).map(|x| buf[(x, y)].symbol().to_owned()).collect();
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// A live task: header, a step, a tool call, streamed text and verification.
+fn live() -> App {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(detail(A))));
+    let mut step = ev(A, EventKind::StepStarted);
+    (step.step, step.message) = (Some(2), Some("two".into()));
+    let mut call = ev(A, EventKind::Agent);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Bash".into(),
+            input: json!({"command": "cargo test"}),
+            signature: String::new(),
+        }),
+    });
+    let text = |t: &str| {
+        let mut e = ev(A, EventKind::Agent);
+        e.runtime = Some(openchef_runtime::Event {
+            at: time::OffsetDateTime::UNIX_EPOCH,
+            body: openchef_runtime::EventBody::Text(t.into()),
+        });
+        e
+    };
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![step, call, text("All tests "), text("pass.\nDone")],
+        omitted: 0,
+    });
+    app
+}
+
+#[test]
+fn wide_screen() {
+    insta::assert_snapshot!(screen(&live(), 100, 16));
+}
+
+#[test]
+fn narrow_screen_shows_one_pane() {
+    let mut app = live();
+    insta::assert_snapshot!("narrow_task", screen(&app, 60, 12));
+    app.update(key(KeyCode::Esc));
+    insta::assert_snapshot!("narrow_list", screen(&app, 60, 12));
+}
+
+#[test]
+fn disconnected_banner() {
+    let mut app = connected();
+    app.update(Msg::Disconnected("connection refused".into()));
+    insta::assert_snapshot!(screen(&app, 90, 8));
+}

@@ -1,0 +1,12 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 90, 8)"
+---
+daemon unreachable: connection refused; retrying
+┌ tasks ───────────────────────────┐┌ task ──────────────────────────────────────────────┐
+│◆ aaaaaaaaa1 add rate limiting    ││select a task and press Enter                       │
+│✔ bbbbbbbbb2 older but finished   ││                                                    │
+│                                  ││                                                    │
+│                                  ││                                                    │
+└──────────────────────────────────┘└────────────────────────────────────────────────────┘
+↑↓ select  enter open  tab task  r refresh  q quit
