@@ -48,8 +48,11 @@ host-critical actions.
    `[models.<profile>.chef]` for the session (`ctrl+s` also to config) and Chef rotates
    onto it with its state summary, then workers resume. CLI commands print the same
    notice and `openchef chef use <agent>` answers it. Meanwhile requests go to the
-   user. `--unattended`: no dialog; Chef moves to the provider with the most headroom
-   and the event and the report say so.
+   user. Chef nominates its successor when the economy ladder starts (tool
+   `nominate_successor(agent, reason)`; default = most headroom); the dialog preselects
+   it with a countdown and after `[chef] switch_after` (default 2 min) without an
+   answer, or in `--unattended` runs, Chef rotates onto the successor by itself; the
+   event and the report say so.
 4. **Fallback** only when every pool is exhausted; Chef restarts from its last summary
    on the first reset.
 
@@ -58,7 +61,7 @@ host-critical actions.
 `approve(request, reason)`, `deny(request, reason)`, `message(attempt, text)`,
 `restart(attempt, reason)`, `reassign(step, runtime, reason)`, `edit_plan(task, plan,
 reason)` (same validation as `plan edit`), `add_step` / `remove_step(task, …, reason)`
-(not for verified steps), `cancel(task, reason)`, `notify_user(text)`. Each call is an
+(not for verified steps), `cancel(task, reason)`, `notify_user(text)`, `nominate_successor(agent, reason)`. Each call is an
 event `chef_action {tool, target, reason}` and is checked by the daemon before it acts:
 a tool can never change permissions, rules, Chef's own authority or the debate budget.
 
@@ -91,4 +94,5 @@ actions with reasons; Chef's pool in the quota column.
 - [ ] Reserve: with Chef's pool at the reserve a worker step is routed elsewhere or
       waits, while Chef's own turn is admitted; economy ladder steps and unwinds; provider
       exhausted → workers paused + `chef_provider_needed`, the choice resumes them with
-      the summary; unattended → automatic move; all pools exhausted → fallback, resume on reset.
+      the summary; no answer within `switch_after` or unattended → automatic move to the
+      nominated successor; all pools exhausted → fallback, resume on reset.

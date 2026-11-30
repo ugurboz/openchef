@@ -1082,9 +1082,11 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   provider; (3) if its provider still runs dry, OpenChef **forces the user to switch
   Chef's provider** (maintainer, same day): a blocking Chef-provider dialog in the TUI
   (a notice on every CLI command) lists the other providers with their remaining quota;
-  until one is chosen no new worker turn starts and requests go to the user. In an
-  `--unattended` run nobody can answer, so Chef moves to the provider with the most
-  headroom by itself and the report says so; (4) only when every provider is exhausted
+  until one is chosen no new worker turn starts and requests go to the user. Chef
+  names its own successor ahead of time (when the economy ladder starts) and the dialog
+  preselects it; if the user does not answer within `[chef] switch_after` (default
+  2 min), or the run is `--unattended`, Chef moves to that successor by itself (or the
+  provider with the most headroom if none was named) and the event and report say so; (4) only when every provider is exhausted
   does the pre-Chef fallback apply, and Chef resumes on the first reset.
 - **Consequences:** new crate-level actor `chef` in the daemon with one long-lived
   session that is rotated with a state summary when its context fills; a Chef quota line
