@@ -87,8 +87,10 @@ jobs:
           name: artifacts-plan-dist-manifest
           path: plan-dist-manifest.json
 
-  # Hand fix: dist 0.34 renders this path as `$/.github/...` (dist-workspace.toml).
+  # Hand fixes (dist-workspace.toml): dist 0.34 renders this path as `$/.github/...`,
+  # and the gate runs only for a tag; pull requests already run ci.yml themselves.
   custom-ci:
+    if: ${{ !github.event.pull_request }}
     uses: ./.github/workflows/ci.yml
     secrets: inherit
 

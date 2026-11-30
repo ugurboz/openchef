@@ -40,9 +40,10 @@ publish-jobs = ["homebrew"]
 # The full CI suite (ci.yml, reusable) runs on the tagged commit before anything is
 # built or published.
 plan-jobs = ["./ci"]
-# dist 0.34 renders a local plan job as `uses: $/.github/...`, so release.yml carries a
-# one-line hand fix (`./.github/...`, commented above the job) and dist must not treat
-# it as stale. To regenerate: comment this line out, run `dist generate --mode=ci`,
+# dist 0.34 renders a local plan job as `uses: $/.github/...` and runs it on pull
+# requests too, so release.yml carries two hand fixes (`./.github/...` and
+# `if: ${{ !github.event.pull_request }}`, commented above the job) and dist must not
+# treat it as stale. To regenerate: comment this line out, run `dist generate --mode=ci`,
 # restore it and re-apply the fix.
 allow-dirty = ["ci"]
 # Build provenance (Sigstore, keyless) for every artifact: `gh attestation verify`.
