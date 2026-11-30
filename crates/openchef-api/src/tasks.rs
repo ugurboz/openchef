@@ -17,6 +17,8 @@ pub const METHOD_TASK_GET: &str = "task/get";
 pub const METHOD_TASK_CANCEL: &str = "task/cancel";
 /// Restarts a task that needs attention.
 pub const METHOD_TASK_RETRY: &str = "task/retry";
+/// Brings a done task's branch into the user's branch.
+pub const METHOD_TASK_MERGE: &str = "task/merge";
 /// Returns a task's past events, then streams new ones as [`NOTIFY_EVENT`] until
 /// [`METHOD_TASK_UNWATCH`] or the connection closes.
 pub const METHOD_TASK_WATCH: &str = "task/watch";
@@ -62,6 +64,21 @@ pub struct RunParams {
     /// pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+}
+
+/// `task/merge`'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeResult {
+    /// The task.
+    pub task: TaskWire,
+    /// `fast_forward`, `merge` or `conflict`.
+    pub outcome: String,
+    /// The user's branch's new commit (not on a conflict).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The conflicting files; the merge was aborted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
 }
 
 /// Names a task.
@@ -394,6 +411,16 @@ impl Client {
     /// When the call fails.
     pub async fn retry(&self, id: &str) -> Result<TaskWire, Error> {
         self.call(METHOD_TASK_RETRY, TaskParams { id: id.to_owned() })
+            .await
+    }
+
+    /// Brings a done task's branch into the user's current branch.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn merge(&self, id: &str) -> Result<MergeResult, Error> {
+        self.call(METHOD_TASK_MERGE, TaskParams { id: id.to_owned() })
             .await
     }
 

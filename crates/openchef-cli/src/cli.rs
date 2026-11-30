@@ -78,6 +78,12 @@ pub(crate) enum Command {
     Cancel(TaskArgs),
     /// Retry a task that needs attention or waits for quota.
     Retry(TaskArgs),
+    /// Bring a done task's branch into your current branch.
+    ///
+    /// Fast-forwards your branch to the task's branch when it can, else makes a merge
+    /// commit. Refuses a detached HEAD or uncommitted changes to tracked files; a
+    /// conflict is aborted and its files listed, leaving your branch as it was.
+    Merge(TaskArgs),
     /// List requests and questions waiting for you.
     ///
     /// Lists what agents are waiting for: permission requests (answer with `openchef
@@ -361,9 +367,5 @@ pub(crate) enum OnOff {
 }
 
 /// Commands of §12.1 that later milestones build, and the milestone that does.
-pub(crate) const PENDING: &[(&str, &str)] = &[
-    ("merge", "R5"),
-    ("deferred", "R7"),
-    ("report", "R7"),
-    ("attach", "R3"),
-];
+pub(crate) const PENDING: &[(&str, &str)] =
+    &[("deferred", "R7"), ("report", "R7"), ("attach", "R3")];

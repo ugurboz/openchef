@@ -489,3 +489,30 @@ pub(crate) fn act(
         Ok(exit::OK)
     })
 }
+
+/// `openchef merge`: brings a done task's branch into the user's branch. A conflict
+/// fails with its files; nothing changed.
+pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
+    client_runtime()?.block_on(async {
+        let c = connect(None, paths).await?;
+        let result = c.merge(&args.task).await;
+        c.close();
+        let m = result.map_err(|e| api(&e))?;
+        let branch = m.task.branch.as_deref().unwrap_or("");
+        let commit = short_sha(m.commit.as_deref().unwrap_or(""));
+        let text = match m.outcome.as_str() {
+            "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
+            "merge" => format!("merged {branch} ({commit})"),
+            _ => format!(
+                "merging {branch} conflicts in {}; nothing was changed",
+                m.conflicts.join(", ")
+            ),
+        };
+        report(out, args.json, &m, &text)?;
+        Ok(if m.outcome == "conflict" {
+            exit::FAILURE
+        } else {
+            exit::OK
+        })
+    })
+}

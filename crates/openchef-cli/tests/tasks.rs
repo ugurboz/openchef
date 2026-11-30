@@ -1122,3 +1122,86 @@ fn plan_shows_open_council_findings() {
         "status:\n{detail}"
     );
 }
+
+/// #52, R5.5: `pipeline --mode team --importance high` reaches the task, and `status`
+/// shows both.
+#[test]
+fn pipeline_mode_and_importance_reach_the_task() {
+    let e = CliEnv::new();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let (code, out, err) = e.cli(&[
+        "pipeline",
+        "--detach",
+        "--mode",
+        "team",
+        "--importance",
+        "high",
+        "plan it",
+    ]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let id = task_id_from(&out);
+    let (_, json_out, _) = e.cli(&["status", &id, "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(doc["task"]["mode"], "team", "{json_out}");
+    assert_eq!(doc["task"]["importance"], "high", "{json_out}");
+    let (_, detail, _) = e.cli(&["status", &id]);
+    assert!(
+        detail.contains("(pipeline, team, high importance)"),
+        "{detail}"
+    );
+    let (code, _, err) = e.cli(&["run", "--mode", "team", "x"]);
+    assert_eq!(code, exit::USAGE, "run has no --mode: {err}");
+    let (code, _, err) = e.cli(&["cancel", &id]);
+    assert_eq!(code, exit::OK, "{err}");
+}
+
+/// Runs a task that writes `file` and returns its id once it is done.
+fn done_task(e: &CliEnv, file: &'static str, text: &'static str) -> String {
+    e.claude.push([Turn::editing("done", move |d: &Path| {
+        std::fs::write(d.join(file), text).map_err(|e| e.to_string())
+    })]);
+    let (code, out, err) = e.cli(&["run", "-q", "write it"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    task_id_from(&out)
+}
+
+/// R5.5: `openchef merge` fast-forwards a clean branch, makes a merge commit when the
+/// user's branch moved, refuses uncommitted changes and reports a conflict unchanged.
+#[test]
+fn merge_brings_a_task_into_the_users_branch() {
+    let e = CliEnv::new();
+    let first = done_task(&e, "a.txt", "a\n");
+    let (code, out, err) = e.cli(&["merge", &first]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(out.starts_with("fast-forwarded to openchef/"), "{out}");
+    assert!(e.repo.join("a.txt").exists());
+
+    let second = done_task(&e, "b.txt", "b\n");
+    std::fs::write(e.repo.join("mine.txt"), "m\n").unwrap();
+    git(&e.repo, &["add", "mine.txt"]);
+    let (code, _, err) = e.cli(&["merge", &second]);
+    assert_eq!(code, exit::FAILURE, "a staged change is refused");
+    assert!(err.contains("uncommitted changes"), "{err}");
+    git(&e.repo, &["commit", "--quiet", "-m", "mine"]);
+    let (code, out, err) = e.cli(&["merge", &second]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(out.starts_with("merged openchef/"), "{out}");
+    assert!(e.repo.join("b.txt").exists());
+
+    let third = done_task(&e, "mine.txt", "theirs\n");
+    std::fs::write(e.repo.join("mine.txt"), "ours\n").unwrap();
+    git(&e.repo, &["commit", "--quiet", "-am", "ours"]);
+    let (code, out, err) = e.cli(&["merge", &third]);
+    assert_eq!(code, exit::FAILURE, "{err}\n{out}");
+    assert!(out.contains("conflicts in mine.txt"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(e.repo.join("mine.txt")).unwrap(),
+        "ours\n",
+        "the conflict was aborted"
+    );
+    let (code, _, err) = e.cli(&["merge", "zzzzzzzzzz"]);
+    assert_eq!(code, exit::FAILURE, "{err}");
+}

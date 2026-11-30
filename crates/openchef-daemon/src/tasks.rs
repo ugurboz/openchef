@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use openchef_api::{
     CODE_APPROVAL_SETTLED, CODE_INVALID_PARAMS, CODE_TASK_INVALID, EditParams, FindingWire,
     ListParams, METHOD_PLAN_APPROVE, METHOD_PLAN_EDIT, METHOD_PLAN_GET, METHOD_PLAN_REJECT,
-    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_PIPELINE, METHOD_TASK_RETRY,
-    METHOD_TASK_RUN, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
-    PipelineParams, PlanResult, RejectParams, RunParams, TaskDetail, TaskParams, TaskWire,
-    WatchEnded, WatchParams, WatchResult, finished, rpc_error,
+    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_PIPELINE,
+    METHOD_TASK_RETRY, METHOD_TASK_RUN, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH, MergeResult,
+    NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, PlanResult, RejectParams, RunParams,
+    TaskDetail, TaskParams, TaskWire, WatchEnded, WatchParams, WatchResult, finished, rpc_error,
 };
 use openchef_core::{PermissionMode, TaskId};
+
 use openchef_engine::plan::Plan;
-use openchef_engine::service::{Error as ServiceError, RunRequest, Service, Subscription};
+use openchef_engine::service::{Error as ServiceError, Merged, RunRequest, Service, Subscription};
 use openchef_runtime::linerpc::RpcError;
 use openchef_store::TaskFilter;
 use serde::Serialize;
@@ -92,6 +93,10 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
     methods.insert(
         METHOD_TASK_RETRY.into(),
         method(&h, |h, _, p| async move { h.retry(p).await }),
+    );
+    methods.insert(
+        METHOD_TASK_MERGE.into(),
+        method(&h, |h, _, p| async move { h.merge(p).await }),
     );
     methods.insert(
         METHOD_TASK_WATCH.into(),
@@ -328,6 +333,26 @@ impl Handlers {
             .await
             .map_err(|e| rpc_err(&e))?;
         encode(&TaskWire::from(&t))
+    }
+
+    async fn merge(&self, params: Value) -> Result<Value, RpcError> {
+        let p: TaskParams = decode_required(params)?;
+        let (t, merged) = self
+            .service
+            .merge(&task_id(&p.id)?)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        let (outcome, commit, conflicts) = match merged {
+            Merged::FastForward(c) => ("fast_forward", Some(c), Vec::new()),
+            Merged::Merge(c) => ("merge", Some(c), Vec::new()),
+            Merged::Conflict(files) => ("conflict", None, files),
+        };
+        encode(&MergeResult {
+            task: TaskWire::from(&t),
+            outcome: outcome.to_owned(),
+            commit,
+            conflicts,
+        })
     }
 
     /// Subscribes the connection to a task's events. Live events are forwarded as
