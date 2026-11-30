@@ -246,6 +246,8 @@ fn start_daemon(
                     let mut cfg =
                         Config::new(store.clone(), runtimes, router, spec_for, &init_paths.home);
                     cfg.sleep = Some(Arc::new(|_| Box::pin(async {})));
+                    // As the daemon does: verification finds its tools.
+                    cfg.verify_env = openchef_engine::verify::minimal_env(std::env::vars_os(), &[]);
                     let service = Service::new(ServiceDeps {
                         engine: cfg,
                         event_dir: init_paths.sessions.clone(),
@@ -1204,4 +1206,255 @@ fn merge_brings_a_task_into_the_users_branch() {
     );
     let (code, _, err) = e.cli(&["merge", "zzzzzzzzzz"]);
     assert_eq!(code, exit::FAILURE, "{err}");
+}
+
+/// R5 exit criterion (§19): a plan of `steps` `(title, files)` at `importance`, with no
+/// verification but `verify` on every step.
+fn plan_of(steps: &[(&str, &str)], importance: &str, verify: Option<&str>) -> String {
+    let steps: Vec<serde_json::Value> = steps
+        .iter()
+        .map(|(title, file)| {
+            json!({"title": title, "prompt": format!("write {file}"), "files": [file],
+                "verify": verify, "size": "small", "importance": importance, "reason": "r"})
+        })
+        .collect();
+    json!({"title": "Goal", "steps": steps}).to_string()
+}
+
+fn findings(list: &[(&str, &str, Option<&str>)]) -> String {
+    let f: Vec<serde_json::Value> = list
+        .iter()
+        .map(|(id, severity, file)| {
+            json!({"id": id, "severity": severity, "file": file, "claim": format!("{id} is wrong"),
+                "evidence": "see the diff", "fix": "change it"})
+        })
+        .collect();
+    json!({ "findings": f }).to_string()
+}
+
+/// Writes `file` in the agent's worktree.
+fn writes(file: &'static str) -> Turn {
+    Turn::editing("done", move |d: &Path| {
+        std::fs::write(d.join(file), format!("{file}\n")).map_err(|e| e.to_string())
+    })
+}
+
+/// Writes `s<N>.txt` for the team worker of step N (`<task>.step-N`).
+fn writes_own_step() -> Turn {
+    Turn::editing("done", |d: &Path| {
+        let name = d.file_name().unwrap().to_string_lossy().into_owned();
+        let n = name
+            .rsplit_once(".step-")
+            .map_or("0", |(_, n)| n)
+            .to_owned();
+        std::fs::write(d.join(format!("s{n}.txt")), "x\n").map_err(|e| e.to_string())
+    })
+}
+
+/// The files on the task's branch.
+fn task_files(e: &CliEnv, id: &str) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["ls-tree", "-r", "--name-only", &format!("openchef/{id}")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// R5 exit: a `high` multi-step pipeline across two providers, isolated: council,
+/// a review per step and the integration audit by the provider that implemented no
+/// step; then `merge` brings it into the user's branch.
+#[test]
+fn e2e_high_pipeline_isolated_across_providers() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(
+            &[("a", "a.txt"), ("b", "b.txt")],
+            "high",
+            Some("git --version"),
+        )),
+        writes("a.txt"),
+        writes("b.txt"),
+    ]);
+    codex.push([
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[("F1", "major", Some("b.txt"))])),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "--importance", "high", "build it"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    for want in [
+        "plan critique by gpt",
+        "review by gpt",
+        "integration audit by gpt",
+        "integration audit: no blockers",
+    ] {
+        assert!(out.contains(want), "output lacks {want:?}:\n{out}");
+    }
+    let id = task_id_from(&out);
+    assert_eq!(task_files(&e, &id), ["a.txt", "b.txt"]);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    for want in [
+        "(pipeline, high importance)",
+        "status   done",
+        "audit\n",
+        "audit gpt on chatgpt-plus: succeeded",
+        "open     F1 major   b.txt  F1 is wrong",
+    ] {
+        assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
+    }
+    let (_, plan, _) = e.cli(&["plan", &id]);
+    assert!(
+        !plan.contains("F1"),
+        "the audit's findings are not the plan's:\n{plan}"
+    );
+    let (code, merged, err) = e.cli(&["merge", &id]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(merged.starts_with("fast-forwarded"), "{merged}");
+    assert_eq!(codex.turns().len(), 4, "critic, two reviews, auditor");
+}
+
+/// R5 exit: the same in `team` mode: disjoint steps side by side, the queue integrates
+/// them, an audit blocker comes back as one fix step.
+#[test]
+fn e2e_high_pipeline_team_with_an_audit_fix() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(
+            &[("one", "s1.txt"), ("two", "s2.txt")],
+            "high",
+            None,
+        )),
+        writes_own_step(),
+        writes_own_step(),
+        writes("s1.txt"),
+    ]);
+    codex.push([
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[("F1", "blocker", Some("s1.txt"))])),
+    ]);
+    let (code, out, err) = e.cli(&[
+        "pipeline",
+        "--yes",
+        "--mode",
+        "team",
+        "--importance",
+        "high",
+        "-q",
+        "build it",
+    ]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(
+        out.contains("integration audit: 1 blocker(s) (F1) go to step 3"),
+        "{out}"
+    );
+    let id = task_id_from(&out);
+    assert_eq!(task_files(&e, &id), ["s1.txt", "s2.txt"]);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    for want in [
+        "(pipeline, team, high importance)",
+        "step 3  verified Fix the integration audit's blockers",
+        "open     F1 blocker s1.txt  F1 is wrong",
+    ] {
+        assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
+    }
+    assert_eq!(
+        codex.turns().len(),
+        4,
+        "no review of the fix step, no second audit"
+    );
+}
+
+/// R5 exit: debate depth follows importance: `low` gets no other provider at all,
+/// `normal` one review per step and no council or audit.
+#[test]
+fn e2e_debate_depth_follows_importance() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(&[("a", "a.txt")], "low", None)),
+        writes("a.txt"),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "--importance", "low", "cheap"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(codex.turns().is_empty(), "low: no debate");
+
+    e.claude.push([
+        Turn::completed(plan_of(&[("a", "a.txt"), ("b", "b.txt")], "normal", None)),
+        writes("a.txt"),
+        writes("b.txt"),
+    ]);
+    codex.push([
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "usual"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let turns = codex.turns();
+    assert!(
+        turns.len() == 2
+            && turns
+                .iter()
+                .all(|t| t.starts_with("You are the reviewer (round 1)")),
+        "normal: one review per step, no council or audit: {turns:?}"
+    );
+}
+
+/// R5 exit: the quota breaker: an implementer out of quota fails over to the other
+/// provider, whose work is reviewed by the first; the task is done.
+#[test]
+fn e2e_quota_failover_mid_pipeline() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(&[("a", "a.txt")], "normal", Some("git --version"))),
+        Turn::failing(FailureKind::QuotaExhausted, "out of quota"),
+        Turn::completed(findings(&[])),
+    ]);
+    codex.push([writes("a.txt")]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "failover"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let id = task_id_from(&out);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    for want in [
+        "opus on claude-max: failed_over",
+        "gpt on chatgpt-plus: succeeded",
+        "review opus on claude-max: succeeded",
+    ] {
+        assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
+    }
+}
+
+/// R5 exit: the stagnation breaker: the same verification failure twice escalates once
+/// to the other provider, then the task needs attention.
+#[test]
+fn e2e_stagnation_escalates_then_needs_attention() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(
+            &[("a", "a.txt")],
+            "normal",
+            Some("git cat-file -e HEAD:never.txt"),
+        )),
+        writes("a.txt"),
+        Turn::completed("tried again"),
+    ]);
+    codex.push([Turn::completed("tried something else")]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "stuck"]);
+    assert_eq!(code, exit::FAILURE, "{err}\n{out}");
+    assert!(out.contains("stagnated"), "{out}");
+    let id = task_id_from(&out);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    assert!(detail.contains("status   needs_attention"), "{detail}");
+    assert_eq!(codex.turns().len(), 1, "one escalation turn");
 }
