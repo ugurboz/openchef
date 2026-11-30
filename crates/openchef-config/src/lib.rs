@@ -9,6 +9,7 @@ mod defaults;
 mod doctor;
 mod error;
 mod model;
+mod models;
 mod paths;
 mod raw;
 
@@ -19,4 +20,6 @@ pub use model::{
     Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Layout, Phase, PhaseRouting,
     PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
+pub use models::{Column, Models, Pin, Target, column};
 pub use paths::{HOME_ENV, Paths};
+pub use raw::with_models;
