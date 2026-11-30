@@ -146,7 +146,16 @@ mod socket {
             ),
             ("openchef.v1", "test", std::process::id())
         );
-        let st = c.status().await.unwrap();
+        // `start` proves readiness with a probe connection that it closes at once; the
+        // server deregisters it asynchronously, so wait until only `c` is counted.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let st = loop {
+            let st = c.status().await.unwrap();
+            if st.connections == 1 || Instant::now() >= deadline {
+                break st;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         assert_eq!(
             (st.socket.clone(), st.connections),
             (r.paths.socket.clone(), 1)
