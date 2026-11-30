@@ -935,7 +935,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   task, or (d) one Tokio task per worker with its own `Run`. **(queue state):** (e) a
   queue table, or (f) derived from git: trailers on the integration and step branches.
   **(paths):** (g) Â§8's `<task>/step-N` and `openchef/<task>/step-N`, or (h)
-  `<task>.steps/step-N` and `openchef/<task>-step-N`.
+  `<task>.step-N` (a sibling of `<task>`) and `openchef/<task>-step-N`.
 - **Challenge:** declared dependencies (a) need a schema change and a planner that gets
   them right; scopes (b) already exist, are validated and are what makes a merge
   conflict likely, and an unscoped step simply serializes. (c) would need a futures
@@ -943,7 +943,8 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   unchanged with a per-worker workspace and base. A queue table (e) can disagree with git
   after a crash between a merge and its row; (f) cannot. (g) nests a worktree inside the
   integration worktree (its commit would stage a gitlink) and the ref
-  `openchef/<task>/step-N` cannot coexist with `openchef/<task>`.
+  `openchef/<task>/step-N` cannot coexist with `openchef/<task>`. A sibling keeps every
+  worktree at `<worktrees>/<repo>/<name>`, which the sandbox reads the repository from.
 - **Decision:** (b), (d), (f), (h). At most `Limits::team_workers` (3) workers; a
   worker's park is reported to the coordinator, which parks the task only when nothing
   else can run. A worker commits on its step branch and leaves the step `running`; the

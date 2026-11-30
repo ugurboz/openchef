@@ -61,7 +61,8 @@ impl<'w> Renderer<'w> {
                     self.arbitration(ev)
                 }
                 EventKind::Stagnated => self.stagnated(ev),
-                EventKind::ReviewStarted
+                EventKind::StepIntegrated
+                | EventKind::ReviewStarted
                 | EventKind::ReviewFinished
                 | EventKind::CouncilStarted
                 | EventKind::CouncilFinished
@@ -134,6 +135,20 @@ impl<'w> Renderer<'w> {
             )),
             EventKind::ArbitrationFinished => self.arbitration(ev),
             EventKind::Stagnated => self.stagnated(ev),
+            EventKind::StepIntegrated => self.integrated(ev),
+        }
+    }
+
+    /// The merge queue's verdict on a `team` step.
+    fn integrated(&mut self, ev: &Event) -> io::Result<()> {
+        let step = ev.step.unwrap_or(0);
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        match ev.status.as_deref().unwrap_or("") {
+            "integrated" => self.line(&format!("  ⇢ step {step} integrated ({msg})")),
+            "conflict" => self.line(&format!("  ! step {step} conflicts in {msg}; sent back")),
+            _ => self.line(&format!(
+                "  ! step {step} fails verification on the integrated work ({msg}); sent back"
+            )),
         }
     }
 

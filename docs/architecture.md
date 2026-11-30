@@ -606,7 +606,7 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 ### 8.2 Rules
 
 - Worktrees live under `~/.openchef/worktrees/<repo-id>/<task-id>` (team workers in
-  `<task-id>.steps/step-N`), outside the
+  `<task-id>.step-N`), outside the
   repository, so they never appear in the user's `git status`.
 - The user's working tree and current branch are **never** written by OpenChef except by
   `openchef merge`, which refuses to run on a dirty tree.

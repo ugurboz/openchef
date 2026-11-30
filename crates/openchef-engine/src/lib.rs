@@ -24,6 +24,7 @@ mod runtimes;
 pub mod service;
 mod session;
 mod step;
+mod team;
 mod turn;
 pub mod verify;
 

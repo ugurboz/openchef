@@ -188,6 +188,40 @@ impl Worktree {
         Ok(true)
     }
 
+    /// Saves the change made by the branch's last commit (`HEAD^..HEAD`, binary
+    /// included) to `file`: a team step's commit before the queue sends it back (D-041).
+    /// Returns whether there was anything to save; no file is written otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Git or file system failures.
+    pub async fn save_head_patch(&self, file: &Path) -> Result<bool, Error> {
+        let patch = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &[
+                    "diff",
+                    "--binary",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "HEAD^",
+                    "HEAD",
+                ],
+            )
+            .await?;
+        if patch.is_empty() {
+            return Ok(false);
+        }
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io("create patch directory", e))?;
+        }
+        std::fs::write(file, patch)
+            .map_err(|e| Error::io(format!("write patch {}", file.display()), e))?;
+        Ok(true)
+    }
+
     /// The worktree's content as a git tree id: every uncommitted change (staged,
     /// unstaged, untracked; [`CONTROL_DIR`] excluded) on top of HEAD. Equal ids mean equal
     /// content, so a loop can tell when work returns to an earlier state. The index is

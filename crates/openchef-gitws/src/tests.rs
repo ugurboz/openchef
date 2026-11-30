@@ -457,10 +457,7 @@ async fn diff_shows_tracked_and_untracked_changes() {
 async fn worker(f: &mut Fixture, integration: &Worktree, n: u32) -> Worktree {
     let tip = integration.head().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir
-        .path()
-        .join("k3m9x2q7ab.steps")
-        .join(format!("step-{n}"));
+    let path = dir.path().join(format!("k3m9x2q7ab.step-{n}"));
     f.dirs.push(dir);
     f.repo
         .create_worktree(&path, &format!("openchef/k3m9x2q7ab-step-{n}"), &tip)
@@ -520,6 +517,21 @@ async fn rebase_conflict_is_aborted_and_reported() {
     assert!(
         main.fast_forward(&two.branch).await.is_err(),
         "not a descendant"
+    );
+    let patch = two
+        .path
+        .join(CONTROL_DIR)
+        .join("patches")
+        .join("step-2.patch");
+    assert!(two.save_head_patch(&patch).await.unwrap());
+    let text = read(&patch);
+    assert!(text.contains("+two"), "the step's own change: {text}");
+    two.reset_to(&main.head().await.unwrap()).await.unwrap();
+    assert!(patch.exists(), "the patch survives the reset");
+    assert_eq!(
+        read(&two.path.join("README.md")),
+        "one\n",
+        "back at the tip"
     );
 }
 
