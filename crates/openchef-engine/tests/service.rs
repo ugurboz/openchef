@@ -1664,6 +1664,7 @@ async fn reopened_finding_escalates() {
                 council_critics: 0,
                 council_rounds: 0,
                 review_rounds: 3,
+                audit: false,
             },
         );
     });
@@ -1756,7 +1757,8 @@ async fn reviewer_out_of_quota_is_skipped_for_quota() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fix_turn_out_of_quota_fails_over_and_review_continues() {
     let e = env().await;
-    let s = e.service();
+    // Only the step's review is under test; the integration audit has its own tests.
+    let s = e.service_deps(|d| without_audit(&mut d.engine.debate));
     let id = approved_pipeline(&e, &s, "high").await;
     e.claude.push([
         Turn::editing("done", write_file),
@@ -1883,6 +1885,15 @@ async fn pressure_lowers_the_debate() {
         "{notices:?}"
     );
     stop(&s).await;
+}
+
+/// Turns the integration audit off for every importance.
+fn without_audit(debate: &mut openchef_core::Debate) {
+    for i in openchef_core::Importance::ALL {
+        let mut d = debate.depth(*i);
+        d.audit = false;
+        debate.set_depth(*i, d);
+    }
 }
 
 /// R5.5: a team pipeline with the given `(title, files)` steps, low importance (no
@@ -2159,4 +2170,301 @@ async fn team_mode_requests_are_checked() {
         Err(Error::Invalid(_))
     ));
     stop(&s).await;
+}
+
+/// R5.6: a `high` pipeline of the given `(title, verify)` steps, its plan locked by a
+/// clean critic, awaiting approval. Steps write `<title>.txt`.
+async fn audited_pipeline(e: &Env, s: &Service, steps: &[(&str, Option<&str>)]) -> TaskId {
+    let steps: Vec<serde_json::Value> = steps
+        .iter()
+        .map(|(title, verify)| {
+            serde_json::json!({"title": title, "prompt": format!("write {title}.txt"),
+                "files": [format!("{title}.txt")], "verify": verify, "size": "small",
+                "importance": "high", "reason": "r"})
+        })
+        .collect();
+    e.claude.push([Turn::completed(
+        serde_json::json!({"title": "T", "steps": steps}).to_string(),
+    )]);
+    e.codex.push([Turn::completed(council_answer(&[]))]);
+    let mut req = e.run("audited work");
+    req.importance = Some(openchef_core::Importance::High);
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    t.id
+}
+
+/// Writes `<name>.txt` in the session's directory.
+fn writes(name: &'static str) -> Turn {
+    Turn::editing("done", move |dir: &Path| {
+        std::fs::write(dir.join(format!("{name}.txt")), "x\n").map_err(|e| e.to_string())
+    })
+}
+
+async fn audit_events(s: &Service, id: &TaskId) -> Vec<(String, String)> {
+    events_of(s, id, EventKind::AuditFinished)
+        .await
+        .into_iter()
+        .map(|ev| {
+            (
+                ev.status.unwrap_or_default(),
+                ev.message.unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// After the last step of a `high` pipeline, a provider that implemented no step reads
+/// the whole diff; a clean audit leaves the task done, its majors and nits reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
+    let e = env().await;
+    let s = e.service();
+    let id = audited_pipeline(&e, &s, &[("a", Some("git --version")), ("b", None)]).await;
+    e.claude.push([writes("a"), writes("b")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[
+            ("F1", "major", Some("a.txt")),
+            ("F2", "nit", None),
+        ])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let audit = e.codex.turns().pop().unwrap();
+    assert!(
+        audit.contains("integration auditor")
+            && audit.contains("+x")
+            && audit.contains("1. a (scope: a.txt)")
+            && audit.contains("2. b (scope: b.txt)")
+            && audit.contains("`git --version`"),
+        "{audit}"
+    );
+    let attempts = e.store.attempts(&id).await.unwrap();
+    let auditor = attempts
+        .iter()
+        .find(|a| a.role == openchef_core::AttemptRole::Audit)
+        .unwrap();
+    assert_eq!((auditor.runtime.as_str(), auditor.step_index), ("codex", 0));
+    assert_eq!(
+        e.store.audit(&id).await.unwrap(),
+        Some(openchef_core::Audit::Clean)
+    );
+    let audit_findings: Vec<(String, String)> = e
+        .store
+        .findings(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.phase == "audit")
+        .map(|f| (f.finding, f.status))
+        .collect();
+    assert_eq!(
+        audit_findings,
+        [("F1".into(), "open".into()), ("F2".into(), "nit".into())],
+        "majors and nits only go to the report"
+    );
+    assert_eq!(e.store.steps(&id).await.unwrap().len(), 2, "no fix step");
+    let statuses: Vec<String> = events_of(&s, &id, EventKind::TaskStatus)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.status)
+        .collect();
+    assert!(
+        statuses.ends_with(&["reviewing".into(), "done".into()]),
+        "{statuses:?}"
+    );
+    assert_eq!(audit_events(&s, &id).await[0].0, "clean");
+    stop(&s).await;
+}
+
+/// An audit blocker adds one fix step, which is not reviewed; after it the task is done
+/// without a second audit.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_blocker_adds_one_fix_step() {
+    let e = env().await;
+    let s = e.service();
+    let id = audited_pipeline(&e, &s, &[("a", Some("git --version"))]).await;
+    e.claude.push([
+        writes("a"),
+        Turn::editing("fixed", |dir: &Path| {
+            std::fs::write(dir.join("a.txt"), "fixed\n").map_err(|e| e.to_string())
+        }),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[("F1", "blocker", Some("a.txt"))])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let steps = e.store.steps(&id).await.unwrap();
+    assert_eq!(steps.len(), 2);
+    let fix = &steps[1];
+    assert_eq!(fix.title, openchef_engine::audit::FIX_TITLE);
+    assert_eq!(fix.files, ["a.txt"]);
+    assert_eq!(fix.verify.as_deref(), Some("git --version"));
+    assert_eq!(fix.status, openchef_core::StepStatus::Verified);
+    let fixer = e.claude.turns().pop().unwrap();
+    assert!(fixer.contains("F1 [blocker] a.txt: F1 is wrong"), "{fixer}");
+    assert_eq!(
+        e.codex.turns().len(),
+        3,
+        "no review of the fix step, no second audit"
+    );
+    assert_eq!(
+        e.store.audit(&id).await.unwrap(),
+        Some(openchef_core::Audit::Fixing)
+    );
+    let events = audit_events(&s, &id).await;
+    assert!(
+        events.len() == 1 && events[0].0 == "fixing" && events[0].1.contains("go to step 2"),
+        "{events:?}"
+    );
+    let branch = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["show", &format!("openchef/{id}:a.txt")])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&branch.stdout), "fixed\n");
+    stop(&s).await;
+}
+
+/// Each step passes on its own, but the integrated work fails a step's verification:
+/// the failure is a blocker the fix step must make pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_integrated_verification_is_a_blocker() {
+    let e = env().await;
+    let s = e.service_deps(|d| {
+        d.engine
+            .verify_env
+            .push(("OPENCHEF_VERIFY_HELPER".into(), "absent:broken.txt".into()));
+    });
+    let verify = env!("CARGO_BIN_EXE_verify-test-helper");
+    assert!(!verify.contains([' ', '"']), "helper path needs quoting");
+    let id = audited_pipeline(&e, &s, &[("a", Some(verify)), ("broken", None)]).await;
+    e.claude.push([
+        writes("a"),
+        writes("broken"),
+        Turn::editing("removed it", |dir: &Path| {
+            std::fs::remove_file(dir.join("broken.txt")).map_err(|e| e.to_string())
+        }),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let fixer = e.claude.turns().pop().unwrap();
+    assert!(
+        fixer.contains("V1 [blocker] verification") && fixer.contains("unexpected broken.txt"),
+        "{fixer}"
+    );
+    let steps = e.store.steps(&id).await.unwrap();
+    assert!(
+        steps[2].files.is_empty(),
+        "an unlocated blocker leaves the fix unscoped"
+    );
+    assert_eq!(steps[2].verify.as_deref(), Some(verify));
+    stop(&s).await;
+}
+
+/// Without a provider that implemented no step, the audit's review is skipped and
+/// recorded; the verification still counts and the task is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_without_an_uninvolved_provider_is_skipped() {
+    let e = env().await;
+    let s = e.service_deps(|d| d.engine.router = opus_only());
+    let plan = plan_doc("high", "only");
+    e.claude.push([Turn::completed(plan)]);
+    let mut req = e.run("alone");
+    req.importance = Some(openchef_core::Importance::High);
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    let _approved = s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let events = audit_events(&s, &t.id).await;
+    assert!(
+        events.len() == 1
+            && events[0].0 == "skipped"
+            && events[0]
+                .1
+                .contains("no provider that implemented none of the steps"),
+        "{events:?}"
+    );
+    assert_eq!(
+        e.store.audit(&t.id).await.unwrap(),
+        Some(openchef_core::Audit::Clean)
+    );
+    stop(&s).await;
+}
+
+/// `normal` pipelines and `run` tasks are not audited.
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_pipelines_and_runs_are_not_audited() {
+    let e = env().await;
+    let s = e.service();
+    let id = approved_pipeline(&e, &s, "normal").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    e.codex.push([Turn::completed(review_answer(&[]))]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(e.store.audit(&id).await.unwrap(), None);
+    assert_eq!(audit_events(&s, &id).await, Vec::new());
+    e.claude.push([Turn::editing("done", write_file)]);
+    let mut run = e.run("single");
+    run.importance = Some(openchef_core::Importance::Critical);
+    let t = s.run(run).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    assert_eq!(e.store.audit(&t.id).await.unwrap(), None);
+    stop(&s).await;
+}
+
+/// A daemon stopped during the audit's review audits again on restart, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_resumes_after_restart() {
+    let e = env().await;
+    let first = e.service();
+    let id = audited_pipeline(&e, &first, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let _approved = first.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 3).await;
+    stop(&first).await;
+    assert_eq!(
+        e.store.task(&id).await.unwrap().status,
+        TaskStatus::Reviewing
+    );
+    e.codex.push([Turn::completed(review_answer(&[]))]);
+    let second = e.service();
+    second.start().await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let audits: Vec<openchef_core::AttemptStatus> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Audit)
+        .map(|a| a.status)
+        .collect();
+    assert_eq!(
+        audits,
+        [
+            openchef_core::AttemptStatus::Interrupted,
+            openchef_core::AttemptStatus::Succeeded
+        ]
+    );
+    assert_eq!(e.codex.turns().len(), 4);
+    stop(&second).await;
 }

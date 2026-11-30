@@ -305,8 +305,12 @@ fn implement_role() -> String {
 /// The wire form of one review finding in one round (§7.5, D-038).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingWire {
-    /// The step reviewed.
+    /// The step reviewed; 0 for the plan council and the integration audit.
     pub step: u32,
+    /// `council`, `review` or `audit`; older daemons send none (see
+    /// [`FindingWire::phase`]).
+    #[serde(default, rename = "phase", skip_serializing_if = "String::is_empty")]
+    pub phase_name: String,
     /// The review round, from 1.
     pub round: u32,
     /// The reviewer's id for it (`F1`), stable across rounds.
@@ -333,6 +337,19 @@ pub struct FindingWire {
     /// A rebuttal's evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+impl FindingWire {
+    /// Which debate raised it: the sent phase, else what the step implies (older
+    /// daemons had only the council at step 0).
+    #[must_use]
+    pub fn phase(&self) -> &str {
+        match (self.phase_name.as_str(), self.step) {
+            ("", 0) => "council",
+            ("", _) => "review",
+            (p, _) => p,
+        }
+    }
 }
 
 /// The result of `task/get`.
