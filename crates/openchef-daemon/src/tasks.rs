@@ -468,6 +468,7 @@ fn finding_wire(f: &openchef_store::FindingRow) -> FindingWire {
     FindingWire {
         step: f.step_index,
         phase_name: f.phase.clone(),
+        attempt: f.attempt_id,
         round: f.round,
         id: f.finding.clone(),
         severity: f.severity.clone(),

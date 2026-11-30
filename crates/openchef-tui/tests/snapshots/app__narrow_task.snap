@@ -13,4 +13,4 @@ expression: "screen(&app, 60, 12)"
 ┌ request ─────────────────────────────────────────────────┐
 │press / for commands or i to type a request               │
 └──────────────────────────────────────────────────────────┘
-↑↓ scroll  pgup/pgdn page  home/end  esc tasks  / command
+↑↓ scroll  pgup/pgdn  d debate  esc tasks  / command

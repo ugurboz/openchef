@@ -281,7 +281,12 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(hint, area);
         return;
     };
-    let block = pane(&format!("task {}", o.id), focused);
+    let title = if o.debate {
+        format!("task {} · debate", o.id)
+    } else {
+        format!("task {}", o.id)
+    };
+    let block = pane(&title, focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let header = header(app, &o.id);
@@ -289,9 +294,22 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [head, stream] =
         Layout::vertical([Constraint::Length(rows), Constraint::Min(1)]).areas(inner);
     f.render_widget(Paragraph::new(header), head);
-    let lines = o.transcript.lines();
+    let debate;
+    let lines: &[Line<'static>] = if o.debate {
+        debate = o
+            .detail
+            .as_ref()
+            .map_or_else(Vec::new, crate::debate::lines);
+        &debate
+    } else {
+        o.transcript.lines()
+    };
     let height = usize::from(stream.height);
-    let end = lines.len().saturating_sub(o.back.min(lines.len()));
+    // `back` counts from the end; scrolled all the way back, the first page shows.
+    let end = lines
+        .len()
+        .saturating_sub(o.back.min(lines.len()))
+        .max(height.min(lines.len()));
     let start = end.saturating_sub(height);
     let shown: Vec<Line<'_>> = if lines.is_empty() {
         vec![Line::styled(
@@ -363,7 +381,7 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
 fn status_bar(app: &App, f: &mut Frame<'_>, area: Rect) {
     let keys = match app.focus {
         Focus::List => "↑↓ select  enter open  / command  i request  q quit",
-        Focus::Task => "↑↓ scroll  pgup/pgdn page  home/end  esc tasks  / command",
+        Focus::Task => "↑↓ scroll  pgup/pgdn  d debate  esc tasks  / command",
         Focus::Input => "enter submit  ↑↓ history  tab complete  esc back",
     };
     let options = app.options_summary();
