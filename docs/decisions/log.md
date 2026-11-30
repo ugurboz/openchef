@@ -1009,3 +1009,35 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the TUI and `logs -f` format events separately (styled lines versus
   plain text) from the same event vocabulary; a `task/updated` notification can replace
   the polling later without touching `update`.
+
+## D-045 — TUI redesign: agents in the centre, quota and stage tree on the right, Claude Code footer
+*2026-11-30 · R6.7 (supersedes the R6.5 progress tree)*
+
+- **Context:** the maintainer tried R6.1–R6.4 and rejected the look: a task list with a
+  task view does not show several agents at once, the quota left per CLI is invisible,
+  and the footer does not feel like Claude Code. A mockup was iterated with the
+  maintainer (link in the R6.7 card). OpenChef has no orchestrating LLM of its own: the
+  daemon orchestrates deterministically and the planner, council and arbiter are agents
+  routed for the `plan` phase (§7.3).
+- **Options (centre):** (a) one focused task view, (b) a fixed agent grid, (c) grid,
+  tabs and list+focus, user-selectable. **(progress):** (d) the R6.5 tree that grows a
+  leaf per session, (e) a fixed four-level balanced tree with phases mapped to leaves.
+  **(the "Chef" the status line names):** (f) a new orchestrating LLM, (g) the plan-phase
+  agent. **(model choice):** (h) keep §7.4 automatic only, (i) a user-editable
+  profile × runtime matrix of model and effort pins over §7.4.
+- **Challenge:** (a) is what was rejected; (b) breaks on narrow terminals. (d) changes
+  shape with the plan and cannot double as an icon; (e) is always the same picture, so
+  progress is read at a glance and the same tree is the logo. (f) adds a quota-hungry
+  agent to every task and contradicts §7 (deterministic orchestration); (g) is what
+  already does the "thinking about the work". (h) hides choices users asked for; (i)
+  keeps `auto` as the default of every cell, so §7.4 is unchanged unless a user pins.
+- **Decision:** (c) with `grid` the default and a `tabs` fallback when it does not fit;
+  (e); (g), named "Chef" in the UI; (i), with importance's tier floor still binding.
+  Permission and workspace modes are chosen for the next task from the footer
+  (`shift+tab` cycles `manual → acceptEdits → plan → auto` like Claude Code; `ctrl+t`
+  toggles isolated/team); a running task keeps its modes. A custom status line command
+  works like Claude Code's `statusLine`.
+- **Consequences:** R6.5 is closed unmerged (its phase model is reused); new API calls
+  `settings/get`, `settings/set` and `route/preview`; `[tui]`, `[tui.statusline]` and
+  `[models.<profile>.<runtime|chef>]` config sections; approvals still need a focused
+  modal (D-043).

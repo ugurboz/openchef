@@ -94,14 +94,14 @@ Exit: every `testdata/` replay passes; one turn + resume live on each runtime.
 | R6.2 | Input line, submitting tasks, slash commands | Uğur |
 | R6.3 | Approvals and questions modal; plan approval with edit | Uğur |
 | R6.4 | Debate view (findings by phase and round) and diff rendering | Elif |
-| R6.5 | Progress tree widget | Elif |
-| R6.6 | Windows terminal parity | İbo |
+| R6.5 | ~~Progress tree widget~~ superseded by R6.7 (D-045) | — |
+| R6.6 | Windows terminal parity (after R6.7) | İbo |
+| [R6.7](tasks/R6.7-tui-redesign.md) | TUI redesign: agent grid, quota column, stage tree, Claude Code footer, `/model` (a–e) | Lead |
 
-R6 includes the **progress tree** (maintainer idea, 2026-11-27): a small widget in the
-bottom-right corner of the TUI, one leaf per agent session of the task (up to 8), leaf
-colour = session state (idle, working, done, failed, waiting for quota), and the tree
-growing upward through the phases (plan → implement → review → done). A desktop version
-(macOS menu bar / Windows tray) is post-v1 with the graphical clients (§22).
+R6.7 replaces the R6.5 progress tree (D-045): a fixed four-level stage tree in the right
+column under the per-CLI quota and the task list, agents in a grid in the centre, and a
+Claude Code style footer. A desktop version (macOS menu bar / Windows tray) is post-v1
+with the graphical clients (§22).
 
 ## R7 Unattended — risk classes and deferred queue (Uğur), keep-awake (İbo), report (Elif), sandbox defaults and overnight e2e (Lead)
 
