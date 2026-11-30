@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use openchef_config::{
-    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, HOME_ENV, Paths, Phase, PlanTier,
+    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, HOME_ENV, Layout, Paths, Phase, PlanTier,
     Provider, Runtime, Strategy, default_config,
 };
 
@@ -393,4 +393,28 @@ fn debate_table_and_budget() {
         Config::parse(&format!("{base}[debate.normal]\nreviewers = 2\n")).is_err(),
         "unknown key accepted"
     );
+}
+
+#[test]
+fn tui_layout_defaults_to_grid_and_is_validated() {
+    let cfg = Config::parse(VALID).unwrap();
+    assert_eq!(cfg.tui.layout, Layout::Grid);
+    assert!(
+        !cfg.to_toml().unwrap().contains("[tui"),
+        "the default is not written"
+    );
+    let cfg = Config::parse(&format!("{VALID}[tui]\nlayout = \"tabs\"\n")).unwrap();
+    assert_eq!(cfg.tui.layout, Layout::Tabs);
+    assert_eq!(
+        Config::parse(&cfg.to_toml().unwrap()).unwrap().tui.layout,
+        Layout::Tabs,
+        "round trip"
+    );
+    let bad = Config::parse(&format!("{VALID}[tui]\nlayout = \"split\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["tui.layout: \"split\" is not one of grid, tabs, list"]
+    );
+    let unknown = Config::parse(&format!("{VALID}[tui]\ntheme = \"dark\"\n")).unwrap_err();
+    assert!(problems(unknown)[0].contains("unknown key \"tui.theme\""));
 }

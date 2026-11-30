@@ -379,6 +379,7 @@ mod tests {
             routing,
             quota: Quota::default(),
             debate: openchef_core::Debate::default(),
+            tui: openchef_config::Tui::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
