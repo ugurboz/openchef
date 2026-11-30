@@ -302,12 +302,30 @@ fn start_daemon(
     (shutdown, thread)
 }
 
+/// Waits until the daemon accepts a connection. The socket file alone is not enough:
+/// it exists from `bind`, but connections are refused until `listen` (seen on Linux CI).
+/// Called from inside the CLI's runtime, so the dialling runs on a thread of its own.
 fn wait_for_socket(paths: &Paths) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !paths.socket.exists() {
-        assert!(Instant::now() < deadline, "daemon did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let socket = paths.socket.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match rt.block_on(openchef_api::Client::dial(&socket, "test")) {
+                Ok(c) => {
+                    c.close();
+                    return;
+                }
+                Err(e) => assert!(Instant::now() < deadline, "daemon did not start: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })
+    .join()
+    .unwrap();
 }
 
 impl CliEnv {
@@ -1728,7 +1746,15 @@ fn tui_approves_a_plan() {
             match (&app.modal, status) {
                 (None, Some("awaiting_approval")) => press('p'),
                 (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
-                (None, Some("done")) => Control::Stop,
+                // The detail can report done before the event reaches the transcript.
+                (None, Some("done"))
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done")) =>
+                {
+                    Control::Stop
+                }
                 _ => Control::Continue,
             }
         };
