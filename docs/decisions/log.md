@@ -922,3 +922,45 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   before a person sees it; the debate of a task never exceeds its budget across
   restarts; `openchef status` shows the turns spent. The budget is never refilled, not
   even by `retry`: a person who wants more debate raises the limit.
+
+## D-042 — Distribution and documentation site: cargo-dist + Homebrew tap, Starlight on GitHub Pages
+*2026-11-30 · R8 (prepared early)*
+
+- **Context:** v1 needs an install path, release integrity and user documentation (§15,
+  §19 R8). We studied OpenCode's setup (`anomalyco/opencode`, MIT): build jobs without
+  secrets and publish jobs that run no repository code, a full test gate before a
+  stable tag, pinned actions, provenance attestations, npm/Homebrew/AUR/winget/Docker
+  channels, a site with docs generated from the code (config schema, CLI reference) and
+  a link check on every pull request. Their scale (desktop app, own CDN, AWS-held
+  secrets, update service) is beyond a three-person team.
+- **Options:** **(channels)** (a) GitHub release + shell/PowerShell installers only,
+  (b) + Homebrew tap, (c) + npm, winget, AUR, Docker. **(site)** (d) README only,
+  (e) a static docs site on GitHub Pages, (f) a site on its own domain and CDN.
+  **(reference)** (g) hand-written CLI docs, (h) generated from the clap tree and kept
+  current by a test.
+- **Challenge:** (c) multiplies release jobs and signing needs before anyone asked for
+  those channels; npm in particular would add a second packaging system for a binary
+  whose users install it once. (d) cannot hold the concepts users need (routing,
+  review depth, permissions, sandbox). (f) costs a domain before there is a product to
+  show; the site is portable because content links are relative, so moving it later is
+  a `site`/`base` change. Hand-written references (g) drift silently.
+- **Decision:** (b), (e), (h). `cargo-dist` keeps building archives, checksums and the
+  installers, and adds a Homebrew formula pushed to `ugurboz/homebrew-tap`
+  (`brew install ugurboz/tap/openchef`, token secret `HOMEBREW_TAP_TOKEN`), a static
+  `x86_64-unknown-linux-musl` build the shell installer falls back to on old glibc,
+  Sigstore attestations, `cargo-auditable` binaries and a CycloneDX SBOM. Every action
+  is pinned to a commit; release.yml runs ci.yml (reusable) on the tagged commit before
+  any build (`plan-jobs`). dist 0.34 renders that local job path wrongly, so release.yml
+  carries a one-line hand fix and `allow-dirty = ["ci"]`. The site is Astro Starlight in
+  `site/`, built with a link check on every pull request touching it and deployed to
+  GitHub Pages (`ugurboz.github.io/openchef`) by a manual workflow run. The CLI
+  reference page is rendered by `openchef_cli::reference_markdown` and a test fails
+  when the committed page differs. SECURITY.md states the threat model; issue forms ask
+  for `version --json` and `doctor` output. Code signing (Apple notarization, Windows
+  Trusted Signing), winget/Scoop and a config JSON schema wait until v1 needs them.
+- **Consequences:** a release is one tag push after the launch: archives, installers,
+  formula, attestations and SBOM come from one workflow that cannot publish a commit
+  failing CI. A new or changed flag must regenerate the reference page
+  (`OPENCHEF_BLESS=1 cargo test -p openchef --test reference`). Unsigned binaries:
+  macOS Gatekeeper does not quarantine `curl`/`brew` downloads, but a browser download
+  needs `xattr -d com.apple.quarantine`, and Windows SmartScreen warns.

@@ -10,6 +10,18 @@ quota, work moves to another one; when all are exhausted, it waits and resumes.
 archived at `ugurboz/openchef-go` (tag `go-reference`) and serves as the behavioural
 reference.
 
+## Install
+
+```sh
+brew install ugurboz/tap/openchef
+```
+
+Shell installer, PowerShell and manual downloads: see the
+[install guide](https://ugurboz.github.io/openchef/start/install/). Documentation:
+<https://ugurboz.github.io/openchef/>.
+
+## Project
+
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
 - Decisions: [`docs/decisions/log.md`](docs/decisions/log.md)
 - Roadmap and task cards: [`docs/plan/`](docs/plan/roadmap.md)

@@ -97,3 +97,9 @@ growing upward through the phases (plan → implement → review → done). A de
 ## R7 Unattended — risk classes and deferred queue (Uğur), keep-awake (İbo), report (Elif), sandbox defaults and overnight e2e (Lead)
 
 ## R8 Release — `cargo-dist` + Homebrew tap (Uğur), winget/Scoop + Windows signing (İbo), docs and examples (Elif), security notes and v1.0.0 (Lead)
+
+Prepared early on branch `infra/dist-site` (D-042), merged at launch: cargo-dist with the
+Homebrew tap, musl fallback, attestations, SBOM, pinned actions and the CI gate before
+release builds; the Starlight site in `site/` with the generated CLI reference;
+SECURITY.md and issue forms. Remaining for R8: winget/Scoop and code signing, examples,
+v1.0.0.
