@@ -29,6 +29,9 @@ use crate::engine::{Clock, Config, Engine};
 use crate::events::{Event, EventKind, Sink};
 use crate::plan::Plan;
 
+/// How `openchef merge` went.
+pub use openchef_gitws::Merged;
+
 /// Returns a repository's default permission mode (its settings' `defaultMode`).
 pub type DefaultPermissions = Arc<dyn Fn(&Path) -> Result<PermissionMode, String> + Send + Sync>;
 
@@ -119,6 +122,8 @@ pub struct RunRequest {
     pub permissions: Option<PermissionMode>,
     /// Runs the agents and verification inside OpenChef's OS sandbox (§21.3).
     pub sandbox: bool,
+    /// The workspace mode; `None` is isolated. `team` is for pipelines only (§8.1).
+    pub mode: Option<Mode>,
 }
 
 /// Everything known about one task.
@@ -329,10 +334,24 @@ impl Service {
             check()
                 .map_err(|why| Error::Invalid(format!("--sandbox is not available here: {why}")))?;
         }
+        let mode = req.mode.unwrap_or(Mode::Isolated);
+        if mode == Mode::Team && kind != Kind::Pipeline {
+            return Err(Error::Invalid(
+                "team mode runs a plan's steps side by side; use `openchef pipeline --mode team`"
+                    .into(),
+            ));
+        }
         let repo = Repo::open(&req.dir)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let permissions = self.inner.permissions(&repo.root, req.permissions)?;
+        if mode == Mode::Team && permissions == PermissionMode::BypassPermissions {
+            // Team workers share the integration branch's refs; bypass stays in one
+            // isolated worktree (§9.3).
+            return Err(Error::Invalid(
+                "bypassPermissions is only allowed in an isolated worktree".into(),
+            ));
+        }
         let importance = req.importance.unwrap_or(Importance::Normal);
         let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
         let now = self.inner.now();
@@ -343,7 +362,7 @@ impl Service {
             prompt: prompt.clone(),
             repo_root: repo.root.clone(),
             base_commit: None,
-            mode: Mode::Isolated,
+            mode,
             backend: if req.sandbox {
                 Backend::Sandbox
             } else {
@@ -505,6 +524,35 @@ impl Service {
         self.inner.status_event(id, to, "retried by the user");
         self.inner.drive(id);
         Ok(got)
+    }
+
+    /// Brings a finished task's branch into the user's current branch (`openchef
+    /// merge`, §8.2): a fast-forward when possible, else a merge commit; a conflict is
+    /// aborted and reported. The one request that writes the user's working tree.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] unless the task is done, on a detached HEAD or a tree with
+    /// tracked changes, or when git fails.
+    pub async fn merge(&self, id: &TaskId) -> Result<(Task, Merged), Error> {
+        let t = self.inner.store.task(id).await?;
+        if t.status != TaskStatus::Done {
+            return Err(Error::Invalid(format!(
+                "task {id} is {}; only done tasks can be merged",
+                t.status
+            )));
+        }
+        let Some(branch) = t.branch.clone() else {
+            return Err(Error::Invalid(format!("task {id} has no branch")));
+        };
+        let repo = Repo::open(&t.repo_root)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        let merged = repo
+            .merge_into_current(&branch)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        Ok((t, merged))
     }
 
     /// Approves a pipeline's plan: its steps run (§7.5 phase 3).

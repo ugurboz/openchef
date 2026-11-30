@@ -15,7 +15,7 @@ pub const TRAILER_AGENT: &str = "OpenChef-Agent";
 pub const TRAILER_POOL: &str = "OpenChef-Pool";
 
 /// Used only when the user has no git identity configured.
-const FALLBACK_IDENTITY: [&str; 4] = [
+pub(crate) const FALLBACK_IDENTITY: [&str; 4] = [
     "-c",
     "user.name=OpenChef",
     "-c",
@@ -108,7 +108,7 @@ impl Worktree {
         self.head().await
     }
 
-    async fn has_identity(&self) -> bool {
+    pub(crate) async fn has_identity(&self) -> bool {
         let name = self.git.line(&self.path, &["config", "user.name"]).await;
         let email = self.git.line(&self.path, &["config", "user.email"]).await;
         matches!((name, email), (Ok(n), Ok(e)) if !n.is_empty() && !e.is_empty())
@@ -177,6 +177,40 @@ impl Worktree {
         let reset = self.git.run(&self.path, None, &["reset", "--quiet"]).await;
         let patch = patch?;
         reset?;
+        if patch.is_empty() {
+            return Ok(false);
+        }
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io("create patch directory", e))?;
+        }
+        std::fs::write(file, patch)
+            .map_err(|e| Error::io(format!("write patch {}", file.display()), e))?;
+        Ok(true)
+    }
+
+    /// Saves the change made by the branch's last commit (`HEAD^..HEAD`, binary
+    /// included) to `file`: a team step's commit before the queue sends it back (D-041).
+    /// Returns whether there was anything to save; no file is written otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Git or file system failures.
+    pub async fn save_head_patch(&self, file: &Path) -> Result<bool, Error> {
+        let patch = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &[
+                    "diff",
+                    "--binary",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "HEAD^",
+                    "HEAD",
+                ],
+            )
+            .await?;
         if patch.is_empty() {
             return Ok(false);
         }

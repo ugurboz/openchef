@@ -17,6 +17,8 @@ pub const METHOD_TASK_GET: &str = "task/get";
 pub const METHOD_TASK_CANCEL: &str = "task/cancel";
 /// Restarts a task that needs attention.
 pub const METHOD_TASK_RETRY: &str = "task/retry";
+/// Brings a done task's branch into the user's branch.
+pub const METHOD_TASK_MERGE: &str = "task/merge";
 /// Returns a task's past events, then streams new ones as [`NOTIFY_EVENT`] until
 /// [`METHOD_TASK_UNWATCH`] or the connection closes.
 pub const METHOD_TASK_WATCH: &str = "task/watch";
@@ -54,6 +56,29 @@ pub struct RunParams {
     /// Runs inside OpenChef's OS sandbox (§21.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox: bool,
+    /// The task's importance floor (`low`, `normal`, `high`, `critical`; §7.4); none is
+    /// `normal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importance: Option<String>,
+    /// The workspace mode (`isolated`, `team`; §8.1); none is `isolated`. `team` needs a
+    /// pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// `task/merge`'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeResult {
+    /// The task.
+    pub task: TaskWire,
+    /// `fast_forward`, `merge` or `conflict`.
+    pub outcome: String,
+    /// The user's branch's new commit (not on a conflict).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The conflicting files; the merge was aborted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
 }
 
 /// Names a task.
@@ -118,6 +143,14 @@ fn time_text(t: OffsetDateTime) -> String {
     opt_time(Some(t)).unwrap_or_default()
 }
 
+fn isolated() -> String {
+    openchef_core::Mode::Isolated.to_string()
+}
+
+fn normal() -> String {
+    openchef_core::Importance::Normal.to_string()
+}
+
 /// The wire form of a task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +159,12 @@ pub struct TaskWire {
     pub id: String,
     /// `run` or `pipeline`.
     pub kind: String,
+    /// `isolated` or `team`; older daemons send none.
+    #[serde(default = "isolated")]
+    pub mode: String,
+    /// The importance floor; older daemons send none.
+    #[serde(default = "normal")]
+    pub importance: String,
     /// Its status.
     pub status: String,
     /// The request.
@@ -163,6 +202,8 @@ impl From<&Task> for TaskWire {
         Self {
             id: t.id.to_string(),
             kind: t.kind.to_string(),
+            mode: t.mode.to_string(),
+            importance: t.importance.to_string(),
             status: t.status.to_string(),
             prompt: t.prompt.clone(),
             repo: t.repo_root.to_string_lossy().into_owned(),
@@ -370,6 +411,16 @@ impl Client {
     /// When the call fails.
     pub async fn retry(&self, id: &str) -> Result<TaskWire, Error> {
         self.call(METHOD_TASK_RETRY, TaskParams { id: id.to_owned() })
+            .await
+    }
+
+    /// Brings a done task's branch into the user's current branch.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn merge(&self, id: &str) -> Result<MergeResult, Error> {
+        self.call(METHOD_TASK_MERGE, TaskParams { id: id.to_owned() })
             .await
     }
 

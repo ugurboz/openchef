@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use openchef_api::{
     CODE_APPROVAL_SETTLED, CODE_INVALID_PARAMS, CODE_TASK_INVALID, EditParams, FindingWire,
     ListParams, METHOD_PLAN_APPROVE, METHOD_PLAN_EDIT, METHOD_PLAN_GET, METHOD_PLAN_REJECT,
-    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_PIPELINE, METHOD_TASK_RETRY,
-    METHOD_TASK_RUN, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
-    PipelineParams, PlanResult, RejectParams, RunParams, TaskDetail, TaskParams, TaskWire,
-    WatchEnded, WatchParams, WatchResult, finished, rpc_error,
+    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_PIPELINE,
+    METHOD_TASK_RETRY, METHOD_TASK_RUN, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH, MergeResult,
+    NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, PlanResult, RejectParams, RunParams,
+    TaskDetail, TaskParams, TaskWire, WatchEnded, WatchParams, WatchResult, finished, rpc_error,
 };
 use openchef_core::{PermissionMode, TaskId};
+
 use openchef_engine::plan::Plan;
-use openchef_engine::service::{Error as ServiceError, RunRequest, Service, Subscription};
+use openchef_engine::service::{Error as ServiceError, Merged, RunRequest, Service, Subscription};
 use openchef_runtime::linerpc::RpcError;
 use openchef_store::TaskFilter;
 use serde::Serialize;
@@ -92,6 +93,10 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
     methods.insert(
         METHOD_TASK_RETRY.into(),
         method(&h, |h, _, p| async move { h.retry(p).await }),
+    );
+    methods.insert(
+        METHOD_TASK_MERGE.into(),
+        method(&h, |h, _, p| async move { h.merge(p).await }),
     );
     methods.insert(
         METHOD_TASK_WATCH.into(),
@@ -241,6 +246,20 @@ fn plan_result(
     }
 }
 
+/// An optional vocabulary value; empty is none, anything unknown is refused.
+fn parse_opt<T>(v: Option<&str>) -> Result<Option<T>, RpcError>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    v.filter(|v| !v.is_empty())
+        .map(|v| {
+            v.parse::<T>()
+                .map_err(|e| rpc_error(CODE_TASK_INVALID, e.to_string()))
+        })
+        .transpose()
+}
+
 /// A run or pipeline request from its parameters.
 fn request(p: RunParams) -> Result<RunRequest, RpcError> {
     let dir = PathBuf::from(&p.dir);
@@ -250,21 +269,14 @@ fn request(p: RunParams) -> Result<RunRequest, RpcError> {
             "dir must be an absolute path",
         ));
     }
-    let permissions = p
-        .permission_mode
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .map(|m| {
-            m.parse::<PermissionMode>()
-                .map_err(|e| rpc_error(CODE_TASK_INVALID, e.to_string()))
-        })
-        .transpose()?;
+    let permissions: Option<PermissionMode> = parse_opt(p.permission_mode.as_deref())?;
     let req = RunRequest {
         prompt: p.prompt,
         dir,
         verify: p.verify,
         agent: p.agent,
-        importance: None,
+        importance: parse_opt(p.importance.as_deref())?,
+        mode: parse_opt(p.mode.as_deref())?,
         permissions,
         sandbox: p.sandbox,
     };
@@ -321,6 +333,26 @@ impl Handlers {
             .await
             .map_err(|e| rpc_err(&e))?;
         encode(&TaskWire::from(&t))
+    }
+
+    async fn merge(&self, params: Value) -> Result<Value, RpcError> {
+        let p: TaskParams = decode_required(params)?;
+        let (t, merged) = self
+            .service
+            .merge(&task_id(&p.id)?)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        let (outcome, commit, conflicts) = match merged {
+            Merged::FastForward(c) => ("fast_forward", Some(c), Vec::new()),
+            Merged::Merge(c) => ("merge", Some(c), Vec::new()),
+            Merged::Conflict(files) => ("conflict", None, files),
+        };
+        encode(&MergeResult {
+            task: TaskWire::from(&t),
+            outcome: outcome.to_owned(),
+            commit,
+            conflicts,
+        })
     }
 
     /// Subscribes the connection to a task's events. Live events are forwarded as
