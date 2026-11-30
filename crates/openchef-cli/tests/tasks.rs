@@ -329,6 +329,9 @@ impl CliEnv {
             &["init", "--quiet", "--initial-branch=main"][..],
             &["config", "user.name", "Test"],
             &["config", "user.email", "t@example.com"],
+            // Windows runners set core.autocrlf=true globally; the tests compare
+            // file contents byte for byte after git rewrites them.
+            &["config", "core.autocrlf", "false"],
             &["commit", "--quiet", "--allow-empty", "-m", "initial"],
         ] {
             git(&repo, args);

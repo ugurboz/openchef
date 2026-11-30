@@ -353,11 +353,21 @@ mod tests {
         );
         let file = dir.path().join("born");
         std::fs::write(&file, "x").unwrap();
+        // Whether icacls marks the ACEs `(I)` depends on the auto-inherit bit, which
+        // `SetFileSecurityW` does not set; what matters is that the file is born with
+        // exactly the user's and SYSTEM's full control, and nothing else.
         let born = icacls(&file);
         assert_eq!(born.len(), 2, "two ACEs expected: {born:?}");
         for ace in &born {
-            assert!(ace.ends_with(":(I)(F)"), "inherited full control: {born:?}");
+            assert!(
+                ace.ends_with(":(F)") || ace.ends_with(":(I)(F)"),
+                "full control: {born:?}"
+            );
         }
+        assert!(
+            born.iter().any(|a| a.contains("NT AUTHORITY\\SYSTEM")),
+            "SYSTEM expected: {born:?}"
+        );
     }
 
     #[test]
