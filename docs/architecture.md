@@ -525,12 +525,12 @@ nits go to the report.
 **Debate depth by importance** (configurable in `[debate]`; the defaults are frugal
 because most users are on entry plans):
 
-| Importance | Plan council | Step review | Review–fix rounds |
-|---|---|---|---|
-| `low` | — | none | 0 |
-| `normal` | — | 1 reviewer, other provider | 1 |
-| `high` | 1 critic, other provider, ≤ 2 rounds | 1 reviewer, other provider | 2 |
-| `critical` | 2 critics, two other providers if available, ≤ 3 rounds | 1 frontier reviewer, other provider | 3 |
+| Importance | Plan council | Step review | Review–fix rounds | Integration audit |
+|---|---|---|---|---|
+| `low` | — | none | 0 | — |
+| `normal` | — | 1 reviewer, other provider | 1 | — |
+| `high` | 1 critic, other provider, ≤ 2 rounds | 1 reviewer, other provider | 2 | yes |
+| `critical` | 2 critics, two other providers if available, ≤ 3 rounds | 1 frontier reviewer, other provider | 3 | yes |
 
 The plan council uses the task's importance (the `--importance` floor, else the highest
 step importance the planner proposes). In `auto` effort profile a pool under pressure
@@ -568,7 +568,10 @@ above the table.
 5. **Integration audit** (`high` and `critical` tasks). After the last step the task's
    verification runs on the integration branch, then one reviewer from a provider that
    wrote none of the steps reads the whole diff. Blockers get one fix round; everything
-   else goes to the report.
+   else goes to the report. The task is `reviewing` meanwhile. The verification is every
+   distinct step command; a failure is a blocker. The fix round is one step appended to
+   the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
+   again, and the task is audited once (D-042).
 
 **Circuit breakers** (always on):
 
@@ -599,13 +602,14 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   fast-forwards or merges it into the user's branch on request.
 - **`team`** — the task gets an integration branch `openchef/<task-id>`. Independent steps
   (steps whose `files` scopes do not overlap) run in parallel, each in its own worker
-  worktree on `openchef/<task-id>/step-N`. A merge queue integrates finished steps one at
+  worktree on `openchef/<task-id>-step-N` (D-041). A merge queue integrates finished steps one at
   a time: rebase onto the integration branch → run verification → fast-forward. A rebase
   conflict sends the step back to its agent with the conflict as the next turn message.
 
 ### 8.2 Rules
 
-- Worktrees live under `~/.openchef/worktrees/<repo-id>/<task-id>[/step-N]`, outside the
+- Worktrees live under `~/.openchef/worktrees/<repo-id>/<task-id>` (team workers in
+  `<task-id>.step-N`), outside the
   repository, so they never appear in the user's `git status`.
 - The user's working tree and current branch are **never** written by OpenChef except by
   `openchef merge`, which refuses to run on a dirty tree.

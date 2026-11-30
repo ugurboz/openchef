@@ -64,7 +64,22 @@ pub(crate) fn pipeline(
     paths: &Paths,
     args: &PipelineArgs,
 ) -> anyhow::Result<i32> {
-    start(out, deps, paths, &args.run, Some(args.yes))
+    start(
+        out,
+        deps,
+        paths,
+        &args.run,
+        Some(&Pipeline {
+            yes: args.yes,
+            mode: args.mode.clone(),
+        }),
+    )
+}
+
+/// What a pipeline adds to a run.
+struct Pipeline {
+    yes: bool,
+    mode: Option<String>,
 }
 
 /// Starts a run (`pipeline` is `None`) or a pipeline and follows it.
@@ -73,7 +88,7 @@ fn start(
     deps: &Deps,
     paths: &Paths,
     args: &RunArgs,
-    pipeline: Option<bool>,
+    pipeline: Option<&Pipeline>,
 ) -> anyhow::Result<i32> {
     let dir = match &deps.cwd {
         Some(d) => d.clone(),
@@ -89,10 +104,18 @@ fn start(
             agent: args.agent.clone(),
             permission_mode: args.permission_mode.clone(),
             sandbox: args.sandbox,
+            importance: args.importance.clone(),
+            mode: pipeline.and_then(|p| p.mode.clone()),
         };
         let started = match pipeline {
             None => c.run(&params).await,
-            Some(yes) => c.pipeline(&PipelineParams { run: params, yes }).await,
+            Some(p) => {
+                c.pipeline(&PipelineParams {
+                    run: params,
+                    yes: p.yes,
+                })
+                .await
+            }
         };
         let t = match started {
             Ok(t) => t,
@@ -113,7 +136,7 @@ fn start(
         if !args.json {
             writeln!(out, "task {} on branch openchef/{}", t.id, t.id)?;
         }
-        let through_approval = pipeline == Some(true);
+        let through_approval = pipeline.is_some_and(|p| p.yes);
         let code = {
             let mut r = Renderer::new(out, args.json, args.quiet);
             follow(&mut c, &t.id, &mut r, through_approval).await
@@ -312,7 +335,14 @@ fn short_time(rfc3339: &str) -> String {
 
 fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
     let t = &d.task;
-    write!(out, "task     {} ({})\nstatus   {}", t.id, t.kind, t.status)?;
+    write!(out, "task     {} ({}", t.id, t.kind)?;
+    if t.mode != "isolated" {
+        write!(out, ", {}", t.mode)?;
+    }
+    if t.importance != "normal" {
+        write!(out, ", {} importance", t.importance)?;
+    }
+    write!(out, ")\nstatus   {}", t.status)?;
     if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
         write!(out, ": {reason}")?;
     }
@@ -336,11 +366,12 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         )?;
     }
     writeln!(out)?;
-    // Step 0: the planner and the plan council.
-    let council = latest_findings(&d.findings, 0);
-    if !council.is_empty() || d.attempts.iter().any(|a| a.step == 0) {
+    // Step 0: the planner and the plan council; the audit follows the steps.
+    let council = latest_findings(&d.findings, 0, "council");
+    let audit = AttemptRole::Audit.as_str();
+    if !council.is_empty() || d.attempts.iter().any(|a| a.step == 0 && a.role != audit) {
         writeln!(out, "plan")?;
-        write_attempts(out, d, 0)?;
+        write_attempts(out, d, 0, |role| role != audit)?;
         write_findings(out, &council)?;
     }
     for s in &d.steps {
@@ -349,15 +380,30 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
             write!(out, "  ({})", short_sha(commit))?;
         }
         writeln!(out)?;
-        write_attempts(out, d, s.index)?;
-        write_findings(out, &latest_findings(&d.findings, s.index))?;
+        write_attempts(out, d, s.index, |_| true)?;
+        write_findings(out, &latest_findings(&d.findings, s.index, "review"))?;
+    }
+    let audited = latest_findings(&d.findings, 0, "audit");
+    if !audited.is_empty() || d.attempts.iter().any(|a| a.role == audit) {
+        writeln!(out, "audit")?;
+        write_attempts(out, d, 0, |role| role == audit)?;
+        write_findings(out, &audited)?;
     }
     Ok(())
 }
 
 /// The attempts at `step`, with their role unless they implement.
-fn write_attempts(out: &mut dyn Write, d: &TaskDetail, step: u32) -> std::io::Result<()> {
-    for a in d.attempts.iter().filter(|a| a.step == step) {
+fn write_attempts(
+    out: &mut dyn Write,
+    d: &TaskDetail,
+    step: u32,
+    role: impl Fn(&str) -> bool,
+) -> std::io::Result<()> {
+    for a in d
+        .attempts
+        .iter()
+        .filter(|a| a.step == step && role(&a.role))
+    {
         write!(out, "  attempt {}  ", a.id)?;
         if a.role != AttemptRole::Implement.as_str() {
             write!(out, "{} ", a.role)?;
@@ -375,9 +421,13 @@ fn write_attempts(out: &mut dyn Write, d: &TaskDetail, step: u32) -> std::io::Re
 
 /// Each finding of step `step` as its latest round left it: a finding the reviewer
 /// reports again in a later round keeps its id.
-pub(crate) fn latest_findings(all: &[FindingWire], step: u32) -> Vec<&FindingWire> {
+pub(crate) fn latest_findings<'f>(
+    all: &'f [FindingWire],
+    step: u32,
+    phase: &str,
+) -> Vec<&'f FindingWire> {
     let mut latest: Vec<&FindingWire> = Vec::new();
-    for f in all.iter().filter(|f| f.step == step) {
+    for f in all.iter().filter(|f| f.step == step && f.phase() == phase) {
         match latest.iter_mut().find(|l| l.id == f.id) {
             Some(l) if f.round >= l.round => *l = f,
             Some(_) => {}
@@ -457,5 +507,54 @@ pub(crate) fn act(
         };
         report(out, args.json, &t, &text)?;
         Ok(exit::OK)
+    })
+}
+
+/// `openchef merge`: brings a done task's branch into the user's branch. A conflict
+/// fails with its files; nothing changed.
+pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
+    client_runtime()?.block_on(async {
+        let c = connect(None, paths).await?;
+        let result = c.merge(&args.task).await;
+        c.close();
+        let m = result.map_err(|e| api(&e))?;
+        let branch = m.task.branch.as_deref().unwrap_or("");
+        let commit = short_sha(m.commit.as_deref().unwrap_or(""));
+        let text = match m.outcome.as_str() {
+            "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
+            "merge" => format!("merged {branch} ({commit})"),
+            _ => format!(
+                "merging {branch} conflicts in {}; nothing was changed",
+                m.conflicts.join(", ")
+            ),
+        };
+        report(out, args.json, &m, &text)?;
+        Ok(if m.outcome == "conflict" {
+            exit::FAILURE
+        } else {
+            exit::OK
+        })
+    })
+}
+
+/// How the TUI dials the daemon: like the task commands, starting it when it is not
+/// running (§3); errors are the user-facing text.
+pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
+    let (start, paths) = (deps.start_daemon.clone(), paths.clone());
+    std::sync::Arc::new(move || {
+        let (start, paths) = (start.clone(), paths.clone());
+        Box::pin(async move {
+            match Client::dial(&paths.socket, CLIENT_NAME).await {
+                Err(openchef_api::Error::NotRunning) => {}
+                other => return other.map_err(|e| friendly(&e)),
+            }
+            match start {
+                Some(start) => start(&paths).map_err(|e| format!("{e:#}"))?,
+                None => drop(launch(&paths).await.map_err(|e| format!("{e:#}"))?),
+            }
+            Client::dial(&paths.socket, CLIENT_NAME)
+                .await
+                .map_err(|e| friendly(&e))
+        })
     })
 }

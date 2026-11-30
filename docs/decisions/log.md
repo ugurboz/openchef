@@ -922,3 +922,90 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   before a person sees it; the debate of a task never exceeds its budget across
   restarts; `openchef status` shows the turns spent. The budget is never refilled, not
   even by `retry`: a person who wants more debate raises the limit.
+
+## D-041 — Team mode: scope-derived dependencies, worker tasks, a stateless merge queue
+*2026-11-28 · R5.5*
+
+- **Context:** §8.1 `team` mode (independent steps in parallel, a merge queue) and
+  `openchef merge`. Go never had team mode; nothing to port. The engine drives one task
+  as one sequential `Run`; steps, attempts and the debate budget are already per step
+  in the store.
+- **Options (dependencies):** (a) the planner declares them, or (b) they follow from
+  overlapping `files` scopes. **(parallelism):** (c) concurrent futures inside one engine
+  task, or (d) one Tokio task per worker with its own `Run`. **(queue state):** (e) a
+  queue table, or (f) derived from git: trailers on the integration and step branches.
+  **(paths):** (g) §8's `<task>/step-N` and `openchef/<task>/step-N`, or (h)
+  `<task>.step-N` (a sibling of `<task>`) and `openchef/<task>-step-N`.
+- **Challenge:** declared dependencies (a) need a schema change and a planner that gets
+  them right; scopes (b) already exist, are validated and are what makes a merge
+  conflict likely, and an unscoped step simply serializes. (c) would need a futures
+  dependency and a `Run` shared mutably by several step loops; (d) reuses the step loop
+  unchanged with a per-worker workspace and base. A queue table (e) can disagree with git
+  after a crash between a merge and its row; (f) cannot. (g) nests a worktree inside the
+  integration worktree (its commit would stage a gitlink) and the ref
+  `openchef/<task>/step-N` cannot coexist with `openchef/<task>`. A sibling keeps every
+  worktree at `<worktrees>/<repo>/<name>`, which the sandbox reads the repository from.
+- **Decision:** (b), (d), (f), (h). At most `Limits::team_workers` (3) workers; a
+  worker's park is reported to the coordinator, which parks the task only when nothing
+  else can run. A worker commits on its step branch and leaves the step `running`; the
+  queue rebases it onto the integration branch, verifies it there and fast-forwards,
+  then marks it `verified`. A conflict or failing verification resets the worker to the
+  integration tip and runs the step again with the conflict and its saved patch, within
+  `max_retries`. `openchef merge` (daemon `task.merge`) fast-forwards or merges a `done`
+  task's branch into the user's clean, attached branch and aborts on conflict.
+- **Consequences:** a plan without scopes behaves as `isolated`; parallel steps share
+  the task's debate budget through its atomic counter (D-040); a restart rebuilds the
+  queue from branches. `pipeline` gains `--mode` and `--importance` (#52).
+
+## D-042 — Integration audit: whole-task review, blockers fixed by one appended step
+*2026-11-30 · R5.6*
+
+- **Context:** §7.5 phase 5: after the last step of a `high`/`critical` task, the task's
+  verification runs on the integration branch and a reviewer from a provider that wrote
+  none of the steps reads the whole diff; blockers get one fix round. Go had no audit.
+  `reviewing` exists in the state machine but nothing enters it yet.
+- **Options (the fix round):** (a) a task-level fix loop with its own fixer role;
+  (b) reopen the last step; (c) append one fix step to the plan. **(audit state):**
+  (d) derived from attempts and findings, or (e) recorded on the task.
+- **Challenge:** (a) would duplicate what a step already has (retries, failover,
+  waiting for quota, recovery, the team queue) and needs a new write-capable role.
+  (b) breaks "verified is final" and makes step trailers ambiguous. (c) reuses all of
+  it, at the cost of an 8th step slot (a plan stays ≤ 7) and a marker so the fix step
+  is not reviewed again. A skipped review leaves no attempt, so (d) cannot tell
+  "audited, clean" from "never audited"; (e) can.
+- **Decision:** (c) and (e). The verification is every distinct step command in plan
+  order on the integration worktree; a failure is a blocker (contract
+  `verification`). The reviewer is routed independently of every implementing runtime,
+  or the review is skipped and recorded. Blockers become step N+1 (scope: their files;
+  verification: the commands joined with `&&`; importance: the task's; no review);
+  majors and nits are reported. Findings carry a phase (`council`, `review`, `audit`).
+- **Consequences:** one audit per task even across restarts; a fix step that fails
+  parks the task like any step; the debate budget pays for the audit review; the
+  report shows audit blockers next to the fix step's commit rather than claiming them
+  fixed, because no second review confirms them.
+## D-043 — TUI: an Elm-style client with a connection actor and an input thread
+*2026-11-30 · R6.1*
+
+- **Context:** §12.2 asks for a `ratatui` TUI that is only a client (§3): closing it never
+  stops work. Go had no TUI. The daemon API offers calls and per-task event
+  notifications (`task/watch`); there is no task-list notification yet.
+- **Options (structure):** (a) widgets holding their own state and calling the daemon,
+  or (b) one `App` state changed only by `update(app, msg) -> Vec<Cmd>`, drawn by a pure
+  `view(app, frame)`, with side effects as commands. **(I/O):** (c) crossterm's
+  `EventStream` (needs a `futures` dependency), or (d) a thread on
+  `crossterm::event::poll/read` feeding a channel. **(task list freshness):** (e) a new
+  daemon notification, or (f) polling `task/list` while the TUI is open.
+- **Challenge:** (a) spreads I/O through drawing code and cannot be tested without a
+  daemon and a terminal. (b) makes every behaviour a unit test on plain data and every
+  screen a `TestBackend` snapshot, and keeps the daemon behind one actor (D-030). (c) adds
+  a dependency for what a 60-line thread does. (e) is the better end state but changes the
+  API for one client; (f) costs one local call per second.
+- **Decision:** (b), (d), (f). The connection actor owns the `Client`, executes `Cmd`s
+  one at a time and turns results and notifications into `Msg`s; the input thread stops
+  on a flag. The terminal is restored on every exit path, a panic included. Keys follow
+  Claude Code and Codex: arrows/`j` `k` move, Enter opens, Esc goes back, PgUp/PgDn
+  scroll, Ctrl-C quits (it never cancels a task). `openchef` with no arguments opens the
+  TUI when stdout is a terminal and prints help otherwise.
+- **Consequences:** the TUI and `logs -f` format events separately (styled lines versus
+  plain text) from the same event vocabulary; a `task/updated` notification can replace
+  the polling later without touching `update`.

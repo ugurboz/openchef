@@ -271,7 +271,9 @@ impl Store {
     }
 
     /// Moves a running attempt to a terminal status. An attempt succeeds only with no
-    /// turn of it in flight, and an implementer only once its step is verified.
+    /// turn of it in flight, and an implementer only once its step is verified; in a
+    /// `team` task also while the step is running, its commit waiting for the merge
+    /// queue (D-041).
     pub async fn end_attempt(
         &self,
         id: i64,
@@ -283,18 +285,23 @@ impl Store {
         let now = format_time(self.now());
         self.write(move |tx| {
             if to == AttemptStatus::Succeeded {
-                let row: Option<(String, Option<String>, i64)> = tx
+                let row: Option<(String, Option<String>, i64, String)> = tx
                     .query_row(
                         "SELECT a.role, st.status, (SELECT COUNT(*) FROM turns t JOIN sessions s ON s.id = t.session_id \
-                         WHERE s.attempt_id = a.id AND t.status = 'sent') \
-                         FROM attempts a LEFT JOIN steps st ON st.task_id = a.task_id AND st.idx = a.step_idx WHERE a.id = ?1",
+                         WHERE s.attempt_id = a.id AND t.status = 'sent'), tk.mode \
+                         FROM attempts a JOIN tasks tk ON tk.id = a.task_id \
+                         LEFT JOIN steps st ON st.task_id = a.task_id AND st.idx = a.step_idx WHERE a.id = ?1",
                         [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
-                let (role, step, in_flight) = row.ok_or_else(|| Error::NotFound(format!("attempt {id}")))?;
+                let (role, step, in_flight, mode) =
+                    row.ok_or_else(|| Error::NotFound(format!("attempt {id}")))?;
                 let step = step.unwrap_or_else(|| "missing".to_owned());
-                if role == AttemptRole::Implement.as_str() && step != StepStatus::Verified.as_str() {
+                let committed = step == StepStatus::Verified.as_str()
+                    || (mode == openchef_core::Mode::Team.as_str()
+                        && step == StepStatus::Running.as_str());
+                if role == AttemptRole::Implement.as_str() && !committed {
                     return Err(Error::Invalid(format!("attempt {id}: succeeded but its step is {step}")));
                 }
                 if in_flight > 0 {

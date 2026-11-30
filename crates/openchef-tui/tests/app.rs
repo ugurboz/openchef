@@ -1,0 +1,673 @@
+//! D-043: the TUI's behaviour as plain data: messages in, state and daemon calls out,
+//! and the screens as `TestBackend` snapshots.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::wildcard_enum_match_arm
+)]
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use openchef_api::{TaskDetail, TaskWire};
+use openchef_core::TaskId;
+use openchef_engine::{Event, EventKind};
+use openchef_tui::{App, Cmd, Focus, Link, Msg};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
+
+const A: &str = "aaaaaaaaa1";
+const B: &str = "bbbbbbbbb2";
+
+fn task(id: &str, status: &str, created: &str, prompt: &str) -> TaskWire {
+    serde_json::from_value(json!({
+        "id": id, "kind": "pipeline", "mode": "team", "importance": "high", "status": status,
+        "prompt": prompt, "repo": "/r", "permissionMode": "manual",
+        "createdAt": created, "updatedAt": created
+    }))
+    .unwrap()
+}
+
+fn detail(id: &str) -> TaskDetail {
+    serde_json::from_value(json!({
+        "task": serde_json::to_value(task(id, "running", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
+        "steps": [{"index": 1, "title": "one", "status": "verified", "retries": 0},
+                  {"index": 2, "title": "two", "status": "running", "retries": 0}],
+        "attempts": [], "debate_turns": 2, "debate_budget": 8, "driving": true
+    }))
+    .unwrap()
+}
+
+fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ev(id: &str, kind: EventKind) -> Event {
+    Event::new(
+        &id.parse::<TaskId>().unwrap(),
+        time::OffsetDateTime::UNIX_EPOCH,
+        kind,
+    )
+}
+
+fn notice(id: &str, text: &str) -> Event {
+    let mut e = ev(id, EventKind::Notice);
+    e.message = Some(text.into());
+    e
+}
+
+/// An app connected to a daemon with two tasks.
+fn connected() -> App {
+    let mut app = App::default();
+    assert_eq!(
+        app.update(Msg::Connected),
+        [Cmd::RefreshTasks, Cmd::RefreshApprovals]
+    );
+    app.update(Msg::Tasks(vec![
+        task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
+        task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
+    ]));
+    app
+}
+
+#[test]
+fn unfinished_tasks_come_first_and_the_selection_is_kept() {
+    let mut app = connected();
+    assert_eq!(app.tasks[0].id, A, "running before done");
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.selected_task().unwrap().id, B);
+    app.update(Msg::Tasks(vec![
+        task(B, "done", "2026-11-30T09:00:00Z", "x"),
+        task(A, "running", "2026-11-30T08:00:00Z", "x"),
+        task("ccccccccc3", "running", "2026-11-30T11:00:00Z", "new"),
+    ]));
+    assert_eq!(
+        app.selected_task().unwrap().id,
+        B,
+        "a refresh keeps the selection"
+    );
+    app.update(key(KeyCode::Char('j')));
+    assert_eq!(
+        app.selected_task().unwrap().id,
+        B,
+        "the last row stays selected"
+    );
+}
+
+#[test]
+fn opening_watches_and_switching_unwatches() {
+    let mut app = connected();
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Watch(A.into()), Cmd::Get(A.into())]
+    );
+    assert_eq!(app.focus, Focus::Task);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        Vec::new(),
+        "keys go to the task now"
+    );
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.focus, Focus::List);
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new(), "already open");
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Down));
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [
+            Cmd::Unwatch(A.into()),
+            Cmd::Watch(B.into()),
+            Cmd::Get(B.into())
+        ]
+    );
+}
+
+#[test]
+fn events_replay_then_follow_and_scrolling_holds_still() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: (0..30).map(|i| notice(A, &format!("past {i}"))).collect(),
+        omitted: 5,
+    });
+    let o = app.opened.as_ref().unwrap();
+    assert_eq!(o.transcript.len(), 31, "the omitted note and 30 events");
+    app.update(Msg::Event(Box::new(notice(B, "another task"))));
+    assert_eq!(app.opened.as_ref().unwrap().transcript.len(), 31);
+    app.update(key(KeyCode::PageUp));
+    let back = app.opened.as_ref().unwrap().back;
+    assert!(back > 0);
+    app.update(Msg::Event(Box::new(notice(A, "live"))));
+    assert_eq!(
+        app.opened.as_ref().unwrap().back,
+        back + 1,
+        "a scrolled view keeps its place"
+    );
+    app.update(key(KeyCode::End));
+    assert_eq!(app.opened.as_ref().unwrap().back, 0, "End follows again");
+    app.update(key(KeyCode::Home));
+    assert_eq!(app.opened.as_ref().unwrap().back, 32);
+    let mut status = ev(A, EventKind::TaskStatus);
+    status.status = Some("done".into());
+    assert_eq!(
+        app.update(Msg::Event(Box::new(status))),
+        [Cmd::Get(A.into()), Cmd::RefreshTasks],
+        "a status change refreshes the header and the list"
+    );
+}
+
+#[test]
+fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        app.update(Msg::Tick),
+        [Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Get(A.into())]
+    );
+    app.update(Msg::Disconnected("gone".into()));
+    assert_eq!(app.link, Link::Down("gone".into()));
+    assert_eq!(app.update(Msg::Tick), Vec::new());
+    assert_eq!(
+        app.update(Msg::Connected),
+        [
+            Cmd::RefreshTasks,
+            Cmd::RefreshApprovals,
+            Cmd::Watch(A.into()),
+            Cmd::Get(A.into())
+        ]
+    );
+}
+
+#[test]
+fn quitting_never_cancels() {
+    let mut app = connected();
+    let cmds = app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(app.quit && cmds.is_empty());
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Char('q')));
+    assert!(!app.quit, "q only quits from the list");
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Char('q')));
+    assert!(app.quit);
+}
+
+fn screen(app: &App, w: u16, h: u16) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let buf = t.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..h {
+        let line: String = (0..w).map(|x| buf[(x, y)].symbol().to_owned()).collect();
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// A live task: header, a step, a tool call, streamed text and verification.
+fn live() -> App {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(detail(A))));
+    let mut step = ev(A, EventKind::StepStarted);
+    (step.step, step.message) = (Some(2), Some("two".into()));
+    let mut call = ev(A, EventKind::Agent);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Bash".into(),
+            input: json!({"command": "cargo test"}),
+            signature: String::new(),
+        }),
+    });
+    let text = |t: &str| {
+        let mut e = ev(A, EventKind::Agent);
+        e.runtime = Some(openchef_runtime::Event {
+            at: time::OffsetDateTime::UNIX_EPOCH,
+            body: openchef_runtime::EventBody::Text(t.into()),
+        });
+        e
+    };
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![step, call, text("All tests "), text("pass.\nDone")],
+        omitted: 0,
+    });
+    app
+}
+
+#[test]
+fn wide_screen() {
+    insta::assert_snapshot!(screen(&live(), 100, 16));
+}
+
+#[test]
+fn narrow_screen_shows_one_pane() {
+    let mut app = live();
+    insta::assert_snapshot!("narrow_task", screen(&app, 60, 12));
+    app.update(key(KeyCode::Esc));
+    insta::assert_snapshot!("narrow_list", screen(&app, 60, 12));
+}
+
+#[test]
+fn disconnected_banner() {
+    let mut app = connected();
+    app.update(Msg::Disconnected("connection refused".into()));
+    insta::assert_snapshot!(screen(&app, 90, 8));
+}
+
+fn typed(app: &mut App, text: &str) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    for c in text.chars() {
+        cmds.extend(app.update(key(KeyCode::Char(c))));
+    }
+    cmds.extend(app.update(key(KeyCode::Enter)));
+    cmds
+}
+
+/// R6.2: plain text starts a pipeline with the options set by slash commands, in the
+/// TUI's directory; the started task opens.
+#[test]
+fn a_request_starts_a_pipeline_with_the_options() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!((app.focus, app.input.text()), (Focus::Input, "/"));
+    assert_eq!(typed(&mut app, "mode team"), Vec::new());
+    assert_eq!(app.focus, Focus::List, "back where it was");
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "importance high");
+    app.update(key(KeyCode::Char('i')));
+    let cmds = typed(&mut app, "add rate limiting");
+    let [
+        Cmd::Start {
+            pipeline: true,
+            params,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (
+            params.prompt.as_str(),
+            params.dir.as_str(),
+            params.mode.as_deref(),
+            params.importance.as_deref()
+        ),
+        (
+            "add rate limiting",
+            "/work/repo",
+            Some("team"),
+            Some("high")
+        )
+    );
+    assert_eq!(app.options_summary(), "team · high");
+    let started = task(
+        "ccccccccc3",
+        "planning",
+        "2026-11-30T12:00:00Z",
+        "add rate limiting",
+    );
+    assert_eq!(
+        app.update(Msg::Started(Box::new(started))),
+        [
+            Cmd::Watch("ccccccccc3".into()),
+            Cmd::Get("ccccccccc3".into()),
+            Cmd::RefreshTasks
+        ]
+    );
+    assert_eq!(app.focus, Focus::Task);
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .starts_with("started pipeline")
+    );
+}
+
+#[test]
+fn slash_commands_act_on_the_opened_task_and_report_mistakes() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "cancel"), Vec::new());
+    assert_eq!(app.notice.as_deref(), Some("open a task to cancel it"));
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "retry"), [Cmd::Retry(A.into())]);
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(
+        typed(&mut app, "run fix it"),
+        vec![Cmd::Start {
+            pipeline: false,
+            params: openchef_api::RunParams {
+                prompt: "fix it".into(),
+                ..openchef_api::RunParams::default()
+            }
+        }]
+    );
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "mode solo");
+    assert!(app.notice.as_deref().unwrap().contains("isolated, team"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "help");
+    assert!(app.popup.is_some());
+    assert_eq!(app.update(key(KeyCode::Char('q'))), Vec::new());
+    assert!(
+        app.popup.is_none() && !app.quit,
+        "a key closes the box and does nothing else"
+    );
+}
+
+#[test]
+fn history_and_completion_in_the_input_line() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('i')));
+    typed(&mut app, "first request");
+    app.update(key(KeyCode::Char('i')));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.input.text(), "first request");
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    )));
+    for c in "/imp".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    app.update(key(KeyCode::Tab));
+    assert_eq!(app.input.text(), "/importance ");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.focus, Focus::List);
+}
+
+#[test]
+fn typing_a_command_shows_completions() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    app.update(key(KeyCode::Char('m')));
+    insta::assert_snapshot!(screen(&app, 90, 14));
+}
+
+#[test]
+fn help_popup() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "help");
+    insta::assert_snapshot!(screen(&app, 100, 24));
+}
+
+fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_core::Approval {
+    serde_json::from_value(json!({
+        "id": id, "task": A, "agent": "opus", "kind": kind, "status": "pending",
+        "tool": (kind == "command").then_some("Bash"), "summary": summary,
+        "options": options, "created_at": "2026-11-30T10:00:00Z",
+        "expires_at": "2026-11-30T10:15:00Z"
+    }))
+    .unwrap()
+}
+
+fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
+    Cmd::Decide(openchef_api::DecideParams {
+        id,
+        verdict,
+        text: text.map(str::to_owned),
+    })
+}
+
+/// R6.3: waiting requests are answered only in their focused box: `a` opens it, `y`/`n`
+/// settle a permission, a number or typed text answers a question.
+#[test]
+fn requests_are_answered_in_their_box() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![
+        request(7, "command", "cargo test", &[]),
+        request(8, "question", "Which database?", &["sqlite", "postgres"]),
+    ]));
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        Vec::new(),
+        "no global approvals"
+    );
+    app.update(key(KeyCode::Char('a')));
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals { index: 0, .. })
+    ));
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        [decide(7, openchef_api::Verdict::Allow, None)]
+    );
+    let mut allowed = request(7, "command", "cargo test", &[]);
+    allowed.status = openchef_core::ApprovalStatus::Allowed;
+    assert_eq!(
+        app.update(Msg::Decided(Box::new(allowed))),
+        [Cmd::RefreshApprovals]
+    );
+    assert_eq!(app.approvals.len(), 1);
+    assert!(
+        matches!(
+            app.modal,
+            Some(openchef_tui::Modal::Approvals { index: 0, .. })
+        ),
+        "the box moves on to the next request"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('2'))),
+        [decide(8, openchef_api::Verdict::Answer, Some("postgres"))]
+    );
+    for c in "mysql".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(8, openchef_api::Verdict::Answer, Some("mysql"))]
+    );
+    app.update(Msg::Approvals(Vec::new()));
+    assert!(app.modal.is_none(), "nothing left to answer");
+}
+
+#[test]
+fn request_box() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which database?",
+        &["sqlite", "postgres"],
+    )]));
+    app.update(key(KeyCode::Char('a')));
+    app.update(key(KeyCode::Char('m')));
+    insta::assert_snapshot!(screen(&app, 100, 20));
+}
+
+fn plan_result(id: &str) -> openchef_api::PlanResult {
+    serde_json::from_value(json!({
+        "task": serde_json::to_value(task(id, "awaiting_approval", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
+        "plan": {"title": "Rate limiting", "steps": [
+            {"title": "middleware", "prompt": "p", "files": ["src/limit.rs"], "verify": "cargo test",
+             "size": "small", "importance": "high", "reason": "the core of it"}]},
+        "findings": [{"step": 0, "round": 2, "id": "gpt/F1", "severity": "major",
+            "claim": "no burst limit", "evidence": "e", "fix": "f", "status": "open"}]
+    }))
+    .unwrap()
+}
+
+/// R6.3: a plan awaiting approval is reviewed in its box: approve, reject, or edit in
+/// the editor; an edited document is stored, anything else is refused.
+#[test]
+fn a_plan_is_approved_rejected_or_edited_in_its_box() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.update(key(KeyCode::Char('p'))), Vec::new());
+    assert!(app.notice.as_deref().unwrap().contains("no plan waiting"));
+    let mut d = detail(A);
+    d.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(d)));
+    assert_eq!(
+        app.update(key(KeyCode::Char('p'))),
+        [Cmd::GetPlan(A.into())]
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        Vec::new(),
+        "not before it is read"
+    );
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    let cmds = app.update(key(KeyCode::Char('e')));
+    let [Cmd::EditPlan { id, text }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(id, A);
+    assert!(text.contains("\"middleware\""));
+    let saved = app.update(Msg::Edited {
+        id: A.into(),
+        result: Ok(text.replace("middleware", "limiter")),
+    });
+    assert!(
+        matches!(saved.as_slice(), [Cmd::SavePlan(p)] if p.plan.steps[0].title == "limiter"),
+        "{saved:?}"
+    );
+    assert_eq!(
+        app.update(Msg::Edited {
+            id: A.into(),
+            result: Ok("not json".into())
+        }),
+        Vec::new()
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("not a plan document")
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        [Cmd::ApprovePlan(A.into())]
+    );
+    assert!(app.modal.is_none());
+    app.update(key(KeyCode::Char('p')));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert_eq!(
+        app.update(key(KeyCode::Char('x'))),
+        [Cmd::RejectPlan(A.into())]
+    );
+}
+
+#[test]
+fn plan_box() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    let mut d = detail(A);
+    d.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(d)));
+    app.update(key(KeyCode::Char('p')));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    insta::assert_snapshot!(screen(&app, 100, 24));
+}
+
+/// A task whose debate went through every phase.
+fn debated() -> TaskDetail {
+    let mut d = detail(A);
+    let attempts = json!([
+        {"id": 2, "step": 0, "role": "council", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 4, "step": 1, "role": "review", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 5, "step": 1, "role": "review", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 9, "step": 0, "role": "audit", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"}
+    ]);
+    d.attempts = serde_json::from_value(attempts).unwrap();
+    let f = |step: u32,
+             phase: &str,
+             round: u32,
+             attempt: Option<i64>,
+             id: &str,
+             sev: &str,
+             status: &str,
+             note: Option<&str>| {
+        json!({"step": step, "phase": phase, "round": round, "attempt": attempt, "id": id,
+            "severity": sev, "file": "src/limit.rs", "line": 12, "claim": format!("{id} is wrong"),
+            "evidence": "e", "fix": "f", "status": status, "note": note})
+    };
+    d.findings = serde_json::from_value(json!([
+        f(0, "council", 1, Some(2), "gpt/F1", "major", "fixed", None),
+        f(1, "review", 1, Some(4), "F1", "blocker", "fixed", None),
+        f(
+            1,
+            "review",
+            1,
+            Some(4),
+            "F2",
+            "major",
+            "disputed",
+            Some("the test covers it")
+        ),
+        f(
+            1,
+            "review",
+            2,
+            Some(5),
+            "F3",
+            "major",
+            "dismissed",
+            Some("arbiter: not a defect")
+        ),
+        f(0, "audit", 1, None, "V1", "blocker", "open", None),
+        f(0, "audit", 1, Some(9), "F1", "nit", "nit", None)
+    ]))
+    .unwrap();
+    d
+}
+
+/// R6.4: `d` switches the task pane to the debate: phases, rounds, who raised each
+/// finding and how it ended.
+#[test]
+fn debate_view() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(debated())));
+    app.update(key(KeyCode::Char('d')));
+    assert!(app.opened.as_ref().unwrap().debate);
+    insta::assert_snapshot!(screen(&app, 120, 26));
+    app.update(key(KeyCode::Char('d')));
+    assert!(
+        !app.opened.as_ref().unwrap().debate,
+        "d goes back to the events"
+    );
+}
+
+/// R6.4: an edit in the stream shows its diff, cut to a few lines a side.
+#[test]
+fn edits_show_a_short_diff() {
+    let mut t = openchef_tui::transcript::Transcript::default();
+    let mut call = ev(A, EventKind::Agent);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Edit".into(),
+            input: json!({"file_path": "src/a.rs", "old_string": "let x = 1;",
+                "new_string": "let x = 2;\nlet y = 3;\na\nb\nc\nd"}),
+            signature: String::new(),
+        }),
+    });
+    assert_eq!(t.push(&call), 7);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ● Edit  src/a.rs",
+            "    - let x = 1;",
+            "    + let x = 2;",
+            "    + let y = 3;",
+            "    + a",
+            "    + b",
+            "    + … 2 more"
+        ]
+    );
+}

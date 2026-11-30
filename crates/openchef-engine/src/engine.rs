@@ -42,6 +42,8 @@ pub struct Limits {
     pub verify_timeout: Duration,
     /// Bounds waiting for a turn to end after an interrupt.
     pub stop_wait: Duration,
+    /// Steps a `team` task works on at once (§8.1, D-041).
+    pub team_workers: usize,
 }
 
 impl Default for Limits {
@@ -55,6 +57,7 @@ impl Default for Limits {
             max_backoff: Duration::from_mins(5),
             verify_timeout: Duration::from_mins(10),
             stop_wait: Duration::from_secs(30),
+            team_workers: 3,
         }
     }
 }
@@ -301,6 +304,28 @@ pub(crate) struct Run<'e> {
     pub(crate) debate_steps: usize,
     /// The "budget used up" notice was published in this run.
     pub(crate) budget_noted: std::sync::atomic::AtomicBool,
+    /// Set when this run is a `team` worker on one step (D-041).
+    pub(crate) worker: Option<Worker>,
+}
+
+/// Why a run stopped short of finishing: the task's next state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stop {
+    pub(crate) status: TaskStatus,
+    pub(crate) reason: String,
+    pub(crate) resume_at: Option<OffsetDateTime>,
+}
+
+/// What makes a run a `team` worker: its own worktree (in `task.worktree`), the commit
+/// it started from, and a stop it reports instead of parking the task.
+#[derive(Debug, Default)]
+pub(crate) struct Worker {
+    /// The integration tip the worker started from; a failover resets to it.
+    pub(crate) base: String,
+    /// The first turn's kind and message, when the step comes back from the queue.
+    pub(crate) first: Option<(openchef_core::TurnKind, String)>,
+    /// Set by [`Run::park`] instead of moving the task.
+    pub(crate) stop: Option<Stop>,
 }
 
 impl<'e> Run<'e> {
@@ -325,7 +350,30 @@ impl<'e> Run<'e> {
             steps,
             wt: None,
             budget_noted: std::sync::atomic::AtomicBool::new(false),
+            worker: None,
         })
+    }
+
+    /// A worker run on one step of a `team` task: `task` carries the worker's worktree
+    /// and branch, `wt` is that worktree.
+    pub(crate) fn worker(
+        e: &'e Engine,
+        shutdown: &'e CancellationToken,
+        task: Task,
+        steps: Vec<Step>,
+        wt: Worktree,
+        worker: Worker,
+    ) -> Self {
+        Self {
+            e,
+            shutdown,
+            task,
+            debate_steps: steps.len(),
+            steps,
+            wt: Some(wt),
+            budget_noted: std::sync::atomic::AtomicBool::new(false),
+            worker: Some(worker),
+        }
     }
 
     pub(crate) fn store(&self) -> &Store {
@@ -365,24 +413,45 @@ impl<'e> Run<'e> {
                 return Ok(());
             }
         }
-        if self.task.status != TaskStatus::Running {
+        if !matches!(
+            self.task.status,
+            TaskStatus::Running | TaskStatus::Reviewing
+        ) {
             return Err(Error::Config(format!(
-                "task {} is {}; only running tasks are driven",
+                "task {} is {}; only running or reviewing tasks are driven",
                 self.task.id, self.task.status
             )));
         }
         self.workspace().await?;
+        loop {
+            // A task stopped while reviewing resumes at its audit.
+            if self.task.status == TaskStatus::Running && !self.run_steps().await? {
+                return Ok(());
+            }
+            match self.after_steps().await? {
+                crate::auditing::AfterSteps::Done => {
+                    return self.set_status(TaskStatus::Done, "", None).await;
+                }
+                crate::auditing::AfterSteps::Fix => {}
+            }
+        }
+    }
+
+    /// Works on every step not verified yet: in order, or side by side in `team` mode.
+    /// `false` when the task was parked.
+    async fn run_steps(&mut self) -> Result<bool, Error> {
+        if self.task.mode == openchef_core::Mode::Team {
+            return self.drive_team().await;
+        }
         for i in 0..self.steps.len() {
             if self.steps[i].status == openchef_core::StepStatus::Verified {
                 continue;
             }
             if !self.run_step(i).await? {
-                return Ok(());
+                return Ok(false);
             }
         }
-        // Review and the integration audit (R5.2) will send pipelines through
-        // `reviewing`; until then both kinds are done after their last step.
-        self.set_status(TaskStatus::Done, "", None).await
+        Ok(true)
     }
 
     /// Creates (or, after a crash, finds) the task's worktree. The paths are recorded
@@ -419,6 +488,9 @@ impl<'e> Run<'e> {
 
     /// The commit the workspace returns to when work on step `i` is discarded.
     pub(crate) fn last_verified(&self, i: usize) -> String {
+        if let Some(w) = &self.worker {
+            return w.base.clone();
+        }
         self.steps[..i]
             .iter()
             .rev()
@@ -461,13 +533,22 @@ impl<'e> Run<'e> {
         Ok(())
     }
 
-    /// Moves the task to a waiting state; the run ends.
+    /// Moves the task to a waiting state; the run ends. A worker only records the stop:
+    /// its coordinator parks the task when nothing else can run (D-041).
     pub(crate) async fn park(
         &mut self,
         to: TaskStatus,
         reason: &str,
         resume_at: Option<OffsetDateTime>,
     ) -> Result<(), Error> {
+        if let Some(w) = &mut self.worker {
+            w.stop = Some(Stop {
+                status: to,
+                reason: reason.to_owned(),
+                resume_at,
+            });
+            return Ok(());
+        }
         self.set_status(to, reason, resume_at).await
     }
 }

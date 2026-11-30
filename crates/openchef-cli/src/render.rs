@@ -44,38 +44,7 @@ impl<'w> Renderer<'w> {
             return writeln!(self.w, "{line}");
         }
         if self.quiet {
-            // Quiet still shows what needs the user: the outcome, and the requests that
-            // wait for them with their decisions.
-            return match ev.kind {
-                EventKind::TaskStatus => self.status(ev),
-                EventKind::ApprovalRequested => self.approval(ev, true),
-                EventKind::ApprovalDecided => self.approval(ev, false),
-                // A review that leaves findings matters to the user even in quiet mode.
-                EventKind::ReviewFinished if ev.status.as_deref() == Some("findings") => {
-                    self.review(ev)
-                }
-                EventKind::CouncilFinished if ev.status.as_deref() == Some("findings") => {
-                    self.council(ev)
-                }
-                EventKind::ArbitrationFinished if ev.status.as_deref() == Some("ruled") => {
-                    self.arbitration(ev)
-                }
-                EventKind::Stagnated => self.stagnated(ev),
-                EventKind::ReviewStarted
-                | EventKind::ReviewFinished
-                | EventKind::CouncilStarted
-                | EventKind::CouncilFinished
-                | EventKind::ArbitrationStarted
-                | EventKind::ArbitrationFinished
-                | EventKind::StepStarted
-                | EventKind::AttemptStarted
-                | EventKind::Agent
-                | EventKind::VerifyStarted
-                | EventKind::VerifyFinished
-                | EventKind::AttemptEnded
-                | EventKind::StepFinished
-                | EventKind::Notice => Ok(()),
-            };
+            return self.quiet(ev);
         }
         let msg = ev.message.as_deref().unwrap_or("");
         let step = ev.step.unwrap_or(0);
@@ -134,6 +103,76 @@ impl<'w> Renderer<'w> {
             )),
             EventKind::ArbitrationFinished => self.arbitration(ev),
             EventKind::Stagnated => self.stagnated(ev),
+            EventKind::StepIntegrated => self.integrated(ev),
+            EventKind::AuditStarted => self.line(&format!(
+                "◇ integration audit by {}",
+                ev.agent.as_deref().unwrap_or("")
+            )),
+            EventKind::AuditFinished => self.audit(ev),
+        }
+    }
+
+    /// The integration audit's outcome.
+    fn audit(&mut self, ev: &Event) -> io::Result<()> {
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        match ev.status.as_deref().unwrap_or("") {
+            "clean" => self.line(&format!("◇ integration audit: no blockers ({msg})")),
+            "fixing" => self.line(&format!("! integration audit: {msg}")),
+            _ => self.line(&format!("◇ integration audit: {msg}")),
+        }
+    }
+
+    /// The merge queue's verdict on a `team` step.
+    fn integrated(&mut self, ev: &Event) -> io::Result<()> {
+        let step = ev.step.unwrap_or(0);
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        match ev.status.as_deref().unwrap_or("") {
+            "integrated" => self.line(&format!("  ⇢ step {step} integrated ({msg})")),
+            "conflict" => self.line(&format!("  ! step {step} conflicts in {msg}; sent back")),
+            _ => self.line(&format!(
+                "  ! step {step} fails verification on the integrated work ({msg}); sent back"
+            )),
+        }
+    }
+
+    /// Quiet still shows what needs the user: the outcome, and the requests that wait
+    /// for them with their decisions.
+    fn quiet(&mut self, ev: &Event) -> io::Result<()> {
+        // Quiet still shows what needs the user: the outcome, and the requests that
+        // wait for them with their decisions.
+        match ev.kind {
+            EventKind::TaskStatus => self.status(ev),
+            EventKind::ApprovalRequested => self.approval(ev, true),
+            EventKind::ApprovalDecided => self.approval(ev, false),
+            // A review that leaves findings matters to the user even in quiet mode.
+            EventKind::ReviewFinished if ev.status.as_deref() == Some("findings") => {
+                self.review(ev)
+            }
+            EventKind::CouncilFinished if ev.status.as_deref() == Some("findings") => {
+                self.council(ev)
+            }
+            EventKind::ArbitrationFinished if ev.status.as_deref() == Some("ruled") => {
+                self.arbitration(ev)
+            }
+            EventKind::Stagnated => self.stagnated(ev),
+            EventKind::AuditFinished if ev.status.as_deref() == Some("fixing") => self.audit(ev),
+            EventKind::AuditStarted
+            | EventKind::AuditFinished
+            | EventKind::StepIntegrated
+            | EventKind::ReviewStarted
+            | EventKind::ReviewFinished
+            | EventKind::CouncilStarted
+            | EventKind::CouncilFinished
+            | EventKind::ArbitrationStarted
+            | EventKind::ArbitrationFinished
+            | EventKind::StepStarted
+            | EventKind::AttemptStarted
+            | EventKind::Agent
+            | EventKind::VerifyStarted
+            | EventKind::VerifyFinished
+            | EventKind::AttemptEnded
+            | EventKind::StepFinished
+            | EventKind::Notice => Ok(()),
         }
     }
 

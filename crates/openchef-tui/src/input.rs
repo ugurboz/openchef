@@ -1,0 +1,303 @@
+//! The input line (R6.2): a one-line editor with history, and the slash commands it
+//! understands (§12.2). Plain text starts a pipeline, as `openchef "<request>"` does.
+
+/// A one-line editor: text, a cursor (in characters) and the submitted history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Line {
+    text: String,
+    cursor: usize,
+    history: Vec<String>,
+    /// The history entry shown, counted from the newest.
+    recall: Option<usize>,
+}
+
+/// The most history entries kept.
+const HISTORY: usize = 100;
+
+impl Line {
+    /// The text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The cursor, in characters from the start.
+    #[must_use]
+    pub const fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Replaces the text and puts the cursor at its end.
+    pub fn set(&mut self, text: &str) {
+        text.clone_into(&mut self.text);
+        self.cursor = self.text.chars().count();
+        self.recall = None;
+    }
+
+    fn byte(&self, chars: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(chars)
+            .map_or(self.text.len(), |(i, _)| i)
+    }
+
+    /// Inserts `c` at the cursor.
+    pub fn insert(&mut self, c: char) {
+        let at = self.byte(self.cursor);
+        self.text.insert(at, c);
+        self.cursor += 1;
+    }
+
+    /// Deletes the character before the cursor.
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let at = self.byte(self.cursor - 1);
+        self.text.remove(at);
+        self.cursor -= 1;
+    }
+
+    /// Deletes the character under the cursor.
+    pub fn delete(&mut self) {
+        if self.cursor < self.text.chars().count() {
+            let at = self.byte(self.cursor);
+            self.text.remove(at);
+        }
+    }
+
+    /// Moves the cursor by `by` characters, within the text.
+    pub fn step(&mut self, by: isize) {
+        let len = self.text.chars().count();
+        self.cursor = self.cursor.saturating_add_signed(by).min(len);
+    }
+
+    /// Moves the cursor to the start (`false`) or the end (`true`).
+    pub fn edge(&mut self, end: bool) {
+        self.cursor = if end { self.text.chars().count() } else { 0 };
+    }
+
+    /// Shows an older (`true`) or newer history entry; past the newest, an empty line.
+    pub fn recall(&mut self, older: bool) {
+        if self.history.is_empty() {
+            return;
+        }
+        let next = match (self.recall, older) {
+            (None, true) => Some(0),
+            (Some(n), true) => Some((n + 1).min(self.history.len() - 1)),
+            (None | Some(0), false) => None,
+            (Some(n), false) => Some(n - 1),
+        };
+        self.recall = next;
+        self.text = next.map_or_else(String::new, |n| {
+            self.history[self.history.len() - 1 - n].clone()
+        });
+        self.cursor = self.text.chars().count();
+    }
+
+    /// Takes the text for submission, remembering it; `None` when it is blank.
+    pub fn submit(&mut self) -> Option<String> {
+        let text = std::mem::take(&mut self.text).trim().to_owned();
+        self.cursor = 0;
+        self.recall = None;
+        if text.is_empty() {
+            return None;
+        }
+        if self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+            if self.history.len() > HISTORY {
+                self.history.remove(0);
+            }
+        }
+        Some(text)
+    }
+}
+
+/// What a submitted line asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Start a pipeline (plain text).
+    Pipeline(String),
+    /// `/run <prompt>`: a single-step task.
+    Run(String),
+    /// `/agent <name>` pins an agent; `/agent auto` routes again.
+    Agent(Option<String>),
+    /// `/mode isolated|team`.
+    Mode(String),
+    /// `/importance low|normal|high|critical`.
+    Importance(String),
+    /// `/permissions <mode>`.
+    Permissions(String),
+    /// `/quota`: each pool's health and resets.
+    Quota,
+    /// `/help`.
+    Help,
+    /// `/cancel`: the opened task.
+    Cancel,
+    /// `/retry`: the opened task.
+    Retry,
+    /// `/merge`: the opened task's branch into the user's branch.
+    Merge,
+    /// `/quit`.
+    Quit,
+}
+
+/// Every slash command with its argument and what it does, for `/help` and completion.
+pub const COMMANDS: &[(&str, &str, &str)] = &[
+    ("/run", "<prompt>", "start a single-step task (no plan)"),
+    (
+        "/agent",
+        "<name>|auto",
+        "pin an agent for new tasks, or route again",
+    ),
+    ("/mode", "isolated|team", "workspace mode of new pipelines"),
+    (
+        "/importance",
+        "low|normal|high|critical",
+        "debate depth of new tasks",
+    ),
+    (
+        "/permissions",
+        "manual|acceptEdits|plan|auto|dontAsk|bypassPermissions",
+        "permission mode of new tasks",
+    ),
+    ("/quota", "", "each pool's health and resets"),
+    ("/cancel", "", "cancel the opened task"),
+    ("/retry", "", "retry the opened task"),
+    ("/merge", "", "bring the opened task into your branch"),
+    ("/help", "", "this list"),
+    ("/quit", "", "leave (tasks keep running)"),
+];
+
+const MODES: [&str; 2] = ["isolated", "team"];
+const IMPORTANCE: [&str; 4] = ["low", "normal", "high", "critical"];
+const PERMISSIONS: [&str; 6] = [
+    "manual",
+    "acceptEdits",
+    "plan",
+    "auto",
+    "dontAsk",
+    "bypassPermissions",
+];
+
+/// The commands whose name starts with what was typed (`/`, `/im`), for the hint.
+#[must_use]
+pub fn completions(typed: &str) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+    if !typed.starts_with('/') || typed.contains(' ') {
+        return Vec::new();
+    }
+    COMMANDS
+        .iter()
+        .filter(|(n, _, _)| n.starts_with(typed))
+        .collect()
+}
+
+fn one_of(value: &str, allowed: &[&str], what: &str) -> Result<String, String> {
+    if allowed.contains(&value) {
+        Ok(value.to_owned())
+    } else {
+        Err(format!("{what} must be one of {}", allowed.join(", ")))
+    }
+}
+
+/// Reads a submitted line.
+///
+/// # Errors
+///
+/// What is wrong with it, for the user.
+pub fn parse(line: &str) -> Result<Command, String> {
+    let line = line.trim();
+    let Some(rest) = line.strip_prefix('/') else {
+        return Ok(Command::Pipeline(line.to_owned()));
+    };
+    let (name, arg) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(n, a)| (n, a.trim()));
+    let need = |what: &str| -> Result<(), String> {
+        if arg.is_empty() {
+            Err(format!("/{name} needs {what}"))
+        } else {
+            Ok(())
+        }
+    };
+    match name {
+        "run" => need("a prompt").map(|()| Command::Run(arg.to_owned())),
+        "agent" => need("an agent name or auto")
+            .map(|()| Command::Agent((arg != "auto").then(|| arg.to_owned()))),
+        "mode" => one_of(arg, &MODES, "/mode").map(Command::Mode),
+        "importance" => one_of(arg, &IMPORTANCE, "/importance").map(Command::Importance),
+        "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
+        "quota" => Ok(Command::Quota),
+        "help" => Ok(Command::Help),
+        "cancel" => Ok(Command::Cancel),
+        "retry" => Ok(Command::Retry),
+        "merge" => Ok(Command::Merge),
+        "quit" | "exit" => Ok(Command::Quit),
+        other => Err(format!("unknown command /{other}; /help lists them")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Line, completions, parse};
+
+    #[test]
+    fn editing_moves_by_characters() {
+        let mut l = Line::default();
+        for c in "aşb".chars() {
+            l.insert(c);
+        }
+        l.step(-1);
+        l.backspace();
+        assert_eq!((l.text(), l.cursor()), ("ab", 1));
+        l.insert('ç');
+        l.edge(false);
+        l.delete();
+        assert_eq!(l.text(), "çb");
+        l.step(10);
+        assert_eq!(l.cursor(), 2);
+    }
+
+    #[test]
+    fn history_recalls_and_returns_to_an_empty_line() {
+        let mut l = Line::default();
+        for t in ["one", "two", "two", "  "] {
+            l.set(t);
+            let _submitted = l.submit();
+        }
+        l.recall(true);
+        assert_eq!(l.text(), "two");
+        l.recall(true);
+        l.recall(true);
+        assert_eq!(l.text(), "one", "stops at the oldest; duplicates kept once");
+        l.recall(false);
+        l.recall(false);
+        assert_eq!(l.text(), "");
+    }
+
+    #[test]
+    fn commands_are_parsed_and_checked() {
+        assert_eq!(
+            parse(" add rate limiting "),
+            Ok(Command::Pipeline("add rate limiting".into()))
+        );
+        assert_eq!(parse("/run fix it"), Ok(Command::Run("fix it".into())));
+        assert_eq!(parse("/agent auto"), Ok(Command::Agent(None)));
+        assert_eq!(
+            parse("/agent opus"),
+            Ok(Command::Agent(Some("opus".into())))
+        );
+        assert_eq!(parse("/mode team"), Ok(Command::Mode("team".into())));
+        assert_eq!(
+            parse("/permissions acceptEdits"),
+            Ok(Command::Permissions("acceptEdits".into()))
+        );
+        assert!(parse("/mode solo").unwrap_err().contains("isolated, team"));
+        assert!(parse("/run").unwrap_err().contains("needs a prompt"));
+        assert!(parse("/nope").unwrap_err().contains("/help"));
+        assert_eq!(parse("/exit"), Ok(Command::Quit));
+        let names: Vec<&str> = completions("/m").iter().map(|c| c.0).collect();
+        assert_eq!(names, ["/mode", "/merge"]);
+        assert_eq!(completions("/mode t"), Vec::<&(&str, &str, &str)>::new());
+    }
+}

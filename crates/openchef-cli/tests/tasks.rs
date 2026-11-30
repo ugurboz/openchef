@@ -105,7 +105,7 @@ type Running = (CancellationToken, std::thread::JoinHandle<()>);
 /// A repository, a home directory and a daemon that starts on demand, with a fake
 /// agent instead of real CLIs.
 struct CliEnv {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     repo: PathBuf,
     claude: FakeRuntime,
     /// The reviewer's runtime, when the env has one.
@@ -245,6 +245,8 @@ fn start_daemon(
                     let mut cfg =
                         Config::new(store.clone(), runtimes, router, spec_for, &init_paths.home);
                     cfg.sleep = Some(Arc::new(|_| Box::pin(async {})));
+                    // As the daemon does: verification finds its tools.
+                    cfg.verify_env = openchef_engine::verify::minimal_env(std::env::vars_os(), &[]);
                     let service = Service::new(ServiceDeps {
                         engine: cfg,
                         event_dir: init_paths.sessions.clone(),
@@ -355,7 +357,7 @@ impl CliEnv {
         deps.start_daemon = Some(start);
         deps.cwd = Some(repo.clone());
         Self {
-            _dir: dir,
+            dir,
             repo,
             claude,
             codex,
@@ -1119,5 +1121,620 @@ fn plan_shows_open_council_findings() {
             && detail.contains("  findings 1 open")
             && detail.contains("council gpt on chatgpt-plus: succeeded"),
         "status:\n{detail}"
+    );
+}
+
+/// #52, R5.5: `pipeline --mode team --importance high` reaches the task, and `status`
+/// shows both.
+#[test]
+fn pipeline_mode_and_importance_reach_the_task() {
+    let e = CliEnv::new();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let (code, out, err) = e.cli(&[
+        "pipeline",
+        "--detach",
+        "--mode",
+        "team",
+        "--importance",
+        "high",
+        "plan it",
+    ]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let id = task_id_from(&out);
+    let (_, json_out, _) = e.cli(&["status", &id, "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(doc["task"]["mode"], "team", "{json_out}");
+    assert_eq!(doc["task"]["importance"], "high", "{json_out}");
+    let (_, detail, _) = e.cli(&["status", &id]);
+    assert!(
+        detail.contains("(pipeline, team, high importance)"),
+        "{detail}"
+    );
+    let (code, _, err) = e.cli(&["run", "--mode", "team", "x"]);
+    assert_eq!(code, exit::USAGE, "run has no --mode: {err}");
+    let (code, _, err) = e.cli(&["cancel", &id]);
+    assert_eq!(code, exit::OK, "{err}");
+}
+
+/// Runs a task that writes `file` and returns its id once it is done.
+fn done_task(e: &CliEnv, file: &'static str, text: &'static str) -> String {
+    e.claude.push([Turn::editing("done", move |d: &Path| {
+        std::fs::write(d.join(file), text).map_err(|e| e.to_string())
+    })]);
+    let (code, out, err) = e.cli(&["run", "-q", "write it"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    task_id_from(&out)
+}
+
+/// R5.5: `openchef merge` fast-forwards a clean branch, makes a merge commit when the
+/// user's branch moved, refuses uncommitted changes and reports a conflict unchanged.
+#[test]
+fn merge_brings_a_task_into_the_users_branch() {
+    let e = CliEnv::new();
+    let first = done_task(&e, "a.txt", "a\n");
+    let (code, out, err) = e.cli(&["merge", &first]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(out.starts_with("fast-forwarded to openchef/"), "{out}");
+    assert!(e.repo.join("a.txt").exists());
+
+    let second = done_task(&e, "b.txt", "b\n");
+    std::fs::write(e.repo.join("mine.txt"), "m\n").unwrap();
+    git(&e.repo, &["add", "mine.txt"]);
+    let (code, _, err) = e.cli(&["merge", &second]);
+    assert_eq!(code, exit::FAILURE, "a staged change is refused");
+    assert!(err.contains("uncommitted changes"), "{err}");
+    git(&e.repo, &["commit", "--quiet", "-m", "mine"]);
+    let (code, out, err) = e.cli(&["merge", &second]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(out.starts_with("merged openchef/"), "{out}");
+    assert!(e.repo.join("b.txt").exists());
+
+    let third = done_task(&e, "mine.txt", "theirs\n");
+    std::fs::write(e.repo.join("mine.txt"), "ours\n").unwrap();
+    git(&e.repo, &["commit", "--quiet", "-am", "ours"]);
+    let (code, out, err) = e.cli(&["merge", &third]);
+    assert_eq!(code, exit::FAILURE, "{err}\n{out}");
+    assert!(out.contains("conflicts in mine.txt"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(e.repo.join("mine.txt")).unwrap(),
+        "ours\n",
+        "the conflict was aborted"
+    );
+    let (code, _, err) = e.cli(&["merge", "zzzzzzzzzz"]);
+    assert_eq!(code, exit::FAILURE, "{err}");
+}
+
+/// R5 exit criterion (§19): a plan of `steps` `(title, files)` at `importance`, with no
+/// verification but `verify` on every step.
+fn plan_of(steps: &[(&str, &str)], importance: &str, verify: Option<&str>) -> String {
+    let steps: Vec<serde_json::Value> = steps
+        .iter()
+        .map(|(title, file)| {
+            json!({"title": title, "prompt": format!("write {file}"), "files": [file],
+                "verify": verify, "size": "small", "importance": importance, "reason": "r"})
+        })
+        .collect();
+    json!({"title": "Goal", "steps": steps}).to_string()
+}
+
+fn findings(list: &[(&str, &str, Option<&str>)]) -> String {
+    let f: Vec<serde_json::Value> = list
+        .iter()
+        .map(|(id, severity, file)| {
+            json!({"id": id, "severity": severity, "file": file, "claim": format!("{id} is wrong"),
+                "evidence": "see the diff", "fix": "change it"})
+        })
+        .collect();
+    json!({ "findings": f }).to_string()
+}
+
+/// Writes `file` in the agent's worktree.
+fn writes(file: &'static str) -> Turn {
+    Turn::editing("done", move |d: &Path| {
+        std::fs::write(d.join(file), format!("{file}\n")).map_err(|e| e.to_string())
+    })
+}
+
+/// Writes `s<N>.txt` for the team worker of step N (`<task>.step-N`).
+fn writes_own_step() -> Turn {
+    Turn::editing("done", |d: &Path| {
+        let name = d.file_name().unwrap().to_string_lossy().into_owned();
+        let n = name
+            .rsplit_once(".step-")
+            .map_or("0", |(_, n)| n)
+            .to_owned();
+        std::fs::write(d.join(format!("s{n}.txt")), "x\n").map_err(|e| e.to_string())
+    })
+}
+
+/// The files on the task's branch.
+fn task_files(e: &CliEnv, id: &str) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["ls-tree", "-r", "--name-only", &format!("openchef/{id}")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// R5 exit: a `high` multi-step pipeline across two providers, isolated: council,
+/// a review per step and the integration audit by the provider that implemented no
+/// step; then `merge` brings it into the user's branch.
+#[test]
+fn e2e_high_pipeline_isolated_across_providers() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(
+            &[("a", "a.txt"), ("b", "b.txt")],
+            "high",
+            Some("git --version"),
+        )),
+        writes("a.txt"),
+        writes("b.txt"),
+    ]);
+    codex.push([
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[("F1", "major", Some("b.txt"))])),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "--importance", "high", "build it"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    for want in [
+        "plan critique by gpt",
+        "review by gpt",
+        "integration audit by gpt",
+        "integration audit: no blockers",
+    ] {
+        assert!(out.contains(want), "output lacks {want:?}:\n{out}");
+    }
+    let id = task_id_from(&out);
+    assert_eq!(task_files(&e, &id), ["a.txt", "b.txt"]);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    for want in [
+        "(pipeline, high importance)",
+        "status   done",
+        "audit\n",
+        "audit gpt on chatgpt-plus: succeeded",
+        "open     F1 major   b.txt  F1 is wrong",
+    ] {
+        assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
+    }
+    let (_, plan, _) = e.cli(&["plan", &id]);
+    assert!(
+        !plan.contains("F1"),
+        "the audit's findings are not the plan's:\n{plan}"
+    );
+    let (_, json_out, _) = e.cli(&["status", &id, "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    let audit = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["phase"] == "audit")
+        .unwrap();
+    assert!(
+        audit["attempt"].as_i64().is_some(),
+        "who raised it: {audit}"
+    );
+    let (code, merged, err) = e.cli(&["merge", &id]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(merged.starts_with("fast-forwarded"), "{merged}");
+    assert_eq!(codex.turns().len(), 4, "critic, two reviews, auditor");
+}
+
+/// R5 exit: the same in `team` mode: disjoint steps side by side, the queue integrates
+/// them, an audit blocker comes back as one fix step.
+#[test]
+fn e2e_high_pipeline_team_with_an_audit_fix() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(
+            &[("one", "s1.txt"), ("two", "s2.txt")],
+            "high",
+            None,
+        )),
+        writes_own_step(),
+        writes_own_step(),
+        writes("s1.txt"),
+    ]);
+    codex.push([
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[("F1", "blocker", Some("s1.txt"))])),
+    ]);
+    let (code, out, err) = e.cli(&[
+        "pipeline",
+        "--yes",
+        "--mode",
+        "team",
+        "--importance",
+        "high",
+        "-q",
+        "build it",
+    ]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(
+        out.contains("integration audit: 1 blocker(s) (F1) go to step 3"),
+        "{out}"
+    );
+    let id = task_id_from(&out);
+    assert_eq!(task_files(&e, &id), ["s1.txt", "s2.txt"]);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    for want in [
+        "(pipeline, team, high importance)",
+        "step 3  verified Fix the integration audit's blockers",
+        "open     F1 blocker s1.txt  F1 is wrong",
+    ] {
+        assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
+    }
+    assert_eq!(
+        codex.turns().len(),
+        4,
+        "no review of the fix step, no second audit"
+    );
+}
+
+/// R5 exit: debate depth follows importance: `low` gets no other provider at all,
+/// `normal` one review per step and no council or audit.
+#[test]
+fn e2e_debate_depth_follows_importance() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(&[("a", "a.txt")], "low", None)),
+        writes("a.txt"),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "--importance", "low", "cheap"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(codex.turns().is_empty(), "low: no debate");
+
+    e.claude.push([
+        Turn::completed(plan_of(&[("a", "a.txt"), ("b", "b.txt")], "normal", None)),
+        writes("a.txt"),
+        writes("b.txt"),
+    ]);
+    codex.push([
+        Turn::completed(findings(&[])),
+        Turn::completed(findings(&[])),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "usual"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let turns = codex.turns();
+    assert!(
+        turns.len() == 2
+            && turns
+                .iter()
+                .all(|t| t.starts_with("You are the reviewer (round 1)")),
+        "normal: one review per step, no council or audit: {turns:?}"
+    );
+}
+
+/// R5 exit: the quota breaker: an implementer out of quota fails over to the other
+/// provider, whose work is reviewed by the first; the task is done.
+#[test]
+fn e2e_quota_failover_mid_pipeline() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(&[("a", "a.txt")], "normal", Some("git --version"))),
+        Turn::failing(FailureKind::QuotaExhausted, "out of quota"),
+        Turn::completed(findings(&[])),
+    ]);
+    codex.push([writes("a.txt")]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "failover"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let id = task_id_from(&out);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    for want in [
+        "opus on claude-max: failed_over",
+        "gpt on chatgpt-plus: succeeded",
+        "review opus on claude-max: succeeded",
+    ] {
+        assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
+    }
+}
+
+/// R5 exit: the stagnation breaker: the same verification failure twice escalates once
+/// to the other provider, then the task needs attention.
+#[test]
+fn e2e_stagnation_escalates_then_needs_attention() {
+    let e = CliEnv::with_reviewer();
+    let codex = e.codex.clone().unwrap();
+    e.claude.push([
+        Turn::completed(plan_of(
+            &[("a", "a.txt")],
+            "normal",
+            Some("git cat-file -e HEAD:never.txt"),
+        )),
+        writes("a.txt"),
+        Turn::completed("tried again"),
+    ]);
+    codex.push([Turn::completed("tried something else")]);
+    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "stuck"]);
+    assert_eq!(code, exit::FAILURE, "{err}\n{out}");
+    assert!(out.contains("stagnated"), "{out}");
+    let id = task_id_from(&out);
+    let (_, detail, _) = e.cli(&["status", &id]);
+    assert!(detail.contains("status   needs_attention"), "{detail}");
+    assert_eq!(codex.turns().len(), 1, "one escalation turn");
+}
+
+/// R6.1: the TUI over the in-process daemon: it lists a task started from the CLI,
+/// opens it like a user (Enter) and shows its events live until it is done; quitting
+/// leaves the daemon running.
+#[test]
+fn tui_lists_and_follows_a_task() {
+    use openchef_tui::{App, Control, Msg};
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    // The TUI dials a running daemon; start it as the CLI would.
+    (e.deps.start_daemon.clone().unwrap())(&paths).unwrap();
+    e.claude.push([Turn::editing("all done", |d: &Path| {
+        std::fs::write(d.join("tui.txt"), "x").map_err(|e| e.to_string())
+    })]);
+    let socket = paths.socket.clone();
+    let connect: openchef_tui::Connect = Arc::new(move || {
+        let socket = socket.clone();
+        Box::pin(async move {
+            openchef_api::Client::dial(&socket, "tui-test")
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
+    let started = std::sync::Mutex::new(false);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let app = rt.block_on(async {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let (sender, messages) = tokio::sync::mpsc::channel(64);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let observe = |app: &App| {
+            assert!(
+                Instant::now() < deadline,
+                "the TUI never showed the task done: {app:?}"
+            );
+            let mut started = started.lock().unwrap();
+            if app.link == openchef_tui::Link::Up && !*started {
+                *started = true;
+                // The CLI runs its own runtime: off this one's thread.
+                let (code, out, err) = std::thread::scope(|s| {
+                    s.spawn(|| e.cli(&["run", "--detach", "write tui.txt"]))
+                        .join()
+                        .unwrap()
+                });
+                assert_eq!(code, exit::OK, "{err}{out}");
+            }
+            match &app.opened {
+                None if !app.tasks.is_empty() => {
+                    Control::Inject(Msg::Key(crossterm::event::KeyEvent::new(
+                        crossterm::event::KeyCode::Enter,
+                        crossterm::event::KeyModifiers::NONE,
+                    )))
+                }
+                Some(o)
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done"))
+                        // The list refresh that the status change triggers, too.
+                        && app.tasks.first().is_some_and(|t| t.status == "done") =>
+                {
+                    Control::Stop
+                }
+                _ => Control::Continue,
+            }
+        };
+        openchef_tui::session(
+            &mut terminal,
+            App::default(),
+            sender,
+            messages,
+            connect,
+            no_editor(),
+            observe,
+        )
+        .await
+        .unwrap()
+    });
+    let o = app.opened.unwrap();
+    let text: Vec<String> = o
+        .transcript
+        .lines()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        text.iter().any(|l| l.starts_with("▸ Step 1"))
+            && text.iter().any(|l| l.contains("✓ step 1 done")),
+        "{text:#?}"
+    );
+    assert_eq!(app.tasks[0].status, "done");
+    let (code, _, err) = e.cli(&["status"]);
+    assert_eq!(code, exit::OK, "the daemon outlives the TUI: {err}");
+}
+
+/// R6.2: a `/run` typed in the TUI starts a task, which opens and is followed to done.
+#[test]
+fn tui_starts_a_run_from_the_input_line() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use openchef_tui::{App, Control, Msg};
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    (e.deps.start_daemon.clone().unwrap())(&paths).unwrap();
+    e.claude.push([Turn::editing("done", |d: &Path| {
+        std::fs::write(d.join("typed.txt"), "x").map_err(|e| e.to_string())
+    })]);
+    let socket = paths.socket.clone();
+    let connect: openchef_tui::Connect = Arc::new(move || {
+        let socket = socket.clone();
+        Box::pin(async move {
+            openchef_api::Client::dial(&socket, "tui-test")
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
+    let mut keys: std::collections::VecDeque<KeyCode> = "/run write typed.txt"
+        .chars()
+        .map(KeyCode::Char)
+        .chain([KeyCode::Enter])
+        .collect();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let app = rt.block_on(async {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let (sender, messages) = tokio::sync::mpsc::channel(64);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let start = App {
+            cwd: e.repo.to_string_lossy().into_owned(),
+            ..App::default()
+        };
+        let observe = move |app: &App| {
+            assert!(
+                Instant::now() < deadline,
+                "the typed task never finished: {app:?}"
+            );
+            if app.link != openchef_tui::Link::Up {
+                return Control::Continue;
+            }
+            if let Some(k) = keys.pop_front() {
+                return Control::Inject(Msg::Key(KeyEvent::new(k, KeyModifiers::NONE)));
+            }
+            match &app.opened {
+                Some(o)
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done")) =>
+                {
+                    Control::Stop
+                }
+                _ => Control::Continue,
+            }
+        };
+        openchef_tui::session(
+            &mut terminal,
+            start,
+            sender,
+            messages,
+            connect,
+            no_editor(),
+            observe,
+        )
+        .await
+        .unwrap()
+    });
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("started run")),
+        "{:?}",
+        app.notice
+    );
+    let id = app.opened.unwrap().id;
+    assert!(task_files(&e, &id).contains(&"typed.txt".to_owned()));
+}
+
+/// An editor for TUI tests that never runs.
+fn no_editor() -> openchef_tui::Editor {
+    Arc::new(|_: &str| Err("no editor in tests".to_owned()))
+}
+
+/// R6.3: a pipeline's plan is reviewed and approved in the TUI's plan box, and the TUI
+/// follows the task to done.
+#[test]
+fn tui_approves_a_plan() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use openchef_tui::{App, Control, Modal, Msg};
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    e.claude.push([
+        Turn::completed(plan_json(&["write it"])),
+        Turn::editing("done", |d: &Path| {
+            std::fs::write(d.join("out.txt"), "x").map_err(|e| e.to_string())
+        }),
+    ]);
+    let (code, out, err) = e.cli(&["pipeline", "--detach", "plan then write"]);
+    assert_eq!(code, exit::OK, "{err}{out}");
+    let id = task_id_from(&out);
+    let socket = paths.socket.clone();
+    let connect: openchef_tui::Connect = Arc::new(move || {
+        let socket = socket.clone();
+        Box::pin(async move {
+            openchef_api::Client::dial(&socket, "tui-test")
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
+    let press = |c: char| {
+        Control::Inject(Msg::Key(KeyEvent::new(
+            KeyCode::Char(c),
+            KeyModifiers::NONE,
+        )))
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let app = rt.block_on(async {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let (sender, messages) = tokio::sync::mpsc::channel(64);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let observe = |app: &App| {
+            assert!(
+                Instant::now() < deadline,
+                "the plan was never approved: {app:?}"
+            );
+            let Some(o) = &app.opened else {
+                return if app.tasks.iter().any(|t| t.id == id) {
+                    Control::Inject(Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)))
+                } else {
+                    Control::Continue
+                };
+            };
+            let status = o.detail.as_ref().map(|d| d.task.status.as_str());
+            match (&app.modal, status) {
+                (None, Some("awaiting_approval")) => press('p'),
+                (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
+                (None, Some("done")) => Control::Stop,
+                _ => Control::Continue,
+            }
+        };
+        openchef_tui::session(
+            &mut terminal,
+            App::default(),
+            sender,
+            messages,
+            connect,
+            no_editor(),
+            observe,
+        )
+        .await
+        .unwrap()
+    });
+    assert!(
+        app.opened
+            .unwrap()
+            .transcript
+            .lines()
+            .iter()
+            .any(|l| l.to_string().contains("✔ done"))
     );
 }

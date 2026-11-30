@@ -84,6 +84,9 @@ impl Run<'_> {
             TurnKind::Prompt,
             step_prompt(&self.task, &self.steps[i], self.total()),
         );
+        if let Some(first) = self.worker.as_mut().and_then(|w| w.first.take()) {
+            (kind, msg) = first;
+        }
         let mut carry = None;
         if let Some(a) = left {
             let (c, k, m) = self.carry_over(i, a).await?;
@@ -150,7 +153,7 @@ impl Run<'_> {
     /// The implementer's attempt at a step still recorded as running (left by a daemon
     /// that stopped). A review left running is ended: it runs again after the next
     /// verification (D-038).
-    async fn running_attempt(&self, step: u32) -> Result<Option<Attempt>, Error> {
+    pub(crate) async fn running_attempt(&self, step: u32) -> Result<Option<Attempt>, Error> {
         let attempts = self.store().attempts(&self.task.id).await?;
         let mut implementer = None;
         for a in attempts
@@ -261,8 +264,13 @@ impl Run<'_> {
         ))
     }
 
-    /// Marks step `i` verified if the branch already has its commit.
-    async fn adopt_commit(&mut self, i: usize, left: Option<&Attempt>) -> Result<bool, Error> {
+    /// Marks step `i` verified if the branch already has its commit. A worker's step
+    /// stays running: the merge queue verifies it (D-041).
+    pub(crate) async fn adopt_commit(
+        &mut self,
+        i: usize,
+        left: Option<&Attempt>,
+    ) -> Result<bool, Error> {
         let index = self.steps[i].index;
         let Some(sha) = self
             .worktree()?
@@ -271,6 +279,15 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
+        if self.worker.is_some() {
+            if let Some(a) = left {
+                drop(self.settle(a).await?);
+                self.store()
+                    .end_attempt(a.id, AttemptStatus::Succeeded, "committed before a restart")
+                    .await?;
+            }
+            return Ok(true);
+        }
         if self.steps[i].status != StepStatus::Running {
             if self.steps[i].status == StepStatus::Failed {
                 self.step_to(i, StepStatus::Pending, StepChange::default())
@@ -323,7 +340,12 @@ impl Run<'_> {
         }
     }
 
-    async fn step_to(&mut self, i: usize, to: StepStatus, change: StepChange) -> Result<(), Error> {
+    pub(crate) async fn step_to(
+        &mut self,
+        i: usize,
+        to: StepStatus,
+        change: StepChange,
+    ) -> Result<(), Error> {
         let s = &self.steps[i];
         self.steps[i] = self
             .store()
@@ -632,7 +654,18 @@ impl Run<'_> {
 
     /// Runs the step's verification command; `None` when the step has none.
     pub(crate) async fn verify(&self, i: usize) -> Result<Option<Outcome>, Error> {
-        let s = &self.steps[i];
+        self.verify_in(&self.task, &self.steps[i], &self.worktree()?.path)
+            .await
+    }
+
+    /// Runs `s`'s verification in `dir`, which is `task`'s worktree (a team worker's
+    /// for the merge queue), confined when `task` is sandboxed.
+    pub(crate) async fn verify_in(
+        &self,
+        task: &openchef_core::Task,
+        s: &openchef_core::Step,
+        dir: &std::path::Path,
+    ) -> Result<Option<Outcome>, Error> {
         let Some(command) = s.verify.clone() else {
             return Ok(None);
         };
@@ -642,20 +675,20 @@ impl Run<'_> {
         self.publish(ev);
         let mut spec = verify::Spec {
             command,
-            dir: self.worktree()?.path.clone(),
+            dir: dir.to_path_buf(),
             env: self.e.cfg.verify_env.clone(),
             timeout: Some(self.e.cfg.limits.verify_timeout),
             max_output: None,
             confine: None,
         };
-        if self.task.backend == Backend::Sandbox {
+        if task.backend == Backend::Sandbox {
             let Some(confine_for) = &self.e.cfg.confine_verify else {
                 // Fail closed: a sandboxed task never verifies unconfined.
                 return Err(Error::Config(
                     "this daemon has no sandbox for verification".into(),
                 ));
             };
-            let (confine, extra) = confine_for(&self.task).map_err(Error::Config)?;
+            let (confine, extra) = confine_for(task).map_err(Error::Config)?;
             spec.env.retain(|(k, _)| !extra.iter().any(|(e, _)| e == k));
             spec.env.extend(extra);
             spec.confine = Some(confine);
@@ -693,6 +726,22 @@ impl Run<'_> {
             .worktree()?
             .commit_step(self.base_commit(), &step)
             .await?;
+        if self.worker.is_some() {
+            // The step stays running until the merge queue integrates it (D-041).
+            self.store()
+                .end_attempt(a.id, AttemptStatus::Succeeded, "committed")
+                .await?;
+            self.attempt_ended(index, a, agent, AttemptStatus::Succeeded, "committed");
+            self.notice(
+                index,
+                Some(a.id),
+                format!(
+                    "committed {}; waiting to be integrated",
+                    crate::prompts::short(&sha)
+                ),
+            );
+            return Ok(AttemptEnd::Verified);
+        }
         self.step_to(
             i,
             StepStatus::Verified,
