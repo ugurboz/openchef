@@ -10,17 +10,17 @@ expression: "screen(&app, 100, 24)"
 │                │ Rate limiting                                                  │                │
 │                │                                                                │                │
 │                │ 1. middleware  [high]                                          │                │
-│                │    files   src/limit.rs                                        │                │
-│                │    verify  cargo test                                          │                │
-│                │    why     the core of it                                      │                │
-│                │                                                                │                │
-│                │ Open council findings:                                         │                │
-│                │   gpt/F1 [major] no burst limit                                │                │
-│                └────────────────────────────────────────────────────────────────┘                │
-│                                  ││                                                              │
-│                                  ││                                                              │
-│                                  ││                                                              │
-│                                  ││                                                              │
+│                │    files   src/limit.rs                                        │ss ────────────┐│
+│                │    verify  cargo test                                          │               ││
+│                │    why     the core of it                                      │               ││
+│                │                                                                │               ││
+│                │ Open council findings:                                         │               ││
+│                │   gpt/F1 [major] no burst limit                                │w              ││
+│                └────────────────────────────────────────────────────────────────┘               ││
+│                                  ││                                      │▸ implement           ││
+│                                  ││                                      ││                     ││
+│                                  ││                                      │◆ plan                ││
+│                                  ││                                      └──────────────────────┘│
 └──────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
 ┌ request ─────────────────────────────────────────────────────────────────────────────────────────┐
 │press / for commands or i to type a request                                                       │

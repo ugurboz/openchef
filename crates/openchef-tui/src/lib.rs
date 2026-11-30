@@ -5,6 +5,7 @@ pub mod app;
 pub mod approving;
 pub mod debate;
 pub mod input;
+pub mod progress;
 mod prompting;
 mod runtime;
 pub mod transcript;

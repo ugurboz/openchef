@@ -671,3 +671,56 @@ fn edits_show_a_short_diff() {
         ]
     );
 }
+
+/// R6.5: the progress tree grows upward through the phases the task reached, one leaf
+/// per agent session coloured by its state, and sits in the task pane's corner.
+#[test]
+fn progress_tree() {
+    let mut d = detail(A);
+    let at = |id: i64, step: u32, role: &str, agent: &str, status: &str| {
+        json!({"id": id, "step": step, "role": role, "agent": agent, "pool": "p",
+            "status": status, "startedAt": "2026-11-30T10:00:00Z"})
+    };
+    d.attempts = serde_json::from_value(json!([
+        at(1, 0, "plan", "opus", "succeeded"),
+        at(2, 0, "council", "gpt", "succeeded"),
+        at(3, 1, "implement", "opus", "failed_over"),
+        at(4, 1, "implement", "gpt", "succeeded"),
+        at(5, 1, "review", "opus", "succeeded"),
+        at(6, 2, "implement", "gpt", "running")
+    ]))
+    .unwrap();
+    let lines: Vec<String> = openchef_tui::progress::tree(&d)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "✔ done      ",
+            "│",
+            "◈ audit     ",
+            "│",
+            "◇ review    ●",
+            "│",
+            "▸ implement ●●●",
+            "│",
+            "◆ plan      ●●"
+        ]
+    );
+    let colour = |line: usize, leaf: usize| {
+        openchef_tui::progress::tree(&d)[line].spans[leaf + 1]
+            .style
+            .fg
+    };
+    use ratatui::style::Color;
+    assert_eq!(
+        [colour(6, 0), colour(6, 1), colour(6, 2)],
+        [Some(Color::Yellow), Some(Color::Green), Some(Color::Cyan)],
+        "failed over (waiting for quota), done, working"
+    );
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(d)));
+    insta::assert_snapshot!(screen(&app, 110, 30));
+}

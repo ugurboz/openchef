@@ -1,0 +1,34 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 110, 30)"
+---
+┌ tasks ───────────────────────────┐┌ task aaaaaaaaa1 ───────────────────────────────────────────────────────┐
+│◆ aaaaaaaaa1 add rate limiting    ││◆ running  pipeline, team, high importance                              │
+│✔ bbbbbbbbb2 older but finished   ││openchef/aaaaaaaaa1  steps 1/2  debate 2/8                              │
+│                                  ││add rate limiting                                                       │
+│                                  ││waiting for events…                                                     │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                                        │
+│                                  ││                                                ┌ progress ────────────┐│
+│                                  ││                                                │✔ done                ││
+│                                  ││                                                ││                     ││
+│                                  ││                                                │◈ audit               ││
+│                                  ││                                                ││                     ││
+│                                  ││                                                │◇ review    ●         ││
+│                                  ││                                                ││                     ││
+│                                  ││                                                │▸ implement ●●●       ││
+│                                  ││                                                ││                     ││
+│                                  ││                                                │◆ plan      ●●        ││
+│                                  ││                                                └──────────────────────┘│
+└──────────────────────────────────┘└────────────────────────────────────────────────────────────────────────┘
+┌ request ───────────────────────────────────────────────────────────────────────────────────────────────────┐
+│press / for commands or i to type a request                                                                 │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+↑↓ scroll  pgup/pgdn  d debate  esc tasks  / command

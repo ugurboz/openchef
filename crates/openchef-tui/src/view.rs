@@ -320,6 +320,28 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
         lines[start..end].to_vec()
     };
     f.render_widget(Paragraph::new(shown), stream);
+    if !o.debate
+        && let Some(d) = &o.detail
+    {
+        progress(d, f, stream);
+    }
+}
+
+/// The progress tree in the stream's bottom-right corner, when there is room.
+fn progress(d: &openchef_api::TaskDetail, f: &mut Frame<'_>, area: Rect) {
+    let lines = crate::progress::tree(d);
+    let high = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+    let wide = crate::progress::WIDTH;
+    if area.height < high + 2 || area.width < wide * 2 {
+        return;
+    }
+    let r = Rect::new(area.right() - wide, area.bottom() - high, wide, high);
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(Color::DarkGray))
+        .title(" progress ");
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).block(block), r);
 }
 
 /// The opened task's status, kind and mode, branch and debate spending.
