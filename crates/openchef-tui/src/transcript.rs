@@ -6,6 +6,9 @@ use openchef_runtime::{EventBody, ToolCall};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+/// Lines of each side an edit shows in the stream.
+pub const DIFF_LINES: usize = 4;
+
 /// The lines of one task's events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Transcript {
@@ -189,11 +192,14 @@ impl Transcript {
     fn agent(&mut self, body: &EventBody) -> usize {
         match body {
             EventBody::Text(t) if !t.is_empty() => self.stream(t),
-            EventBody::ToolCall(tc) => self.add(Line::from(vec![
-                Span::styled("  ● ", Style::new().fg(Color::Blue)),
-                Span::styled(tc.name.clone(), bold(Color::Blue)),
-                Span::raw(format!("  {}", tool_summary(tc))),
-            ])),
+            EventBody::ToolCall(tc) => {
+                let added = self.add(Line::from(vec![
+                    Span::styled("  ● ", Style::new().fg(Color::Blue)),
+                    Span::styled(tc.name.clone(), bold(Color::Blue)),
+                    Span::raw(format!("  {}", tool_summary(tc))),
+                ]));
+                added + self.diff(tc)
+            }
             EventBody::ToolResult(r) if r.is_error => self.text(
                 &format!("    ⎿ error: {}", first_line(&r.output, 120)),
                 Style::new().fg(Color::Red),
@@ -214,6 +220,47 @@ impl Transcript {
             | EventBody::Quota(_)
             | EventBody::TurnCompleted(_) => 0,
         }
+    }
+
+    /// A short diff under a file edit: the replaced lines in red, the new in green, at
+    /// most [`DIFF_LINES`] of each; a written file as its line count.
+    fn diff(&mut self, tc: &ToolCall) -> usize {
+        let str_of = |v: &serde_json::Value, k: &str| v[k].as_str().map(str::to_owned);
+        let (old, new) = match tc.name.as_str() {
+            "Edit" => (
+                str_of(&tc.input, "old_string"),
+                str_of(&tc.input, "new_string"),
+            ),
+            "MultiEdit" => {
+                let first = &tc.input["edits"][0];
+                (str_of(first, "old_string"), str_of(first, "new_string"))
+            }
+            "Write" => {
+                let n = tc.input["content"]
+                    .as_str()
+                    .map_or(0, |c| c.lines().count());
+                return self.text(&format!("    + {n} lines"), Style::new().fg(Color::Green));
+            }
+            _ => return 0,
+        };
+        let mut added = 0;
+        for (text, sign, color) in [(old, '-', Color::Red), (new, '+', Color::Green)] {
+            let Some(text) = text else { continue };
+            let lines: Vec<&str> = text.lines().collect();
+            for l in lines.iter().take(DIFF_LINES) {
+                added += self.text(
+                    &format!("    {sign} {}", first_line(l, 100)),
+                    Style::new().fg(color),
+                );
+            }
+            if lines.len() > DIFF_LINES {
+                added += self.text(
+                    &format!("    {sign} … {} more", lines.len() - DIFF_LINES),
+                    dim(),
+                );
+            }
+        }
+        added
     }
 
     /// Streamed text: continues the open line until a newline; blank lines are dropped

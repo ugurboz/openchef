@@ -1,7 +1,6 @@
 //! Ported from `internal/e2e/kill_test.go`: R3's exit criterion (§19). A task survives
 //! its daemon being killed mid-turn, no agent process outlives the dead daemon, and the
 //! restarted daemon finishes the task in the same conversation.
-#![cfg(unix)] // the daemon socket arrives on Windows with R3.3
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -154,11 +153,27 @@ async fn kill_the_daemon() {
     kill_the_daemon_with(false).await;
 }
 
-/// The agent ignores SIGTERM and stdin EOF and has a grandchild, so it survives its
-/// daemon; the restarted daemon's sweep (§5.3 step 2) must kill both before resuming.
+/// The agent ignores SIGTERM and stdin EOF and has a grandchild. On Unix it survives its
+/// daemon, and the restarted daemon's sweep (§5.3 step 2) must kill both before
+/// resuming. On Windows the Job Object (`KILL_ON_JOB_CLOSE`) kills both with the daemon,
+/// so nothing is left for a sweep.
 #[tokio::test(flavor = "multi_thread")]
 async fn kill_the_daemon_stubborn_agent() {
     kill_the_daemon_with(true).await;
+}
+
+/// Kills `pid` with no graceful shutdown of any kind.
+fn hard_kill(pid: u32) {
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .status();
+    assert!(status.unwrap().success(), "kill the daemon");
 }
 
 async fn kill_the_daemon_with(stubborn: bool) {
@@ -196,13 +211,14 @@ async fn kill_the_daemon_with(stubborn: bool) {
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await; // let the turn start
     c.close();
+    // Read before the kill: on Windows the grandchild dies with the daemon.
+    let stubborn_child = if stubborn {
+        Some(grandchild(&paths).await)
+    } else {
+        None
+    };
 
-    // SIGKILL: no graceful shutdown of any kind.
-    let killed = std::process::Command::new("kill")
-        .args(["-KILL", &first.pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success(), "kill the daemon");
+    hard_kill(first.pid);
     wait_until("the daemon to die", Duration::from_secs(10), async || {
         matches!(
             bounded(&paths, "dial", Client::dial(&paths.socket, "probe")).await,
@@ -210,29 +226,7 @@ async fn kill_the_daemon_with(stubborn: bool) {
         )
     })
     .await;
-    let mut child = None;
-    if stubborn {
-        // It survives its daemon, which is the point of this variant.
-        let g = grandchild(&paths).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        for p in [&agents[0], &g] {
-            assert!(
-                is_alive(p),
-                "stubborn process {} died with the daemon; the test proves nothing",
-                p.pid
-            );
-        }
-        child = Some(g);
-    } else {
-        // No leaked processes: the agent dies with its daemon (parent-death signal on
-        // Linux, stdin EOF on macOS) before any new daemon could sweep it.
-        wait_until(
-            "the orphaned agent to exit",
-            Duration::from_secs(10),
-            async || !is_alive(&agents[0]),
-        )
-        .await;
-    }
+    let child = after_kill(&agents[0], stubborn_child).await;
 
     std::fs::write(&flag, "").unwrap();
     let second = start_daemon(&paths, &flag, stubborn).await;
@@ -251,6 +245,45 @@ async fn kill_the_daemon_with(stubborn: bool) {
         );
     }
     assert_finished_in_same_conversation(&paths, &id).await;
+}
+
+/// Unix: a stubborn agent and its grandchild survive the daemon, which is the point of
+/// that variant; they are returned for the sweep check. A polite agent dies with its
+/// daemon (parent-death signal on Linux, stdin EOF on macOS) before any new daemon could
+/// sweep it.
+#[cfg(unix)]
+async fn after_kill(agent: &Identity, stubborn: Option<Identity>) -> Option<Identity> {
+    if let Some(g) = stubborn {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for p in [agent, &g] {
+            assert!(
+                is_alive(p),
+                "stubborn process {} died with the daemon; the test proves nothing",
+                p.pid
+            );
+        }
+        return Some(g);
+    }
+    wait_until(
+        "the orphaned agent to exit",
+        Duration::from_secs(10),
+        async || !is_alive(agent),
+    )
+    .await;
+    None
+}
+
+/// Windows: the daemon's Job Object kills the agent, stubborn or not, and the
+/// stubborn agent's grandchild with it; nothing is left for the restarted daemon.
+#[cfg(windows)]
+async fn after_kill(agent: &Identity, stubborn: Option<Identity>) -> Option<Identity> {
+    wait_until(
+        "the job to kill the agent and its children",
+        Duration::from_secs(10),
+        async || !is_alive(agent) && stubborn.as_ref().is_none_or(|g| !is_alive(g)),
+    )
+    .await;
+    None
 }
 
 /// The restarted daemon finishes the task with the same attempt, the resumed turn

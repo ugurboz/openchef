@@ -1,8 +1,10 @@
 //! The daemon's API server (§5, §12.3): the single-instance lock, the JSON-RPC API on a
 //! local socket, and an orderly shutdown.
-// Until the Windows socket lands (R3.3) the server itself is Unix only; the types
-// stay so callers compile everywhere.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, clippy::unused_async))]
+// The server runs on Unix and Windows; elsewhere the types stay so callers compile.
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, clippy::unused_async)
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,8 +28,8 @@ use crate::{Error, Lock};
 /// Bounds the shutdown work of `on_stop` (§5.4: graceful interrupt, then 10 s).
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The portable limit of a Unix socket path (`sun_path` is 104 bytes on macOS, 108 on
-/// Linux, including the terminating NUL).
+/// The portable limit of a socket path (`sun_path` is 104 bytes on macOS, 108 on Linux
+/// and Windows, including the terminating NUL).
 const MAX_SOCKET_PATH: usize = 103;
 
 /// One client connection, as a method handler sees it.
@@ -212,14 +214,14 @@ impl Server {
     }
 
     /// Registers an accepted stream and wires its handler.
-    #[cfg(unix)]
-    fn adopt(self: &Arc<Self>, stream: std::os::unix::net::UnixStream) {
+    #[cfg(any(unix, windows))]
+    fn adopt(self: &Arc<Self>, stream: openchef_api::transport::Stream) {
         let id = {
             let mut r = self.registry();
             r.next += 1;
             r.next
         };
-        // The peer starts dispatching before `from_unix` returns, so a request can
+        // The peer starts dispatching before `from_stream` returns, so a request can
         // arrive before the peer is known; its handler waits for it.
         let (ready_tx, ready_rx) = tokio::sync::watch::channel::<Option<Peer>>(None);
         let handler: Handler = {
@@ -247,7 +249,7 @@ impl Server {
             handler: Some(handler),
             ..PeerOptions::default()
         };
-        let connection = match openchef_api::transport::from_unix(stream, options) {
+        let connection = match openchef_api::transport::from_stream(stream, options) {
             Ok(c) => c,
             Err(e) => return eprintln_note(&format!("daemon: open connection: {e}")),
         };
@@ -337,7 +339,7 @@ fn chain(first: Option<OnStop>, second: Option<OnStop>) -> Option<OnStop> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn serve(
     paths: Paths,
     version: String,
@@ -345,18 +347,27 @@ async fn serve(
     on_stop: Option<OnStop>,
     shutdown: CancellationToken,
 ) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    // Holding the lock, any socket file left behind belongs to a dead daemon.
+    // Holding the lock, any socket file left behind belongs to a dead daemon. A bind
+    // over it would fail (EADDRINUSE, WSAEADDRINUSE).
     match std::fs::remove_file(&paths.socket) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::io("remove stale socket", e)),
     }
-    let listener = tokio::net::UnixListener::bind(&paths.socket)
+    // The socket accepts connections as soon as it is bound, before the file's own
+    // permissions can be tightened. Its directory makes it born owner-only: mode 0700
+    // on Unix; on Windows inheritable owner-only ACEs, because a directory ACL alone
+    // does not protect the file (S3 Part C).
+    if let Some(dir) = paths.socket.parent() {
+        openchef_sandbox::restrict_dir_to_owner(dir)
+            .map_err(|e| Error::io("restrict socket directory", std::io::Error::other(e)))?;
+    }
+    let mut listener = listener::Listener::bind(&paths.socket)
         .map_err(|e| Error::io(format!("listen on {}", paths.socket.display()), e))?;
-    std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| Error::io("restrict socket", e))?;
+    // Mode 0600 on Unix; on Windows a protected DACL for the current user alone, which
+    // also drops the SYSTEM ACE the file inherited.
+    openchef_sandbox::restrict_to_owner(&paths.socket)
+        .map_err(|e| Error::io("restrict socket", std::io::Error::other(e)))?;
     let stop = shutdown.child_token();
     let server = Arc::new(Server {
         paths,
@@ -375,10 +386,7 @@ async fn serve(
         tokio::select! {
             () = stop.cancelled() => break,
             accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => match stream.into_std() {
-                    Ok(std_stream) => server.adopt(std_stream),
-                    Err(e) => eprintln_note(&format!("daemon: accept: {e}")),
-                },
+                Ok(stream) => server.adopt(stream),
                 Err(e) => {
                     eprintln_note(&format!("daemon: accept: {e}"));
                     break;
@@ -386,11 +394,144 @@ async fn serve(
             },
         }
     }
-    drop(listener);
+    listener.close().await;
     shutdown_server(&server, on_stop).await
 }
 
-#[cfg(not(unix))]
+/// The listening socket. Only accepting differs per OS; the accepted connections are
+/// the same blocking streams on both ([`openchef_api::transport::Stream`]).
+#[cfg(unix)]
+mod listener {
+    use std::io;
+    use std::path::Path;
+
+    use openchef_api::transport::Stream;
+
+    pub(super) struct Listener(tokio::net::UnixListener);
+
+    impl Listener {
+        pub(super) fn bind(path: &Path) -> io::Result<Self> {
+            tokio::net::UnixListener::bind(path).map(Self)
+        }
+
+        /// The next connection. A stream that cannot be converted is logged and
+        /// skipped; only a failing listener ends the loop.
+        pub(super) async fn accept(&mut self) -> io::Result<Stream> {
+            loop {
+                let (stream, _) = self.0.accept().await?;
+                match stream.into_std() {
+                    Ok(stream) => return Ok(stream),
+                    Err(e) => super::eprintln_note(&format!("daemon: accept: {e}")),
+                }
+            }
+        }
+
+        /// Stops listening.
+        #[expect(
+            clippy::unused_async,
+            reason = "same signature as the Windows listener, whose close blocks"
+        )]
+        pub(super) async fn close(self) {
+            drop(self);
+        }
+    }
+}
+
+/// tokio cannot poll an `AF_UNIX` socket on Windows, so a dedicated thread accepts and
+/// hands each connection over a channel. Closing wakes the blocked `accept` with a
+/// connection of its own and joins the thread, so the socket is closed before its file
+/// is removed.
+#[cfg(windows)]
+mod listener {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::JoinHandle;
+
+    use openchef_api::transport::Stream;
+    use tokio::sync::mpsc;
+
+    /// Accepted connections not yet adopted; the thread waits while it is full.
+    const BACKLOG: usize = 16;
+
+    pub(super) struct Listener {
+        accepted: mpsc::Receiver<io::Result<Stream>>,
+        closing: Arc<AtomicBool>,
+        path: PathBuf,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Listener {
+        pub(super) fn bind(path: &Path) -> io::Result<Self> {
+            let socket = uds_windows::UnixListener::bind(path)?;
+            let (tx, accepted) = mpsc::channel(BACKLOG);
+            let closing = Arc::new(AtomicBool::new(false));
+            let thread = {
+                let closing = Arc::clone(&closing);
+                std::thread::Builder::new()
+                    .name("openchef-daemon-accept".to_owned())
+                    .spawn(move || accept_loop(&socket, &tx, &closing))?
+            };
+            Ok(Self {
+                accepted,
+                closing,
+                path: path.to_path_buf(),
+                thread: Some(thread),
+            })
+        }
+
+        pub(super) async fn accept(&mut self) -> io::Result<Stream> {
+            self.accepted
+                .recv()
+                .await
+                .unwrap_or_else(|| Err(io::Error::other("accept thread ended")))
+        }
+
+        /// Stops listening and waits until the socket is closed. The wake-up connect
+        /// and the join block, so they run on the blocking pool, not on a runtime
+        /// worker.
+        pub(super) async fn close(mut self) {
+            self.closing.store(true, Ordering::SeqCst);
+            // Closing the channel first unblocks a thread waiting on a full backlog.
+            self.accepted.close();
+            let path = self.path.clone();
+            let thread = self.thread.take();
+            let joined = tokio::task::spawn_blocking(move || {
+                // The wake-up connection fails only when the thread has already ended
+                // (an accept error); either way it is about to exit.
+                drop(Stream::connect(&path));
+                if let Some(thread) = thread {
+                    // A panicked accept thread leaves nothing to clean up.
+                    drop(thread.join());
+                }
+            })
+            .await;
+            if let Err(e) = joined {
+                super::eprintln_note(&format!("daemon: close listener: {e}"));
+            }
+        }
+    }
+
+    fn accept_loop(
+        socket: &uds_windows::UnixListener,
+        tx: &mpsc::Sender<io::Result<Stream>>,
+        closing: &AtomicBool,
+    ) {
+        loop {
+            let accepted = socket.accept().map(|(stream, _)| stream);
+            if closing.load(Ordering::SeqCst) {
+                return;
+            }
+            let failed = accepted.is_err();
+            if tx.blocking_send(accepted).is_err() || failed {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn serve(
     paths: Paths,
     _version: String,
@@ -404,7 +545,7 @@ async fn serve(
 
 /// Lets `on_stop` stop the sessions, closes every connection and removes the socket
 /// (§5.4).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn shutdown_server(server: &Arc<Server>, on_stop: Option<OnStop>) -> Result<(), Error> {
     eprintln_note("daemon stopping");
     let mut result = Ok(());

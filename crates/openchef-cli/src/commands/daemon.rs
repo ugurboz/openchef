@@ -70,7 +70,8 @@ fn foreground(paths: &Paths) -> anyhow::Result<i32> {
     })
 }
 
-/// Cancels `shutdown` on Ctrl-C or SIGTERM.
+/// Cancels `shutdown` on Ctrl-C or SIGTERM; on Windows also on Ctrl-Break, closing the
+/// console, log-off and system shutdown.
 async fn on_signal(shutdown: CancellationToken) {
     #[cfg(unix)]
     {
@@ -87,7 +88,29 @@ async fn on_signal(shutdown: CancellationToken) {
             _ = term.recv() => {}
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        // Closing the console, logging off and shutting down give the process about
+        // 5 s before Windows ends it; tokio holds the event until then. A handler that
+        // cannot be installed leaves `daemon stop` and the others as the way out.
+        let (Ok(mut brk), Ok(mut close), Ok(mut logoff), Ok(mut down)) =
+            (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown())
+        else {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                shutdown.cancel();
+            }
+            return;
+        };
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => if r.is_err() { return },
+            _ = brk.recv() => {}
+            _ = close.recv() => {}
+            _ = logoff.recv() => {}
+            _ = down.recv() => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         // A failed handler leaves `daemon stop` as the way out.
         if tokio::signal::ctrl_c().await.is_err() {

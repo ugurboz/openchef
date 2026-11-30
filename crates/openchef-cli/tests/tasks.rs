@@ -1,6 +1,5 @@
 //! Ported from `internal/cli/{tasks,daemon}_test.go`: the task and daemon commands
 //! against an in-process daemon with a fake agent instead of real CLIs.
-#![cfg(unix)] // the daemon socket arrives on Windows with R3.3
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -330,6 +329,9 @@ impl CliEnv {
             &["init", "--quiet", "--initial-branch=main"][..],
             &["config", "user.name", "Test"],
             &["config", "user.email", "t@example.com"],
+            // Windows runners set core.autocrlf=true globally; the tests compare
+            // file contents byte for byte after git rewrites them.
+            &["config", "core.autocrlf", "false"],
             &["commit", "--quiet", "--allow-empty", "-m", "initial"],
         ] {
             git(&repo, args);
@@ -1313,6 +1315,18 @@ fn e2e_high_pipeline_isolated_across_providers() {
     assert!(
         !plan.contains("F1"),
         "the audit's findings are not the plan's:\n{plan}"
+    );
+    let (_, json_out, _) = e.cli(&["status", &id, "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    let audit = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["phase"] == "audit")
+        .unwrap();
+    assert!(
+        audit["attempt"].as_i64().is_some(),
+        "who raised it: {audit}"
     );
     let (code, merged, err) = e.cli(&["merge", &id]);
     assert_eq!(code, exit::OK, "{err}");

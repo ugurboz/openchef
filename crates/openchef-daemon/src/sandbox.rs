@@ -64,7 +64,8 @@ fn uid_of(home: &Path) -> u32 {
     }
     #[cfg(not(unix))]
     {
-        let _home = home;
+        // No uid here; the value only names a Unix temp directory. Not a Result.
+        let _ = home;
         0
     }
 }
