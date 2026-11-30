@@ -1016,23 +1016,19 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Context:** the maintainer tried R6.1–R6.4 and rejected the look: a task list with a
   task view does not show several agents at once, the quota left per CLI is invisible,
   and the footer does not feel like Claude Code. A mockup was iterated with the
-  maintainer (link in the R6.7 card). OpenChef has no orchestrating LLM of its own: the
-  daemon orchestrates deterministically and the planner, council and arbiter are agents
-  routed for the `plan` phase (§7.3).
+  maintainer (link in the R6.7 card).
 - **Options (centre):** (a) one focused task view, (b) a fixed agent grid, (c) grid,
   tabs and list+focus, user-selectable. **(progress):** (d) the R6.5 tree that grows a
   leaf per session, (e) a fixed four-level balanced tree with phases mapped to leaves.
-  **(the "Chef" the status line names):** (f) a new orchestrating LLM, (g) the plan-phase
-  agent. **(model choice):** (h) keep §7.4 automatic only, (i) a user-editable
+  **(model choice):** (h) keep §7.4 automatic only, (i) a user-editable
   profile × runtime matrix of model and effort pins over §7.4.
 - **Challenge:** (a) is what was rejected; (b) breaks on narrow terminals. (d) changes
   shape with the plan and cannot double as an icon; (e) is always the same picture, so
-  progress is read at a glance and the same tree is the logo. (f) adds a quota-hungry
-  agent to every task and contradicts §7 (deterministic orchestration); (g) is what
-  already does the "thinking about the work". (h) hides choices users asked for; (i)
+  progress is read at a glance and the same tree is the logo. (h) hides choices users asked for; (i)
   keeps `auto` as the default of every cell, so §7.4 is unchanged unless a user pins.
 - **Decision:** (c) with `grid` the default and a `tabs` fallback when it does not fit;
-  (e); (g), named "Chef" in the UI; (i), with importance's tier floor still binding.
+  (e); (i), with importance's tier floor still binding, and a `chef` row for the
+  supervising agent of D-046, whose model and effort the status line shows.
   Permission and workspace modes are chosen for the next task from the footer
   (`shift+tab` cycles `manual → acceptEdits → plan → auto` like Claude Code; `ctrl+t`
   toggles isolated/team); a running task keeps its modes. A custom status line command
@@ -1041,3 +1037,42 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `settings/get`, `settings/set` and `route/preview`; `[tui]`, `[tui.statusline]` and
   `[models.<profile>.<runtime|chef>]` config sections; approvals still need a focused
   modal (D-043).
+
+## D-046 — Chef: one supervising agent that approves and steers the others
+*2026-11-30 · R7 (Chef cards)*
+
+- **Context:** the maintainer wants an agent that actively manages the others: it
+  answers their permission requests and watches how they are doing, so the user is only
+  asked about what matters. Until now orchestration was deterministic (§7) and every
+  `ask` reached the user (R4.2) or, in R7's draft, a fixed routine/critical split.
+- **Options:** (a) keep deterministic only; (b) a Chef per task; (c) one Chef per daemon.
+  **Approval authority:** (d) Chef only recommends, (e) Chef settles everything but deny
+  rules, (f) Chef settles routine and medium-risk requests, critical ones go to the user,
+  except in a sandboxed task where Chef settles those too. **Intervention:** (g) messages
+  only, (h) messages, restart, reassign, (i) full: also edit the plan, add/remove steps,
+  cancel the task.
+- **Challenge:** (a) is what the maintainer rejected. (b) multiplies the most expensive
+  sessions by the number of parallel tasks and cannot weigh tasks against shared quota;
+  (c) sees all tasks and all pools at once. (d) blocks whenever the user is away; (e)
+  lets a model push, install or reach the network unseen on the host; (f) keeps the
+  host-critical decisions human while the sandbox (§21.3) contains what Chef allows
+  there. (i) was the maintainer's explicit choice; its risk is bounded by the invariants
+  below, not by a smaller tool set.
+- **Decision:** (c), (f), (i). Order of authority for a request: invariants and deny
+  rules → `allow` rules → R7.1 risk class → Chef (routine and medium; critical too when
+  the task runs `--sandbox`) → user (critical on the host; deferred in `--unattended`).
+  Chef never sees raw agent output: the daemon sends it digests (task state, recent tool
+  calls, findings, quota, breaker signals) on triggers (a request, a stall, a breaker,
+  a step boundary) and at most every few minutes while work runs. Chef acts only through
+  OpenChef's own MCP tools (approve/deny with reason, message an attempt, restart or
+  reassign an attempt, edit the plan, add/remove a step, cancel a task, notify the
+  user), each recorded as an event with its reason and shown in the TUI. Invariants:
+  deny rules, sandbox limits, the debate budget and circuit breakers bind Chef as they
+  bind any agent; Chef cannot change permissions or its own authority; the user can
+  overrule or switch Chef off (`/chef off`) at any time. If Chef is unavailable (quota,
+  crash, switched off) requests fall back to the pre-Chef path (user, or deferred when
+  unattended). Its model and effort come from `[models.<profile>.chef]`.
+- **Consequences:** new crate-level actor `chef` in the daemon with one long-lived
+  session that is rotated with a state summary when its context fills; a Chef quota line
+  in the TUI; approvals gain `decided_by = chef` with a reason; R7.1's PolicyApprover
+  routes through Chef; the report lists every Chef decision.

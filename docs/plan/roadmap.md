@@ -105,4 +105,9 @@ with the graphical clients (§22).
 
 ## R7 Unattended — risk classes and deferred queue (Uğur), keep-awake (İbo), report (Elif), sandbox defaults and overnight e2e (Lead)
 
+R7 also brings **Chef** (D-046, [card](tasks/R7-chef.md)): one supervising agent for the
+daemon that answers permission requests rules leave open (critical ones stay with the
+user unless the task is sandboxed) and steers the other agents with full authority over
+plans and tasks. Order: R7.1 risk classes → R7.C1–C4 Chef → R7.2 onwards.
+
 ## R8 Release — `cargo-dist` + Homebrew tap (Uğur), winget/Scoop + Windows signing (İbo), docs and examples (Elif), security notes and v1.0.0 (Lead)
