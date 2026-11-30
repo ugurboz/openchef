@@ -42,6 +42,16 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         }
+        "absent" => {
+            // Passes while the file does not exist: integration tests break it on purpose.
+            if std::path::Path::new(arg).exists() {
+                println!("unexpected {arg}");
+                ExitCode::from(1)
+            } else {
+                println!("no {arg}");
+                ExitCode::SUCCESS
+            }
+        }
         "stderr" => {
             eprintln!("on stderr");
             ExitCode::from(1)

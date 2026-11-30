@@ -240,7 +240,7 @@ fn plan_result(
         plan: Plan::from_steps(&openchef_engine::service::title(&t.prompt), steps),
         findings: findings
             .iter()
-            .filter(|f| f.step_index == 0)
+            .filter(|f| f.phase == "council")
             .map(finding_wire)
             .collect(),
     }
@@ -467,6 +467,7 @@ impl Handlers {
 fn finding_wire(f: &openchef_store::FindingRow) -> FindingWire {
     FindingWire {
         step: f.step_index,
+        phase_name: f.phase.clone(),
         round: f.round,
         id: f.finding.clone(),
         severity: f.severity.clone(),

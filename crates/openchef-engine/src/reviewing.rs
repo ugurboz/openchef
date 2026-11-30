@@ -100,8 +100,9 @@ impl Run<'_> {
         live: &mut Option<Live>,
         progress: &mut Progress,
     ) -> Result<AttemptEnd, Error> {
-        // Review belongs to the pipeline (§7.5); a single-step `run` stays the fast path.
-        if self.task.kind != openchef_core::Kind::Pipeline {
+        // Review belongs to the pipeline (§7.5); a single-step `run` stays the fast path,
+        // and the audit's fix step is itself the audit's one fix round (D-042).
+        if self.task.kind != openchef_core::Kind::Pipeline || self.is_audit_fix(i).await? {
             return self.commit(i, a, agent).await;
         }
         let index = self.steps[i].index;
@@ -646,6 +647,7 @@ pub(crate) fn finding_rows(
             id: 0,
             task_id: task.clone(),
             step_index: step,
+            phase: if step == 0 { "council" } else { "review" }.to_owned(),
             round,
             attempt_id: Some(attempt),
             finding: prefix.map_or_else(|| f.id.clone(), |p| format!("{p}/{}", f.id)),
@@ -685,7 +687,7 @@ pub(crate) fn skip_reason(no: &NoAgent) -> String {
 }
 
 /// A stored finding back in the review's vocabulary; `None` for a row it never wrote.
-fn stored_finding(r: &FindingRow) -> Option<Finding> {
+pub(crate) fn stored_finding(r: &FindingRow) -> Option<Finding> {
     let severity = match r.severity.as_str() {
         "blocker" => Severity::Blocker,
         "major" => Severity::Major,

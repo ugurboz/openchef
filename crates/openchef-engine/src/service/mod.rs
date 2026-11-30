@@ -261,12 +261,13 @@ impl Service {
             .await?;
         for t in active {
             match t.status {
-                TaskStatus::Planning | TaskStatus::Running => self.inner.drive(&t.id),
+                // A task stopped during its integration audit audits again (D-042).
+                TaskStatus::Planning | TaskStatus::Running | TaskStatus::Reviewing => {
+                    self.inner.drive(&t.id);
+                }
                 TaskStatus::WaitingQuota => self.inner.schedule(&t.id, t.resume_at),
-                // Awaiting approval, reviewing and needs_attention wait for the user or a
-                // later milestone.
+                // Awaiting approval and needs_attention wait for the user.
                 TaskStatus::AwaitingApproval
-                | TaskStatus::Reviewing
                 | TaskStatus::NeedsAttention
                 | TaskStatus::Done
                 | TaskStatus::Failed

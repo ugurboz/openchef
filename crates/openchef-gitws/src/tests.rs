@@ -601,3 +601,16 @@ async fn merge_into_the_users_branch() {
         "detached"
     );
 }
+
+#[tokio::test]
+async fn diff_from_shows_the_committed_task() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    write(&wt.path.join("a.txt"), "first\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    write(&wt.path.join("b.txt"), "second\n");
+    wt.commit_step(&base, &step(2, "gpt", "q")).await.unwrap();
+    let d = wt.diff_from(&base, 100_000).await.unwrap();
+    assert!(d.contains("+first") && d.contains("+second"), "{d}");
+    assert!(wt.diff_from(&base, 10).await.unwrap().len() <= 10);
+}

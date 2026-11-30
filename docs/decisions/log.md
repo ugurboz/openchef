@@ -957,6 +957,32 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the task's debate budget through its atomic counter (D-040); a restart rebuilds the
   queue from branches. `pipeline` gains `--mode` and `--importance` (#52).
 
+## D-042 — Integration audit: whole-task review, blockers fixed by one appended step
+*2026-11-30 · R5.6*
+
+- **Context:** §7.5 phase 5: after the last step of a `high`/`critical` task, the task's
+  verification runs on the integration branch and a reviewer from a provider that wrote
+  none of the steps reads the whole diff; blockers get one fix round. Go had no audit.
+  `reviewing` exists in the state machine but nothing enters it yet.
+- **Options (the fix round):** (a) a task-level fix loop with its own fixer role;
+  (b) reopen the last step; (c) append one fix step to the plan. **(audit state):**
+  (d) derived from attempts and findings, or (e) recorded on the task.
+- **Challenge:** (a) would duplicate what a step already has (retries, failover,
+  waiting for quota, recovery, the team queue) and needs a new write-capable role.
+  (b) breaks "verified is final" and makes step trailers ambiguous. (c) reuses all of
+  it, at the cost of an 8th step slot (a plan stays ≤ 7) and a marker so the fix step
+  is not reviewed again. A skipped review leaves no attempt, so (d) cannot tell
+  "audited, clean" from "never audited"; (e) can.
+- **Decision:** (c) and (e). The verification is every distinct step command in plan
+  order on the integration worktree; a failure is a blocker (contract
+  `verification`). The reviewer is routed independently of every implementing runtime,
+  or the review is skipped and recorded. Blockers become step N+1 (scope: their files;
+  verification: the commands joined with `&&`; importance: the task's; no review);
+  majors and nits are reported. Findings carry a phase (`council`, `review`, `audit`).
+- **Consequences:** one audit per task even across restarts; a fix step that fails
+  parks the task like any step; the debate budget pays for the audit review; the
+  report shows audit blockers next to the fix step's commit rather than claiming them
+  fixed, because no second review confirms them.
 ## D-043 — TUI: an Elm-style client with a connection actor and an input thread
 *2026-11-30 · R6.1*
 

@@ -413,30 +413,45 @@ impl<'e> Run<'e> {
                 return Ok(());
             }
         }
-        if self.task.status != TaskStatus::Running {
+        if !matches!(
+            self.task.status,
+            TaskStatus::Running | TaskStatus::Reviewing
+        ) {
             return Err(Error::Config(format!(
-                "task {} is {}; only running tasks are driven",
+                "task {} is {}; only running or reviewing tasks are driven",
                 self.task.id, self.task.status
             )));
         }
         self.workspace().await?;
-        if self.task.mode == openchef_core::Mode::Team {
-            if !self.drive_team().await? {
+        loop {
+            // A task stopped while reviewing resumes at its audit.
+            if self.task.status == TaskStatus::Running && !self.run_steps().await? {
                 return Ok(());
             }
-            return self.set_status(TaskStatus::Done, "", None).await;
+            match self.after_steps().await? {
+                crate::auditing::AfterSteps::Done => {
+                    return self.set_status(TaskStatus::Done, "", None).await;
+                }
+                crate::auditing::AfterSteps::Fix => {}
+            }
+        }
+    }
+
+    /// Works on every step not verified yet: in order, or side by side in `team` mode.
+    /// `false` when the task was parked.
+    async fn run_steps(&mut self) -> Result<bool, Error> {
+        if self.task.mode == openchef_core::Mode::Team {
+            return self.drive_team().await;
         }
         for i in 0..self.steps.len() {
             if self.steps[i].status == openchef_core::StepStatus::Verified {
                 continue;
             }
             if !self.run_step(i).await? {
-                return Ok(());
+                return Ok(false);
             }
         }
-        // Review and the integration audit (R5.2) will send pipelines through
-        // `reviewing`; until then both kinds are done after their last step.
-        self.set_status(TaskStatus::Done, "", None).await
+        Ok(true)
     }
 
     /// Creates (or, after a crash, finds) the task's worktree. The paths are recorded
