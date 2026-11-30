@@ -253,3 +253,143 @@ fn disconnected_banner() {
     app.update(Msg::Disconnected("connection refused".into()));
     insta::assert_snapshot!(screen(&app, 90, 8));
 }
+
+fn typed(app: &mut App, text: &str) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    for c in text.chars() {
+        cmds.extend(app.update(key(KeyCode::Char(c))));
+    }
+    cmds.extend(app.update(key(KeyCode::Enter)));
+    cmds
+}
+
+/// R6.2: plain text starts a pipeline with the options set by slash commands, in the
+/// TUI's directory; the started task opens.
+#[test]
+fn a_request_starts_a_pipeline_with_the_options() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!((app.focus, app.input.text()), (Focus::Input, "/"));
+    assert_eq!(typed(&mut app, "mode team"), Vec::new());
+    assert_eq!(app.focus, Focus::List, "back where it was");
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "importance high");
+    app.update(key(KeyCode::Char('i')));
+    let cmds = typed(&mut app, "add rate limiting");
+    let [
+        Cmd::Start {
+            pipeline: true,
+            params,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (
+            params.prompt.as_str(),
+            params.dir.as_str(),
+            params.mode.as_deref(),
+            params.importance.as_deref()
+        ),
+        (
+            "add rate limiting",
+            "/work/repo",
+            Some("team"),
+            Some("high")
+        )
+    );
+    assert_eq!(app.options_summary(), "team · high");
+    let started = task(
+        "ccccccccc3",
+        "planning",
+        "2026-11-30T12:00:00Z",
+        "add rate limiting",
+    );
+    assert_eq!(
+        app.update(Msg::Started(Box::new(started))),
+        [
+            Cmd::Watch("ccccccccc3".into()),
+            Cmd::Get("ccccccccc3".into()),
+            Cmd::RefreshTasks
+        ]
+    );
+    assert_eq!(app.focus, Focus::Task);
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .starts_with("started pipeline")
+    );
+}
+
+#[test]
+fn slash_commands_act_on_the_opened_task_and_report_mistakes() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "cancel"), Vec::new());
+    assert_eq!(app.notice.as_deref(), Some("open a task to cancel it"));
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "retry"), [Cmd::Retry(A.into())]);
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(
+        typed(&mut app, "run fix it"),
+        vec![Cmd::Start {
+            pipeline: false,
+            params: openchef_api::RunParams {
+                prompt: "fix it".into(),
+                ..openchef_api::RunParams::default()
+            }
+        }]
+    );
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "mode solo");
+    assert!(app.notice.as_deref().unwrap().contains("isolated, team"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "help");
+    assert!(app.popup.is_some());
+    assert_eq!(app.update(key(KeyCode::Char('q'))), Vec::new());
+    assert!(
+        app.popup.is_none() && !app.quit,
+        "a key closes the box and does nothing else"
+    );
+}
+
+#[test]
+fn history_and_completion_in_the_input_line() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('i')));
+    typed(&mut app, "first request");
+    app.update(key(KeyCode::Char('i')));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.input.text(), "first request");
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    )));
+    for c in "/imp".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    app.update(key(KeyCode::Tab));
+    assert_eq!(app.input.text(), "/importance ");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.focus, Focus::List);
+}
+
+#[test]
+fn typing_a_command_shows_completions() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    app.update(key(KeyCode::Char('m')));
+    insta::assert_snapshot!(screen(&app, 90, 14));
+}
+
+#[test]
+fn help_popup() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "help");
+    insta::assert_snapshot!(screen(&app, 100, 24));
+}

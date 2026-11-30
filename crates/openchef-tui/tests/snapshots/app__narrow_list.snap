@@ -9,8 +9,8 @@ expression: "screen(&app, 60, 12)"
 │                                                          │
 │                                                          │
 │                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
 └──────────────────────────────────────────────────────────┘
-↑↓ select  enter open  tab task  r refresh  q quit
+┌ request ─────────────────────────────────────────────────┐
+│press / for commands or i to type a request               │
+└──────────────────────────────────────────────────────────┘
+↑↓ select  enter open  / command  i request  q quit

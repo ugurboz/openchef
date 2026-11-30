@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
-    Client, ListParams, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, WatchEnded, WatchParams, friendly,
+    Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, QuotaParams,
+    WatchEnded, WatchParams, friendly,
 };
 use openchef_engine::Event;
 use openchef_runtime::BoxFuture;
@@ -229,6 +230,52 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(()) => Msg::Tick,
             Err(e) => failed(&e),
         },
+        Cmd::Start { pipeline, params } => {
+            let started = if pipeline {
+                client
+                    .pipeline(&PipelineParams {
+                        run: params,
+                        yes: false,
+                    })
+                    .await
+            } else {
+                client.run(&params).await
+            };
+            match started {
+                Ok(t) => Msg::Started(Box::new(t)),
+                Err(e) => failed(&e),
+            }
+        }
+        Cmd::Cancel(id) => match client.cancel(&id).await {
+            Ok(t) => Msg::Acted(format!("task {} cancelled", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Retry(id) => match client.retry(&id).await {
+            Ok(t) => Msg::Acted(format!("task {} restarted", t.id)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Merge(id) => match client.merge(&id).await {
+            Ok(m) => Msg::Acted(merged(&m)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Quota => match client.quota(&QuotaParams::default()).await {
+            Ok(q) => Msg::Quota(Box::new(q)),
+            Err(e) => failed(&e),
+        },
+    }
+}
+
+/// What `merge` did, for the status bar.
+fn merged(m: &MergeResult) -> String {
+    let branch = m.task.branch.as_deref().unwrap_or("the task's branch");
+    let commit = m.commit.as_deref().map_or("", |c| c.get(..12).unwrap_or(c));
+    match m.outcome.as_str() {
+        "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
+        "merge" => format!("merged {branch} ({commit})"),
+        _ => format!(
+            "merging {branch} conflicts in {}; nothing was changed",
+            m.conflicts.join(", ")
+        ),
     }
 }
 
@@ -333,7 +380,7 @@ impl Drop for TerminalGuard {
 /// # Errors
 ///
 /// When the terminal or the runtime cannot be set up, or drawing fails.
-pub fn run(connect: Connect) -> Result<(), Error> {
+pub fn run(connect: Connect, prefill: Option<&str>) -> Result<(), Error> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -345,9 +392,18 @@ pub fn run(connect: Connect) -> Result<(), Error> {
             Terminal::new(backend).map_err(|e| Error::Terminal(format!("terminal: {e}")))?;
         let (sender, messages) = mpsc::channel(QUEUE);
         let input = Input::start(sender.clone())?;
-        let mut app = App::default();
+        let mut app = App {
+            cwd: std::env::current_dir()
+                .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned()),
+            ..App::default()
+        };
         if let Ok(size) = terminal.size() {
             app.rows = size.height;
+        }
+        if let Some(text) = prefill {
+            // `openchef "<request>"`: the request waits in the input line for Enter.
+            app.input.set(text);
+            app.focus = crate::app::Focus::Input;
         }
         let result = session(&mut terminal, app, sender, messages, connect, |_| {
             Control::Continue

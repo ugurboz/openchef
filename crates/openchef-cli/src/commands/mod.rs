@@ -28,11 +28,9 @@ pub(crate) fn dispatch(
         // Like `claude` and `codex`: no command opens the TUI on a terminal; anywhere else
         // (a pipe, a script) it prints help.
         None => {
-            use std::io::IsTerminal as _;
-            if deps.interactive && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
-            {
+            if terminal(deps) {
                 let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(tasks::tui_connect(deps, &paths))?;
+                openchef_tui::run(tasks::tui_connect(deps, &paths), None)?;
                 return Ok(exit::OK);
             }
             write!(out, "{}", Cli::command().render_long_help())?;
@@ -99,6 +97,15 @@ pub(crate) fn dispatch(
         }) => mcp::ask_user(deps, &deps.paths(cli.home.as_ref())?, &args),
         Some(Command::Pending(words)) => {
             let name = words.first().map_or("", String::as_str);
+            // `openchef "add rate limiting"`: the TUI with the request ready to submit.
+            if let [request] = words.as_slice()
+                && request.contains(char::is_whitespace)
+                && terminal(deps)
+            {
+                let paths = deps.paths(cli.home.as_ref())?;
+                openchef_tui::run(tasks::tui_connect(deps, &paths), Some(request))?;
+                return Ok(exit::OK);
+            }
             match PENDING.iter().find(|(n, _)| *n == name) {
                 Some((_, milestone)) => {
                     writeln!(
@@ -114,4 +121,10 @@ pub(crate) fn dispatch(
             Ok(exit::USAGE)
         }
     }
+}
+
+/// Whether the TUI can run: an interactive session on a terminal.
+fn terminal(deps: &Deps) -> bool {
+    use std::io::IsTerminal as _;
+    deps.interactive && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
 }

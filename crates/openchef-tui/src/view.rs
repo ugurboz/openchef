@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 
 use crate::app::{App, Focus, Link};
 use crate::transcript::first_line;
@@ -60,9 +60,10 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
             Color::Red,
         )),
     };
-    let [top, main, bottom] = Layout::vertical([
+    let [top, main, prompt, bottom] = Layout::vertical([
         Constraint::Length(u16::from(banner.is_some())),
         Constraint::Min(1),
+        Constraint::Length(3),
         Constraint::Length(1),
     ])
     .areas(f.area());
@@ -82,7 +83,80 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     } else {
         list(app, f, main);
     }
+    input(app, f, prompt);
     status_bar(app, f, bottom);
+    if let Some(p) = &app.popup {
+        popup(p, f, main);
+    }
+}
+
+/// The input line, with matching slash commands above it while one is typed.
+fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let focused = app.focus == Focus::Input;
+    let block = pane("request", focused);
+    let inner = block.inner(area);
+    let text = app.input.text();
+    let line = if text.is_empty() && !focused {
+        Line::styled(
+            "press / for commands or i to type a request",
+            Style::new().fg(Color::DarkGray),
+        )
+    } else {
+        Line::from(vec![
+            Span::styled("› ", Style::new().fg(Color::Cyan)),
+            Span::raw(text.to_owned()),
+        ])
+    };
+    f.render_widget(Paragraph::new(line).block(block), area);
+    if focused {
+        let x = inner.x + 2 + u16::try_from(app.input.cursor()).unwrap_or(u16::MAX);
+        f.set_cursor_position((x.min(inner.right().saturating_sub(1)), inner.y));
+        let hints = crate::input::completions(text);
+        if !hints.is_empty() {
+            let rows = u16::try_from(hints.len()).unwrap_or(u16::MAX).min(area.y);
+            let above = Rect::new(area.x, area.y - rows, area.width, rows);
+            let lines: Vec<Line<'_>> = hints
+                .iter()
+                .map(|(name, arg, what)| {
+                    Line::from(vec![
+                        Span::styled(format!(" {name:<13}"), Style::new().fg(Color::Cyan)),
+                        Span::raw(format!("{:<32}", first_line(arg, 32))),
+                        Span::styled(format!("  {what}"), Style::new().fg(Color::DarkGray)),
+                    ])
+                })
+                .collect();
+            f.render_widget(Clear, above);
+            f.render_widget(Paragraph::new(lines), above);
+        }
+    }
+}
+
+/// A box over the panes, centred.
+fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
+    let width = p
+        .lines
+        .iter()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(4);
+    let wide = u16::try_from(width).unwrap_or(u16::MAX).min(area.width);
+    let high = u16::try_from(p.lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let r = Rect::new(
+        area.x + (area.width - wide) / 2,
+        area.y + (area.height - high) / 2,
+        wide,
+        high,
+    );
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(Color::Cyan))
+        .title(format!(" {} — any key closes ", p.title));
+    let lines: Vec<Line<'_>> = p.lines.iter().map(|l| Line::raw(format!(" {l}"))).collect();
+    frame.render_widget(Clear, r);
+    frame.render_widget(Paragraph::new(lines).block(block), r);
 }
 
 fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
@@ -211,8 +285,15 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
 
 fn status_bar(app: &App, f: &mut Frame<'_>, area: Rect) {
     let keys = match app.focus {
-        Focus::List => "↑↓ select  enter open  tab task  r refresh  q quit",
-        Focus::Task => "↑↓ scroll  pgup/pgdn page  home/end  esc tasks  ctrl-c quit",
+        Focus::List => "↑↓ select  enter open  / command  i request  q quit",
+        Focus::Task => "↑↓ scroll  pgup/pgdn page  home/end  esc tasks  / command",
+        Focus::Input => "enter submit  ↑↓ history  tab complete  esc back",
+    };
+    let options = app.options_summary();
+    let keys = if options.is_empty() {
+        keys.to_owned()
+    } else {
+        format!("{keys}   new tasks: {options}")
     };
     let line = match &app.notice {
         Some(n) => Line::from(vec![
