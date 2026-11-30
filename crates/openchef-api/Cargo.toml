@@ -22,7 +22,7 @@ tokio-util.workspace = true
 
 # AF_UNIX on Windows for the daemon socket (R3.3): std and tokio have none there.
 [target.'cfg(windows)'.dependencies]
-uds_windows = "1.2.1"
+uds_windows.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }

@@ -41,7 +41,7 @@ tokio-util.workspace = true
 
 # AF_UNIX listener for the daemon socket on Windows (R3.3): std and tokio have none.
 [target.'cfg(windows)'.dependencies]
-uds_windows = "1.2.1"
+uds_windows.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
