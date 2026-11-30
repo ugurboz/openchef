@@ -18,7 +18,8 @@ description: How OpenChef chooses which agent does a step, and what happens when
 
 Every agent has a capability **tier**: `frontier`, `standard` or `fast`. Every step has an
 **importance**: `low`, `normal`, `high` or `critical`. The planner assigns importance with
-a one-line reason; you can change it while approving the plan.
+a one-line reason; you can change it while approving the plan, and `--importance`
+sets the level for a whole task.
 
 | Importance | Allowed tiers | Review |
 |---|---|---|

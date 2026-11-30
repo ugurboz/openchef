@@ -29,6 +29,7 @@ Commands:
   logs       Show a task's events; -f follows them live
   cancel     Cancel a task and stop its agent
   retry      Retry a task that needs attention or waits for quota
+  merge      Bring a done task's branch into your current branch
   approvals  List requests and questions waiting for you
   approve    Allow a waiting request
   deny       Deny a waiting request, optionally telling the agent why
@@ -220,6 +221,11 @@ Options:
       --sandbox
           Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply
 
+      --importance <LEVEL>
+          How much a mistake would hurt: sets debate depth, the reviewer's tier and effort (default normal)
+          
+          [possible values: low, normal, high, critical]
+
   -q, --quiet
           Print only the final result
 
@@ -262,6 +268,11 @@ Options:
       --sandbox
           Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply
 
+      --importance <LEVEL>
+          How much a mistake would hurt: sets debate depth, the reviewer's tier and effort (default normal)
+          
+          [possible values: low, normal, high, critical]
+
   -q, --quiet
           Print only the final result
 
@@ -273,6 +284,11 @@ Options:
 
       --yes
           Run a valid plan without waiting for approval
+
+      --mode <MODE>
+          isolated: steps one after another in one worktree (default). team: steps whose files do not overlap run side by side, each in its own worktree, and are merged one at a time
+          
+          [possible values: isolated, team]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -466,6 +482,30 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `openchef merge`
+
+```text
+Bring a done task's branch into your current branch.
+
+Fast-forwards your branch to the task's branch when it can, else makes a merge commit. Refuses a detached HEAD or uncommitted changes to tracked files; a conflict is aborted and its files listed, leaving your branch as it was.
+
+Usage: openchef merge [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>
+          The task id
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print the task as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `openchef approvals`

@@ -37,5 +37,7 @@ A finished task leaves its branch for you, like a pull request branch:
 openchef merge <task>
 ```
 
-`merge` fast-forwards or merges `openchef/<task>` into your current branch, and refuses to
-run on a dirty working tree. You can equally push the branch and open a pull request.
+`merge` fast-forwards your current branch to `openchef/<task>` when it can, and otherwise
+makes a merge commit. It refuses a detached `HEAD` or uncommitted changes to tracked files,
+and a conflict is aborted with its files listed, leaving your branch as it was. You can
+equally push the branch and open a pull request.

@@ -57,6 +57,9 @@ For anything bigger than one step, use a pipeline:
 openchef pipeline "add rate limiting to the public API" --verify "cargo test"
 ```
 
+Add `--importance high` when a mistake would hurt (deeper review, stronger agents) and
+`--mode team` to run independent steps in parallel.
+
 A planner agent reads the repository in read-only mode and proposes up to seven steps,
 each with its own files, verification and importance. The task then waits for you:
 
@@ -94,4 +97,4 @@ git log --stat main..openchef/<task>
 openchef merge <task>
 ```
 
-`merge` refuses to run on a dirty working tree.
+`merge` refuses uncommitted changes to tracked files, and aborts cleanly on a conflict.
