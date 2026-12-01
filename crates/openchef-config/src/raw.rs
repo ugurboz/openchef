@@ -32,6 +32,22 @@ struct RawConfig {
     tui: RawTui,
     #[serde(default, skip_serializing_if = "RawModels::is_empty")]
     models: RawModels,
+    #[serde(default, skip_serializing_if = "RawUnattended::is_empty")]
+    unattended: RawUnattended,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawUnattended {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    routine: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    critical: Vec<String>,
+}
+
+impl RawUnattended {
+    const fn is_empty(&self) -> bool {
+        self.routine.is_empty() && self.critical.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -262,6 +278,7 @@ const MODELS: Schema = Schema::Keys(&[
     ("quality", Schema::Named(&PIN)),
 ]);
 const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf), ("statusline", STATUS_LINE)]);
+const UNATTENDED: Schema = Schema::Keys(&[("routine", Schema::Leaf), ("critical", Schema::Leaf)]);
 const ROOT: Schema = Schema::Keys(&[
     ("pools", Schema::Named(&POOL)),
     ("agents", Schema::Named(&AGENT)),
@@ -270,6 +287,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("debate", DEBATE),
     ("tui", TUI),
     ("models", MODELS),
+    ("unattended", UNATTENDED),
 ]);
 
 pub(crate) fn parse(text: &str) -> Result<Config, Error> {
@@ -380,6 +398,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
     let debate = validate_debate(&raw.debate, &mut p);
     let tui = validate_tui(&raw.tui, &mut p);
     let models = validate_models(&raw.models, &raw.agents, &mut p);
+    let unattended = validate_unattended(&raw.unattended, &mut p);
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -389,9 +408,26 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             debate,
             tui,
             models,
+            unattended,
         })
     } else {
         Err(p.0)
+    }
+}
+
+/// `[unattended]` rules must parse as permission rules (§9.1), so a typo shows when
+/// the configuration loads, not when a task runs unattended.
+fn validate_unattended(raw: &RawUnattended, p: &mut Problems) -> crate::model::Unattended {
+    for (key, rules) in [("routine", &raw.routine), ("critical", &raw.critical)] {
+        for (i, rule) in rules.iter().enumerate() {
+            if let Err(e) = openchef_permissions::Rule::parse(rule) {
+                p.add(format!("unattended.{key}[{i}]: {e}"));
+            }
+        }
+    }
+    crate::model::Unattended {
+        routine: raw.routine.clone(),
+        critical: raw.critical.clone(),
     }
 }
 
@@ -874,6 +910,10 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         },
         debate: encode_debate(&config.debate),
         models: encode_models(&config.models),
+        unattended: RawUnattended {
+            routine: config.unattended.routine.clone(),
+            critical: config.unattended.critical.clone(),
+        },
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
             statusline: config

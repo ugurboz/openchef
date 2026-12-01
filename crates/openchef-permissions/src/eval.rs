@@ -321,18 +321,19 @@ impl Evaluator {
         if let Some(rest) = p.strip_prefix("~/") {
             return self.home.join(rest);
         }
+        let path = Path::new(p);
+        // Absolute first: on Windows a verbatim (`\\?\C:\x`) or UNC path also starts
+        // with `\` but has its own prefix.
+        if path.is_absolute() {
+            return path.components().collect();
+        }
         if cfg!(windows) && (p.starts_with('/') || p.starts_with('\\')) {
             // Rooted but without a drive (/etc/x in Git Bash, \x in cmd): never inside
             // the workspace. Resolve it on the workspace's volume so it counts as outside.
             let volume: PathBuf = self.workspace.components().take(2).collect();
             return volume.join(p.trim_start_matches(['/', '\\']));
         }
-        let path = Path::new(p);
-        if path.is_absolute() {
-            path.components().collect()
-        } else {
-            self.workspace.join(path)
-        }
+        self.workspace.join(path)
     }
 
     fn private(&self, p: &Path) -> bool {

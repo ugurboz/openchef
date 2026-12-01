@@ -536,6 +536,88 @@ fn detach_then_cancel() {
     );
 }
 
+/// D-044: an unattended task says so in `status`; what was deferred for it is listed by
+/// `openchef deferred` and closed with `deferred reject`.
+#[test]
+fn deferred_lists_and_rejects() {
+    let e = CliEnv::new();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "hang"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let id = task_id_from(&out);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while e.claude.turns().is_empty() {
+        assert!(Instant::now() < deadline, "the agent never got the turn");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (_, detail, _) = e.cli(&["status", &id]);
+    assert!(detail.contains(", unattended)"), "{detail}");
+    let (code, out, _) = e.cli(&["deferred"]);
+    assert!(
+        code == exit::OK && out.contains("nothing was deferred"),
+        "{out}"
+    );
+
+    // As the daemon's approver records a critical request while the user is away.
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let deferred = rt.block_on(async {
+        let store = Store::open(&paths.state).await.unwrap();
+        let a = store
+            .record_approval(
+                openchef_store::NewApproval {
+                    task_id: id.parse().unwrap(),
+                    agent: "opus".into(),
+                    kind: ApprovalKind::Command,
+                    tool: Some("Bash".into()),
+                    summary: "git push origin main".into(),
+                    options: Vec::new(),
+                    request: None,
+                    expires_at: None,
+                },
+                openchef_core::Decision {
+                    status: ApprovalStatus::Deferred,
+                    answer: Some("critical while the user was away: network".into()),
+                    decided_by: openchef_core::DecidedBy::Unattended,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        a
+    });
+    let (code, table, err) = e.cli(&["deferred"]);
+    assert!(
+        code == exit::OK
+            && table.contains("git push origin main")
+            && table.contains("network")
+            && table.contains(&id),
+        "deferred: {err}\n{table}"
+    );
+    let n = deferred.id.to_string();
+    let (code, out, err) = e.cli(&["deferred", "reject", &n, "not", "tonight"]);
+    assert!(
+        code == exit::OK && out.contains(&format!("request {n} rejected")),
+        "reject: {err}\n{out}"
+    );
+    let (code, _, err) = e.cli(&["deferred", "reject", &n]);
+    assert!(
+        code != exit::OK && err.contains("rejected"),
+        "second reject: {err}"
+    );
+    let (_, out, _) = e.cli(&["deferred"]);
+    assert!(out.contains("nothing was deferred"), "{out}");
+    let (code, _, _) = e.cli(&["cancel", &id]);
+    assert_eq!(code, exit::OK);
+}
+
 #[test]
 fn commands_without_daemon() {
     let dir = tempfile::tempdir().unwrap();
@@ -865,6 +947,114 @@ fn ask_user_through_the_daemon() {
         let (code, out, err) = served.join().unwrap();
         assert_eq!(code, exit::OK, "server: {err}\n{out}");
     });
+    let (code, out, err) = e.cli(&["cancel", &id]);
+    assert_eq!(code, exit::OK, "cancel: {err}\n{out}");
+}
+
+/// D-044: on an unattended task, an `ask_user` call through the MCP server (Claude's
+/// and Codex's MCP path, not only Codex's native questions) is answered "away" at
+/// once, recorded as answered by `unattended`, and never waits in the queue.
+#[test]
+fn ask_user_on_an_unattended_task_is_answered_away() {
+    use openchef_runtime::linerpc::{self, Peer};
+
+    let e = CliEnv::new();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "work"]);
+    assert_eq!(code, exit::OK, "run: {err}\n{out}");
+    let id = task_id_from(&out);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while e.claude.turns().is_empty() {
+        assert!(Instant::now() < deadline, "the agent never got the turn");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let (server_in, to_server) = std::io::pipe().unwrap();
+    let (from_server, server_out) = std::io::pipe().unwrap();
+    let stdio = Mutex::new(Some((server_in, server_out)));
+    let mut deps = deps_for(e.deps.home.as_ref().unwrap());
+    deps.mcp_stdio = Some(Arc::new(move || {
+        let (r, w) = stdio.lock().unwrap().take().unwrap();
+        (
+            Box::new(r) as Box<dyn std::io::Read + Send>,
+            Box::new(w) as Box<dyn std::io::Write + Send>,
+        )
+    }));
+    std::thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            cli_with(
+                &deps,
+                &["mcp", "ask-user", "--task", &id, "--agent", "opus"],
+            )
+        });
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let sink = Arc::new(PipeSink(Mutex::new(Some(to_server))));
+        let r = rt.block_on(async {
+            let (agent, _notes) = Peer::new(
+                from_server,
+                Arc::clone(&sink) as Arc<dyn linerpc::LineSink>,
+                linerpc::Options::default(),
+            );
+            let cancel = CancellationToken::new();
+            agent
+                .call_value(
+                    "initialize",
+                    json!({"protocolVersion": "2025-06-18"}),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            let call = agent.call_value(
+                "tools/call",
+                json!({"name": "ask_user", "arguments": {"question": "Which port?"}}),
+                &cancel,
+            );
+            // Nobody answers: only the away answer can end the call in time.
+            tokio::time::timeout(Duration::from_secs(10), call)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let text = r["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("The user is away."), "tool result {r}");
+        drop(sink.0.lock().unwrap().take()); // the agent exits: the server ends
+        let (code, out, err) = served.join().unwrap();
+        assert_eq!(code, exit::OK, "server: {err}\n{out}");
+    });
+
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let recorded = rt.block_on(async {
+        let store = Store::open(&paths.state).await.unwrap();
+        let all = store
+            .approvals(openchef_store::ApprovalFilter::default())
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        all
+    });
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(
+        (
+            recorded[0].status,
+            recorded[0].decided_by,
+            recorded[0].summary.as_str()
+        ),
+        (
+            ApprovalStatus::Answered,
+            Some(openchef_core::DecidedBy::Unattended),
+            "Which port?"
+        )
+    );
     let (code, out, err) = e.cli(&["cancel", &id]);
     assert_eq!(code, exit::OK, "cancel: {err}\n{out}");
 }

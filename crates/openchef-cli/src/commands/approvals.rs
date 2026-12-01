@@ -26,6 +26,7 @@ pub(crate) fn list(
         let params = ApprovalListParams {
             task: args.task.clone(),
             all: args.all,
+            deferred: false,
             limit: Some(args.limit),
         };
         let result = c.approvals(&params).await;
@@ -61,6 +62,72 @@ pub(crate) fn list(
             ]);
         }
         out.write_all(table(&rows).as_bytes())?;
+        Ok(exit::OK)
+    })
+}
+
+/// `openchef deferred`: what unattended tasks deferred, or `reject <id>` one (D-044).
+pub(crate) fn deferred(
+    out: &mut dyn Write,
+    paths: &Paths,
+    args: &crate::cli::DeferredArgs,
+) -> anyhow::Result<i32> {
+    if let Some(crate::cli::DeferredAction::Reject { id, reason }) = &args.action {
+        let id = parse_id(id)?;
+        let reason = (!reason.is_empty()).then(|| reason.join(" "));
+        return client_runtime()?.block_on(async {
+            let c = dial(paths).await?;
+            let result = c
+                .reject_deferred(&openchef_api::RejectDeferredParams { id, reason })
+                .await;
+            c.close();
+            let a = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+            report(
+                out,
+                args.json,
+                &a,
+                &format!("request {} {}", a.id, a.status),
+            )?;
+            Ok(exit::OK)
+        });
+    }
+    client_runtime()?.block_on(async {
+        let c = dial(paths).await?;
+        let params = ApprovalListParams {
+            task: args.task.clone(),
+            all: false,
+            deferred: true,
+            limit: None,
+        };
+        let result = c.approvals(&params).await;
+        c.close();
+        let list = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+        if args.json {
+            report(out, true, &list, "")?;
+            return Ok(exit::OK);
+        }
+        if list.is_empty() {
+            writeln!(out, "nothing was deferred")?;
+            return Ok(exit::OK);
+        }
+        let now = OffsetDateTime::now_utc();
+        let mut rows = vec![
+            ["ID", "TASK", "AGENT", "DEFERRED", "REQUEST", "WHY"]
+                .map(str::to_owned)
+                .to_vec(),
+        ];
+        for a in &list {
+            rows.push(vec![
+                a.id.to_string(),
+                a.task_id.to_string(),
+                a.agent.clone(),
+                since(a.created_at, now),
+                first_line(&what(a), 50),
+                first_line(a.answer.as_deref().unwrap_or(""), 50),
+            ]);
+        }
+        out.write_all(table(&rows).as_bytes())?;
+        writeln!(out, "\nreject one: openchef deferred reject <id> [reason]")?;
         Ok(exit::OK)
     })
 }

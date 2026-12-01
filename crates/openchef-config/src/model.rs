@@ -152,6 +152,19 @@ pub struct Config {
     pub tui: Tui,
     /// Model and effort pins per profile and runtime (`[models]`, R6.7d).
     pub models: crate::models::Models,
+    /// The user's risk rules for unattended tasks (`[unattended]`, D-044).
+    pub unattended: Unattended,
+}
+
+/// `[unattended]`: rules (permission rule syntax, §9.1) checked before the built-in
+/// risk classes. A request matching both lists is critical. Every rule parses, or the
+/// configuration does not load.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unattended {
+    /// Requests OpenChef may allow while the user is away.
+    pub routine: Vec<String>,
+    /// Requests that always wait for the user.
+    pub critical: Vec<String>,
 }
 
 /// One quota bucket the user owns.

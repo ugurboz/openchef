@@ -279,6 +279,7 @@ fn request(p: RunParams) -> Result<RunRequest, RpcError> {
         mode: parse_opt(p.mode.as_deref())?,
         permissions,
         sandbox: p.sandbox,
+        unattended: p.unattended,
     };
     Ok(req)
 }

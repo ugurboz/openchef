@@ -256,6 +256,7 @@ impl Harness {
             backend: Backend::Local,
             importance: Importance::Normal,
             agent_pin: pin.map(str::to_owned),
+            unattended: false,
             permissions: PermissionMode::AcceptEdits,
             branch: None,
             worktree: None,

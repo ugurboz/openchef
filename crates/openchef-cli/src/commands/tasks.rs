@@ -106,6 +106,7 @@ fn start(
             sandbox: args.sandbox,
             importance: args.importance.clone(),
             mode: pipeline.and_then(|p| p.mode.clone()),
+            unattended: args.unattended,
         };
         let started = match pipeline {
             None => c.run(&params).await,
@@ -341,6 +342,9 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
     }
     if t.importance != "normal" {
         write!(out, ", {} importance", t.importance)?;
+    }
+    if t.unattended {
+        write!(out, ", unattended")?;
     }
     write!(out, ")\nstatus   {}", t.status)?;
     if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
