@@ -212,6 +212,8 @@ fn build(
         &paths.home,
     );
     engine.verify_env = openchef_engine::verify::minimal_env(std::env::vars_os(), &[]);
+    // One name for the shadows, which the policies keep private (D-049).
+    engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
     engine.pool_exhausted = Some({
