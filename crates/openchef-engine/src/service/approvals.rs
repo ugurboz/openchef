@@ -36,6 +36,8 @@ pub struct AskRequest {
     pub options: Vec<String>,
     /// The normalized runtime request as JSON, kept for audit.
     pub raw: Option<String>,
+    /// Chef decides first; the user gets it after the service's Chef window (D-046).
+    pub chef: bool,
 }
 
 /// Removes a waiter however `ask` ends.
@@ -77,6 +79,7 @@ impl Service {
                 options: req.options,
                 request: req.raw,
                 expires_at: Some(inner.now() + inner.approval_timeout),
+                chef: req.chef,
             })
             .await?;
         let (tx, rx) = oneshot::channel();
@@ -92,28 +95,40 @@ impl Service {
         if current.status != ApprovalStatus::Pending {
             return Ok(current);
         }
-        if let Some(notify) = &inner.notify
-            && !inner.events.watched(&a.task_id)
-        {
-            notify("OpenChef needs you", &notification(&a));
+        if !a.chef {
+            inner.call_user(&a);
         }
         let wait = Duration::try_from(a.expires_at - inner.now()).unwrap_or(Duration::ZERO);
-        let settle = tokio::select! {
-            got = rx => match got {
-                Ok(got) => return Ok(got),
-                Err(_) => return Err(Error::Stopping), // the waiter map was dropped
-            },
-            () = tokio::time::sleep(wait) => Decision {
-                status: ApprovalStatus::Expired,
-                answer: Some(format!("No one answered within {}.", minutes(inner.approval_timeout))),
-                decided_by: DecidedBy::Timeout,
-            },
-            () = cancel.cancelled() => Decision {
-                status: ApprovalStatus::Withdrawn,
-                answer: Some("The agent stopped waiting.".to_owned()),
-                decided_by: DecidedBy::Daemon,
-            },
-            () = inner.life.cancelled() => return Err(Error::Stopping),
+        let expiry = tokio::time::sleep(wait);
+        let handover = tokio::time::sleep(inner.chef_window);
+        tokio::pin!(expiry, handover, rx);
+        let mut with_chef = a.chef;
+        let settle = loop {
+            tokio::select! {
+                got = &mut rx => match got {
+                    Ok(got) => return Ok(got),
+                    Err(_) => return Err(Error::Stopping), // the waiter map was dropped
+                },
+                () = &mut handover, if with_chef => {
+                    with_chef = false;
+                    // Chef did not decide in time: the request is the user's now.
+                    if let Some(released) = inner.store.release_chef(a.id).await? {
+                        inner.approval_event(EventKind::ApprovalRequested, &released);
+                        inner.call_user(&released);
+                    }
+                }
+                () = &mut expiry => break Decision {
+                    status: ApprovalStatus::Expired,
+                    answer: Some(format!("No one answered within {}.", minutes(inner.approval_timeout))),
+                    decided_by: DecidedBy::Timeout,
+                },
+                () = cancel.cancelled() => break Decision {
+                    status: ApprovalStatus::Withdrawn,
+                    answer: Some("The agent stopped waiting.".to_owned()),
+                    decided_by: DecidedBy::Daemon,
+                },
+                () = inner.life.cancelled() => return Err(Error::Stopping),
+            }
         };
         let withdrawn = settle.status == ApprovalStatus::Withdrawn;
         match self.settle(a.id, settle).await {
@@ -214,6 +229,7 @@ impl Service {
             options: req.options,
             request: req.raw,
             expires_at: None,
+            chef: false,
         };
         let got = match inner.store.record_approval(new, decision, attempt).await {
             Ok(got) => got,
@@ -275,6 +291,15 @@ impl Service {
 }
 
 impl Inner {
+    /// Tells the user a request waits, unless they watch its task.
+    fn call_user(&self, a: &Approval) {
+        if let Some(notify) = &self.notify
+            && !self.events.watched(&a.task_id)
+        {
+            notify("OpenChef needs you", &notification(a));
+        }
+    }
+
     fn approval_event(&self, kind: EventKind, a: &Approval) {
         let mut ev = Event::new(&a.task_id, self.now(), kind);
         ev.agent = Some(a.agent.clone());

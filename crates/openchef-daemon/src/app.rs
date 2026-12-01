@@ -20,7 +20,7 @@ use openchef_store::Store;
 use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
-use crate::approver::{LateQueue, PolicyApprover};
+use crate::approver::{ChefRoute, LateQueue, PolicyApprover};
 use crate::chef::{Chef, ChefTap, DaemonKitchen, Tee};
 use crate::env::session_env;
 use crate::notify::desktop_notifier;
@@ -161,6 +161,24 @@ async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Q
     .await
 }
 
+/// The agent CLIs OpenChef drives.
+fn runtimes(version: &str) -> Runtimes {
+    let claude = ClaudeRuntime::new(ClaudeOptions::default());
+    let codex = CodexRuntime::new(CodexOptions {
+        client_version: version.to_owned(),
+        ..CodexOptions::default()
+    });
+    let agy = AgyRuntime::new(AgyOptions {
+        client_version: version.to_owned(),
+        ..AgyOptions::default()
+    });
+    let mut runtimes: Runtimes = HashMap::new();
+    runtimes.insert("claude".into(), Arc::new(claude) as Arc<dyn DynRuntime>);
+    runtimes.insert("codex".into(), Arc::new(codex) as Arc<dyn DynRuntime>);
+    runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
+    runtimes
+}
+
 /// Chef over the daemon's agents (D-046); the service is connected through `cell`
 /// once it exists.
 fn start_chef(
@@ -197,19 +215,7 @@ fn build(
     quota: &Quota,
     tokens: crate::auth::Tokens,
 ) -> Result<(Service, Arc<QuotaRouter>, Chef), String> {
-    let mut runtimes: Runtimes = HashMap::new();
-    let claude = ClaudeRuntime::new(ClaudeOptions::default());
-    let codex = CodexRuntime::new(CodexOptions {
-        client_version: version.to_owned(),
-        ..CodexOptions::default()
-    });
-    let agy = AgyRuntime::new(AgyOptions {
-        client_version: version.to_owned(),
-        ..AgyOptions::default()
-    });
-    runtimes.insert("claude".into(), Arc::new(claude) as Arc<dyn DynRuntime>);
-    runtimes.insert("codex".into(), Arc::new(codex) as Arc<dyn DynRuntime>);
-    runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
+    let runtimes = runtimes(version);
     let chef_runtimes = runtimes.clone();
 
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
@@ -227,7 +233,16 @@ fn build(
         paths: paths.clone(),
         private: policies.private.clone(),
     };
-    let chef_token = tokens.chef();
+    let cell = Arc::new(std::sync::OnceLock::new());
+    let chef = start_chef(
+        cfg,
+        paths,
+        &router,
+        quota,
+        chef_runtimes,
+        (exe.clone(), tokens.chef()),
+        &cell,
+    );
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
         exe: exe.clone(),
@@ -238,6 +253,7 @@ fn build(
         queue: queue.clone(),
         classes,
         tokens,
+        chef_ready: chef.ready(),
     };
     let spec_for: SpecFor =
         Arc::new(move |t: &Task, a: &Agent, role: AttemptRole| session.spec(t, a, role));
@@ -255,16 +271,6 @@ fn build(
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
     });
-    let cell = Arc::new(std::sync::OnceLock::new());
-    let chef = start_chef(
-        cfg,
-        paths,
-        &router,
-        quota,
-        chef_runtimes,
-        (exe, chef_token),
-        &cell,
-    );
     let tap = QuotaTap {
         quota: quota.clone(),
         pool_of: cfg
@@ -283,6 +289,9 @@ fn build(
             let _logged = writeln!(std::io::stderr(), "event log: {message}");
         })),
         approval_timeout: None,
+        chef_window: Some(std::time::Duration::from_secs(
+            cfg.chef.decide_within.into(),
+        )),
         notify: desktop_notifier(),
         tap: Some(Arc::new(Tee(vec![
             Arc::new(tap),
@@ -319,6 +328,8 @@ struct SessionDeps {
     classes: openchef_permissions::Classes,
     /// Mints each task's ask-only token (D-048).
     tokens: crate::auth::Tokens,
+    /// Chef takes routed requests now (D-046).
+    chef_ready: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionDeps {
@@ -351,6 +362,11 @@ impl SessionDeps {
                 task: t.id.clone(),
                 agent: a.name.clone(),
                 unattended: self.away(t)?,
+                chef: Some(ChefRoute {
+                    classes: self.classifier(t)?,
+                    sandboxed: t.backend == Backend::Sandbox,
+                    ready: Arc::clone(&self.chef_ready),
+                }),
             }),
             ask_user: Some(self.ask_user(t, a)),
             log_path: None,
@@ -361,15 +377,21 @@ impl SessionDeps {
 
     /// An unattended task's classifier over its worktree (D-044); `None` when attended.
     fn away(&self, t: &Task) -> Result<Option<Arc<openchef_permissions::Classifier>>, String> {
-        if !t.unattended {
-            return Ok(None);
+        if t.unattended {
+            self.classifier(t).map(Some)
+        } else {
+            Ok(None)
         }
+    }
+
+    /// The task's risk classes over its worktree (D-044).
+    fn classifier(&self, t: &Task) -> Result<Arc<openchef_permissions::Classifier>, String> {
         let workspace = t
             .worktree
             .as_deref()
             .ok_or_else(|| format!("task {} has no worktree yet", t.id))?;
         openchef_permissions::Classifier::new(self.classes.clone(), workspace, &self.policies.home)
-            .map(|c| Some(Arc::new(c)))
+            .map(Arc::new)
             .map_err(|e| e.to_string())
     }
 
@@ -511,6 +533,7 @@ mod tests {
             queue: crate::approver::LateQueue::default(),
             classes: openchef_permissions::Classes::default(),
             tokens: crate::auth::Tokens::from_secret([3; 32]),
+            chef_ready: std::sync::Arc::default(),
         };
         let t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::AcceptEdits);
         let a = openchef_engine::Agent {

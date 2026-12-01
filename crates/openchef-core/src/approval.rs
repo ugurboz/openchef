@@ -110,6 +110,9 @@ pub struct Approval {
     /// Who settled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<DecidedBy>,
+    /// Chef decides it first; the user gets it when Chef does not in time (D-046).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chef: bool,
     /// When it was queued.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,

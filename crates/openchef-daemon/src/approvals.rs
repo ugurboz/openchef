@@ -119,6 +119,7 @@ async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Va
         summary: p.question,
         options: p.options,
         raw: None,
+        chef: false,
     };
     let a = s.ask(req, &cancel).await.map_err(|e| rpc_err(&e))?;
     let answered = a.status == ApprovalStatus::Answered;

@@ -139,6 +139,7 @@ struct Done {
 pub(crate) struct Chef {
     tx: mpsc::Sender<Command>,
     activity: Activity,
+    ready: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// When each running attempt was last heard from: a small leaf value written by
@@ -170,11 +171,13 @@ impl Chef {
     pub(crate) fn start(kitchen: Arc<dyn Kitchen>, runtimes: Runtimes, settings: Settings) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE);
         let activity = Activity::default();
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(settings.enabled));
         let actor = Actor {
             kitchen,
             runtimes,
             settings,
             activity: activity.clone(),
+            ready: Arc::clone(&ready),
             session: None,
             agent: None,
             busy: false,
@@ -191,7 +194,16 @@ impl Chef {
             },
         };
         drop(tokio::spawn(actor.run(rx)));
-        Self { tx, activity }
+        Self {
+            tx,
+            activity,
+            ready,
+        }
+    }
+
+    /// Whether requests may be routed to Chef now: it is on and could work last time.
+    pub(crate) fn ready(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.ready)
     }
 
     /// Chef's state.
@@ -270,11 +282,12 @@ fn triggers(ev: &Event) -> bool {
             ev.runtime.as_ref().map(|r| &r.body),
             Some(EventBody::ToolCall(_))
         ),
+        // A request routed to Chef (D-046) is a trigger of its own.
+        EventKind::ApprovalRequested => ev.approval.as_ref().is_some_and(|a| a.chef),
         EventKind::TaskStatus
         | EventKind::VerifyStarted
         | EventKind::VerifyFinished
         | EventKind::Notice
-        | EventKind::ApprovalRequested
         | EventKind::ApprovalDecided
         | EventKind::ReviewStarted
         | EventKind::ReviewFinished
@@ -294,6 +307,7 @@ struct Actor {
     runtimes: Runtimes,
     settings: Settings,
     activity: Activity,
+    ready: Arc<std::sync::atomic::AtomicBool>,
     session: Option<Box<dyn DynSession>>,
     agent: Option<Agent>,
     busy: bool,
@@ -324,6 +338,7 @@ impl Actor {
                     }
                     Some(Command::Enable(on, reply)) => {
                         self.settings.enabled = on;
+                        self.set_ready(on);
                         self.status.enabled = on;
                         if !self.busy {
                             self.status.state = state_of(on);
@@ -403,11 +418,21 @@ impl Actor {
                     }
                 }
             }
+            EventKind::ApprovalRequested => {
+                if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
+                    self.want(format!(
+                        "request {} waits for your decision: task {} {} {}",
+                        a.id,
+                        ev.task,
+                        a.kind,
+                        one_line(&a.summary)
+                    ));
+                }
+            }
             EventKind::TaskStatus
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
             | EventKind::Notice
-            | EventKind::ApprovalRequested
             | EventKind::ApprovalDecided
             | EventKind::ReviewStarted
             | EventKind::ReviewFinished
@@ -476,6 +501,7 @@ impl Actor {
                 }
                 Err(e) => {
                     self.status.state = format!("cannot work: {e}");
+                    self.set_ready(false);
                     return;
                 }
             },
@@ -529,8 +555,15 @@ impl Actor {
         Ok((agent, open))
     }
 
+    fn set_ready(&self, ready: bool) {
+        self.ready
+            .store(ready, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn finished(&mut self, done: Done) {
         self.busy = false;
+        // A session that answered can take requests; one that failed opening cannot.
+        self.set_ready(self.settings.enabled && (done.note.is_ok() || done.session.is_some()));
         self.session = done.session;
         self.status.turns += 1;
         match done.note {
@@ -800,8 +833,9 @@ impl Kitchen for DaemonKitchen {
                     .unwrap_or_default()
                     .iter()
                     .map(|a| {
+                        let whose = if a.chef { "yours" } else { "user's" };
                         one_line(&format!(
-                            "{} task {} {}: {}",
+                            "{} ({whose}) task {} {}: {}",
                             a.id, a.task_id, a.kind, a.summary
                         ))
                     })
@@ -975,6 +1009,9 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
         .ok_or_else(|| format!("request {id} is not pending"))?;
     if req.kind == openchef_core::ApprovalKind::Question {
         return Err(format!("request {id} is a question for the user"));
+    }
+    if !req.chef {
+        return Err(format!("request {id} is the user's to decide"));
     }
     let (status, done) = if tool == "approve" {
         (openchef_core::ApprovalStatus::Allowed, "allowed")
@@ -1348,6 +1385,7 @@ mod tests {
             default_permissions: None,
             on_fail: None,
             approval_timeout: None,
+            chef_window: Some(Duration::from_secs(2)),
             notify: None,
             tap: None,
             sandbox_check: None,
@@ -1404,6 +1442,7 @@ mod tests {
         async fn ask(
             &self,
             kind: openchef_core::ApprovalKind,
+            chef: bool,
         ) -> (i64, tokio::task::JoinHandle<openchef_core::Approval>) {
             let (s, req) = (
                 self.s.clone(),
@@ -1415,6 +1454,7 @@ mod tests {
                     summary: "cargo test".into(),
                     options: Vec::new(),
                     raw: None,
+                    chef,
                 },
             );
             let asked =
@@ -1424,7 +1464,7 @@ mod tests {
                 ..openchef_store::ApprovalFilter::default()
             };
             for _ in 0..500 {
-                if let Some(a) = self.s.approvals(f.clone()).await.unwrap().first() {
+                if let Some(a) = self.s.approvals(f.clone()).await.unwrap().last() {
                     return (a.id, asked);
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1461,7 +1501,7 @@ mod tests {
         use openchef_core::{ApprovalKind, ApprovalStatus, DecidedBy};
         use serde_json::json;
         let d = Desk::open().await;
-        let (id, asked) = d.ask(ApprovalKind::Command).await;
+        let (id, asked) = d.ask(ApprovalKind::Command, true).await;
         let no_reason = d.hands.act("approve", json!({"request": id})).await;
         assert!(
             no_reason.refused && no_reason.text.contains("reason"),
@@ -1490,7 +1530,7 @@ mod tests {
             "{again:?}"
         );
 
-        let (qid, question) = d.ask(ApprovalKind::Question).await;
+        let (qid, question) = d.ask(ApprovalKind::Question, false).await;
         let refused = d
             .hands
             .act("approve", json!({"request": qid, "reason": "guess"}))
@@ -1507,6 +1547,50 @@ mod tests {
             d.actions().await,
             [format!("approve: request {id}: tests are routine")]
         );
+        d.close().await;
+    }
+
+    /// A request not routed to Chef is the user's; one Chef leaves past its window is
+    /// handed to the user and Chef can no longer decide it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_only_decides_its_own_requests_in_time() {
+        use openchef_core::{ApprovalKind, ApprovalStatus};
+        use serde_json::json;
+        let d = Desk::open().await;
+        let (users, theirs) = d.ask(ApprovalKind::Command, false).await;
+        let refused = d
+            .hands
+            .act("approve", json!({"request": users, "reason": "looks fine"}))
+            .await;
+        assert!(
+            refused.refused && refused.text.contains("user's"),
+            "{refused:?}"
+        );
+        d.s.decide(users, ApprovalStatus::Denied, None)
+            .await
+            .unwrap();
+        theirs.await.unwrap();
+
+        let (late, waiting) = d.ask(ApprovalKind::Command, true).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let open = openchef_store::ApprovalFilter {
+            pending: true,
+            ..openchef_store::ApprovalFilter::default()
+        };
+        let now = d.s.approvals(open).await.unwrap();
+        assert!(
+            now.iter().any(|a| a.id == late && !a.chef),
+            "handed to the user: {now:?}"
+        );
+        let too_late = d
+            .hands
+            .act("approve", json!({"request": late, "reason": "fine"}))
+            .await;
+        assert!(too_late.refused, "{too_late:?}");
+        d.s.decide(late, ApprovalStatus::Allowed, None)
+            .await
+            .unwrap();
+        assert_eq!(waiting.await.unwrap().status, ApprovalStatus::Allowed);
         d.close().await;
     }
 

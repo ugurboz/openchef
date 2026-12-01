@@ -31,6 +31,8 @@ pub struct NewApproval {
     pub request: Option<String>,
     /// When it expires; `None` is [`APPROVAL_TIMEOUT`] from now.
     pub expires_at: Option<OffsetDateTime>,
+    /// Chef decides it first (D-046).
+    pub chef: bool,
 }
 
 /// Selects requests for [`Store::approvals`].
@@ -47,7 +49,7 @@ pub struct ApprovalFilter {
 }
 
 const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
-     decided_by, created_at, expires_at, decided_at";
+     decided_by, created_at, expires_at, decided_at, chef";
 
 fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
     let options: String = r.get(7)?;
@@ -73,6 +75,7 @@ fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
             "approvals.decided_at",
             r.get::<_, Option<String>>(12)?.as_deref(),
         )?,
+        chef: r.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -97,8 +100,8 @@ impl Store {
         self.write(move |tx| {
             require_active(tx, a.task_id.as_str())?;
             let _ = tx.execute(
-                "INSERT INTO approvals (task_id, agent, kind, status, tool, summary, options, request, created_at, expires_at) \
-                 VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO approvals (task_id, agent, kind, status, tool, summary, options, request, created_at, expires_at, chef) \
+                 VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     a.task_id.as_str(),
                     a.agent,
@@ -109,6 +112,7 @@ impl Store {
                     a.request.as_deref().and_then(non_empty),
                     format_time(now),
                     format_time(expires),
+                    i64::from(a.chef),
                 ],
             )?;
             Ok(Approval {
@@ -125,6 +129,7 @@ impl Store {
                 created_at: now,
                 expires_at: expires,
                 decided_at: None,
+                chef: a.chef,
             })
         })
         .await
@@ -192,7 +197,26 @@ impl Store {
                 created_at: now,
                 expires_at: now,
                 decided_at: Some(now),
+                chef: false,
             })
+        })
+        .await
+    }
+
+    /// Hands a pending request Chef did not decide in time to the user (D-046): the
+    /// changed request, or `None` when it is settled or was never Chef's.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn release_chef(&self, id: i64) -> Result<Option<Approval>, Error> {
+        self.write(move |tx| {
+            let mut stmt = tx.prepare(&format!(
+                "UPDATE approvals SET chef = 0 WHERE id = ?1 AND chef = 1 AND status = 'pending' \
+                 RETURNING {APPROVAL_COLUMNS}"
+            ))?;
+            let mut rows = stmt.query([id])?;
+            rows.next()?.map(scan_approval).transpose()
         })
         .await
     }

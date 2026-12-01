@@ -169,6 +169,8 @@ pub struct Chef {
     pub heartbeat: u32,
     /// An attempt with no event for this long is reported to Chef as stalled.
     pub stall_after: u32,
+    /// How long Chef has for a request routed to it before the user gets it.
+    pub decide_within: u32,
 }
 
 impl Default for Chef {
@@ -177,6 +179,7 @@ impl Default for Chef {
             enabled: true,
             heartbeat: 300,
             stall_after: 180,
+            decide_within: 60,
         }
     }
 }

@@ -1278,6 +1278,7 @@ async fn queue(db: &Store, task: &TaskId, kind: ApprovalKind) -> openchef_core::
         },
         request: Some(r#"{"command":"go test ./..."}"#.into()),
         expires_at: None,
+        chef: false,
     })
     .await
     .unwrap()
@@ -1385,6 +1386,7 @@ async fn approval_needs_active_task() {
             options: Vec::new(),
             request: None,
             expires_at: None,
+            chef: false,
         })
         .await;
     assert!(
@@ -1401,6 +1403,7 @@ async fn approval_needs_active_task() {
             options: Vec::new(),
             request: None,
             expires_at: None,
+            chef: false,
         })
         .await;
     assert!(

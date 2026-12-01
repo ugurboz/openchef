@@ -302,6 +302,7 @@ async fn services(paths: Paths, runtime: ProcRuntime) -> Result<Services, String
         default_permissions: None,
         on_fail: None,
         approval_timeout: None,
+        chef_window: None,
         notify: None,
         tap: None,
         sandbox_check: None,

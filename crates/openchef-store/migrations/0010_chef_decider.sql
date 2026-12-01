@@ -1,5 +1,6 @@
--- Chef (D-046, R7.C2): the supervising agent settles requests; the decider `chef` marks
--- them, with Chef's reason in `answer`. Rebuilt with foreign keys off by the migration
+-- Chef (D-046, R7.C2–C3): the supervising agent settles requests routed to it (`chef`
+-- = 1 until it decides or hands them to the user); the decider `chef` marks them, with
+-- Chef's reason in `answer`. Rebuilt with foreign keys off by the migration
 -- runner, which then checks them.
 CREATE TABLE approvals_new (
     id         INTEGER PRIMARY KEY,
@@ -19,6 +20,7 @@ CREATE TABLE approvals_new (
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
     decided_at TEXT,
+    chef       INTEGER NOT NULL DEFAULT 0 CHECK (chef IN (0, 1)),
     CHECK ((status = 'pending') = (decided_by IS NULL)),
     CHECK ((status = 'pending') = (decided_at IS NULL))
 ) STRICT;

@@ -172,6 +172,7 @@ impl Env {
             default_permissions: None,
             on_fail: None,
             approval_timeout: None,
+            chef_window: None,
             notify: None,
             tap: None,
             sandbox_check: None,
@@ -563,6 +564,7 @@ fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str)
         summary: summary.into(),
         options: Vec::new(),
         raw: None,
+        chef: false,
     }
 }
 

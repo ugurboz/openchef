@@ -82,6 +82,9 @@ pub struct Deps {
     pub on_fail: Option<OnFail>,
     /// How long a request waits for the user; `None` is `APPROVAL_TIMEOUT` (§9.2).
     pub approval_timeout: Option<Duration>,
+    /// How long Chef has for a request routed to it before the user gets it (D-046);
+    /// `None` is [`CHEF_WINDOW`].
+    pub chef_window: Option<Duration>,
     /// Tells the user a request waits while nobody watches its task.
     pub notify: Option<Notify>,
     /// Sees every engine event before the event log (quota tracking).
@@ -166,6 +169,7 @@ struct Inner {
     sandbox_check: Option<SandboxCheck>,
     default_permissions: Option<DefaultPermissions>,
     approval_timeout: Duration,
+    chef_window: Duration,
     notify: Option<Notify>,
     /// Fires when the service stops.
     life: CancellationToken,
@@ -177,6 +181,9 @@ struct Inner {
     /// always reaches viewers before the request's `approval_decided`.
     announce: tokio::sync::Mutex<()>,
 }
+
+/// How long Chef has for a request routed to it, by default (`[chef] decide_within`).
+pub const CHEF_WINDOW: Duration = Duration::from_secs(60);
 
 /// Runs tasks. Cheap to clone; methods are safe for concurrent use.
 #[derive(Clone)]
@@ -238,6 +245,7 @@ impl Service {
                 approval_timeout: deps
                     .approval_timeout
                     .unwrap_or(openchef_core::APPROVAL_TIMEOUT),
+                chef_window: deps.chef_window.unwrap_or(CHEF_WINDOW),
                 notify: deps.notify,
                 sandbox_check: deps.sandbox_check,
                 life: CancellationToken::new(),

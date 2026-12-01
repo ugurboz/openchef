@@ -110,7 +110,8 @@ impl App {
         let request = self
             .approvals
             .iter()
-            .position(|a| !self.dismissed.contains(&a.id));
+            // Chef decides its requests first (D-046); `/approvals` still shows them.
+            .position(|a| !a.chef && !self.dismissed.contains(&a.id));
         if let Some(index) = request {
             self.modal = Some(Modal::Approvals {
                 index,

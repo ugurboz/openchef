@@ -48,11 +48,16 @@ struct RawChef {
     heartbeat: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stall_after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decide_within: Option<i64>,
 }
 
 impl RawChef {
     const fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.heartbeat.is_none() && self.stall_after.is_none()
+        self.enabled.is_none()
+            && self.heartbeat.is_none()
+            && self.stall_after.is_none()
+            && self.decide_within.is_none()
     }
 }
 
@@ -327,6 +332,7 @@ const ROOT: Schema = Schema::Keys(&[
             ("enabled", Schema::Leaf),
             ("heartbeat", Schema::Leaf),
             ("stall_after", Schema::Leaf),
+            ("decide_within", Schema::Leaf),
         ]),
     ),
 ]);
@@ -842,6 +848,11 @@ fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
     for (key, value, field) in [
         ("chef.heartbeat", raw.heartbeat, &mut chef.heartbeat),
         ("chef.stall_after", raw.stall_after, &mut chef.stall_after),
+        (
+            "chef.decide_within",
+            raw.decide_within,
+            &mut chef.decide_within,
+        ),
     ] {
         match count(key, value, p) {
             Some(0) => p.add(format!("{key}: must be positive (seconds)")),
@@ -976,6 +987,8 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 enabled: (c.enabled != d.enabled).then_some(c.enabled),
                 heartbeat: (c.heartbeat != d.heartbeat).then_some(i64::from(c.heartbeat)),
                 stall_after: (c.stall_after != d.stall_after).then_some(i64::from(c.stall_after)),
+                decide_within: (c.decide_within != d.decide_within)
+                    .then_some(i64::from(c.decide_within)),
             }
         },
         workspace: RawWorkspace {
