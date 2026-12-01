@@ -779,7 +779,7 @@ impl Run<'_> {
         // The attempt id keeps patches of several failovers apart, and lets a replay of
         // this attempt (a crash after the reset) find the patch it saved.
         let wt = self.worktree()?;
-        let (abs, rel) = patch_path(&wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
+        let (abs, rel) = patch_path(wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
         let saved = wt.capture_patch(&abs).await? || abs.exists();
         wt.reset_to(&self.last_verified(i)).await?;
         self.store()

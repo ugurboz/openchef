@@ -452,7 +452,7 @@ impl Run<'_> {
             return self.fail_step(j, board, reason).await;
         }
         let (abs, rel) =
-            crate::step::patch_path(&wt, &format!("step-{index}-integration-{n}.patch"));
+            crate::step::patch_path(wt, &format!("step-{index}-integration-{n}.patch"));
         self.ensure_active().await?;
         let saved = wt.save_head_patch(&abs).await?;
         wt.reset_to(tip).await?;
