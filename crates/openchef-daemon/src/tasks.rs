@@ -12,8 +12,8 @@ use openchef_api::{
     METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_PIPELINE,
     METHOD_TASK_RETRY, METHOD_TASK_RUN, METHOD_TASK_UNDO, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH,
     MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, PlanResult, RejectParams,
-    RunParams, TaskDetail, TaskParams, TaskWire, WatchEnded, WatchParams, WatchResult, finished,
-    rpc_error,
+    RunParams, TaskDetail, TaskParams, TaskWire, UndoResult, WatchEnded, WatchParams, WatchResult,
+    finished, rpc_error,
 };
 use openchef_core::{PermissionMode, TaskId};
 
@@ -333,12 +333,16 @@ impl Handlers {
 
     async fn undo(&self, params: Value) -> Result<Value, RpcError> {
         let p: TaskParams = decode_required(params)?;
-        let t = self
+        let u = self
             .service
             .undo(&task_id(&p.id)?)
             .await
             .map_err(|e| rpc_err(&e))?;
-        encode(&TaskWire::from(&t))
+        encode(&UndoResult {
+            task: TaskWire::from(&u.task),
+            saved: u.saved,
+            recover: u.recover,
+        })
     }
 
     async fn retry(&self, params: Value) -> Result<Value, RpcError> {

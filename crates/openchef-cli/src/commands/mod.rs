@@ -142,7 +142,7 @@ pub(crate) fn dispatch(
         ),
         Some(Command::Retry(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Retry),
         Some(Command::Merge(args)) => tasks::merge(out, &paths()?, &args),
-        Some(Command::Undo(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Undo),
+        Some(Command::Undo(args)) => tasks::undo(out, &paths()?, &args),
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),

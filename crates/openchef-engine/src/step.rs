@@ -781,7 +781,11 @@ impl Run<'_> {
         let wt = self.worktree()?;
         let (abs, rel) = patch_path(wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
         let saved = wt.capture_patch(&abs).await? || abs.exists();
-        wt.reset_to(&self.last_verified(i)).await?;
+        // In the user's own folder (D-049) the next agent continues in place: a reset
+        // would also revert what the user changed there since the last verified state.
+        if !wt.in_place() {
+            wt.reset_to(&self.last_verified(i)).await?;
+        }
         self.store()
             .end_attempt(a.id, AttemptStatus::FailedOver, f.kind.as_str())
             .await?;

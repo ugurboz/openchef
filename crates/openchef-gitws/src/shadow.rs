@@ -465,6 +465,31 @@ impl Worktree {
         Ok(())
     }
 
+    /// Records the folder as it is now in a commit kept under `refname`, so a restore
+    /// that follows loses nothing; returns the commit.
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn snapshot(&self, message: &str, refname: &str) -> Result<String, Error> {
+        self.git.run(&self.path, None, &["add", "--all"]).await?;
+        let message = format!("--message={message}");
+        let mut args: Vec<&str> = FALLBACK_IDENTITY.to_vec();
+        args.extend([
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--allow-empty",
+            &message,
+        ]);
+        self.git.run(&self.path, None, &args).await?;
+        let sha = self.head().await?;
+        self.git
+            .run(&self.path, None, &["update-ref", refname, &sha])
+            .await?;
+        Ok(sha)
+    }
+
     /// The first commit on the branch: a shadow's baseline.
     ///
     /// # Errors
