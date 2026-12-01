@@ -111,6 +111,30 @@ openchef_core::string_enum! {
     }
 }
 
+openchef_core::string_enum! {
+    /// How the TUI arranges the running agents (D-045).
+    #[derive(Default)]
+    pub enum Layout: "tui layout" {
+        /// Every running agent in a cell.
+        #[default]
+        Grid => "grid",
+        /// One agent at a time, the others as tabs.
+        Tabs => "tabs",
+        /// A list of agents beside the focused one.
+        List => "list",
+    }
+}
+
+/// Terminal UI preferences (`[tui]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tui {
+    /// The layout the TUI opens with.
+    pub layout: Layout,
+    /// A command whose output is shown under the status line, as Claude Code's
+    /// `statusLine` (`[tui.statusline] command`).
+    pub statusline: Option<String>,
+}
+
 /// The content of `config.toml`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -124,6 +148,10 @@ pub struct Config {
     pub quota: Quota,
     /// Debate depth and budget (§7.5, `[debate]`).
     pub debate: openchef_core::Debate,
+    /// Terminal UI preferences (`[tui]`).
+    pub tui: Tui,
+    /// Model and effort pins per profile and runtime (`[models]`, R6.7d).
+    pub models: crate::models::Models,
 }
 
 /// One quota bucket the user owns.

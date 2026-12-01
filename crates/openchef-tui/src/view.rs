@@ -9,49 +9,130 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 
+use openchef_config::Layout as LayoutKind;
+
+use crate::agents::Agent;
 use crate::app::{App, Focus, Link};
 use crate::transcript::first_line;
 
-/// Below this width only one pane shows.
-pub const WIDE: u16 = 80;
-/// The task list's width when both panes show.
-const LIST_WIDTH: u16 = 36;
+/// Below this width the right column hides (D-045); `ctrl+b` brings it back.
+pub const WIDE: u16 = 100;
+/// The right column's width.
+const SIDE_WIDTH: u16 = 36;
+/// A grid cell narrower or shorter than this does not fit; the centre shows tabs.
+const CELL_MIN_WIDTH: u16 = 40;
+const CELL_MIN_HEIGHT: u16 = 6;
+/// The list layout's agent list width.
+const AGENT_LIST_WIDTH: u16 = 24;
+
+/// The one accent (D-045): Claude orange, as a 256-colour index terminals agree on.
+pub const ACCENT: Color = Color::Indexed(173);
+const DIM: Color = Color::DarkGray;
+
+fn dim() -> Style {
+    Style::new().fg(DIM)
+}
 
 fn status_style(status: &str) -> Style {
     match status {
-        "running" | "planning" | "reviewing" => Style::new().fg(Color::Cyan),
+        "running" | "planning" | "reviewing" => Style::new().fg(ACCENT),
         "done" => Style::new().fg(Color::Green),
         "awaiting_approval" | "waiting_quota" => Style::new().fg(Color::Yellow),
         "needs_attention" | "failed" => Style::new().fg(Color::Red),
-        _ => Style::new().fg(Color::DarkGray),
+        _ => dim(),
     }
 }
 
 fn status_icon(status: &str) -> &'static str {
     match status {
-        "running" | "planning" | "reviewing" => "◆",
-        "done" => "✔",
+        "running" | "planning" | "reviewing" => "●",
+        "done" => "✓",
         "awaiting_approval" | "waiting_quota" => "⏸",
         "needs_attention" => "!",
-        "failed" | "cancelled" => "✖",
-        _ => "·",
+        "failed" | "cancelled" => "✗",
+        _ => "○",
     }
 }
 
-fn pane(title: &str, focused: bool) -> Block<'static> {
-    let style = if focused {
-        Style::new().fg(Color::Cyan)
-    } else {
-        Style::new().fg(Color::DarkGray)
-    };
-    Block::new()
-        .borders(Borders::ALL)
-        .border_style(style)
-        .title(format!(" {title} "))
+/// A runtime's glyph and colour, as the mockup draws them.
+pub(crate) fn runtime_mark(runtime: &str) -> (&'static str, Style) {
+    match runtime {
+        "claude" => ("✻", Style::new().fg(ACCENT)),
+        "codex" => ("◆", Style::new().fg(Color::Indexed(110))),
+        "agy" => ("●", Style::new().fg(Color::Indexed(108))),
+        _ => ("•", dim()),
+    }
 }
 
-/// Draws `app`.
+/// A title line over a region: bold when the region has the keys.
+fn title(text: &str, focused: bool) -> Line<'static> {
+    let style = if focused {
+        Style::new().add_modifier(Modifier::BOLD)
+    } else {
+        dim()
+    };
+    Line::styled(format!(" {text}"), style)
+}
+
+/// A horizontal rule.
+fn rule(width: u16) -> Line<'static> {
+    Line::styled("─".repeat(usize::from(width)), dim())
+}
+
+/// Draws `app`: header, centre and right column, notice line, input between two rules,
+/// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
+    let extra = crate::footer::extra_lines(app);
+    let [top, body, notice_area, prompt, keys_area, bottom] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(1 + u16::try_from(extra.len()).unwrap_or(0)),
+    ])
+    .areas(f.area());
+    header_line(app, f, top);
+    let side = app.side && body.width >= WIDE;
+    let centre_area = if side {
+        let [centre, right] =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(SIDE_WIDTH)]).areas(body);
+        right_column(app, f, right);
+        centre
+    } else {
+        body
+    };
+    if app.focus == Focus::List && !side {
+        list(app, f, centre_area);
+    } else if app.focus == Focus::Task && app.opened.is_some() {
+        task(app, f, centre_area);
+    } else {
+        centre(app, f, centre_area);
+    }
+    notice(app, f, notice_area);
+    input(app, f, prompt);
+    f.render_widget(Paragraph::new(crate::footer::mode_line(app)), keys_area);
+    let mut status = vec![crate::footer::status_line(app)];
+    status.extend(extra);
+    f.render_widget(Paragraph::new(status), bottom);
+    if let Some(p) = &app.popup {
+        popup(p, f, body);
+    }
+    if let Some(m) = &app.modal {
+        modal(app, m, f, body);
+    }
+    if app.no_color {
+        // https://no-color.org: keep bold and reverse, drop every colour.
+        for cell in &mut f.buffer_mut().content {
+            cell.fg = Color::Reset;
+            cell.bg = Color::Reset;
+        }
+    }
+}
+
+/// `◉ OpenChef · <dir>` on the left, the daemon and the counts on the right; the
+/// connection state replaces it while the daemon is not reachable.
+fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     let banner = match &app.link {
         Link::Up => None,
         Link::Connecting => Some(("connecting to the daemon…".to_owned(), Color::Yellow)),
@@ -60,37 +141,410 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
             Color::Red,
         )),
     };
-    let [top, main, prompt, bottom] = Layout::vertical([
-        Constraint::Length(u16::from(banner.is_some())),
-        Constraint::Min(1),
-        Constraint::Length(3),
-        Constraint::Length(1),
-    ])
-    .areas(f.area());
     if let Some((text, color)) = banner {
         f.render_widget(
             Paragraph::new(text).style(Style::new().fg(Color::Black).bg(color)),
-            top,
+            area,
+        );
+        return;
+    }
+    let open = app.tasks.iter().filter(|t| !terminal(&t.status)).count();
+    let right = format!(
+        "{open} task{} · {} agent{} ",
+        if open == 1 { "" } else { "s" },
+        app.agents().len(),
+        if app.agents().len() == 1 { "" } else { "s" }
+    );
+    let name = " ◉ OpenChef";
+    let room =
+        usize::from(area.width).saturating_sub(name.chars().count() + right.chars().count() + 5);
+    let dir = short_dir(&app.cwd);
+    let place = if dir.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", first_line(&dir, room))
+    };
+    let pad = usize::from(area.width)
+        .saturating_sub(name.chars().count() + place.chars().count() + right.chars().count() + 2);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(name, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(place, dim()),
+            Span::raw(" ".repeat(pad)),
+            Span::styled("● ", Style::new().fg(Color::Green)),
+            Span::styled(right, dim()),
+        ])),
+        area,
+    );
+}
+
+/// The working directory with the home directory as `~`.
+fn short_dir(cwd: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && cwd.starts_with(&home) => {
+            format!("~{}", &cwd[home.len()..])
+        }
+        _ => cwd.to_owned(),
+    }
+}
+
+fn terminal(status: &str) -> bool {
+    matches!(status, "done" | "failed" | "cancelled")
+}
+
+/// The right column: the tasks for now; R6.7b adds the quota and the stage tree.
+fn right_column(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let block = Block::new().borders(Borders::LEFT).border_style(dim());
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let mut quota = vec![title("Quota", false)];
+    match &app.quota {
+        Some(q) if !q.pools.is_empty() => {
+            for p in &q.pools {
+                quota.extend(crate::side::quota_lines(p, app.now));
+            }
+        }
+        Some(q) if q.probes.is_empty() => {
+            quota.push(Line::styled(" no pools observed yet", dim()));
+        }
+        Some(_) => quota.push(Line::styled(" probing…", dim())),
+        None => quota.push(Line::styled(" reading…", dim())),
+    }
+    let staged = stage_task(app);
+    let tree = staged.map_or_else(Vec::new, |d| {
+        let pulse = !app.agents().is_empty() && app.ticks % 2 == 1;
+        let mut lines = vec![title(&format!("Stage tree · {}", d.task.id), false)];
+        lines.extend(crate::side::stage_lines(d, pulse));
+        lines
+    });
+    let rows = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    let [quota_area, gap, tasks_area, tree_area] = Layout::vertical([
+        Constraint::Length(rows(quota.len())),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(rows(tree.len())),
+    ])
+    .areas(inner);
+    let _ = gap; // an empty line between the sections
+    f.render_widget(Paragraph::new(quota), quota_area);
+    list(app, f, tasks_area);
+    f.render_widget(Paragraph::new(tree), tree_area);
+}
+
+/// The task whose stage tree shows: the opened one, else the newest the centre follows.
+fn stage_task(app: &App) -> Option<&openchef_api::TaskDetail> {
+    if let Some(d) = app.opened.as_ref().and_then(|o| o.detail.as_ref()) {
+        return Some(d);
+    }
+    app.tasks.iter().find_map(|t| app.details.get(&t.id))
+}
+
+/// How long an attempt has run: `3m12s`, `1h04m`; empty without a clock.
+fn elapsed(app: &App, started: &str) -> String {
+    let start =
+        time::OffsetDateTime::parse(started, &time::format_description::well_known::Rfc3339);
+    let (Some(now), Ok(start)) = (app.now, start) else {
+        return String::new();
+    };
+    let secs = (now - start).whole_seconds().max(0);
+    if secs >= 3_600 {
+        format!("{}h{:02}m", secs / 3_600, secs % 3_600 / 60)
+    } else {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    }
+}
+
+/// The running agents, arranged by the layout.
+fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let agents = app.agents();
+    if agents.is_empty() {
+        if app.tasks.is_empty() {
+            welcome(app, f, area);
+            return;
+        }
+        let lines = vec![
+            Line::raw(""),
+            Line::styled(" no agent is running", dim()),
+            Line::styled(" type a request below, or open a task on the right", dim()),
+        ];
+        f.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+    let focused = app.focus == Focus::Agents;
+    let at = app.cell_index(agents.len());
+    if app.zoom {
+        cell(app, &agents[at], true, focused, f, area);
+        return;
+    }
+    match app.layout {
+        LayoutKind::Grid => {
+            if grid_fits(agents.len(), area) {
+                grid(app, &agents, at, focused, f, area);
+            } else {
+                let [note, rest] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+                f.render_widget(
+                    Paragraph::new(Line::styled(
+                        " the grid does not fit this terminal; showing tabs",
+                        dim(),
+                    )),
+                    note,
+                );
+                tabs(app, &agents, at, focused, f, rest);
+            }
+        }
+        LayoutKind::Tabs => tabs(app, &agents, at, focused, f, area),
+        LayoutKind::List => agent_list(app, &agents, at, focused, f, area),
+    }
+}
+
+/// No tasks yet: the icon, one line of welcome and three example requests, centred.
+fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let lit = if app.link == Link::Up {
+        usize::try_from(app.ticks % 8).unwrap_or(0)
+    } else {
+        0
+    };
+    let mut lines: Vec<Line<'_>> = crate::icon::lines(lit)
+        .into_iter()
+        .map(|l| Line::styled(format!("{l:<13}"), Style::new().fg(ACCENT)).centered())
+        .collect();
+    lines.push(Line::raw(""));
+    if let Some(problem) = &app.cwd_problem {
+        lines.push(Line::styled(format!("⚠ {problem}"), Style::new().fg(Color::Yellow)).centered());
+        lines.push(Line::raw(""));
+    }
+    lines.push(
+        Line::styled(
+            "What should we build? Type it below; OpenChef plans it.",
+            Style::new(),
+        )
+        .centered(),
+    );
+    lines.push(Line::raw(""));
+    let examples = [
+        "add a refund when a booking is cancelled",
+        "/run fix the flaky login test",
+        "/layout tabs   /quota   /help",
+    ];
+    let widest = examples
+        .iter()
+        .map(|e| e.chars().count())
+        .max()
+        .unwrap_or(0);
+    for example in examples {
+        lines.push(
+            Line::from(vec![
+                Span::styled("› ", Style::new().fg(ACCENT)),
+                Span::styled(format!("{example:<widest$}"), dim()),
+            ])
+            .centered(),
         );
     }
-    if main.width >= WIDE {
-        let [left, right] =
-            Layout::horizontal([Constraint::Length(LIST_WIDTH), Constraint::Min(1)]).areas(main);
-        list(app, f, left);
-        task(app, f, right);
-    } else if app.focus == Focus::Task && app.opened.is_some() {
-        task(app, f, main);
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let top = area.y + area.height.saturating_sub(height) / 2;
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect::new(area.x, top, area.width, height),
+    );
+}
+
+/// The grid's rows: the first agent alone on top, up to three below.
+fn grid_rows(count: usize) -> (usize, usize) {
+    let shown = count.min(crate::agents::GRID_MAX);
+    if shown <= 1 { (1, 0) } else { (1, shown - 1) }
+}
+
+/// Whether every grid cell gets at least the minimum size.
+fn grid_fits(count: usize, area: Rect) -> bool {
+    let (_, below) = grid_rows(count);
+    let rows: u16 = if below == 0 { 1 } else { 2 };
+    let height = area.height / rows;
+    let columns = u16::try_from(below.max(1)).unwrap_or(u16::MAX);
+    height >= CELL_MIN_HEIGHT && area.width / columns >= CELL_MIN_WIDTH
+}
+
+fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
+    let (_, below) = grid_rows(agents.len());
+    if below == 0 {
+        cell(app, &agents[0], at == 0, focused, f, area);
+        return;
+    }
+    let [top, between, bottom] = Layout::vertical([
+        Constraint::Ratio(1, 2),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    cell(app, &agents[0], at == 0, focused, f, top);
+    f.render_widget(Paragraph::new(rule(between.width)), between);
+    let columns = u32::try_from(below).unwrap_or(1);
+    let cells = Layout::horizontal((0..below).map(|_| Constraint::Ratio(1, columns))).split(bottom);
+    for (i, r) in cells.iter().enumerate() {
+        let borders = if i > 0 { Borders::LEFT } else { Borders::NONE };
+        let block = Block::new().borders(borders).border_style(dim());
+        let inner = block.inner(*r);
+        f.render_widget(block, *r);
+        cell(app, &agents[i + 1], at == i + 1, focused, f, inner);
+    }
+    let hidden = agents.len().saturating_sub(crate::agents::GRID_MAX);
+    if hidden > 0 {
+        let text = format!(" +{hidden} more · ctrl+l for tabs ");
+        let width = u16::try_from(text.chars().count()).unwrap_or(area.width);
+        let r = Rect::new(
+            area.right().saturating_sub(width),
+            area.y,
+            width.min(area.width),
+            1,
+        );
+        f.render_widget(Paragraph::new(Line::styled(text, dim())), r);
+    }
+}
+
+fn tabs(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
+    let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let mut spans = Vec::new();
+    for (i, a) in agents.iter().enumerate() {
+        let (glyph, style) = runtime_mark(&a.attempt.runtime);
+        let selected = i == at;
+        let text_style = if selected {
+            Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            dim()
+        };
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(glyph, style));
+        spans.push(Span::styled(format!(" {} ", a.label()), text_style));
+        spans.push(Span::styled("│", dim()));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), bar);
+    let block = Block::new().borders(Borders::TOP).border_style(dim());
+    let inner = block.inner(rest);
+    f.render_widget(block, rest);
+    cell(app, &agents[at], true, focused, f, inner);
+}
+
+fn agent_list(
+    app: &App,
+    agents: &[Agent<'_>],
+    at: usize,
+    focused: bool,
+    f: &mut Frame<'_>,
+    area: Rect,
+) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Length(AGENT_LIST_WIDTH), Constraint::Min(1)]).areas(area);
+    let width = usize::from(AGENT_LIST_WIDTH.saturating_sub(3));
+    let mut lines = Vec::new();
+    for (i, a) in agents.iter().enumerate() {
+        let (glyph, style) = runtime_mark(&a.attempt.runtime);
+        let selected = i == at;
+        let name = if selected {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "›" } else { " " }, Style::new().fg(ACCENT)),
+            Span::styled(glyph, style),
+            Span::styled(format!(" {}", first_line(&a.label(), width)), name),
+        ]));
+        lines.push(Line::styled(
+            format!("   {}", first_line(&a.place(), width)),
+            dim(),
+        ));
+    }
+    f.render_widget(Paragraph::new(lines), left);
+    let block = Block::new().borders(Borders::LEFT).border_style(dim());
+    let inner = block.inner(right);
+    f.render_widget(block, right);
+    cell(app, &agents[at], true, focused, f, inner);
+}
+
+/// One agent: `glyph runtime · model   task › step › role`, then its latest events.
+fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
+    let since = &elapsed(app, &a.attempt.started_at);
+    // A request of this agent waits: a warn stripe and the question at the bottom.
+    let asks = app
+        .approvals
+        .iter()
+        .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
+    let area = if asks.is_some() {
+        let block = Block::new()
+            .borders(Borders::LEFT)
+            .border_set(ratatui::symbols::border::THICK)
+            .border_style(Style::new().fg(Color::Yellow));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        inner
     } else {
-        list(app, f, main);
+        area
+    };
+    let [head, stream, ask] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(u16::from(asks.is_some())),
+    ])
+    .areas(area);
+    if let Some(r) = asks {
+        let what = r
+            .tool
+            .as_deref()
+            .map_or_else(|| r.summary.clone(), |t| format!("{t}({})", r.summary));
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!(
+                        " ⚠ wants: {}",
+                        first_line(&what, usize::from(ask.width).saturating_sub(25))
+                    ),
+                    Style::new().fg(Color::Yellow),
+                ),
+                Span::styled("  /approvals", dim()),
+            ])),
+            ask,
+        );
     }
-    input(app, f, prompt);
-    status_bar(app, f, bottom);
-    if let Some(p) = &app.popup {
-        popup(p, f, main);
-    }
-    if let Some(m) = &app.modal {
-        modal(app, m, f, main);
-    }
+    let (glyph, style) = runtime_mark(&a.attempt.runtime);
+    let marker = if selected && focused { "›" } else { " " };
+    let label_style = if selected {
+        Style::new().add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    let label = a.label();
+    let used = label.chars().count() + since.chars().count() + 8;
+    let place = first_line(&a.place(), usize::from(head.width).saturating_sub(used));
+    let pad = usize::from(head.width)
+        .saturating_sub(label.chars().count() + place.chars().count() + since.chars().count() + 7);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(marker, Style::new().fg(ACCENT)),
+            Span::styled(glyph, style),
+            Span::styled(format!(" {label}"), label_style),
+            Span::styled(format!("   {place}"), dim()),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(since.to_owned(), dim()),
+        ])),
+        head,
+    );
+    let lines: &[Line<'static>] = a.stream.map_or(&[], |t| t.lines());
+    let height = usize::from(stream.height);
+    let shown: Vec<Line<'_>> = if lines.is_empty() {
+        vec![Line::styled("  waiting for output…", dim())]
+    } else {
+        lines[lines.len().saturating_sub(height)..]
+            .iter()
+            .map(|l| {
+                let mut spans = vec![Span::raw("  ")];
+                spans.extend(l.spans.iter().cloned());
+                Line::from(spans)
+            })
+            .collect()
+    };
+    f.render_widget(Paragraph::new(shown), stream);
 }
 
 /// The focused box: a waiting request, or a plan awaiting approval.
@@ -105,7 +559,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             let keys = if question {
                 "1-9 choose · type an answer · enter send"
             } else {
-                "y allow · n deny"
+                "1 allow · 2 deny"
             };
             let mut lines = crate::approving::request_lines(a);
             if question {
@@ -113,28 +567,36 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             }
             (
                 format!(
-                    "request {} of {} — {keys} · tab next · esc close",
+                    "request {} of {} — {keys} · tab next · esc later",
                     index + 1,
                     app.approvals.len()
                 ),
-                lines,
+                lines.into_iter().map(Line::raw).collect::<Vec<_>>(),
             )
         }
+        Modal::Model {
+            settings,
+            row,
+            column,
+        } => (
+            "/model — model and effort per profile and CLI".to_owned(),
+            crate::picker::lines(settings.as_deref(), *row, *column),
+        ),
         Modal::Plan { plan, scroll, .. } => {
             let lines = plan.as_ref().map_or_else(
                 || vec!["loading the plan…".to_owned()],
                 |p| crate::approving::plan_lines(p),
             );
-            let shown = lines.into_iter().skip(*scroll).collect();
+            let shown = lines.into_iter().skip(*scroll).map(Line::raw).collect();
             (
-                "plan — y approve · x reject · e edit · ↑↓ scroll · esc close".to_owned(),
+                "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
                 shown,
             )
         }
     };
     let width = lines
         .iter()
-        .map(|l| l.chars().count())
+        .map(Line::width)
         .chain([title.chars().count()])
         .max()
         .unwrap_or(0)
@@ -153,49 +615,102 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::Yellow))
         .title(format!(" {title} "));
-    let body: Vec<Line<'_>> = lines.iter().map(|l| Line::raw(format!(" {l}"))).collect();
+    let body: Vec<Line<'_>> = lines
+        .into_iter()
+        .map(|l| {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(l.spans);
+            Line::from(spans).style(l.style)
+        })
+        .collect();
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(body).block(block), r);
 }
 
-/// The input line, with matching slash commands above it while one is typed.
+/// The input line between two rules, with matching slash commands above it while one
+/// is typed.
 fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Input;
-    let block = pane("request", focused);
-    let inner = block.inner(area);
+    let [above_rule, line_area, below_rule] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    f.render_widget(Paragraph::new(rule(area.width)), above_rule);
+    f.render_widget(Paragraph::new(rule(area.width)), below_rule);
     let text = app.input.text();
-    let line = if text.is_empty() && !focused {
-        Line::styled(
-            "press / for commands or i to type a request",
-            Style::new().fg(Color::DarkGray),
-        )
+    let line = if text.is_empty() {
+        Line::from(vec![
+            Span::styled(" › ", Style::new().fg(ACCENT)),
+            Span::styled("type a request, or / for commands", dim()),
+        ])
     } else {
         Line::from(vec![
-            Span::styled("› ", Style::new().fg(Color::Cyan)),
+            Span::styled(" › ", Style::new().fg(ACCENT)),
             Span::raw(text.to_owned()),
         ])
     };
-    f.render_widget(Paragraph::new(line).block(block), area);
+    f.render_widget(Paragraph::new(line), line_area);
     if focused {
-        let x = inner.x + 2 + u16::try_from(app.input.cursor()).unwrap_or(u16::MAX);
-        f.set_cursor_position((x.min(inner.right().saturating_sub(1)), inner.y));
-        let hints = crate::input::completions(text);
+        let x = line_area.x + 3 + u16::try_from(app.input.cursor()).unwrap_or(u16::MAX);
+        f.set_cursor_position((x.min(line_area.right().saturating_sub(1)), line_area.y));
+        let hints = app.menu();
         if !hints.is_empty() {
             let rows = u16::try_from(hints.len()).unwrap_or(u16::MAX).min(area.y);
             let above = Rect::new(area.x, area.y - rows, area.width, rows);
+            let chosen = app.completion.min(hints.len() - 1);
             let lines: Vec<Line<'_>> = hints
                 .iter()
-                .map(|(name, arg, what)| {
+                .enumerate()
+                .map(|(i, (name, arg, what))| {
+                    let mark = if i == chosen { "›" } else { " " };
+                    let name_style = if i == chosen {
+                        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new().fg(ACCENT)
+                    };
                     Line::from(vec![
-                        Span::styled(format!(" {name:<13}"), Style::new().fg(Color::Cyan)),
+                        Span::styled(mark.to_owned(), Style::new().fg(ACCENT)),
+                        Span::styled(format!("{name:<13}"), name_style),
                         Span::raw(format!("{:<32}", first_line(arg, 32))),
-                        Span::styled(format!("  {what}"), Style::new().fg(Color::DarkGray)),
+                        Span::styled(format!("  {what}"), dim()),
                     ])
                 })
                 .collect();
             f.render_widget(Clear, above);
             f.render_widget(Paragraph::new(lines), above);
         }
+    }
+}
+
+/// The last thing to tell the user.
+fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
+    if app.notice.is_none()
+        && let Some(last) = app.happenings.last()
+    {
+        let width = usize::from(area.width).saturating_sub(18);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" event ", dim()),
+                Span::raw(first_line(last, width)),
+                Span::styled("  ctrl+e all", dim()),
+            ])),
+            area,
+        );
+        return;
+    }
+    if let Some(n) = &app.notice {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                format!(
+                    " {}",
+                    first_line(n, usize::from(area.width).saturating_sub(2))
+                ),
+                Style::new().fg(Color::Yellow),
+            )),
+            area,
+        );
     }
 }
 
@@ -228,33 +743,39 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
-    let block = pane("tasks", app.focus == Focus::List);
+    let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let mut heading = title("Tasks", app.focus == Focus::List);
+    if !app.approvals.is_empty() {
+        heading.spans.push(Span::styled(
+            format!("  ⚠ {} waiting · /approvals", app.approvals.len()),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    f.render_widget(Paragraph::new(heading), head);
     if app.tasks.is_empty() {
         let hint = Paragraph::new(vec![
-            Line::styled("no tasks yet", Style::new().fg(Color::DarkGray)),
-            Line::styled(
-                "start one: openchef pipeline \"…\"",
-                Style::new().fg(Color::DarkGray),
-            ),
-        ])
-        .block(block);
-        f.render_widget(hint, area);
+            Line::styled(" no tasks yet", dim()),
+            Line::styled(" type a request below to start one", dim()),
+        ]);
+        f.render_widget(hint, rest);
         return;
     }
-    let width = usize::from(area.width.saturating_sub(4));
+    let width = usize::from(area.width.saturating_sub(2));
     let items: Vec<ListItem<'_>> = app
         .tasks
         .iter()
         .map(|t| {
-            let title = first_line(&t.prompt, width.saturating_sub(13).max(8));
-            ListItem::new(Line::from(vec![
+            let title = first_line(&t.prompt, width.saturating_sub(14).max(8));
+            let mut lines = vec![Line::from(vec![
                 Span::styled(
-                    format!("{} ", status_icon(&t.status)),
+                    format!(" {} ", status_icon(&t.status)),
                     status_style(&t.status),
                 ),
-                Span::styled(format!("{} ", t.id), Style::new().fg(Color::DarkGray)),
+                Span::styled(format!("{} ", t.id), dim()),
                 Span::raw(title),
-            ]))
+            ])];
+            lines.extend(crate::side::task_lines(t, app.details.get(&t.id), app.now));
+            ListItem::new(lines)
         })
         .collect();
     let mut state = ListState::default().with_selected(Some(app.selected));
@@ -264,8 +785,8 @@ fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
         Style::new().add_modifier(Modifier::BOLD)
     };
     f.render_stateful_widget(
-        List::new(items).block(block).highlight_style(highlight),
-        area,
+        List::new(items).highlight_style(highlight),
+        rest,
         &mut state,
     );
 }
@@ -273,11 +794,10 @@ fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
 fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Task;
     let Some(o) = &app.opened else {
-        let hint = Paragraph::new(Line::styled(
-            "select a task and press Enter",
-            Style::new().fg(Color::DarkGray),
-        ))
-        .block(pane("task", focused));
+        let hint = Paragraph::new(vec![
+            title("task", focused),
+            Line::styled(" select a task and press Enter", dim()),
+        ]);
         f.render_widget(hint, area);
         return;
     };
@@ -286,9 +806,9 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     } else {
         format!("task {}", o.id)
     };
-    let block = pane(&title, focused);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let [title_area, inner] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    f.render_widget(Paragraph::new(self::title(&title, focused)), title_area);
     let header = header(app, &o.id);
     let rows = u16::try_from(header.len()).unwrap_or(u16::MAX);
     let [head, stream] =
@@ -376,40 +896,4 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
             Style::new().add_modifier(Modifier::ITALIC),
         ),
     ]
-}
-
-fn status_bar(app: &App, f: &mut Frame<'_>, area: Rect) {
-    let keys = match app.focus {
-        Focus::List => "↑↓ select  enter open  / command  i request  q quit",
-        Focus::Task => "↑↓ scroll  pgup/pgdn  d debate  esc tasks  / command",
-        Focus::Input => "enter submit  ↑↓ history  tab complete  esc back",
-    };
-    let options = app.options_summary();
-    let keys = if options.is_empty() {
-        keys.to_owned()
-    } else {
-        format!("{keys}   new tasks: {options}")
-    };
-    let waiting = (!app.approvals.is_empty()).then(|| {
-        Span::styled(
-            format!("⚠ {} waiting · a  ", app.approvals.len()),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )
-    });
-    let line = match &app.notice {
-        Some(n) => Line::from(vec![
-            Span::styled(first_line(n, 100), Style::new().fg(Color::Yellow)),
-            Span::styled(format!("   {keys}"), Style::new().fg(Color::DarkGray)),
-        ]),
-        None => Line::styled(keys, Style::new().fg(Color::DarkGray)),
-    };
-    let line = match waiting {
-        Some(w) => {
-            let mut spans = vec![w];
-            spans.extend(line.spans);
-            Line::from(spans)
-        }
-        None => line,
-    };
-    f.render_widget(Paragraph::new(line), area);
 }

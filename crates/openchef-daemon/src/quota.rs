@@ -74,6 +74,9 @@ pub struct Settings {
     pub budgets: BTreeMap<String, Budget>,
     /// When a budget's day and month begin.
     pub offset: UtcOffset,
+    /// Every configured pool: reported even before anything is known about it (agy
+    /// reports no quota at all, so its pool may stay unknown until estimated).
+    pub pools: Vec<String>,
 }
 
 /// What routing reads: a copy of the monitor's state, replaced after every change.
@@ -236,6 +239,7 @@ impl Quota {
             spent,
             budgets: s.budgets,
             offset: s.offset,
+            configured: s.pools,
             clock: Arc::clone(&s.clock),
             writes,
             view: watch::channel(Arc::new(View::default())).0,
@@ -437,6 +441,8 @@ struct Monitor {
     spent: BTreeMap<String, Vec<Spend>>,
     budgets: BTreeMap<String, Budget>,
     offset: UtcOffset,
+    /// Every configured pool, for the report.
+    configured: Vec<String>,
     clock: Clock,
     writes: mpsc::Sender<Record>,
     view: watch::Sender<Arc<View>>,
@@ -608,8 +614,17 @@ impl Monitor {
 
     fn pools(&self) -> Vec<PoolQuota> {
         let now = (self.clock)();
-        self.tracker
-            .states(now)
+        let mut states = self.tracker.states(now);
+        for pool in &self.configured {
+            if !states.iter().any(|s| &s.pool == pool) {
+                states.push(State {
+                    pool: pool.clone(),
+                    ..State::default()
+                });
+            }
+        }
+        states.sort_by(|a, b| a.pool.cmp(&b.pool));
+        states
             .into_iter()
             .map(|s| PoolQuota {
                 health: health_of(&s, now),
@@ -980,6 +995,7 @@ mod tests {
             interval: Duration::from_hours(1),
             clock: Arc::clone(clock),
             budgets: BTreeMap::new(),
+            pools: Vec::new(),
             offset: UtcOffset::UTC,
         }
     }
@@ -1043,6 +1059,37 @@ mod tests {
         assert_eq!(r.pools[0].health, Health::Red);
         assert!((r.pools[0].state.windows[0].utilization - 0.9).abs() < f64::EPSILON);
         again.stop().await;
+    }
+
+    /// A configured pool nothing is known about yet (agy reports no quota) is still
+    /// reported, as unknown, so users see it exists.
+    #[tokio::test]
+    async fn every_configured_pool_is_reported() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let db = store(&dir).await;
+        let now = datetime!(2026-11-26 12:00 UTC);
+        let (c, _) = clock(now);
+        let mut s = settings(&db, &c, Vec::new());
+        s.pools = vec!["google".into(), "claude-max".into()];
+        let q = start(s).await;
+        q.observe(five_hour(
+            "claude-max",
+            now,
+            0.2,
+            now + Duration::from_hours(1),
+        ));
+        settle(&q).await;
+        let r = q.report(false).await.unwrap_or_else(|e| panic!("{e}"));
+        let got: Vec<(&str, Health)> = r
+            .pools
+            .iter()
+            .map(|p| (p.state.pool.as_str(), p.health))
+            .collect();
+        assert_eq!(
+            got,
+            [("claude-max", Health::Green), ("google", Health::Unknown)]
+        );
+        q.stop().await;
     }
 
     #[tokio::test]
@@ -1321,6 +1368,8 @@ mod tests {
             routing: BTreeMap::new(),
             quota: Switches::default(),
             debate: openchef_core::Debate::default(),
+            tui: openchef_config::Tui::default(),
+            models: openchef_config::Models::default(),
         };
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let names = |cfg: &Config| -> Vec<(String, String)> {

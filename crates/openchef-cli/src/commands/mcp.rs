@@ -29,6 +29,11 @@ pub(crate) fn ask_user(deps: &Deps, paths: &Paths, args: &AskUserArgs) -> anyhow
         socket: paths.socket.clone(),
         task: args.task.clone(),
         agent: args.agent.clone(),
+        // The daemon hands its servers an ask-only token (D-048); without one (a person
+        // running it by hand) the user's token file is used.
+        token: std::env::var(openchef_api::ASK_TOKEN_ENV)
+            .ok()
+            .filter(|t| !t.is_empty()),
     });
     client_runtime()?.block_on(serve(reader, writer, asker, env!("CARGO_PKG_VERSION")))?;
     Ok(exit::OK)
@@ -40,6 +45,7 @@ struct DaemonAsker {
     socket: PathBuf,
     task: String,
     agent: String,
+    token: Option<String>,
 }
 
 impl Asker for DaemonAsker {
@@ -50,6 +56,7 @@ impl Asker for DaemonAsker {
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Option<String>, String>> {
         let socket = self.socket.clone();
+        let token = self.token.clone();
         let params = AskParams {
             task: self.task.clone(),
             agent: self.agent.clone(),
@@ -57,9 +64,11 @@ impl Asker for DaemonAsker {
             options,
         };
         Box::pin(async move {
-            let c = Client::dial(&socket, MCP_CLIENT_NAME)
-                .await
-                .map_err(|e| format!("reach the daemon: {e}"))?;
+            let dialled = match token {
+                Some(t) => Client::dial_with_token(&socket, MCP_CLIENT_NAME, t).await,
+                None => Client::dial(&socket, MCP_CLIENT_NAME).await,
+            };
+            let c = dialled.map_err(|e| format!("reach the daemon: {e}"))?;
             // Closing the connection is what tells the daemon the agent stopped
             // waiting: it withdraws the question.
             let asked = tokio::select! {

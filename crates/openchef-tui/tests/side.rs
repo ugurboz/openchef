@@ -1,0 +1,222 @@
+//! R6.7b: the right column — quota per pool, the lines under each task, and the stage
+//! tree mapped from a task's phases.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::wildcard_enum_match_arm
+)]
+
+use openchef_api::{QuotaResult, TaskDetail, TaskWire};
+use openchef_tui::tree::{Node, finished, path, stages};
+use openchef_tui::{App, Msg};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::{Value, json};
+use time::macros::datetime;
+
+const A: &str = "aaaaaaaaa1";
+
+fn wire(id: &str, kind: &str, status: &str) -> Value {
+    json!({
+        "id": id, "kind": kind, "mode": "isolated", "importance": "normal", "status": status,
+        "prompt": "cancel a booking with a refund", "repo": "/r", "permissionMode": "manual",
+        "createdAt": "2026-11-30T10:00:00Z", "updatedAt": "2026-11-30T10:00:00Z"
+    })
+}
+
+fn attempt(id: i64, step: u32, role: &str, runtime: &str, status: &str) -> Value {
+    json!({"id": id, "step": step, "role": role, "agent": runtime, "runtime": runtime,
+           "model": "m", "pool": runtime, "status": status,
+           "startedAt": "2026-11-30T10:00:00Z"})
+}
+
+fn steps(statuses: &[&str]) -> Value {
+    Value::Array(
+        statuses
+            .iter()
+            .enumerate()
+            .map(|(i, s)| json!({"index": i + 1, "title": format!("step {}", i + 1), "status": s, "retries": 0}))
+            .collect(),
+    )
+}
+
+fn detail(kind: &str, status: &str, step_statuses: &[&str], attempts: &Value) -> TaskDetail {
+    serde_json::from_value(json!({
+        "task": wire(A, kind, status), "steps": steps(step_statuses), "attempts": attempts.clone(),
+        "driving": true
+    }))
+    .unwrap()
+}
+
+fn count(nodes: &[Node; 15], n: Node) -> usize {
+    nodes.iter().filter(|x| **x == n).count()
+}
+
+#[test]
+fn a_new_pipeline_starts_at_the_prompt() {
+    let d = detail(
+        "pipeline",
+        "planning",
+        &[],
+        &json!([attempt(1, 0, "plan", "claude", "running")]),
+    );
+    let nodes = stages(&d);
+    assert_eq!(nodes[7], Node::Done, "the planner started: prompt sent");
+    assert_eq!(nodes[8], Node::Current, "the proposal is being written");
+    assert_eq!(path(&nodes), ["task", "plan", "draft", "proposal"]);
+    assert_eq!(finished(&nodes), 1);
+}
+
+#[test]
+fn steps_fill_the_delivery_half_in_two_groups() {
+    let d = detail(
+        "pipeline",
+        "running",
+        &["verified", "verified", "running", "pending", "pending"],
+        &json!([
+            attempt(1, 0, "plan", "claude", "succeeded"),
+            attempt(2, 3, "implement", "claude", "running")
+        ]),
+    );
+    let nodes = stages(&d);
+    assert!(
+        nodes[1..=1].iter().all(|n| *n == Node::Done),
+        "the plan half is done"
+    );
+    assert_eq!(
+        nodes[11],
+        Node::Current,
+        "steps 1-3 are the first group; 3 runs"
+    );
+    assert_eq!(
+        path(&nodes),
+        ["task", "delivery", "implement", "first steps"]
+    );
+    assert_eq!(finished(&nodes), 7, "4 plan leaves, draft, council, plan");
+}
+
+#[test]
+fn a_run_task_skips_the_plan_and_a_done_task_is_full() {
+    let run = detail(
+        "run",
+        "running",
+        &["running"],
+        &json!([attempt(1, 1, "implement", "codex", "running")]),
+    );
+    let nodes = stages(&run);
+    assert_eq!(
+        count(&nodes, Node::Skipped),
+        7,
+        "four leaves, two drafts, the plan"
+    );
+    assert_eq!(nodes[11], Node::Current);
+    let done = detail("pipeline", "done", &["verified"], &json!([]));
+    let nodes = stages(&done);
+    assert_eq!((finished(&nodes), count(&nodes, Node::Current)), (15, 0));
+    assert_eq!(path(&nodes), ["task"]);
+}
+
+fn screen(app: &App, w: u16, h: u16) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let buf = t.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..h {
+        let line: String = (0..w).map(|x| buf[(x, y)].symbol().to_owned()).collect();
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+fn quota() -> QuotaResult {
+    serde_json::from_value(json!({
+        "pools": [
+            {"pool": "claude", "windows": [
+                {"name": "five_hour", "utilization": 0.68, "resetsAt": "2026-11-30T13:42:00Z"},
+                {"name": "weekly", "utilization": 0.41, "resetsAt": "2026-12-03T12:00:00Z"}],
+             "exhausted": false, "sources": ["L1"], "health": "yellow"},
+            {"pool": "codex", "windows": [
+                {"name": "five_hour", "utilization": 0.93, "resetsAt": "2026-11-30T12:20:00Z"}],
+             "exhausted": false, "sources": ["L3"], "health": "red"},
+            {"pool": "agy", "windows": [], "exhausted": false, "sources": [], "health": "unknown"}
+        ],
+        "probes": []
+    }))
+    .unwrap()
+}
+
+/// Two tasks: a pipeline with two agents at work, and a run waiting for quota.
+fn column_app(step_statuses: &[&str]) -> App {
+    let mut app = App::default();
+    app.update(Msg::Connected);
+    let waiting: TaskWire = serde_json::from_value({
+        let mut w = wire("bbbbbbbbb2", "run", "waiting_quota");
+        w["resumeAt"] = json!("2026-11-30T13:12:00Z");
+        w
+    })
+    .unwrap();
+    let running: TaskWire = serde_json::from_value(wire(A, "pipeline", "running")).unwrap();
+    app.update(Msg::Tasks(vec![running, waiting]));
+    app.update(Msg::Detail(Box::new(detail(
+        "pipeline",
+        "running",
+        step_statuses,
+        &json!([
+            attempt(1, 0, "plan", "claude", "succeeded"),
+            attempt(2, 2, "implement", "claude", "running"),
+            attempt(3, 1, "review", "codex", "running")
+        ]),
+    ))));
+    app.update(Msg::Quota(Box::new(quota())));
+    app.now = Some(datetime!(2026-11-30 12:00 UTC));
+    app.cwd = "/work/repo".into();
+    app
+}
+
+#[test]
+fn right_column() {
+    let app = column_app(&["verified", "running", "pending"]);
+    insta::assert_snapshot!(screen(&app, 140, 34));
+}
+
+#[test]
+fn quota_popup_only_when_asked() {
+    let mut app = column_app(&["running"]);
+    assert!(app.popup.is_none(), "the periodic refresh opens no box");
+    app.quota_popup = true;
+    app.update(Msg::Quota(Box::new(quota())));
+    assert!(app.popup.is_some() && !app.quota_popup);
+}
+
+#[test]
+fn stage_tree_at_rest_and_done() {
+    let empty = detail("pipeline", "planning", &[], &json!([]));
+    let lines = |d: &TaskDetail| {
+        openchef_tui::side::stage_lines(d, false)
+            .iter()
+            .map(|l| l.to_string().trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    insta::assert_snapshot!("tree_start", lines(&empty));
+    let done = detail("pipeline", "done", &["verified", "verified"], &json!([]));
+    insta::assert_snapshot!("tree_done", lines(&done));
+    let run = detail("run", "running", &["running"], &json!([]));
+    insta::assert_snapshot!("tree_run", lines(&run));
+}
+
+#[test]
+fn countdowns() {
+    let now = Some(datetime!(2026-11-30 12:00 UTC));
+    let c = |t| openchef_tui::side::countdown(now, Some(t));
+    assert_eq!(c(datetime!(2026-11-30 12:42 UTC)), "42m");
+    assert_eq!(c(datetime!(2026-11-30 13:42 UTC)), "1h42m");
+    assert_eq!(c(datetime!(2026-12-03 12:00 UTC)), "3d");
+    assert_eq!(c(datetime!(2026-11-30 11:00 UTC)), "0m", "a past reset");
+    assert_eq!(
+        openchef_tui::side::countdown(None, Some(datetime!(2026-11-30 12:42 UTC))),
+        ""
+    );
+}

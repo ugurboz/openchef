@@ -224,7 +224,7 @@ fn start_daemon(
             .unwrap();
         rt.block_on(async move {
             let init_paths = paths.clone();
-            let init: openchef_daemon::Init = Box::new(move || {
+            let init: openchef_daemon::Init = Box::new(move |_tokens| {
                 Box::pin(async move {
                     init_paths.ensure_dirs().map_err(|e| e.to_string())?;
                     let store = Store::open(&init_paths.state)
@@ -266,6 +266,7 @@ fn start_daemon(
                         interval: Duration::from_hours(1),
                         clock: Arc::new(time::OffsetDateTime::now_utc),
                         budgets: std::collections::BTreeMap::new(),
+                        pools: Vec::new(),
                         offset: time::UtcOffset::UTC,
                     })
                     .await?;
@@ -302,12 +303,30 @@ fn start_daemon(
     (shutdown, thread)
 }
 
+/// Waits until the daemon accepts a connection. The socket file alone is not enough:
+/// it exists from `bind`, but connections are refused until `listen` (seen on Linux CI).
+/// Called from inside the CLI's runtime, so the dialling runs on a thread of its own.
 fn wait_for_socket(paths: &Paths) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !paths.socket.exists() {
-        assert!(Instant::now() < deadline, "daemon did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let socket = paths.socket.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match rt.block_on(openchef_api::Client::dial(&socket, "test")) {
+                Ok(c) => {
+                    c.close();
+                    return;
+                }
+                Err(e) => assert!(Instant::now() < deadline, "daemon did not start: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })
+    .join()
+    .unwrap();
 }
 
 impl CliEnv {
@@ -1523,8 +1542,14 @@ fn tui_lists_and_follows_a_task() {
             }
             match &app.opened {
                 None if !app.tasks.is_empty() => {
+                    // The input has the keys at start (D-047): tab to the task list.
+                    let k = if app.focus == openchef_tui::Focus::List {
+                        crossterm::event::KeyCode::Enter
+                    } else {
+                        crossterm::event::KeyCode::Tab
+                    };
                     Control::Inject(Msg::Key(crossterm::event::KeyEvent::new(
-                        crossterm::event::KeyCode::Enter,
+                        k,
                         crossterm::event::KeyModifiers::NONE,
                     )))
                 }
@@ -1707,16 +1732,31 @@ fn tui_approves_a_plan() {
             );
             let Some(o) = &app.opened else {
                 return if app.tasks.iter().any(|t| t.id == id) {
-                    Control::Inject(Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)))
+                    // The input has the keys at start (D-047): tab to the task list.
+                    let k = if app.focus == openchef_tui::Focus::List {
+                        KeyCode::Enter
+                    } else {
+                        KeyCode::Tab
+                    };
+                    Control::Inject(Msg::Key(KeyEvent::new(k, KeyModifiers::NONE)))
                 } else {
                     Control::Continue
                 };
             };
             let status = o.detail.as_ref().map(|d| d.task.status.as_str());
             match (&app.modal, status) {
-                (None, Some("awaiting_approval")) => press('p'),
-                (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
-                (None, Some("done")) => Control::Stop,
+                // The box opens by itself (D-047); keys in its first moments are
+                // dropped, so `1` is pressed again on the next round until it lands.
+                (Some(Modal::Plan { plan: Some(_), .. }), _) => press('1'),
+                // The detail can report done before the event reaches the transcript.
+                (None, Some("done"))
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done")) =>
+                {
+                    Control::Stop
+                }
                 _ => Control::Continue,
             }
         };

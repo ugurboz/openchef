@@ -11,9 +11,10 @@ use toml::de::{DeTable, DeValue};
 
 use crate::Error;
 use crate::model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Phase, PhaseRouting, PlanTier,
-    Pool, Provider, Quota, Runtime, Strategy,
+    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Layout, Phase, PhaseRouting,
+    PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
+use crate::models::{Column, Models, Pin, Target};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct RawConfig {
@@ -27,6 +28,70 @@ struct RawConfig {
     quota: RawQuota,
     #[serde(default, skip_serializing_if = "RawDebate::is_empty")]
     debate: RawDebate,
+    #[serde(default, skip_serializing_if = "RawTui::is_empty")]
+    tui: RawTui,
+    #[serde(default, skip_serializing_if = "RawModels::is_empty")]
+    models: RawModels,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawModels {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strategy: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    economy: BTreeMap<String, RawPin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    balanced: BTreeMap<String, RawPin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    quality: BTreeMap<String, RawPin>,
+}
+
+impl RawModels {
+    fn is_empty(&self) -> bool {
+        self.profile.is_none()
+            && self.strategy.is_none()
+            && self.economy.is_empty()
+            && self.balanced.is_empty()
+            && self.quality.is_empty()
+    }
+
+    fn column(&self, c: Column) -> &BTreeMap<String, RawPin> {
+        match c {
+            Column::Economy => &self.economy,
+            Column::Balanced => &self.balanced,
+            Column::Quality => &self.quality,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawPin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawTui {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    statusline: Option<RawStatusLine>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawStatusLine {
+    #[serde(default)]
+    command: String,
+}
+
+impl RawTui {
+    const fn is_empty(&self) -> bool {
+        self.layout.is_none() && self.statusline.is_none()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -187,12 +252,24 @@ const DEBATE: Schema = Schema::Keys(&[
     ("high", DEPTH),
     ("critical", DEPTH),
 ]);
+const STATUS_LINE: Schema = Schema::Keys(&[("command", Schema::Leaf)]);
+const PIN: Schema = Schema::Keys(&[("model", Schema::Leaf), ("effort", Schema::Leaf)]);
+const MODELS: Schema = Schema::Keys(&[
+    ("profile", Schema::Leaf),
+    ("strategy", Schema::Leaf),
+    ("economy", Schema::Named(&PIN)),
+    ("balanced", Schema::Named(&PIN)),
+    ("quality", Schema::Named(&PIN)),
+]);
+const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf), ("statusline", STATUS_LINE)]);
 const ROOT: Schema = Schema::Keys(&[
     ("pools", Schema::Named(&POOL)),
     ("agents", Schema::Named(&AGENT)),
     ("routing", Schema::Named(&PHASE)),
     ("quota", QUOTA),
     ("debate", DEBATE),
+    ("tui", TUI),
+    ("models", MODELS),
 ]);
 
 pub(crate) fn parse(text: &str) -> Result<Config, Error> {
@@ -301,6 +378,8 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
     let routing = validate_routing(&raw.routing, &raw.agents, &mut p);
     let quota = validate_quota(&raw.quota, &mut p);
     let debate = validate_debate(&raw.debate, &mut p);
+    let tui = validate_tui(&raw.tui, &mut p);
+    let models = validate_models(&raw.models, &raw.agents, &mut p);
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -308,6 +387,8 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             routing,
             quota,
             debate,
+            tui,
+            models,
         })
     } else {
         Err(p.0)
@@ -489,6 +570,167 @@ fn validate_weights(
     out
 }
 
+/// `auto` or the value, parsed.
+fn auto_or<T: FromStr + Display + Copy + 'static>(
+    p: &mut Problems,
+    key: &str,
+    value: Option<&str>,
+    all: &[T],
+) -> Option<T> {
+    match value {
+        None | Some("auto") => None,
+        Some(v) => p.one_of(key, v, all),
+    }
+}
+
+fn validate_models(
+    raw: &RawModels,
+    agents: &BTreeMap<String, RawAgent>,
+    p: &mut Problems,
+) -> Models {
+    let mut models = Models {
+        profile: auto_or(
+            p,
+            "models.profile",
+            raw.profile.as_deref(),
+            EffortProfile::ALL,
+        ),
+        strategy: raw
+            .strategy
+            .as_deref()
+            .and_then(|v| p.one_of("models.strategy", v, Strategy::ALL)),
+        pins: BTreeMap::new(),
+    };
+    for column in Column::ALL {
+        for (name, pin) in raw.column(*column) {
+            let key = format!("models.{column}.{name}");
+            let Ok(target) = name.parse::<Target>() else {
+                p.add(format!(
+                    "{key}: not chef or a runtime ({})",
+                    runtime_names()
+                ));
+                continue;
+            };
+            let model = match pin.model.as_deref() {
+                None | Some("auto") => None,
+                Some(m) if m.trim().is_empty() => {
+                    p.add(format!("{key}.model: must not be empty"));
+                    None
+                }
+                Some(m) => {
+                    let configured = agents.values().any(|a| {
+                        a.model.as_deref() == Some(m)
+                            && match target {
+                                Target::Chef => true,
+                                Target::Runtime(r) => a.runtime == r.as_str(),
+                            }
+                    });
+                    if !configured {
+                        p.add(format!("{key}.model: no agent of {target} has model {m:?}"));
+                    }
+                    Some(m.to_owned())
+                }
+            };
+            let effort = auto_or(
+                p,
+                &format!("{key}.effort"),
+                pin.effort.as_deref(),
+                Effort::ALL,
+            );
+            models.pins.insert((*column, target), Pin { model, effort });
+        }
+    }
+    models
+}
+
+fn runtime_names() -> String {
+    Runtime::ALL
+        .iter()
+        .map(|r| r.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn encode_models(m: &Models) -> RawModels {
+    let mut raw = RawModels {
+        profile: m.profile.map(|p| p.to_string()),
+        strategy: m.strategy.map(|s| s.to_string()),
+        ..RawModels::default()
+    };
+    for ((column, target), pin) in &m.pins {
+        if pin.is_auto() {
+            continue;
+        }
+        let cell = RawPin {
+            model: pin.model.clone(),
+            effort: pin.effort.map(|e| e.to_string()),
+        };
+        let map = match column {
+            Column::Economy => &mut raw.economy,
+            Column::Balanced => &mut raw.balanced,
+            Column::Quality => &mut raw.quality,
+        };
+        map.insert(target.to_string(), cell);
+    }
+    raw
+}
+
+/// `text` (a whole `config.toml`) with its `[models]` tables replaced by `models`;
+/// every other line, comments included, is kept as it was.
+///
+/// # Errors
+///
+/// When `models` cannot be encoded.
+pub fn with_models(text: &str, models: &Models) -> Result<String, Error> {
+    let mut kept = String::new();
+    let mut in_models = false;
+    for line in text.lines() {
+        let header = line.trim_start();
+        if header.starts_with('[') {
+            let name = header.trim_start_matches('[').trim_start();
+            in_models = name.starts_with("models]")
+                || name.starts_with("models.")
+                || name.starts_with("models ]");
+        }
+        if !in_models {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    if models.is_empty() {
+        return Ok(kept);
+    }
+    let section = RawConfig {
+        models: encode_models(models),
+        ..RawConfig::default()
+    };
+    let encoded = toml::to_string(&section).map_err(|e| Error::Encode(e.to_string()))?;
+    if !kept.is_empty() && !kept.ends_with("\n\n") {
+        kept.push('\n');
+    }
+    kept.push_str(&encoded);
+    Ok(kept)
+}
+
+fn validate_tui(raw: &RawTui, p: &mut Problems) -> Tui {
+    let mut tui = Tui::default();
+    if let Some(layout) = raw
+        .layout
+        .as_deref()
+        .and_then(|v| p.one_of("tui.layout", v, Layout::ALL))
+    {
+        tui.layout = layout;
+    }
+    if let Some(s) = &raw.statusline {
+        if s.command.trim().is_empty() {
+            p.add("tui.statusline.command: must not be empty");
+        } else {
+            tui.statusline = Some(s.command.clone());
+        }
+    }
+    tui
+}
+
 fn validate_quota(raw: &RawQuota, p: &mut Problems) -> Quota {
     let mut providers = BTreeMap::new();
     for (name, on) in &raw.providers {
@@ -631,6 +873,15 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 .collect(),
         },
         debate: encode_debate(&config.debate),
+        models: encode_models(&config.models),
+        tui: RawTui {
+            layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
+            statusline: config
+                .tui
+                .statusline
+                .as_ref()
+                .map(|c| RawStatusLine { command: c.clone() }),
+        },
     };
     toml::to_string(&raw).map_err(|e| Error::Encode(e.to_string()))
 }

@@ -6,6 +6,7 @@
 mod app;
 mod approvals;
 mod approver;
+pub mod auth;
 mod env;
 mod lock;
 mod notify;
@@ -14,6 +15,7 @@ pub mod quota;
 mod router;
 mod sandbox;
 mod server;
+mod settings;
 mod spawn;
 mod tasks;
 

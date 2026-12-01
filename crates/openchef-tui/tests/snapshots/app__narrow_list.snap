@@ -2,15 +2,15 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 60, 12)"
 ---
-┌ tasks ───────────────────────────────────────────────────┐
-│◆ aaaaaaaaa1 add rate limiting                            │
-│✔ bbbbbbbbb2 older but finished                           │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-└──────────────────────────────────────────────────────────┘
-┌ request ─────────────────────────────────────────────────┐
-│press / for commands or i to type a request               │
-└──────────────────────────────────────────────────────────┘
-↑↓ select  enter open  / command  i request  q quit
+ ◉ OpenChef                             ● 1 task · 0 agents
+ Tasks
+ ● aaaaaaaaa1 add rate limiting
+ ✓ bbbbbbbbb2 older but finished
+
+
+
+────────────────────────────────────────────────────────────
+ › type a request, or / for commands
+────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter
+ ◉ Chef — · grid · 0 agents

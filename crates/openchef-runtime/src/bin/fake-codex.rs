@@ -150,6 +150,13 @@ impl Fake {
             "turn/started",
             json!({"threadId": thread, "turn": {"id": turn}}),
         );
+        if self.scenario == "stale" {
+            // The answer to an interrupt sent before the previous turn's id was known.
+            self.notify(
+                "turn/completed",
+                json!({"threadId": thread, "turn": {"id": "", "status": "interrupted"}}),
+            );
+        }
         match self.scenario.as_str() {
             "ok" | "stale" => {
                 for d in ["Hel", "lo"] {

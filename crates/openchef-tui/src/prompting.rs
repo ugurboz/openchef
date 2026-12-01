@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use openchef_api::{QuotaResult, RunParams};
 
 use crate::app::{App, Cmd, Popup};
-use crate::input::{COMMANDS, Command, parse};
+use crate::input::{self, COMMANDS, Command, parse};
 
 impl App {
     #[allow(
@@ -14,49 +14,102 @@ impl App {
     )]
     pub(crate) fn input_key(&mut self, k: KeyEvent) -> Vec<Cmd> {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let menu = self.menu();
         match k.code {
-            KeyCode::Esc => {
-                self.focus = self.back_to;
+            KeyCode::Esc if !menu.is_empty() => self.completion_hidden = true,
+            KeyCode::Esc => self.zoom = false,
+            KeyCode::Enter if !menu.is_empty() => {
+                let (name, arg, _) = *menu[self.completion.min(menu.len() - 1)];
+                if arg.is_empty() {
+                    self.input.set(name);
+                    return self.submit();
+                }
+                self.complete_to(name);
             }
             KeyCode::Enter => return self.submit(),
-            KeyCode::Char('u') if ctrl => self.input.set(""),
+            KeyCode::Up if !menu.is_empty() => {
+                self.completion = (self.completion + menu.len() - 1) % menu.len();
+            }
+            KeyCode::Down if !menu.is_empty() => {
+                self.completion = (self.completion + 1) % menu.len();
+            }
+            KeyCode::Tab if !menu.is_empty() => {
+                let (name, _, _) = *menu[self.completion.min(menu.len() - 1)];
+                self.complete_to(name);
+            }
+            KeyCode::Tab if self.input.text().is_empty() => self.enter_board(),
+            KeyCode::Char('u') if ctrl => self.edited_with(|l| l.set("")),
             KeyCode::Char('a') if ctrl => self.input.edge(false),
             KeyCode::Char('e') if ctrl => self.input.edge(true),
-            KeyCode::Char(c) if !ctrl => self.input.insert(c),
-            KeyCode::Backspace => self.input.backspace(),
-            KeyCode::Delete => self.input.delete(),
+            KeyCode::Char('d') if ctrl => self.edited_with(input::Line::delete),
+            KeyCode::Char(c) if !ctrl => self.edited_with(|l| l.insert(c)),
+            KeyCode::Backspace => self.edited_with(input::Line::backspace),
+            KeyCode::Delete => self.edited_with(input::Line::delete),
             KeyCode::Left => self.input.step(-1),
             KeyCode::Right => self.input.step(1),
             KeyCode::Home => self.input.edge(false),
             KeyCode::End => self.input.edge(true),
             KeyCode::Up => self.input.recall(true),
             KeyCode::Down => self.input.recall(false),
-            KeyCode::Tab => self.complete(),
             _ => {}
         }
         Vec::new()
     }
 
-    /// Completes a slash command when exactly one matches what was typed.
-    fn complete(&mut self) {
-        if let [only] = crate::input::completions(self.input.text()).as_slice() {
-            self.input.set(&format!("{} ", only.0));
+    /// The `/` popup's entries for what is typed; empty when hidden.
+    #[must_use]
+    pub fn menu(&self) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+        if self.completion_hidden {
+            return Vec::new();
         }
+        input::completions(self.input.text())
+    }
+
+    /// Changes the text: the popup starts over and boxes wait for a pause.
+    fn edited_with(&mut self, change: impl FnOnce(&mut input::Line)) {
+        change(&mut self.input);
+        self.completion = 0;
+        self.completion_hidden = false;
+        self.last_typed = self.now;
+    }
+
+    /// Completes the popup's selection; a command that takes an argument gets a space.
+    fn complete_to(&mut self, name: &str) {
+        let takes_arg = COMMANDS
+            .iter()
+            .any(|(n, arg, _)| *n == name && !arg.is_empty());
+        let text = if takes_arg {
+            format!("{name} ")
+        } else {
+            name.to_owned()
+        };
+        self.edited_with(|l| l.set(&text));
     }
 
     fn submit(&mut self) -> Vec<Cmd> {
+        let starts = matches!(
+            parse(self.input.text()),
+            Ok(Command::Pipeline(_) | Command::Run(_))
+        );
+        if starts
+            && !self.input.text().trim().is_empty()
+            && let Some(why) = &self.cwd_problem
+        {
+            // Kept in the input: the request is not lost.
+            self.notice = Some(why.clone());
+            return Vec::new();
+        }
         let Some(line) = self.input.submit() else {
-            self.focus = self.back_to;
             return Vec::new();
         };
-        self.focus = self.back_to;
+        self.completion = 0;
+        self.completion_hidden = false;
+        let mut cmds = vec![Cmd::Remember(line.clone())];
         match parse(&line) {
-            Ok(c) => self.command(c),
-            Err(why) => {
-                self.notice = Some(why);
-                Vec::new()
-            }
+            Ok(c) => cmds.extend(self.command(c)),
+            Err(why) => self.notice = Some(why),
         }
+        cmds
     }
 
     fn params(&self, prompt: String) -> RunParams {
@@ -114,7 +167,14 @@ impl App {
                 self.notice = Some(set("permissions", Some(&p)));
                 self.options.permissions = Some(p);
             }
-            Command::Quota => return vec![Cmd::Quota],
+            Command::Quota => {
+                self.quota_popup = true;
+                return vec![Cmd::Quota];
+            }
+            Command::Layout(l) => self.set_layout(l),
+            Command::Model => return self.open_models(),
+            Command::Approvals => self.open_approvals(),
+            Command::Plan => return self.open_plan(),
             Command::Help => self.popup = Some(help_popup()),
             Command::Cancel => return self.target("cancel").map(Cmd::Cancel).into_iter().collect(),
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
@@ -162,7 +222,9 @@ fn help_popup() -> Popup {
     }
     lines.extend([
         String::new(),
-        "Keys: ↑↓ move · enter open · esc back · / or i type · ctrl-c quit".to_owned(),
+        "Keys: ↑↓ history · / commands · tab agents and tasks · esc back".to_owned(),
+        "      shift+tab permissions · ctrl+t isolated/team · ctrl+l layout".to_owned(),
+        "      ctrl+o debate · ctrl+e events · ctrl+c twice to leave".to_owned(),
     ]);
     Popup {
         title: "help".into(),
@@ -187,7 +249,11 @@ pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
         })
         .collect();
     if lines.is_empty() {
-        lines.push("no pools observed yet".into());
+        lines.push(if q.probes.is_empty() {
+            "no pools observed yet".into()
+        } else {
+            "probing…".into()
+        });
     }
     Popup {
         title: "quota".into(),

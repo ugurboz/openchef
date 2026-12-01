@@ -8,6 +8,7 @@ mod client;
 pub mod mcp;
 mod plans;
 mod quota;
+mod settings;
 mod tasks;
 pub mod transport;
 
@@ -19,6 +20,7 @@ use openchef_runtime::linerpc::RpcError;
 pub use plans::*;
 pub use quota::*;
 use serde::{Deserialize, Serialize};
+pub use settings::*;
 pub use tasks::*;
 use time::OffsetDateTime;
 
@@ -38,6 +40,14 @@ pub const CODE_NOT_INITIALIZED: i64 = -32002;
 pub const CODE_VERSION_MISMATCH: i64 = -32003;
 /// Parameters that do not decode.
 pub const CODE_INVALID_PARAMS: i64 = -32602;
+/// The connection's token is missing or wrong, or does not allow the call (D-048).
+pub const CODE_UNAUTHORIZED: i64 = -32004;
+
+/// The user's token, next to the socket, readable only by the user (D-048). The daemon
+/// writes a new one at every start; agents' sandboxes and rules never read it.
+pub const TOKEN_FILE: &str = "user.token";
+/// The environment variable that hands `mcp ask-user` its task's ask-only token.
+pub const ASK_TOKEN_ENV: &str = "OPENCHEF_ASK_TOKEN";
 
 /// Opens a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +56,10 @@ pub struct InitializeParams {
     pub version: String,
     /// The caller, e.g. `openchef-cli 0.3.0`.
     pub client: String,
+    /// What the connection may do: the user's token or a task's ask-only token
+    /// (D-048). Without one the daemon refuses the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// Describes the daemon.
@@ -106,6 +120,9 @@ pub enum Error {
     /// The MCP server's input failed.
     #[error("api: mcp: {0}")]
     Mcp(String),
+    /// The daemon refused the connection's token (D-048).
+    #[error("api: {0}")]
+    Unauthorized(String),
     /// This platform has no daemon socket yet (Windows: R3.3).
     #[error("api: the daemon socket is not available on this platform yet")]
     Unsupported,

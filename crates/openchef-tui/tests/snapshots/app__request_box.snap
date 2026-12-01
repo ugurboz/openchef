@@ -2,23 +2,23 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
-┌ tasks ───────────────────────────┐┌ task ────────────────────────────────────────────────────────┐
-│◆ aaaaaaaaa1 add rate limiting    ││select a task and press Enter                                 │
-│✔ bbbbbbbbb2 older but finished   ││                                                              │
-│      ┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc close ──┐      │
-│      │ question · task aaaaaaaaa1 · agent opus                                            │      │
-│      │                                                                                    │      │
-│      │ Which database?                                                                    │      │
-│      │                                                                                    │      │
-│      │   1. sqlite                                                                        │      │
-│      │   2. postgres                                                                      │      │
-│      │ › m                                                                                │      │
-│      └────────────────────────────────────────────────────────────────────────────────────┘      │
-│                                  ││                                                              │
-│                                  ││                                                              │
-│                                  ││                                                              │
-└──────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
-┌ request ─────────────────────────────────────────────────────────────────────────────────────────┐
-│press / for commands or i to type a request                                                       │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
-⚠ 1 waiting · a  ↑↓ select  enter open  / command  i request  q quit
+ ◉ OpenChef                                                                     ● 1 task · 0 agents
+                                                                │ Quota
+ no agent is running                                            │ reading…
+ type a┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc later ──┐
+       │ question · task aaaaaaaaa1 · agent opus                                            │vals
+       │                                                                                    │ing
+       │ Which database?                                                                    │shed
+       │                                                                                    │
+       │   1. sqlite                                                                        │
+       │   2. postgres                                                                      │
+       │ › m                                                                                │
+       └────────────────────────────────────────────────────────────────────────────────────┘
+                                                                │
+                                                                │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter open · tab next · esc input
+ ◉ Chef — · grid · 0 agents · ⚠ 1 waiting · /approvals

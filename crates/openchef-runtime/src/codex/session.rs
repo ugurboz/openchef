@@ -855,7 +855,9 @@ impl Actor {
                     return;
                 };
                 let (thread, turn) = (p.thread_id.clone(), p.turn.id.clone());
-                if self.current(n, &thread, &turn).is_some() {
+                // An id-less completion answers an interrupt sent before the id was known;
+                // it belongs to a turn already ended by its deadline, never to a later one.
+                if !turn.is_empty() && self.current(n, &thread, &turn).is_some() {
                     let body = self.completion(&p);
                     self.end_turn(body);
                 }

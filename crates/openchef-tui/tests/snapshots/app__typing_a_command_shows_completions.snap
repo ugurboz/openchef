@@ -2,17 +2,17 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 90, 14)"
 ---
-┌ tasks ───────────────────────────┐┌ task ──────────────────────────────────────────────┐
-│◆ aaaaaaaaa1 add rate limiting    ││select a task and press Enter                       │
-│✔ bbbbbbbbb2 older but finished   ││                                                    │
-│                                  ││                                                    │
-│                                  ││                                                    │
-│                                  ││                                                    │
-│                                  ││                                                    │
-│                                  ││                                                    │
- /mode        isolated|team                     workspace mode of new pipelines
+ ◉ OpenChef                                                           ● 1 task · 0 agents
+
+ no agent is running
+ type a request below, or open a task on the right
+
+
+›/mode        isolated|team                     workspace mode of new pipelines
+ /model                                         model and effort per profile and CLI
  /merge                                         bring the opened task into your branch
-┌ request ───────────────────────────────────────────────────────────────────────────────┐
-│› /m                                                                                    │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-enter submit  ↑↓ history  tab complete  esc back
+──────────────────────────────────────────────────────────────────────────────────────────
+ › /m
+──────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ choose · tab complete · enter run · esc hide
+ ◉ Chef — · grid · 0 agents
