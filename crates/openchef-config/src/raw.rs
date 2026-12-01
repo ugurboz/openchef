@@ -877,6 +877,14 @@ fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
             None => {}
         }
     }
+    let timeout = openchef_core::APPROVAL_TIMEOUT.as_secs();
+    if u64::from(chef.decide_within) >= timeout {
+        // Past the approval timeout a request Chef leaves would expire, never reaching
+        // the user.
+        p.add(format!(
+            "chef.decide_within: must be shorter than the approval timeout ({timeout} s)"
+        ));
+    }
     if let Some(r) = raw.reserve {
         if (0.0..0.5).contains(&r) {
             chef.reserve = r;

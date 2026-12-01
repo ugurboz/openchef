@@ -129,7 +129,9 @@ impl Tools for ChefTools {
         &self,
         name: String,
         args: serde_json::Value,
-        cancel: CancellationToken,
+        // Not raced: dropping the call mid-request could leave Chef's action done in
+        // the daemon while Chef reads "cancelled" and tries again. Actions are short.
+        _cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<(String, bool), RpcError>> {
         let (socket, token) = (self.socket.clone(), self.token.clone());
         Box::pin(async move {
@@ -137,15 +139,11 @@ impl Tools for ChefTools {
                 .await
                 .map_err(|e| RpcError::server(format!("reach the daemon: {e}")))?;
             let p = openchef_api::ChefActParams { tool: name, args };
-            let acted = tokio::select! {
-                r = c.chef_act(&p) => Some(r),
-                () = cancel.cancelled() => None,
-            };
+            let acted = c.chef_act(&p).await;
             c.close();
             match acted {
-                Some(Ok(r)) => Ok((r.text, r.refused)),
-                Some(Err(e)) => Ok((format!("OpenChef refused: {e}"), true)),
-                None => Err(RpcError::server("cancelled")),
+                Ok(r) => Ok((r.text, r.refused)),
+                Err(e) => Ok((format!("OpenChef refused: {e}"), true)),
             }
         })
     }

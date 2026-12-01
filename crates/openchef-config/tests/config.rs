@@ -476,6 +476,11 @@ fn chef_settings() {
         problems(bad),
         ["chef.heartbeat: must be positive (seconds)"]
     );
+    let late = Config::parse(&format!("{VALID}[chef]\ndecide_within = 900\n")).unwrap_err();
+    assert_eq!(
+        problems(late),
+        ["chef.decide_within: must be shorter than the approval timeout (900 s)"]
+    );
     for share in ["0.5", "-0.1", "nan"] {
         let bad = Config::parse(&format!("{VALID}[chef]\nreserve = {share}\n")).unwrap_err();
         assert_eq!(
