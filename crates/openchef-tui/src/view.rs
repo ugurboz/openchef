@@ -571,7 +571,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
                     index + 1,
                     app.approvals.len()
                 ),
-                lines,
+                lines.into_iter().map(Line::raw).collect::<Vec<_>>(),
             )
         }
         Modal::Model {
@@ -587,7 +587,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
                 || vec!["loading the plan…".to_owned()],
                 |p| crate::approving::plan_lines(p),
             );
-            let shown = lines.into_iter().skip(*scroll).collect();
+            let shown = lines.into_iter().skip(*scroll).map(Line::raw).collect();
             (
                 "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
                 shown,
@@ -596,7 +596,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     };
     let width = lines
         .iter()
-        .map(|l| l.chars().count())
+        .map(Line::width)
         .chain([title.chars().count()])
         .max()
         .unwrap_or(0)
@@ -615,7 +615,14 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::Yellow))
         .title(format!(" {title} "));
-    let body: Vec<Line<'_>> = lines.iter().map(|l| Line::raw(format!(" {l}"))).collect();
+    let body: Vec<Line<'_>> = lines
+        .into_iter()
+        .map(|l| {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(l.spans);
+            Line::from(spans).style(l.style)
+        })
+        .collect();
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(body).block(block), r);
 }
