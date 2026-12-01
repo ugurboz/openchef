@@ -889,6 +889,7 @@ impl Actor {
                     denials: t.denials,
                     models: Vec::new(),
                     duration,
+                    context_tokens: None,
                 })
             }
             "interrupted" => {

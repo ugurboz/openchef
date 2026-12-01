@@ -76,6 +76,14 @@ pub(crate) struct ContentBlock {
     pub(crate) content: Value,
 }
 
+/// The prompt size of the model call behind an assistant message: what the session's
+/// context holds at that call (input, cache reads and cache writes together).
+pub(crate) fn context_of(message: &Value) -> Option<u64> {
+    let u = message.get("usage")?;
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Some(n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"))
+}
+
 /// The content blocks of an assistant or user message.
 pub(crate) fn blocks(message: &Value) -> Vec<ContentBlock> {
     serde_json::from_value(message["content"].clone()).unwrap_or_default()
@@ -193,6 +201,7 @@ impl ResultMessage {
                 denials: u32::try_from(self.permission_denials.len()).unwrap_or(u32::MAX),
                 models: self.model_usage.keys().cloned().collect(),
                 duration: Duration::from_millis(self.duration_ms),
+                context_tokens: None,
             });
         }
         let (mut kind, message) = self.classify(quota);

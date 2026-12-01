@@ -251,6 +251,7 @@ async fn wait_turn(
                         denials: 0,
                         models: Vec::new(),
                         duration: Duration::ZERO,
+                        context_tokens: None,
                     });
                 }
             }

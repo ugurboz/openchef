@@ -517,6 +517,7 @@ impl Player {
             denials: 0,
             models: Vec::new(),
             duration: start.elapsed(),
+            context_tokens: None,
         })
     }
 

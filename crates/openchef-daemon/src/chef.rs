@@ -905,7 +905,11 @@ async fn ask(
         tokio::select! {
             ev = rx.recv() => match ev.map(|e| e.body) {
                 Some(EventBody::TurnCompleted(r)) => {
-                    let used = r.usage.input_tokens + r.usage.cache_read_tokens + r.usage.cache_write_tokens;
+                    // The turn's usage adds up every model call; the last call's
+                    // prompt is the context, where the CLI reports it.
+                    let used = r.context_tokens.unwrap_or(
+                        r.usage.input_tokens + r.usage.cache_read_tokens + r.usage.cache_write_tokens,
+                    );
                     return Ok((r.final_text.trim().to_owned(), used));
                 }
                 Some(EventBody::TurnFailed(f)) => return Err(f.message),
