@@ -1,10 +1,14 @@
-//! `openchef doctor`: installed agent CLIs, logins and configuration.
+//! `openchef doctor`: installed agent CLIs, logins, configuration and a running
+//! daemon's quota probes.
 
 use std::io::Write;
+use std::time::Duration;
 
+use openchef_api::{Client, ProbeStatus, QuotaParams};
 use openchef_config::{Config, Error as ConfigError, Login, Paths, RuntimeStatus};
 use serde::Serialize;
 
+use crate::commands::daemon::{CLIENT_NAME, client_runtime};
 use crate::output::{or_dash, table};
 use crate::{Deps, exit};
 
@@ -29,6 +33,13 @@ pub(crate) struct Report {
     pub(crate) config: ConfigReport,
     pub(crate) runtimes: Vec<RuntimeStatus>,
     pub(crate) sandbox: SandboxReport,
+    /// The running daemon's quota probes (§10.2); empty without a daemon.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) probes: Vec<ProbeStatus>,
+    /// Why a daemon whose socket exists gave no probes (not answering, another
+    /// version); absent when no daemon runs. Like `probes`, it never affects `healthy`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) probes_error: Option<String>,
     pub(crate) healthy: bool,
 }
 
@@ -81,12 +92,93 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
     let runtimes = deps.detector.detect();
     let healthy =
         runtimes.iter().any(RuntimeStatus::usable) && config.status != ConfigStatus::Invalid;
+    let daemon = daemon_probes(paths);
     Report {
         paths: paths.clone(),
         config,
         runtimes,
         sandbox: sandbox(deps),
+        probes: daemon.probes,
+        probes_error: daemon.error,
         healthy,
+    }
+}
+
+/// Bounds the whole exchange with a running daemon: `doctor` is what people run when
+/// something is wedged, so it must never wait on a daemon that does not answer.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What a running daemon said about its quota probes.
+#[derive(Debug, Default)]
+struct DaemonProbes {
+    probes: Vec<ProbeStatus>,
+    /// Why a daemon whose socket exists gave no probes; `None` when none is running.
+    error: Option<String>,
+}
+
+/// Asks a running daemon for its quota probes, so a probe that disabled itself after
+/// a response changed shape shows here (§10.2). `doctor` never starts a daemon, and no
+/// running daemon is not an error.
+fn daemon_probes(paths: &Paths) -> DaemonProbes {
+    let rt = match client_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            return DaemonProbes {
+                probes: Vec::new(),
+                error: Some(format!("{e:#}")),
+            };
+        }
+    };
+    let asked = rt.block_on(async {
+        let c =
+            tokio::time::timeout(PROBE_TIMEOUT, Client::dial(&paths.socket, CLIENT_NAME)).await??;
+        let asked = tokio::time::timeout(PROBE_TIMEOUT, c.quota(&QuotaParams::default())).await;
+        // Closing is the message that ends the exchange, also after a timeout.
+        c.close();
+        Ok::<_, ProbeError>(asked??.probes)
+    });
+    // A daemon that does not answer may leave the connection's blocking reader
+    // waiting; do not wait for it on the way out.
+    rt.shutdown_background();
+    match asked {
+        Ok(probes) => DaemonProbes {
+            probes,
+            error: None,
+        },
+        Err(ProbeError::Api(openchef_api::Error::NotRunning)) => DaemonProbes::default(),
+        Err(ProbeError::Api(openchef_api::Error::VersionMismatch(versions))) => DaemonProbes {
+            probes: Vec::new(),
+            error: Some(format!(
+                "daemon is another version ({versions}); restart it with `openchef daemon stop`"
+            )),
+        },
+        Err(ProbeError::Api(e)) => DaemonProbes {
+            probes: Vec::new(),
+            error: Some(format!("daemon not answering ({e})")),
+        },
+        Err(ProbeError::Timeout) => DaemonProbes {
+            probes: Vec::new(),
+            error: Some("daemon not answering".to_owned()),
+        },
+    }
+}
+
+/// Why asking the daemon failed.
+#[derive(Debug)]
+enum ProbeError {
+    Api(openchef_api::Error),
+    Timeout,
+}
+
+impl From<openchef_api::Error> for ProbeError {
+    fn from(e: openchef_api::Error) -> Self {
+        Self::Api(e)
+    }
+}
+
+impl From<tokio::time::error::Elapsed> for ProbeError {
+    fn from(_: tokio::time::error::Elapsed) -> Self {
+        Self::Timeout
     }
 }
 
@@ -155,6 +247,10 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         ]);
     }
     write!(out, "\n{}", table(&rows))?;
+    render_probes(out, &r.probes)?;
+    if let Some(error) = &r.probes_error {
+        writeln!(out, "\nQuota probes: {error}")?;
+    }
     if r.sandbox.available {
         writeln!(out, "\nSandbox: available ({})", r.sandbox.detail)?;
     } else {
@@ -178,4 +274,120 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// One row per quota probe with its problem, or `-` when it is fine.
+fn render_probes(out: &mut dyn Write, probes: &[ProbeStatus]) -> anyhow::Result<()> {
+    if probes.is_empty() {
+        return Ok(());
+    }
+    let mut rows = vec![vec![
+        "Quota probe".to_owned(),
+        "Pool".to_owned(),
+        "Status".to_owned(),
+    ]];
+    for p in probes {
+        rows.push(vec![
+            p.name.clone(),
+            p.pool.clone(),
+            or_dash(p.problem.as_deref()),
+        ]);
+    }
+    write!(out, "\n{}", table(&rows))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A healthy report without probes, rooted at `home`.
+    fn report_in(home: &std::path::Path) -> Report {
+        Report {
+            paths: Paths::in_home(home).unwrap(),
+            config: ConfigReport {
+                status: ConfigStatus::Valid,
+                problems: Vec::new(),
+            },
+            runtimes: Vec::new(),
+            sandbox: SandboxReport {
+                available: true,
+                detail: "test".to_owned(),
+            },
+            probes: Vec::new(),
+            probes_error: None,
+            healthy: true,
+        }
+    }
+
+    #[test]
+    fn doctor_json_omits_empty_probes() {
+        let home = tempfile::tempdir().unwrap();
+        let json = serde_json::to_value(report_in(home.path())).unwrap();
+        let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        assert!(
+            !keys.iter().any(|k| *k == "probes" || *k == "probes_error"),
+            "keys: {keys:?}"
+        );
+        let mut failed = report_in(home.path());
+        failed.probes_error = Some("daemon not answering".to_owned());
+        let json = serde_json::to_value(failed).unwrap();
+        assert_eq!(json["probes_error"], "daemon not answering");
+    }
+
+    #[test]
+    fn doctor_says_why_there_are_no_probes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut r = report_in(home.path());
+        r.probes_error = Some("daemon not answering".to_owned());
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("\nQuota probes: daemon not answering\n"),
+            "doctor:\n{out}"
+        );
+        let mut out = Vec::new();
+        render(&mut out, &report_in(home.path())).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("Quota probes"), "doctor:\n{out}");
+    }
+
+    /// Nothing listens on the socket: no probes, no error, and no wait.
+    #[test]
+    fn daemon_probes_without_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::in_home(home.path()).unwrap();
+        let started = std::time::Instant::now();
+        let got = daemon_probes(&paths);
+        assert!(got.probes.is_empty() && got.error.is_none(), "{got:?}");
+        assert!(started.elapsed() < PROBE_TIMEOUT, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn doctor_shows_disabled_probes() {
+        let home = tempfile::tempdir().unwrap();
+        let r = Report {
+            probes: vec![
+                ProbeStatus {
+                    name: "claude".to_owned(),
+                    pool: "claude-max".to_owned(),
+                    problem: Some("quota: probe response changed shape; probe disabled".to_owned()),
+                },
+                ProbeStatus {
+                    name: "chatgpt".to_owned(),
+                    pool: "chatgpt".to_owned(),
+                    problem: None,
+                },
+            ],
+            ..report_in(home.path())
+        };
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("changed shape") && out.contains("chatgpt"),
+            "doctor:\n{out}"
+        );
+    }
 }

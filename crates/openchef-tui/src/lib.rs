@@ -1,16 +1,23 @@
 //! Terminal user interface (ratatui), §12.2 and D-043: a client of the daemon that lists
 //! the tasks and follows one live. Closing it never stops work (§3).
 
+pub mod agents;
 pub mod app;
 pub mod approving;
+pub mod debate;
+pub mod footer;
+pub mod icon;
 pub mod input;
+pub mod picker;
 mod prompting;
 mod runtime;
+pub mod side;
 pub mod transcript;
+pub mod tree;
 pub mod view;
 
 pub use app::{App, Cmd, Focus, Link, Modal, Msg, Opened, Options, Popup};
-pub use runtime::{Connect, Control, Editor, Input, TerminalGuard, run, session};
+pub use runtime::{Connect, Control, Editor, Input, Start, TerminalGuard, run, session};
 
 /// Why the TUI could not run.
 #[derive(Debug, thiserror::Error)]

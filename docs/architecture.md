@@ -456,6 +456,24 @@ matters. Effort is resolved in three steps:
    - **surplus** — pool `green` and the quota model projects that at least 40 % of the
      current window will go unused at its reset: +1, so paid capacity is not wasted.
 
+**User pins (`[models]`, R6.7d).** Per effort profile column and runtime (or Chef), the
+user may pin a model (only that runtime's agents with that model may be chosen) and an
+effort (bypassing steps 2–3 like `--effort`); `[models] profile` sets one profile for
+every pool and `[models] strategy` overrides the implement phase's strategy. A pool runs
+in the column of its profile (`minimal` with `economy`, `auto` by its plan's start). A
+task's explicit agent pin wins over the matrix; importance's tier floor still binds, so a
+pin never routes a `high` step to a `fast` agent.
+
+```toml
+[models]
+profile = "economy"
+[models.economy.claude]
+model = "sonnet"
+effort = "low"
+[models.quality.chef]
+model = "opus"
+```
+
 The result is clamped to `low…max`. `max` is reached automatically only through
 `quality` or a surplus on a pool whose start is `balanced`; on entry plans automatic
 effort never exceeds `high`. An explicit pin (agent, task or `--effort`) bypasses steps 2
@@ -810,12 +828,39 @@ it does not cancel the task (`openchef cancel` does). The renderer is the same o
 
 ### 12.2 TUI (v1, second milestone)
 
-`ratatui` + `crossterm`. Layout borrows from Claude Code and Codex rather than inventing one: a task
-list, a focused task view with a readable event stream (tool calls collapsed, diffs
-rendered), a bottom input with slash commands (`/agent`, `/mode`, `/permissions`,
-`/quota`, `/help`), a debate view (findings per round, who raised them, how they were
-resolved), and approvals shown as a modal that must be focused to answer (no global
-single-key approvals).
+`ratatui` + `crossterm`. The look follows Claude Code (D-045): thin rules, dim labels,
+one accent colour. The centre shows the running agents, one cell per running attempt
+(`runtime · model`, `task › step › role`, its latest events), arranged as a grid
+(default), tabs or a list beside the focused agent (`ctrl+l`, `/layout`, `[tui] layout`
+in `config.toml`); a grid that does not fit falls back to tabs. The right column holds
+the quota per pool (5-hour and weekly bars, percent, reset countdown; `~` marks cost
+estimates), the task list with each running attempt and quota waits under its task, and
+the stage tree of the opened or newest active task: a fixed four-level tree of 15 nodes
+(plan: prompt, proposal, critique, decision; delivery: first and last half of the steps,
+review, merge) that fills in post-order, the current node pulsing while agents work.
+`ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
+collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
+they were resolved) in the centre. At the bottom: the input between two rules with slash
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`); a mode line
+with the permission mode the next task starts with (`shift+tab` cycles `manual →
+acceptEdits → plan → auto` as Claude Code; the start value is the settings'
+`defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its
+workspace mode (`ctrl+t` isolated/team; running tasks keep their modes); then a status
+line (Chef, layout, agents, waiting requests). `/model` opens the model matrix (D-045): the active effort profile, the selection
+strategy, and per profile column (`economy`, `balanced`, `quality`) and row (Chef, then
+every configured runtime) a model and an effort, each `auto` (§7.4, shown as what it
+resolves to) or pinned; `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
+also writes the `[models]` tables of `config.toml` (§7.4). A custom status line works as Claude
+Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
+on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at
+most one run at a time, at most once a second, 1 s timeout; its first two lines show
+under the status line, a failure as one dim line. An agent whose request waits gets a yellow stripe and the request at the
+bottom of its cell, and the task list a `⚠ N waiting` badge. Above the input, the newest
+notable event (integration, stagnation, quota wait, request, task ending; `ctrl+e` lists
+the last 50). With no tasks yet the centre shows the icon (the stage tree at three
+levels, lit node by node; SVG in `docs/assets/openchef.svg`), a welcome line and example
+requests. `NO_COLOR` draws without colours; every state keeps its glyph. Approvals are a
+modal that must be focused to answer (no global single-key approvals).
 
 Graphical clients (a Tauri desktop app, a local web view, an editor extension) are
 post-v1 (§22). They will be ordinary clients of the daemon API (§12.3), so they need no

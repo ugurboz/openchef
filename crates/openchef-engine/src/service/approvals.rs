@@ -65,6 +65,7 @@ impl Service {
         cancel: &CancellationToken,
     ) -> Result<Approval, Error> {
         let inner = &self.inner;
+        let announcing = inner.announce.lock().await;
         let a = inner
             .store
             .create_approval(NewApproval {
@@ -82,9 +83,11 @@ impl Service {
         drop(inner.state().waiting.insert(a.id, tx));
         let _waiting = Waiting { inner, id: a.id };
         inner.approval_event(EventKind::ApprovalRequested, &a);
-        // The request was listable before the waiter existed: a decision in between
-        // found no one to wake. `settle` writes the store before it looks for the
-        // waiter, so reading the store now sees every such decision.
+        drop(announcing);
+        // `announce` keeps decisions out until the waiter exists and the request is
+        // announced; reading the store again still guards a decision written by a
+        // path that does not take it (defence in depth: `settle` writes the store
+        // before it looks for the waiter).
         let current = inner.store.approval(a.id).await?;
         if current.status != ApprovalStatus::Pending {
             return Ok(current);
@@ -144,6 +147,7 @@ impl Service {
 
     /// Writes the decision, wakes the waiter and tells the task's viewers.
     async fn settle(&self, id: i64, d: Decision) -> Result<Approval, Error> {
+        let _announcing = self.inner.announce.lock().await;
         let got = match self.inner.store.decide_approval(id, d).await {
             Ok(got) => got,
             Err(openchef_store::Error::Conflict { got, .. }) => {
@@ -174,6 +178,7 @@ impl Service {
 
     /// Settles requests a previous daemon left pending: nobody waits for them.
     pub(super) async fn expire_stale(&self) -> Result<(), Error> {
+        let _announcing = self.inner.announce.lock().await;
         for a in self.inner.store.expire_pending(RESTART_REASON).await? {
             self.inner.approval_event(EventKind::ApprovalDecided, &a);
         }

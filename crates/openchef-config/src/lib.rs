@@ -9,6 +9,7 @@ mod defaults;
 mod doctor;
 mod error;
 mod model;
+mod models;
 mod paths;
 mod raw;
 
@@ -16,7 +17,9 @@ pub use defaults::default_config;
 pub use doctor::{CommandOutput, Detector, Login, Runner, RuntimeStatus, SystemRunner};
 pub use error::Error;
 pub use model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Phase, PhaseRouting, PlanTier,
-    Pool, Provider, Quota, Runtime, Strategy,
+    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Layout, Phase, PhaseRouting,
+    PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
+pub use models::{Column, Models, Pin, Target, column};
 pub use paths::{HOME_ENV, Paths};
+pub use raw::with_models;

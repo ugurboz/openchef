@@ -268,6 +268,12 @@ pub struct AttemptWire {
     pub role: String,
     /// The agent.
     pub agent: String,
+    /// The CLI it runs on (`claude`, `codex`, `agy`); older daemons send none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runtime: String,
+    /// The model passed to the CLI; empty for the CLI's default or from older daemons.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     /// Its pool.
     pub pool: String,
     /// Its status.
@@ -289,6 +295,8 @@ impl From<&Attempt> for AttemptWire {
             step: a.step_index,
             role: a.role.to_string(),
             agent: a.agent.clone(),
+            runtime: a.runtime.clone(),
+            model: a.model.clone(),
             pool: a.pool.clone(),
             status: a.status.to_string(),
             outcome: a.outcome.clone(),
@@ -311,6 +319,10 @@ pub struct FindingWire {
     /// [`FindingWire::phase`]).
     #[serde(default, rename = "phase", skip_serializing_if = "String::is_empty")]
     pub phase_name: String,
+    /// The attempt (reviewer, critic, auditor) that raised it; none for a failing
+    /// verification or from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<i64>,
     /// The review round, from 1.
     pub round: u32,
     /// The reviewer's id for it (`F1`), stable across rounds.

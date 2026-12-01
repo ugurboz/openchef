@@ -14,6 +14,7 @@ pub mod quota;
 mod router;
 mod sandbox;
 mod server;
+mod settings;
 mod spawn;
 mod tasks;
 
@@ -62,8 +63,8 @@ pub enum Error {
     /// Talking to the daemon failed.
     #[error(transparent)]
     Api(#[from] openchef_api::Error),
-    /// The daemon socket is not available on this platform yet (Windows: R3.3).
-    #[error("daemon: the daemon socket is not available on this platform yet")]
+    /// The daemon socket is not available on this platform (neither Unix nor Windows).
+    #[error("daemon: the daemon socket is not available on this platform")]
     Unsupported,
     /// A file system or socket operation failed.
     #[error("daemon: {context}: {source}")]

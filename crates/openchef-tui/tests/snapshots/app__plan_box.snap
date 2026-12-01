@@ -2,27 +2,27 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 24)"
 ---
-┌ tasks ───────────────────────────┐┌ task aaaaaaaaa1 ─────────────────────────────────────────────┐
-│◆ aaaaaaaaa1 add rate limiting    ││⏸ awaiting_approval  pipeline, team, high importance          │
-│✔ bbbbbbbbb2 older but finished   ││press p to review the plan  openchef/aaaaaaaaa1  steps 1/2  de│
-│                                  ││add rate limiting                                             │
-│                ┌ plan — y approve · x reject · e edit · ↑↓ scroll · esc close ──┐                │
-│                │ Rate limiting                                                  │                │
-│                │                                                                │                │
-│                │ 1. middleware  [high]                                          │                │
-│                │    files   src/limit.rs                                        │                │
-│                │    verify  cargo test                                          │                │
-│                │    why     the core of it                                      │                │
-│                │                                                                │                │
-│                │ Open council findings:                                         │                │
-│                │   gpt/F1 [major] no burst limit                                │                │
-│                └────────────────────────────────────────────────────────────────┘                │
-│                                  ││                                                              │
-│                                  ││                                                              │
-│                                  ││                                                              │
-│                                  ││                                                              │
-└──────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
-┌ request ─────────────────────────────────────────────────────────────────────────────────────────┐
-│press / for commands or i to type a request                                                       │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
-↑↓ scroll  pgup/pgdn page  home/end  esc tasks  / command
+ ◉ OpenChef                                                                     ● 1 task · 0 agents
+ task aaaaaaaaa1                                                │ Quota
+⏸ awaiting_approval  pipeline, team, high importance            │ reading…
+press p to review the plan  openchef/aaaaaaaaa1  steps 1/2  deba│
+add rate limiting┌ plan — y approve · x reject · e edit · ↑↓ scroll · esc close ──┐
+waiting for event│ Rate limiting                                                  │rate limiting
+                 │                                                                │r but finished
+                 │ 1. middleware  [high]                                          │
+                 │    files   src/limit.rs                                        │aaaaa1
+                 │    verify  cargo test                                          │
+                 │    why     the core of it                                      │───────╮
+                 │                                                                │       ○
+                 │ Open council findings:                                         │   ╭───┴───╮
+                 │   gpt/F1 [major] no burst limit                                │   ○       ○
+                 └────────────────────────────────────────────────────────────────┘ ╭─┴─╮   ╭─┴─╮
+                                                                │   ●   ●   ●   ●   ●   ◉   ○   ○
+                                                                │ ◉ delivery › implement › last ste…
+                                                                │ 8/15 stages
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · d debate · esc tasks · tab agents
+ ◉ Chef — · grid · 0 agents

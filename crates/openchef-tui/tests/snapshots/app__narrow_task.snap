@@ -2,15 +2,15 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 60, 12)"
 ---
-┌ task aaaaaaaaa1 ─────────────────────────────────────────┐
-│◆ running  pipeline, team, high importance                │
-│openchef/aaaaaaaaa1  steps 1/2  debate 2/8                │
-│add rate limiting                                         │
-│  ● Bash  cargo test                                      │
-│  All tests pass.                                         │
-│  Done                                                    │
-└──────────────────────────────────────────────────────────┘
-┌ request ─────────────────────────────────────────────────┐
-│press / for commands or i to type a request               │
-└──────────────────────────────────────────────────────────┘
-↑↓ scroll  pgup/pgdn page  home/end  esc tasks  / command
+ ◉ OpenChef                             ● 1 task · 0 agents
+ task aaaaaaaaa1
+● running  pipeline, team, high importance
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8
+add rate limiting
+  Done
+
+────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · d deba
+ ◉ Chef — · grid · 0 agents

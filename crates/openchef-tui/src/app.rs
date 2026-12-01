@@ -1,8 +1,11 @@
 //! The TUI's state and how it changes (D-043): `update` turns a message into new state
 //! and the daemon calls to make. No I/O happens here.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use openchef_api::{DecideParams, PlanResult, QuotaResult, RunParams, TaskDetail, TaskWire};
+use openchef_config::Layout;
 use openchef_core::Approval;
 use openchef_engine::{Event, EventKind};
 
@@ -27,6 +30,10 @@ pub enum Msg {
     Disconnected(String),
     /// The task list.
     Tasks(Vec<TaskWire>),
+    /// The custom status line's output, or why it failed.
+    StatusLine(Result<Vec<String>, String>),
+    /// The `/model` matrix.
+    Settings(Box<openchef_api::SettingsWire>),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -116,11 +123,25 @@ pub enum Cmd {
     },
     /// Store an edited plan.
     SavePlan(Box<openchef_api::EditParams>),
+    /// Read the `/model` matrix.
+    GetSettings,
+    /// Replace the `/model` matrix; `persist` also writes `config.toml`.
+    SetSettings {
+        /// The matrix.
+        settings: Box<openchef_api::SettingsWire>,
+        /// Write the config file too.
+        persist: bool,
+    },
+    /// Run the custom status line command with this JSON on its stdin (handled by the
+    /// session, not the daemon).
+    StatusLine(String),
 }
 
 /// Which pane keys go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    /// The running agents in the centre.
+    Agents,
     /// The task list.
     List,
     /// The opened task.
@@ -153,6 +174,15 @@ pub enum Modal {
         index: usize,
         /// A question's typed answer.
         answer: input::Line,
+    },
+    /// `/model`: the matrix, once read; the selected row and column.
+    Model {
+        /// The matrix.
+        settings: Option<Box<openchef_api::SettingsWire>>,
+        /// The row: profile, selection, then Chef and the runtimes.
+        row: usize,
+        /// The column of a matrix row.
+        column: usize,
     },
     /// A pipeline's plan.
     Plan {
@@ -196,10 +226,16 @@ pub struct Opened {
     pub transcript: Transcript,
     /// Lines scrolled back from the end; 0 follows new events.
     pub back: usize,
+    /// The debate view instead of the events (`d`).
+    pub debate: bool,
 }
 
 /// The whole TUI state.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent screen switches, not a state machine"
+)]
 pub struct App {
     /// The tasks, unfinished first, newest first.
     pub tasks: Vec<TaskWire>,
@@ -231,26 +267,88 @@ pub struct App {
     pub approvals: Vec<Approval>,
     /// The focused box, if open.
     pub modal: Option<Modal>,
+    /// How the centre arranges the agents (D-045).
+    pub layout: Layout,
+    /// The right column is shown (`ctrl+b`).
+    pub side: bool,
+    /// The detail of every unfinished task, for the agents and their places.
+    pub details: BTreeMap<String, TaskDetail>,
+    /// Each running attempt's events, by attempt id.
+    pub streams: BTreeMap<i64, Transcript>,
+    /// Tasks this connection watches.
+    pub watching: BTreeSet<String>,
+    /// The focused agent (index into [`App::agents`]).
+    pub cell: usize,
+    /// The focused agent fills the centre.
+    pub zoom: bool,
+    /// The time now, set by the runtime before each update; countdowns use it.
+    pub now: Option<time::OffsetDateTime>,
+    /// Ticks since start: the quota refresh period and the stage tree's pulse.
+    pub ticks: u64,
+    /// The pools' quota, for the right column.
+    pub quota: Option<QuotaResult>,
+    /// `/quota` asked for the popup with the next answer.
+    pub quota_popup: bool,
+    /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
+    pub default_permissions: String,
+    /// The custom status line command (`[tui.statusline] command`).
+    pub statusline: Option<String>,
+    /// Its last output (at most two lines), or why it failed.
+    pub status_extra: Vec<String>,
+    /// The command is running; the next run waits for it.
+    pub status_busy: bool,
+    /// Draw without colours (`NO_COLOR`); states stay readable through their glyphs.
+    pub no_color: bool,
+    /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
+    /// newest shows above the input.
+    pub happenings: Vec<String>,
 }
+
+/// The most notable events kept for `ctrl+e`.
+pub const HAPPENINGS: usize = 50;
+
+/// Permission modes `shift+tab` cycles through, as Claude Code (§9.1); `dontAsk` and
+/// `bypassPermissions` come only from flags or settings.
+pub const PERMISSION_CYCLE: [&str; 4] = ["manual", "acceptEdits", "plan", "auto"];
+
+/// Ticks between two quota refreshes.
+pub const QUOTA_EVERY: u64 = 15;
 
 impl Default for App {
     fn default() -> Self {
         Self {
             tasks: Vec::new(),
             selected: 0,
-            focus: Focus::List,
+            focus: Focus::Agents,
             opened: None,
             link: Link::Connecting,
             notice: None,
             rows: 24,
             quit: false,
             input: input::Line::default(),
-            back_to: Focus::List,
+            back_to: Focus::Agents,
             options: Options::default(),
             cwd: String::new(),
             popup: None,
             approvals: Vec::new(),
             modal: None,
+            layout: Layout::Grid,
+            side: true,
+            details: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            watching: BTreeSet::new(),
+            cell: 0,
+            zoom: false,
+            now: None,
+            ticks: 0,
+            quota: None,
+            quota_popup: false,
+            default_permissions: "manual".to_owned(),
+            statusline: None,
+            status_extra: Vec::new(),
+            status_busy: false,
+            happenings: Vec::new(),
+            no_color: false,
         }
     }
 }
@@ -258,6 +356,11 @@ impl Default for App {
 /// Whether a task status is final (`done`, `failed`, `cancelled`).
 fn terminal(status: &str) -> bool {
     matches!(status, "done" | "failed" | "cancelled")
+}
+
+/// Whether a task has agents at work, so the centre follows it.
+fn active(status: &str) -> bool {
+    !openchef_api::finished(status)
 }
 
 impl App {
@@ -280,13 +383,20 @@ impl App {
                 self.rows = rows;
                 Vec::new()
             }
-            Msg::Tick => self.refresh(),
+            Msg::Tick => self.tick(),
+            Msg::Settings(s) => {
+                self.got_settings(*s);
+                Vec::new()
+            }
+            Msg::StatusLine(out) => self.status_line_done(out),
             Msg::Connected => {
                 self.link = Link::Up;
                 self.notice = None;
-                let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals];
+                // A new connection has no watches: the task list re-establishes them.
+                self.watching.clear();
+                let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Quota];
                 if let Some(o) = &self.opened {
-                    // A new connection has no watches: watch again from the start.
+                    self.watching.insert(o.id.clone());
                     cmds.push(Cmd::Watch(o.id.clone()));
                     cmds.push(Cmd::Get(o.id.clone()));
                 }
@@ -298,9 +408,10 @@ impl App {
             }
             Msg::Tasks(tasks) => {
                 self.set_tasks(tasks);
-                Vec::new()
+                self.follow()
             }
             Msg::Detail(d) => {
+                self.set_detail(&d);
                 if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
                     o.detail = Some(*d);
                 }
@@ -311,6 +422,7 @@ impl App {
                 events,
                 omitted,
             } => {
+                self.replay_streams(&events);
                 if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
                     o.transcript = Transcript::default();
                     if omitted > 0 {
@@ -326,6 +438,7 @@ impl App {
             }
             Msg::Event(ev) => self.event(&ev),
             Msg::WatchEnded { id, reason } => {
+                self.watching.remove(&id);
                 if self.opened.as_ref().is_some_and(|o| o.id == id) {
                     self.notice = Some(format!("stopped following {id}: {reason}"));
                 }
@@ -346,7 +459,10 @@ impl App {
                 self.refresh()
             }
             Msg::Quota(q) => {
-                self.popup = Some(crate::prompting::quota_popup(&q));
+                if std::mem::take(&mut self.quota_popup) {
+                    self.popup = Some(crate::prompting::quota_popup(&q));
+                }
+                self.quota = Some(*q);
                 Vec::new()
             }
             Msg::Approvals(list) => {
@@ -362,16 +478,95 @@ impl App {
         }
     }
 
-    /// The periodic refresh: the list, and the opened task's header.
+    /// The periodic refresh: the list, the requests, and the detail of every task the
+    /// centre follows or the task pane shows.
     pub(crate) fn refresh(&self) -> Vec<Cmd> {
         if self.link != Link::Up {
             return Vec::new();
         }
         let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals];
-        if let Some(o) = &self.opened {
-            cmds.push(Cmd::Get(o.id.clone()));
+        let opened = self.opened.as_ref().map(|o| o.id.clone());
+        for id in self.details.keys().chain(opened.iter()) {
+            let get = Cmd::Get(id.clone());
+            if !cmds.contains(&get) {
+                cmds.push(get);
+            }
         }
         cmds
+    }
+
+    /// Watches every unfinished task and stops watching the others (the opened task
+    /// stays watched), so each running agent's events arrive.
+    fn follow(&mut self) -> Vec<Cmd> {
+        let want: BTreeSet<String> = self
+            .tasks
+            .iter()
+            .filter(|t| active(&t.status))
+            .map(|t| t.id.clone())
+            .collect();
+        let opened = self.opened.as_ref().map(|o| o.id.clone());
+        let mut cmds = Vec::new();
+        for id in &want {
+            if self.watching.insert(id.clone()) {
+                cmds.push(Cmd::Watch(id.clone()));
+                cmds.push(Cmd::Get(id.clone()));
+            }
+        }
+        let stale: Vec<String> = self
+            .watching
+            .iter()
+            .filter(|id| !want.contains(*id) && opened.as_ref() != Some(*id))
+            .cloned()
+            .collect();
+        for id in stale {
+            self.watching.remove(&id);
+            cmds.push(Cmd::Unwatch(id));
+        }
+        self.details.retain(|id, _| want.contains(id));
+        self.prune_streams();
+        cmds
+    }
+
+    /// Whether the centre follows task `id` (it is unfinished), so it stays watched.
+    fn followed(&self, id: &str) -> bool {
+        self.tasks.iter().any(|t| t.id == id && active(&t.status))
+    }
+
+    /// Keeps the detail of an unfinished task for the centre.
+    fn set_detail(&mut self, d: &TaskDetail) {
+        if active(&d.task.status) {
+            self.details.insert(d.task.id.clone(), d.clone());
+        } else {
+            self.details.remove(&d.task.id);
+        }
+        self.prune_streams();
+    }
+
+    /// Drops the streams of attempts that no longer run.
+    fn prune_streams(&mut self) {
+        let live: BTreeSet<i64> = self
+            .details
+            .values()
+            .flat_map(|d| d.attempts.iter())
+            .filter(|a| crate::agents::running(a))
+            .map(|a| a.id)
+            .collect();
+        self.streams.retain(|id, _| live.contains(id));
+    }
+
+    /// A watch's replay rebuilds the streams of the attempts it mentions.
+    fn replay_streams(&mut self, events: &[Event]) {
+        let mut seen = BTreeSet::new();
+        for ev in events {
+            if let Some(attempt) = ev.attempt {
+                if seen.insert(attempt) {
+                    self.streams.insert(attempt, Transcript::default());
+                }
+                if let Some(t) = self.streams.get_mut(&attempt) {
+                    let _added = t.push(ev);
+                }
+            }
+        }
     }
 
     /// Sorts the list (unfinished first, newest first) and keeps the selected task.
@@ -390,14 +585,35 @@ impl App {
     }
 
     fn event(&mut self, ev: &Event) -> Vec<Cmd> {
+        if let Some(line) = crate::footer::happening(ev) {
+            self.happenings.push(line);
+            let over = self.happenings.len().saturating_sub(HAPPENINGS);
+            self.happenings.drain(..over);
+        }
+        if let Some(attempt) = ev.attempt {
+            let _added = self.streams.entry(attempt).or_default().push(ev);
+        }
+        let follows = self.followed(ev.task.as_str());
         let Some(o) = self.opened.as_mut().filter(|o| o.id == ev.task.as_str()) else {
-            return Vec::new();
+            // A new attempt or a status change of a followed task: read its detail again.
+            return if follows
+                && matches!(
+                    ev.kind,
+                    EventKind::TaskStatus | EventKind::AttemptStarted | EventKind::AttemptEnded
+                ) {
+                vec![Cmd::Get(ev.task.to_string()), Cmd::RefreshTasks]
+            } else {
+                Vec::new()
+            };
         };
         let added = o.transcript.push(ev);
         if o.back > 0 {
             o.back += added; // keep what the user scrolled to in place
         }
-        if ev.kind == EventKind::TaskStatus {
+        if matches!(
+            ev.kind,
+            EventKind::TaskStatus | EventKind::AttemptStarted | EventKind::AttemptEnded
+        ) {
             return vec![Cmd::Get(o.id.clone()), Cmd::RefreshTasks];
         }
         Vec::new()
@@ -414,6 +630,35 @@ impl App {
         }
         if self.popup.take().is_some() {
             return Vec::new(); // any key closes the box
+        }
+        if k.code == KeyCode::BackTab && self.modal.is_none() {
+            self.cycle_permissions();
+            return Vec::new();
+        }
+        if k.modifiers.contains(KeyModifiers::CONTROL) && self.modal.is_none() {
+            if k.code == KeyCode::Char('t') {
+                self.toggle_mode();
+                return Vec::new();
+            }
+            if k.code == KeyCode::Char('l') {
+                self.set_layout(next_layout(self.layout));
+                return Vec::new();
+            }
+            if k.code == KeyCode::Char('b') {
+                self.side = !self.side;
+                return Vec::new();
+            }
+            if k.code == KeyCode::Char('e') {
+                self.popup = Some(crate::app::Popup {
+                    title: "events".to_owned(),
+                    lines: if self.happenings.is_empty() {
+                        vec!["nothing notable yet".to_owned()]
+                    } else {
+                        self.happenings.iter().rev().cloned().collect()
+                    },
+                });
+                return Vec::new();
+            }
         }
         if self.modal.is_some() {
             return self.modal_key(k);
@@ -441,6 +686,7 @@ impl App {
             return Vec::new();
         }
         match self.focus {
+            Focus::Agents => self.agents_key(k.code),
             Focus::List => self.list_key(k.code),
             Focus::Task => {
                 self.task_key(k.code);
@@ -466,6 +712,7 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => return self.open(),
             KeyCode::Tab if self.opened.is_some() => self.focus = Focus::Task,
+            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Agents,
             KeyCode::Char('r') => return self.refresh(),
             KeyCode::Char('q') => self.quit = true,
             _ => {}
@@ -483,19 +730,129 @@ impl App {
             self.focus = Focus::List;
             return;
         };
-        let max = o.transcript.len();
+        let max = if o.debate {
+            o.detail
+                .as_ref()
+                .map_or(0, |d| crate::debate::lines(d).len())
+        } else {
+            o.transcript.len()
+        };
         match code {
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') | KeyCode::Tab => {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                 self.focus = Focus::List;
             }
+            KeyCode::Tab => self.focus = Focus::Agents,
             KeyCode::Up | KeyCode::Char('k') => o.back = (o.back + 1).min(max),
             KeyCode::Down | KeyCode::Char('j') => o.back = o.back.saturating_sub(1),
             KeyCode::PageUp => o.back = (o.back + page).min(max),
             KeyCode::PageDown => o.back = o.back.saturating_sub(page),
             KeyCode::Home | KeyCode::Char('g') => o.back = max,
             KeyCode::End | KeyCode::Char('G') => o.back = 0,
+            KeyCode::Char('d') => {
+                o.debate = !o.debate;
+                // The debate reads from the top, the events from the newest.
+                o.back = if o.debate {
+                    o.detail
+                        .as_ref()
+                        .map_or(0, |d| crate::debate::lines(d).len())
+                } else {
+                    0
+                };
+            }
             _ => {}
         }
+    }
+
+    /// One second passed: refresh, now and then the quota, and the status line command
+    /// when it is not still running.
+    fn tick(&mut self) -> Vec<Cmd> {
+        self.ticks += 1;
+        let mut cmds = self.refresh();
+        if !cmds.is_empty() && self.ticks.is_multiple_of(QUOTA_EVERY) {
+            cmds.push(Cmd::Quota);
+        }
+        if self.statusline.is_some() && !self.status_busy {
+            self.status_busy = true;
+            cmds.push(Cmd::StatusLine(crate::footer::status_input(self)));
+        }
+        cmds
+    }
+
+    /// Keeps the status line command's first two lines, or says why it failed.
+    fn status_line_done(&mut self, out: Result<Vec<String>, String>) -> Vec<Cmd> {
+        self.status_busy = false;
+        self.status_extra = match out {
+            Ok(lines) => lines.into_iter().take(2).collect(),
+            Err(why) => vec![format!("status line: {why}")],
+        };
+        Vec::new()
+    }
+
+    /// The permission mode the next task starts with.
+    #[must_use]
+    pub fn permissions(&self) -> &str {
+        self.options
+            .permissions
+            .as_deref()
+            .unwrap_or(&self.default_permissions)
+    }
+
+    /// The workspace mode the next pipeline starts with.
+    #[must_use]
+    pub fn mode(&self) -> &str {
+        self.options.mode.as_deref().unwrap_or("isolated")
+    }
+
+    /// `shift+tab`: the next permission mode for new tasks, as Claude Code cycles.
+    fn cycle_permissions(&mut self) {
+        let at = PERMISSION_CYCLE
+            .iter()
+            .position(|m| *m == self.permissions());
+        let next = at.map_or(0, |i| (i + 1) % PERMISSION_CYCLE.len());
+        self.options.permissions = Some(PERMISSION_CYCLE[next].to_owned());
+    }
+
+    /// `ctrl+t`: isolated ↔ team for new pipelines; running tasks keep theirs.
+    fn toggle_mode(&mut self) {
+        let next = if self.mode() == "team" {
+            "isolated"
+        } else {
+            "team"
+        };
+        self.options.mode = Some(next.to_owned());
+        self.notice = Some(format!(
+            "new pipelines start in {next} mode; running tasks keep theirs"
+        ));
+    }
+
+    /// Sets the layout and says so.
+    pub(crate) fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.notice = Some(format!("layout: {layout}"));
+    }
+
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: keys without a binding do nothing"
+    )]
+    fn agents_key(&mut self, code: KeyCode) -> Vec<Cmd> {
+        let count = self.agents().len();
+        let at = self.cell_index(count);
+        match code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h' | 'k') => {
+                self.cell = at.saturating_sub(1);
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l' | 'j') => {
+                self.cell = (at + 1).min(count.saturating_sub(1));
+            }
+            KeyCode::Enter if count > 0 => self.zoom = true,
+            KeyCode::Esc => self.zoom = false,
+            KeyCode::Tab => self.focus = Focus::List,
+            KeyCode::Char('r') => return self.refresh(),
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+        Vec::new()
     }
 
     /// Opens the selected task: watch it (and stop watching the previous one).
@@ -517,7 +874,11 @@ impl App {
             return Vec::new();
         }
         let mut cmds = Vec::new();
-        if let Some(old) = self.opened.take() {
+        if let Some(old) = self.opened.take()
+            && !self.followed(&old.id)
+        {
+            // A task the centre follows stays watched.
+            self.watching.remove(&old.id);
             cmds.push(Cmd::Unwatch(old.id));
         }
         self.opened = Some(Opened {
@@ -525,10 +886,26 @@ impl App {
             detail: None,
             transcript: Transcript::default(),
             back: 0,
+            debate: false,
         });
         self.notice = None;
-        cmds.push(Cmd::Watch(id.clone()));
+        if self.watching.insert(id.clone()) {
+            cmds.push(Cmd::Watch(id.clone()));
+        } else {
+            // Already watched for the centre: the task pane needs the replay too.
+            cmds.push(Cmd::Unwatch(id.clone()));
+            cmds.push(Cmd::Watch(id.clone()));
+        }
         cmds.push(Cmd::Get(id));
         cmds
+    }
+}
+
+/// The layout `ctrl+l` switches to.
+const fn next_layout(l: Layout) -> Layout {
+    match l {
+        Layout::Grid => Layout::Tabs,
+        Layout::Tabs => Layout::List,
+        Layout::List => Layout::Grid,
     }
 }

@@ -17,6 +17,19 @@ use clap::CommandFactory as _;
 use crate::cli::{Cli, Command, McpCommand, PENDING};
 use crate::{Deps, exit};
 
+/// What the TUI starts with: `[tui]` from `config.toml` and the settings' default
+/// permission mode for this directory. A missing or invalid file gives the defaults
+/// (`openchef doctor` reports it; the TUI still opens).
+fn tui_start(paths: &openchef_config::Paths) -> openchef_tui::Start {
+    let tui = openchef_config::Config::load(&paths.config)
+        .map_or_else(|_| openchef_config::Tui::default(), |c| c.tui);
+    let cwd = std::env::current_dir().ok();
+    let permissions = openchef_permissions::load(Some(&paths.settings), cwd.as_deref())
+        .map_or_else(|_| openchef_core::PermissionMode::Manual, |p| p.mode)
+        .to_string();
+    openchef_tui::Start { tui, permissions }
+}
+
 /// Runs the parsed command and returns its exit code.
 pub(crate) fn dispatch(
     cli: Cli,
@@ -30,7 +43,7 @@ pub(crate) fn dispatch(
         None => {
             if terminal(deps) {
                 let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(tasks::tui_connect(deps, &paths), None)?;
+                openchef_tui::run(tasks::tui_connect(deps, &paths), None, tui_start(&paths))?;
                 return Ok(exit::OK);
             }
             write!(out, "{}", Cli::command().render_long_help())?;
@@ -103,7 +116,11 @@ pub(crate) fn dispatch(
                 && terminal(deps)
             {
                 let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(tasks::tui_connect(deps, &paths), Some(request))?;
+                openchef_tui::run(
+                    tasks::tui_connect(deps, &paths),
+                    Some(request),
+                    tui_start(&paths),
+                )?;
                 return Ok(exit::OK);
             }
             match PENDING.iter().find(|(n, _)| *n == name) {

@@ -2,19 +2,19 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&live(), 100, 16)"
 ---
-┌ tasks ───────────────────────────┐┌ task aaaaaaaaa1 ─────────────────────────────────────────────┐
-│◆ aaaaaaaaa1 add rate limiting    ││◆ running  pipeline, team, high importance                    │
-│✔ bbbbbbbbb2 older but finished   ││openchef/aaaaaaaaa1  steps 1/2  debate 2/8                    │
-│                                  ││add rate limiting                                             │
-│                                  ││▸ Step 2: two                                                 │
-│                                  ││  ● Bash  cargo test                                          │
-│                                  ││  All tests pass.                                             │
-│                                  ││  Done                                                        │
-│                                  ││                                                              │
-│                                  ││                                                              │
-│                                  ││                                                              │
-└──────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
-┌ request ─────────────────────────────────────────────────────────────────────────────────────────┐
-│press / for commands or i to type a request                                                       │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
-↑↓ scroll  pgup/pgdn page  home/end  esc tasks  / command
+ ◉ OpenChef                                                                     ● 1 task · 0 agents
+ task aaaaaaaaa1                                                │ Quota
+● running  pipeline, team, high importance                      │
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                      │ Tasks
+add rate limiting                                               │ ● aaaaaaaaa1 add rate limiting
+▸ Step 2: two                                                   │ ✓ bbbbbbbbb2 older but finished
+  ● Bash  cargo test                                            │ Stage tree · aaaaaaaaa1
+  All tests pass.                                               │                 ○
+  Done                                                          │         ╭───────┴───────╮
+                                                                │         ●               ○
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · d debate · esc tasks · tab agents
+ ◉ Chef — · grid · 0 agents

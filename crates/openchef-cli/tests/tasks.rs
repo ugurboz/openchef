@@ -1,6 +1,5 @@
 //! Ported from `internal/cli/{tasks,daemon}_test.go`: the task and daemon commands
 //! against an in-process daemon with a fake agent instead of real CLIs.
-#![cfg(unix)] // the daemon socket arrives on Windows with R3.3
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -303,12 +302,30 @@ fn start_daemon(
     (shutdown, thread)
 }
 
+/// Waits until the daemon accepts a connection. The socket file alone is not enough:
+/// it exists from `bind`, but connections are refused until `listen` (seen on Linux CI).
+/// Called from inside the CLI's runtime, so the dialling runs on a thread of its own.
 fn wait_for_socket(paths: &Paths) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !paths.socket.exists() {
-        assert!(Instant::now() < deadline, "daemon did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let socket = paths.socket.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match rt.block_on(openchef_api::Client::dial(&socket, "test")) {
+                Ok(c) => {
+                    c.close();
+                    return;
+                }
+                Err(e) => assert!(Instant::now() < deadline, "daemon did not start: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })
+    .join()
+    .unwrap();
 }
 
 impl CliEnv {
@@ -330,6 +347,9 @@ impl CliEnv {
             &["init", "--quiet", "--initial-branch=main"][..],
             &["config", "user.name", "Test"],
             &["config", "user.email", "t@example.com"],
+            // Windows runners set core.autocrlf=true globally; the tests compare
+            // file contents byte for byte after git rewrites them.
+            &["config", "core.autocrlf", "false"],
             &["commit", "--quiet", "--allow-empty", "-m", "initial"],
         ] {
             git(&repo, args);
@@ -1314,6 +1334,18 @@ fn e2e_high_pipeline_isolated_across_providers() {
         !plan.contains("F1"),
         "the audit's findings are not the plan's:\n{plan}"
     );
+    let (_, json_out, _) = e.cli(&["status", &id, "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    let audit = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["phase"] == "audit")
+        .unwrap();
+    assert!(
+        audit["attempt"].as_i64().is_some(),
+        "who raised it: {audit}"
+    );
     let (code, merged, err) = e.cli(&["merge", &id]);
     assert_eq!(code, exit::OK, "{err}");
     assert!(merged.starts_with("fast-forwarded"), "{merged}");
@@ -1509,8 +1541,14 @@ fn tui_lists_and_follows_a_task() {
             }
             match &app.opened {
                 None if !app.tasks.is_empty() => {
+                    // The agents have the keys at start (D-045): tab to the task list.
+                    let k = if app.focus == openchef_tui::Focus::List {
+                        crossterm::event::KeyCode::Enter
+                    } else {
+                        crossterm::event::KeyCode::Tab
+                    };
                     Control::Inject(Msg::Key(crossterm::event::KeyEvent::new(
-                        crossterm::event::KeyCode::Enter,
+                        k,
                         crossterm::event::KeyModifiers::NONE,
                     )))
                 }
@@ -1693,7 +1731,13 @@ fn tui_approves_a_plan() {
             );
             let Some(o) = &app.opened else {
                 return if app.tasks.iter().any(|t| t.id == id) {
-                    Control::Inject(Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)))
+                    // The agents have the keys at start (D-045): tab to the task list.
+                    let k = if app.focus == openchef_tui::Focus::List {
+                        KeyCode::Enter
+                    } else {
+                        KeyCode::Tab
+                    };
+                    Control::Inject(Msg::Key(KeyEvent::new(k, KeyModifiers::NONE)))
                 } else {
                     Control::Continue
                 };
@@ -1702,7 +1746,15 @@ fn tui_approves_a_plan() {
             match (&app.modal, status) {
                 (None, Some("awaiting_approval")) => press('p'),
                 (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
-                (None, Some("done")) => Control::Stop,
+                // The detail can report done before the event reaches the transcript.
+                (None, Some("done"))
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done")) =>
+                {
+                    Control::Stop
+                }
                 _ => Control::Continue,
             }
         };

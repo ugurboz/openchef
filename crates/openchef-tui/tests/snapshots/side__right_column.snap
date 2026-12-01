@@ -1,0 +1,38 @@
+---
+source: crates/openchef-tui/tests/side.rs
+expression: "screen(&app, 140, 34)"
+---
+ ◉ OpenChef · /work/repo                                                                                               ● 2 tasks · 2 agents
+›✻ claude · m   aaaaaaaaa1 › step 2/3 › implement                                                 2h00m │ Quota
+  waiting for output…                                                                                   │ claude  5h ███████░░░  68% ↻ 1h42m
+                                                                                                        │         7d ████░░░░░░  41% ↻ 3d
+                                                                                                        │ codex   5h █████████░ ~93% ↻ 20m
+                                                                                                        │ agy     unknown
+                                                                                                        │
+                                                                                                        │ Tasks
+                                                                                                        │ ● aaaaaaaaa1 cancel a booking w…
+                                                                                                        │   step 2 implement ✻ claude
+                                                                                                        │   step 1 review    ◆ codex
+                                                                                                        │ ⏸ bbbbbbbbb2 cancel a booking w…
+                                                                                                        │   ⏸ quota · 1h12m
+                                                                                                        │
+                                                                                                        │
+────────────────────────────────────────────────────────────────────────────────────────────────────────│
+ ◆ codex · m   aaaaaaaaa1 › step 1/3 › review                                                     2h00m │
+  waiting for output…                                                                                   │
+                                                                                                        │ Stage tree · aaaaaaaaa1
+                                                                                                        │                 ○
+                                                                                                        │         ╭───────┴───────╮
+                                                                                                        │         ●               ○
+                                                                                                        │     ╭───┴───╮       ╭───┴───╮
+                                                                                                        │     ●       ●       ○       ○
+                                                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+                                                                                                        │   ●   ●   ●   ●   ◉   ○   ○   ○
+                                                                                                        │ ◉ delivery › implement › first st…
+                                                                                                        │ 7/15 stages
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · ctrl+l layout
+ ◉ Chef — · grid · 2 agents

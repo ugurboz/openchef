@@ -56,17 +56,28 @@ fn notice(id: &str, text: &str) -> Event {
     e
 }
 
-/// An app connected to a daemon with two tasks.
+/// An app connected to a daemon with two tasks, the task list focused.
 fn connected() -> App {
     let mut app = App::default();
     assert_eq!(
         app.update(Msg::Connected),
-        [Cmd::RefreshTasks, Cmd::RefreshApprovals]
+        [Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Quota]
     );
-    app.update(Msg::Tasks(vec![
-        task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
-        task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
-    ]));
+    assert_eq!(
+        app.update(Msg::Tasks(vec![
+            task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
+            task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
+        ])),
+        [Cmd::Watch(A.into()), Cmd::Get(A.into())],
+        "the running task is followed for the centre"
+    );
+    assert_eq!(
+        app.focus,
+        Focus::Agents,
+        "the agents have the keys at start"
+    );
+    app.update(key(KeyCode::Tab));
+    assert_eq!(app.focus, Focus::List);
     app
 }
 
@@ -99,7 +110,12 @@ fn opening_watches_and_switching_unwatches() {
     let mut app = connected();
     assert_eq!(
         app.update(key(KeyCode::Enter)),
-        [Cmd::Watch(A.into()), Cmd::Get(A.into())]
+        [
+            Cmd::Unwatch(A.into()),
+            Cmd::Watch(A.into()),
+            Cmd::Get(A.into())
+        ],
+        "watched for the centre already: watched again for the replay"
     );
     assert_eq!(app.focus, Focus::Task);
     assert_eq!(
@@ -114,11 +130,8 @@ fn opening_watches_and_switching_unwatches() {
     app.update(key(KeyCode::Down));
     assert_eq!(
         app.update(key(KeyCode::Enter)),
-        [
-            Cmd::Unwatch(A.into()),
-            Cmd::Watch(B.into()),
-            Cmd::Get(B.into())
-        ]
+        [Cmd::Watch(B.into()), Cmd::Get(B.into())],
+        "the running task stays watched for the centre"
     );
 }
 
@@ -173,6 +186,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
         [
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
+            Cmd::Quota,
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
         ]
@@ -570,4 +584,497 @@ fn plan_box() {
     app.update(key(KeyCode::Char('p')));
     app.update(Msg::Plan(Box::new(plan_result(A))));
     insta::assert_snapshot!(screen(&app, 100, 24));
+}
+
+/// A task whose debate went through every phase.
+fn debated() -> TaskDetail {
+    let mut d = detail(A);
+    let attempts = json!([
+        {"id": 2, "step": 0, "role": "council", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 4, "step": 1, "role": "review", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 5, "step": 1, "role": "review", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 9, "step": 0, "role": "audit", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"}
+    ]);
+    d.attempts = serde_json::from_value(attempts).unwrap();
+    let f = |step: u32,
+             phase: &str,
+             round: u32,
+             attempt: Option<i64>,
+             id: &str,
+             sev: &str,
+             status: &str,
+             note: Option<&str>| {
+        json!({"step": step, "phase": phase, "round": round, "attempt": attempt, "id": id,
+            "severity": sev, "file": "src/limit.rs", "line": 12, "claim": format!("{id} is wrong"),
+            "evidence": "e", "fix": "f", "status": status, "note": note})
+    };
+    d.findings = serde_json::from_value(json!([
+        f(0, "council", 1, Some(2), "gpt/F1", "major", "fixed", None),
+        f(1, "review", 1, Some(4), "F1", "blocker", "fixed", None),
+        f(
+            1,
+            "review",
+            1,
+            Some(4),
+            "F2",
+            "major",
+            "disputed",
+            Some("the test covers it")
+        ),
+        f(
+            1,
+            "review",
+            2,
+            Some(5),
+            "F3",
+            "major",
+            "dismissed",
+            Some("arbiter: not a defect")
+        ),
+        f(0, "audit", 1, None, "V1", "blocker", "open", None),
+        f(0, "audit", 1, Some(9), "F1", "nit", "nit", None)
+    ]))
+    .unwrap();
+    d
+}
+
+/// R6.4: `d` switches the task pane to the debate: phases, rounds, who raised each
+/// finding and how it ended.
+#[test]
+fn debate_view() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(debated())));
+    app.update(key(KeyCode::Char('d')));
+    assert!(app.opened.as_ref().unwrap().debate);
+    insta::assert_snapshot!(screen(&app, 120, 26));
+    app.update(key(KeyCode::Char('d')));
+    assert!(
+        !app.opened.as_ref().unwrap().debate,
+        "d goes back to the events"
+    );
+}
+
+/// R6.4: an edit in the stream shows its diff, cut to a few lines a side.
+#[test]
+fn edits_show_a_short_diff() {
+    let mut t = openchef_tui::transcript::Transcript::default();
+    let mut call = ev(A, EventKind::Agent);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Edit".into(),
+            input: json!({"file_path": "src/a.rs", "old_string": "let x = 1;",
+                "new_string": "let x = 2;\nlet y = 3;\na\nb\nc\nd"}),
+            signature: String::new(),
+        }),
+    });
+    assert_eq!(t.push(&call), 7);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ● Edit  src/a.rs",
+            "    - let x = 1;",
+            "    + let x = 2;",
+            "    + let y = 3;",
+            "    + a",
+            "    + b",
+            "    + … 2 more"
+        ]
+    );
+}
+
+/// R6.7a: three agents at work on task A (claude implements, codex reviews, agy plans),
+/// each with a little output.
+fn with_agents() -> App {
+    let mut app = connected();
+    let attempt = |id: i64, step: u32, role: &str, runtime: &str, model: &str| {
+        json!({"id": id, "step": step, "role": role, "agent": runtime, "runtime": runtime,
+               "model": model, "pool": runtime, "status": "running",
+               "startedAt": format!("2026-11-30T10:0{id}:00Z")})
+    };
+    let mut d = serde_json::to_value(detail(A)).unwrap();
+    d["attempts"] = json!([
+        attempt(1, 2, "implement", "claude", "sonnet"),
+        attempt(2, 1, "review", "codex", "gpt-5"),
+        attempt(3, 0, "plan", "agy", "gemini"),
+        {"id": 9, "step": 1, "role": "implement", "agent": "claude", "runtime": "claude",
+         "pool": "claude", "status": "succeeded", "startedAt": "2026-11-30T09:00:00Z"}
+    ]);
+    app.update(Msg::Detail(Box::new(serde_json::from_value(d).unwrap())));
+    let said = |attempt: i64, text: &str| {
+        let mut e = ev(A, EventKind::Agent);
+        e.attempt = Some(attempt);
+        e.runtime = Some(openchef_runtime::Event {
+            at: time::OffsetDateTime::UNIX_EPOCH,
+            body: openchef_runtime::EventBody::Text(text.into()),
+        });
+        Msg::Event(Box::new(e))
+    };
+    app.update(said(1, "Moving the refund rule into the service.\n"));
+    app.update(said(2, "Blocker: the migration adds a NOT NULL column.\n"));
+    app.update(said(3, "Three steps: table, screen, check.\n"));
+    app.update(key(KeyCode::Tab)); // back to the agents
+    app
+}
+
+#[test]
+fn running_attempts_become_agents_with_their_own_streams() {
+    let app = with_agents();
+    let agents = app.agents();
+    let labels: Vec<String> = agents
+        .iter()
+        .map(openchef_tui::agents::Agent::label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["claude · sonnet", "codex · gpt-5", "agy · gemini"],
+        "running attempts only, oldest first"
+    );
+    assert_eq!(agents[0].place(), format!("{A} › step 2/2 › implement"));
+    assert_eq!(agents[2].place(), format!("{A} › plan › plan"));
+    assert_eq!(agents[1].stream.unwrap().len(), 1);
+    let mut app = app;
+    let mut ended = serde_json::to_value(app.details[A].clone()).unwrap();
+    ended["attempts"][1]["status"] = json!("succeeded");
+    app.update(Msg::Detail(Box::new(
+        serde_json::from_value(ended).unwrap(),
+    )));
+    assert_eq!(app.agents().len(), 2);
+    assert!(
+        !app.streams.contains_key(&2),
+        "an ended attempt's stream is dropped"
+    );
+}
+
+#[test]
+fn agents_keys_move_zoom_and_switch_layouts() {
+    let mut app = with_agents();
+    assert_eq!(app.focus, Focus::Agents);
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.cell, 2, "stops at the last agent");
+    app.update(key(KeyCode::Enter));
+    assert!(app.zoom);
+    app.update(key(KeyCode::Esc));
+    assert!(!app.zoom);
+    let ctrl = |c| Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::Tabs);
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::List);
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::Grid);
+    assert_eq!(app.notice.as_deref(), Some("layout: grid"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "layout tabs");
+    assert_eq!(app.layout, openchef_config::Layout::Tabs);
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "layout split");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("/layout must be one of grid, tabs, list")
+    );
+    assert!(app.side);
+    app.update(ctrl('b'));
+    assert!(!app.side, "ctrl+b hides the right column");
+}
+
+#[test]
+fn agent_layouts() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("agents_grid", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::Tabs;
+    insta::assert_snapshot!("agents_tabs", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::List;
+    insta::assert_snapshot!("agents_list", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::Grid;
+    app.cell = 1;
+    app.zoom = true;
+    insta::assert_snapshot!("agents_zoomed", screen(&app, 140, 24));
+}
+
+#[test]
+fn a_grid_that_does_not_fit_shows_tabs() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("agents_narrow_fallback", screen(&app, 90, 16));
+    assert_eq!(
+        app.layout,
+        openchef_config::Layout::Grid,
+        "the fallback does not change the choice"
+    );
+}
+
+/// R6.7c: `shift+tab` cycles the permission mode of new tasks from the settings'
+/// default, `ctrl+t` the workspace mode; a submitted request carries both.
+#[test]
+fn shift_tab_and_ctrl_t_choose_the_modes_of_new_tasks() {
+    let mut app = connected();
+    app.default_permissions = "acceptEdits".into();
+    assert_eq!(app.permissions(), "acceptEdits");
+    let back_tab = Msg::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "plan");
+    app.update(back_tab.clone());
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "manual", "plan → auto → manual");
+    app.default_permissions = "bypassPermissions".into();
+    app.options.permissions = None;
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "manual", "bypass is never in the cycle");
+    assert_eq!(app.mode(), "isolated");
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(app.mode(), "team");
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("running tasks keep theirs")
+    );
+    app.update(back_tab);
+    app.update(key(KeyCode::Char('i')));
+    let cmds = typed(&mut app, "add a refund rule");
+    let [
+        Cmd::Start {
+            pipeline: true,
+            params,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (params.permission_mode.as_deref(), params.mode.as_deref()),
+        (Some("acceptEdits"), Some("team"))
+    );
+}
+
+#[test]
+fn the_status_line_command_runs_once_at_a_time() {
+    let mut app = connected();
+    assert!(
+        !app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_))),
+        "no command configured"
+    );
+    app.statusline = Some("status.sh".into());
+    let cmds = app.update(Msg::Tick);
+    let Some(Cmd::StatusLine(input)) = cmds.iter().find(|c| matches!(c, Cmd::StatusLine(_))) else {
+        panic!("{cmds:?}");
+    };
+    let input: serde_json::Value = serde_json::from_str(input).unwrap();
+    assert_eq!(
+        (
+            &input["permissionMode"],
+            &input["workspaceMode"],
+            &input["openTasks"]
+        ),
+        (&json!("manual"), &json!("isolated"), &json!(1))
+    );
+    assert!(
+        !app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_))),
+        "still running: not started again"
+    );
+    app.update(Msg::StatusLine(Ok(vec![
+        "⎇ main · 3 files".into(),
+        "two".into(),
+        "three".into(),
+    ])));
+    assert_eq!(app.status_extra, ["⎇ main · 3 files", "two"]);
+    app.update(Msg::StatusLine(Err("took longer than 1 s".into())));
+    assert_eq!(app.status_extra, ["status line: took longer than 1 s"]);
+    assert!(
+        app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_)))
+    );
+}
+
+#[test]
+fn footer() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.options.permissions = Some("acceptEdits".into());
+    app.status_extra = vec!["⎇ main · +14 −3".into()];
+    let tail = |s: String| {
+        s.lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    insta::assert_snapshot!("footer_accept_edits", tail(screen(&app, 120, 24)));
+    app.options.permissions = Some("plan".into());
+    app.options.mode = Some("team".into());
+    app.status_extra.clear();
+    insta::assert_snapshot!("footer_plan_team", tail(screen(&app, 120, 24)));
+}
+
+#[test]
+fn agent_cells_show_how_long_they_ran() {
+    let mut app = with_agents();
+    app.now = Some(time::macros::datetime!(2026-11-30 10:05:12 UTC));
+    let s = screen(&app, 140, 24);
+    assert!(s.contains("4m12s"), "claude started 10:01: {s}");
+    assert!(s.contains("2m12s"), "agy started 10:03");
+}
+
+/// R6.7e: codex's request waits: its cell carries the question, the task list a badge.
+#[test]
+fn a_waiting_request_marks_its_agent() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    let mut r = request(7, "file_change", "prisma/migrations/0012_refund.sql", &[]);
+    r.agent = "codex".into();
+    r.tool = Some("Edit".into());
+    app.update(Msg::Approvals(vec![r]));
+    insta::assert_snapshot!("agents_request", screen(&app, 140, 24));
+}
+
+#[test]
+fn notable_events_show_above_the_input_and_ctrl_e_lists_them() {
+    let mut app = with_agents();
+    let mut integrated = ev(A, EventKind::StepIntegrated);
+    (integrated.step, integrated.status) = (Some(1), Some("integrated".into()));
+    app.update(Msg::Event(Box::new(integrated)));
+    let mut said = ev(A, EventKind::Agent);
+    said.attempt = Some(1);
+    app.update(Msg::Event(Box::new(said)));
+    assert_eq!(
+        app.happenings,
+        [format!("00:00 {A} step 1 integrated (integrated)")]
+    );
+    app.notice = None;
+    let s = screen(&app, 140, 24);
+    assert!(
+        s.contains(&format!(" event 00:00 {A} step 1 integrated")),
+        "{s}"
+    );
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(app.popup.as_ref().unwrap().lines.len(), 1);
+}
+
+#[test]
+fn welcome_when_there_is_nothing_yet() {
+    let mut app = App::default();
+    app.update(Msg::Connected);
+    app.update(Msg::Tasks(Vec::new()));
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("welcome", screen(&app, 120, 24));
+}
+
+#[test]
+fn no_color_drops_every_colour() {
+    let mut app = with_agents();
+    app.no_color = true;
+    let mut t = Terminal::new(TestBackend::new(140, 24)).unwrap();
+    t.draw(|f| openchef_tui::view::view(&app, f)).unwrap();
+    let buf = t.backend().buffer();
+    assert!(
+        buf.content
+            .iter()
+            .all(|c| c.fg == ratatui::style::Color::Reset && c.bg == ratatui::style::Color::Reset)
+    );
+    app.no_color = false;
+    let plain = screen(&app, 140, 24);
+    app.no_color = true;
+    assert_eq!(screen(&app, 140, 24), plain, "the same glyphs and text");
+}
+
+fn settings() -> openchef_api::SettingsWire {
+    serde_json::from_value(json!({
+        "targets": ["chef", "claude", "codex"],
+        "models": [["opus", "sonnet"], ["opus", "sonnet"], []],
+        "pins": [{"column": "quality", "target": "claude", "model": "opus", "effort": "high"}],
+        "preview": [
+            {"column": "economy", "target": "chef", "model": "opus", "effort": "medium"},
+            {"column": "economy", "target": "claude", "model": "sonnet", "effort": "low"},
+            {"column": "economy", "target": "codex", "model": "", "effort": "low"},
+            {"column": "balanced", "target": "chef", "model": "opus", "effort": "high"},
+            {"column": "balanced", "target": "claude", "model": "sonnet", "effort": "medium"},
+            {"column": "balanced", "target": "codex", "model": "", "effort": "medium"},
+            {"column": "quality", "target": "chef", "model": "opus", "effort": "max"},
+            {"column": "quality", "target": "claude", "model": "opus", "effort": "high"},
+            {"column": "quality", "target": "codex", "model": "", "effort": "high"}
+        ]
+    }))
+    .unwrap()
+}
+
+/// R6.7d: `/model` reads the matrix, edits cells with m/e, applies or saves.
+#[test]
+fn the_model_picker_edits_and_applies_the_matrix() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "model"), [Cmd::GetSettings]);
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(key(KeyCode::Down)); // chef → claude
+    app.update(key(KeyCode::Char('m'))); // economy · claude: auto → opus
+    app.update(key(KeyCode::Char('m'))); // → sonnet
+    app.update(key(KeyCode::Char('e'))); // auto → low
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up)); // profile row
+    app.update(key(KeyCode::Right)); // auto → minimal
+    app.update(key(KeyCode::Right)); // → economy
+    let cmds = app.update(key(KeyCode::Enter));
+    let [
+        Cmd::SetSettings {
+            settings,
+            persist: false,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(settings.profile.as_deref(), Some("economy"));
+    let pin = settings
+        .pins
+        .iter()
+        .find(|p| p.column == "economy" && p.target == "claude")
+        .unwrap();
+    assert_eq!(
+        (pin.model.as_deref(), pin.effort.as_deref()),
+        (Some("sonnet"), Some("low"))
+    );
+    let cmds = app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('s'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::SetSettings { persist: true, .. }]
+    ));
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn model_picker() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "model");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    insta::assert_snapshot!(screen(&app, 120, 24));
 }
