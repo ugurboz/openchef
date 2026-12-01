@@ -552,7 +552,8 @@ fn folder_scope() {
     );
     assert_eq!(
         boxed.evaluate(&bash("make deploy")).decision,
-        Decision::Allow
+        Decision::Ask,
+        "the sandbox lifts path questions only; a command no rule allows still asks"
     );
     assert_eq!(
         boxed.evaluate(&file("Read", &private)).decision,
@@ -563,6 +564,56 @@ fn folder_scope() {
         plan.evaluate(&file("Edit", &elsewhere)).decision,
         Decision::Deny,
         "plan stays read-only"
+    );
+}
+
+/// D-049 (owner's decisions, 2026-12-01): outside its folder, a folder task asks before
+/// touching files that run code or hold secrets; a sandbox lifts only path questions,
+/// never the user's ask rules or the mode's.
+#[test]
+fn folder_tasks_ask_for_sensitive_files_and_sandboxes_keep_the_rules() {
+    let p = |mode, ask: &[&str]| policy(mode, &[], ask, &[]);
+    let folder = evaluator(p(PermissionMode::AcceptEdits, &[])).with_scope(Scope::Anywhere);
+    for f in [
+        format!("{}/.bashrc", home()),
+        format!("{}/.ssh/authorized_keys", home()),
+        format!("{}/.gitconfig", home()),
+        format!("{ROOT}/srv/other/.git/hooks/pre-commit"),
+    ] {
+        let v = folder.evaluate(&file("Edit", &f));
+        assert_eq!(v.decision, Decision::Ask, "{f}: {v:?}");
+        assert!(v.reason.contains("runs code or holds secrets"), "{v:?}");
+    }
+    assert_eq!(
+        folder
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Allow
+    );
+
+    let ask = abs_rule("Edit", "/data/**");
+    let boxed = evaluator(p(PermissionMode::AcceptEdits, &[&ask])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{}/.bashrc", home())))
+            .decision,
+        Decision::Allow,
+        "the sandbox bounds what the agent reaches"
+    );
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Ask,
+        "the user's ask rule stands in a sandbox"
+    );
+    let manual = evaluator(p(PermissionMode::Manual, &[])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        manual
+            .evaluate(&file("Edit", &format!("{}/main.go", ws())))
+            .decision,
+        Decision::Ask,
+        "manual mode still asks before an edit in a sandbox"
     );
 }
 
