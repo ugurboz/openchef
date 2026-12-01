@@ -1223,7 +1223,7 @@ fn a_named_project_is_offered_and_cd_moves() {
     );
 
     typed(&mut app, "fix login in sahabook");
-    let there = root.path().join("sahabook").canonicalize().unwrap();
+    let there = openchef_tui::folders::canonical(&root.path().join("sahabook")).unwrap();
     let there = there.to_string_lossy().into_owned();
     assert_eq!(
         dir_of(&app.update(key(KeyCode::Enter))),
@@ -1235,6 +1235,8 @@ fn a_named_project_is_offered_and_cd_moves() {
     typed(&mut app, &format!("/cd {here_dir}"));
     assert_eq!(
         app.cwd,
-        here.path().canonicalize().unwrap().to_string_lossy()
+        openchef_tui::folders::canonical(here.path())
+            .unwrap()
+            .to_string_lossy()
     );
 }
