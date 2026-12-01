@@ -8,6 +8,7 @@
 mod approvals;
 mod attempts;
 mod audit;
+mod chef;
 mod db;
 mod debate;
 mod error;
@@ -19,6 +20,7 @@ mod tasks;
 
 pub use approvals::{ApprovalFilter, NewApproval};
 pub use attempts::{NewAttempt, NewSession};
+pub use chef::ChefActionRow;
 pub use db::{Clock, OpenOptions, Store};
 pub use error::Error;
 pub use findings::FindingRow;

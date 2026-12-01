@@ -318,6 +318,19 @@ impl Handlers {
             debate_turns: d.debate_turns.0,
             debate_budget: d.debate_turns.1,
             driving: d.driving,
+            chef: d
+                .chef
+                .iter()
+                .map(|c| openchef_api::ChefActionWire {
+                    at: c
+                        .at
+                        .format(&time::format_description::well_known::Rfc3339)
+                        .unwrap_or_default(),
+                    agent: c.agent.clone(),
+                    tool: c.tool.clone(),
+                    message: c.message.clone(),
+                })
+                .collect(),
         })
     }
 

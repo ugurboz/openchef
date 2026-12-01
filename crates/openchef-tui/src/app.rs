@@ -326,6 +326,8 @@ pub struct App {
     pub chef: Option<openchef_api::ChefWire>,
     /// `/quota` asked for the popup with the next answer.
     pub quota_popup: bool,
+    /// `/chef` waits for Chef's state to show it.
+    pub chef_popup: bool,
     /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
     pub default_permissions: String,
     /// The custom status line command (`[tui.statusline] command`).
@@ -406,6 +408,7 @@ impl Default for App {
             quota: None,
             chef: None,
             quota_popup: false,
+            chef_popup: false,
             default_permissions: "manual".to_owned(),
             statusline: None,
             status_extra: Vec::new(),
@@ -534,6 +537,9 @@ impl App {
                 Vec::new()
             }
             Msg::Chef(c) => {
+                if std::mem::take(&mut self.chef_popup) {
+                    self.popup = Some(crate::prompting::chef_popup(&c));
+                }
                 self.chef = Some(*c);
                 Vec::new()
             }

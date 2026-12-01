@@ -37,3 +37,15 @@ ALTER TABLE approvals_new RENAME TO approvals;
 CREATE INDEX approvals_pending ON approvals (created_at) WHERE status = 'pending';
 CREATE INDEX approvals_deferred ON approvals (created_at) WHERE status = 'deferred';
 CREATE INDEX approvals_task ON approvals (task_id, id);
+
+-- What Chef did to each task and why (D-046, R7.C4), for `status` and the report.
+CREATE TABLE chef_actions (
+    id      INTEGER PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    at      TEXT NOT NULL,
+    agent   TEXT NOT NULL,
+    tool    TEXT NOT NULL,
+    message TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX chef_actions_task ON chef_actions (task_id, id);

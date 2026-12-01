@@ -970,7 +970,7 @@ impl Hands {
                     text_of(tool, "reason", a.reason.as_deref())?,
                 );
                 s.cancel(&id).await.map_err(|e| e.to_string())?;
-                s.chef_action(&id, &me, tool, &why);
+                record(s.chef_action(&id, &me, tool, &why).await);
                 Ok(format!("task {id} cancelled"))
             }
             "edit_plan" => edit_plan(&s, &me, &a).await,
@@ -992,6 +992,15 @@ impl Hands {
             }
             other => Err(format!("unknown tool {other}")),
         }
+    }
+}
+
+/// A failed record leaves the action done; the daemon log says so.
+fn record(r: Result<(), openchef_engine::service::Error>) {
+    if let Err(e) = r {
+        use std::io::Write as _;
+        // The daemon log is best effort.
+        let _logged = writeln!(std::io::stderr(), "chef: action not recorded: {e}");
     }
 }
 
@@ -1029,7 +1038,10 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
     )
     .await
     .map_err(|e| e.to_string())?;
-    s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"));
+    record(
+        s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"))
+            .await,
+    );
     Ok(format!("request {id} {done}"))
 }
 
@@ -1061,7 +1073,10 @@ async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, St
     s.steer(&id, attempt, order)
         .await
         .map_err(|e| e.to_string())?;
-    s.chef_action(&id, me, tool, &format!("attempt {attempt}: {note}"));
+    record(
+        s.chef_action(&id, me, tool, &format!("attempt {attempt}: {note}"))
+            .await,
+    );
     Ok(format!("attempt {attempt}: {tool} sent"))
 }
 
@@ -1076,7 +1091,10 @@ async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String, String> {
     let plan = openchef_engine::plan::parse(None, text)
         .map_err(|problems| format!("the plan is not valid: {}", problems.join("; ")))?;
     let steps = s.edit_plan(&id, &plan).await.map_err(|e| e.to_string())?;
-    s.chef_action(&id, me, tool, &format!("{} steps: {why}", steps.len()));
+    record(
+        s.chef_action(&id, me, tool, &format!("{} steps: {why}", steps.len()))
+            .await,
+    );
     Ok(format!("task {id}: plan replaced, {} steps", steps.len()))
 }
 
@@ -1363,6 +1381,7 @@ mod tests {
             findings: Vec::new(),
             debate_turns: (2, 12),
             driving: true,
+            chef: Vec::new(),
         };
         let view = super::task_view(&d, &["Bash:cargo test".into()], now);
         assert_eq!(view["step"], "1/1 Add login");
@@ -1698,6 +1717,15 @@ mod tests {
                 "cancel: loops forever".to_owned()
             ]
         );
+        let kept: Vec<String> =
+            d.s.get(&d.task.id)
+                .await
+                .unwrap()
+                .chef
+                .iter()
+                .map(|c| format!("{} {}", c.agent, c.tool))
+                .collect();
+        assert_eq!(kept, ["chef message", "chef cancel"], "stored for status");
         d.close().await;
     }
 }

@@ -201,7 +201,12 @@ fn right_column(app: &App, f: &mut Frame<'_>, area: Rect) {
     match &app.quota {
         Some(q) if !q.pools.is_empty() => {
             for p in &q.pools {
-                quota.extend(crate::side::quota_lines(p, app.now));
+                let chef = app
+                    .chef
+                    .as_ref()
+                    .and_then(|c| c.pool.as_deref())
+                    .is_some_and(|pool| pool == p.state.pool);
+                quota.extend(crate::side::quota_lines(p, app.now, chef));
             }
         }
         Some(q) if q.probes.is_empty() => {

@@ -146,6 +146,8 @@ pub struct Detail {
     pub debate_turns: (u32, u32),
     /// An engine run is in progress in this daemon.
     pub driving: bool,
+    /// What Chef did to the task and why (D-046).
+    pub chef: Vec<openchef_store::ChefActionRow>,
 }
 
 #[derive(Default)]
@@ -454,6 +456,7 @@ impl Service {
         let spent = self.inner.store.debate_turns(id).await?;
         let budget = self.inner.engine.cfg.debate.budget(steps.len());
         let driving = self.inner.state().running.contains_key(id);
+        let chef = self.inner.store.chef_actions(id).await?;
         Ok(Detail {
             task,
             steps,
@@ -461,6 +464,7 @@ impl Service {
             findings,
             debate_turns: (spent, budget),
             driving,
+            chef,
         })
     }
 
@@ -669,13 +673,32 @@ impl Service {
         Ok(())
     }
 
-    /// Records what Chef did to a task and why, for its viewers and log (D-046).
-    pub fn chef_action(&self, task: &TaskId, agent: &str, tool: &str, message: &str) {
-        let mut ev = Event::new(task, self.inner.now(), EventKind::ChefAction);
+    /// Records what Chef did to a task and why, for `status`, the report and the
+    /// task's viewers (D-046). The event goes out even when the record fails.
+    ///
+    /// # Errors
+    ///
+    /// When the record could not be stored.
+    pub async fn chef_action(
+        &self,
+        task: &TaskId,
+        agent: &str,
+        tool: &str,
+        message: &str,
+    ) -> Result<(), Error> {
+        let at = self.inner.now();
+        let mut ev = Event::new(task, at, EventKind::ChefAction);
         ev.agent = Some(agent.to_owned());
         ev.status = Some(tool.to_owned());
         ev.message = Some(message.to_owned());
         self.inner.events.publish(ev);
+        let row = openchef_store::ChefActionRow {
+            at,
+            agent: agent.to_owned(),
+            tool: tool.to_owned(),
+            message: message.to_owned(),
+        };
+        Ok(self.inner.store.record_chef_action(task, row).await?)
     }
 
     /// Approves a pipeline's plan: its steps run (§7.5 phase 3).

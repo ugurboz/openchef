@@ -403,6 +403,22 @@ pub struct TaskDetail {
     pub debate_budget: u32,
     /// An engine run is in progress.
     pub driving: bool,
+    /// What Chef did to the task and why (D-046); older daemons send none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chef: Vec<ChefActionWire>,
+}
+
+/// One of Chef's actions on a task (D-046).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefActionWire {
+    /// When (RFC 3339).
+    pub at: String,
+    /// Chef's agent.
+    pub agent: String,
+    /// The tool.
+    pub tool: String,
+    /// Its target and reason.
+    pub message: String,
 }
 
 /// Whether a task in `status` no longer produces events by itself: it ended or waits
