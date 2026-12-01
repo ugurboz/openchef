@@ -434,3 +434,85 @@ fn tui_statusline_command() {
         ["tui.statusline.command: must not be empty"]
     );
 }
+
+#[test]
+fn models_pins_parse_validate_and_round_trip() {
+    use openchef_config::{Column, Pin, Target};
+    let text = format!(
+        "{VALID}[models]\nprofile = \"economy\"\nstrategy = \"ordered\"\n\
+         [models.economy.claude]\nmodel = \"opus\"\neffort = \"low\"\n\
+         [models.quality.chef]\nmodel = \"opus\"\n[models.balanced.codex]\neffort = \"auto\"\n"
+    );
+    let cfg = Config::parse(&text).unwrap();
+    let m = &cfg.models;
+    assert_eq!(m.profile, Some(EffortProfile::Economy));
+    assert_eq!(m.strategy, Some(Strategy::Ordered));
+    assert_eq!(
+        m.pin(Column::Economy, Target::Runtime(Runtime::Claude)),
+        Some(&Pin {
+            model: Some("opus".into()),
+            effort: Some(openchef_core::Effort::Low)
+        })
+    );
+    assert_eq!(
+        m.pin(Column::Quality, Target::Chef)
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("opus")
+    );
+    assert_eq!(
+        m.pin(Column::Balanced, Target::Runtime(Runtime::Codex)),
+        None,
+        "auto pins nothing"
+    );
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(
+        again
+            .models
+            .pin(Column::Economy, Target::Runtime(Runtime::Claude)),
+        m.pin(Column::Economy, Target::Runtime(Runtime::Claude))
+    );
+    let bad = Config::parse(&format!(
+        "{VALID}[models.economy.gemini]\neffort = \"low\"\n[models.economy.codex]\nmodel = \"opus\"\neffort = \"huge\"\n"
+    ))
+    .unwrap_err();
+    let mut p = problems(bad);
+    p.sort();
+    assert_eq!(
+        p,
+        [
+            "models.economy.codex.effort: \"huge\" is not one of low, medium, high, max",
+            "models.economy.codex.model: no agent of codex has model \"opus\"",
+            "models.economy.gemini: not chef or a runtime (claude, codex, agy)",
+        ]
+    );
+}
+
+#[test]
+fn with_models_replaces_only_the_models_tables() {
+    use openchef_config::{Column, Models, Pin, Target, with_models};
+    let text = format!(
+        "# my config\n{VALID}\n[models]\nprofile = \"quality\"\n[models.economy.claude]\nmodel = \"opus\"\n\n[tui]\n# keep me\nlayout = \"tabs\"\n"
+    );
+    let mut models = Models::default();
+    models.pins.insert(
+        (Column::Balanced, Target::Runtime(Runtime::Codex)),
+        Pin {
+            model: None,
+            effort: Some(openchef_core::Effort::High),
+        },
+    );
+    let out = with_models(&text, &models).unwrap();
+    assert!(out.starts_with("# my config\n"));
+    assert!(
+        out.contains("[tui]\n# keep me\nlayout = \"tabs\"\n"),
+        "{out}"
+    );
+    assert!(!out.contains("profile = \"quality\"") && !out.contains("[models.economy"));
+    let cfg = Config::parse(&out).unwrap();
+    assert_eq!(cfg.models, models);
+    assert_eq!(cfg.tui.layout, Layout::Tabs);
+    let cleared = with_models(&out, &Models::default()).unwrap();
+    assert!(!cleared.contains("[models"));
+}

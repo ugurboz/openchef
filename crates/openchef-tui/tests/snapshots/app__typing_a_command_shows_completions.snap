@@ -8,11 +8,11 @@ expression: "screen(&app, 90, 14)"
  type a request below, or open a task on the right
 
 
-
- /mode        isolated|team                     workspace mode of new pipelines
+›/mode        isolated|team                     workspace mode of new pipelines
+ /model                                         model and effort per profile and CLI
  /merge                                         bring the opened task into your branch
 ──────────────────────────────────────────────────────────────────────────────────────────
  › /m
 ──────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   enter submit · ↑↓ history · tab complete · esc b
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ choose · tab complete · enter run · esc hide
  ◉ Chef — · grid · 0 agents

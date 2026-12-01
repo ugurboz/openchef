@@ -121,5 +121,6 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         quota: Quota::default(),
         debate: openchef_core::Debate::default(),
         tui: crate::model::Tui::default(),
+        models: crate::models::Models::default(),
     }
 }

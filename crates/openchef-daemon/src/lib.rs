@@ -15,6 +15,7 @@ pub mod quota;
 mod router;
 mod sandbox;
 mod server;
+mod settings;
 mod spawn;
 mod tasks;
 

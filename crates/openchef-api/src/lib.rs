@@ -8,6 +8,7 @@ mod client;
 pub mod mcp;
 mod plans;
 mod quota;
+mod settings;
 mod tasks;
 pub mod transport;
 
@@ -19,6 +20,7 @@ use openchef_runtime::linerpc::RpcError;
 pub use plans::*;
 pub use quota::*;
 use serde::{Deserialize, Serialize};
+pub use settings::*;
 pub use tasks::*;
 use time::OffsetDateTime;
 

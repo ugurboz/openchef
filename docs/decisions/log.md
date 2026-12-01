@@ -1098,6 +1098,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   in the TUI; approvals gain `decided_by = chef` with a reason; R7.1's PolicyApprover
   routes through Chef; the report lists every Chef decision.
 
+## D-047 — TUI controls follow Claude Code: an always-on input, board on `tab`
+*2026-12-01 · R6.7f (supersedes D-043's key list)*
+
+- **Context:** in a real terminal the maintainer could not type without pressing `i`
+  first and asked for Claude Code's controls everywhere: `↑` recalls earlier inputs,
+  `/` opens commands that arrows move through, `ctrl+c` twice leaves. D-043 had vim-like
+  panes (letters as shortcuts, `q` quits) and only snapshot tests, so nobody had used it.
+- **Options (navigation):** (a) arrows move the board when the input is empty, (b)
+  `tab` on an empty input enters the board, letters return to the input, (c) modifier
+  chords (`ctrl+arrows`, `alt+…`). **(approvals):** (d) keep `a` to open the box, (e)
+  open it on its own like Claude Code's permission prompt.
+- **Challenge:** (a) takes `↑` from history, which the maintainer named first. (c) is
+  eaten by macOS terminals and Mission Control. (b) costs one key and leaves every
+  printable key to the input. (d) needs a letter shortcut, which (b) gives up; (e) risks
+  a keystroke landing in the box and approving — so it opens only on an empty, idle
+  input and drops keys for its first 0.5 s, and its choices still need its own keys.
+- **Decision:** (b) and (e) with that guard; `ctrl+o` replaces `d` for the debate view;
+  history persists in `<home>/history`; a PTY test drives the real binary.
+- **Consequences:** no single global key approves anything (§12.2 still holds); help,
+  footer hints and the README key table change; Windows parity of the PTY test is part
+  of R6.6.
 ## D-048 — Capability tokens on the daemon socket
 *2026-12-01 · R7.0 (#45)*
 

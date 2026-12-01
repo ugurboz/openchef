@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 24)"
+---
+ ◉ OpenChef · /work/repo                                                                            ● 1 task · 0 agents
+                                                                                    │ Quota
+ no agent is running                                                                │ reading…
+ type a request below, or open a task on the right                                  │
+            ┌ /model — model and effort per profile and CLI ───────────────────────────────────────────────┐
+            │   profile    auto (each pool's own)   (←→ change)                                            │limiting
+            │   selection  auto                                                                            │ finished
+            │                                                                                              │
+            │            economy                   balanced                  quality                       │
+            │   chef      auto→opus · auto→medium   auto→opus · auto→high     auto→opus · auto→max         │
+            │ › claude    auto→sonnet · auto→low    auto→sonnet · auto→medium [opus · high]                │
+            │   codex     auto · auto→low           auto · auto→medium        auto · auto→high             │
+            │                                                                                              │
+            │ ↑↓ row · ←→ column · m model · e effort · enter apply · ctrl+s save · esc close              │
+            └──────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                    │
+                                                                                    │
+                                                                                    │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   / commands · ↑ history · tab agents and tasks
+ ◉ Chef — · grid · 0 agents

@@ -150,6 +150,8 @@ pub struct Config {
     pub debate: openchef_core::Debate,
     /// Terminal UI preferences (`[tui]`).
     pub tui: Tui,
+    /// Model and effort pins per profile and runtime (`[models]`, R6.7d).
+    pub models: crate::models::Models,
 }
 
 /// One quota bucket the user owns.

@@ -12,7 +12,7 @@ pub struct Line {
 }
 
 /// The most history entries kept.
-const HISTORY: usize = 100;
+pub const HISTORY: usize = 200;
 
 impl Line {
     /// The text.
@@ -25,6 +25,13 @@ impl Line {
     #[must_use]
     pub const fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    /// Starts with earlier sessions' entries, oldest first; the newest [`HISTORY`] stay.
+    pub fn load_history(&mut self, entries: Vec<String>) {
+        let over = entries.len().saturating_sub(HISTORY);
+        self.history = entries.into_iter().skip(over).collect();
+        self.recall = None;
     }
 
     /// Replaces the text and puts the cursor at its end.
@@ -142,6 +149,12 @@ pub enum Command {
     Quit,
     /// `/layout grid|tabs|list`.
     Layout(openchef_config::Layout),
+    /// `/model`.
+    Model,
+    /// `/approvals`: the requests waiting for the user.
+    Approvals,
+    /// `/plan`: the plan waiting for approval.
+    Plan,
 }
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
@@ -169,6 +182,9 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "grid|tabs|list",
         "how the running agents are arranged",
     ),
+    ("/model", "", "model and effort per profile and CLI"),
+    ("/approvals", "", "the requests waiting for you"),
+    ("/plan", "", "the plan waiting for approval"),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
@@ -235,6 +251,9 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "importance" => one_of(arg, &IMPORTANCE, "/importance").map(Command::Importance),
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
+        "model" | "models" => Ok(Command::Model),
+        "approvals" => Ok(Command::Approvals),
+        "plan" => Ok(Command::Plan),
         "layout" => arg.parse().map(Command::Layout).map_err(|_| {
             let all: Vec<&str> = openchef_config::Layout::ALL
                 .iter()
@@ -311,7 +330,7 @@ mod tests {
         assert!(parse("/nope").unwrap_err().contains("/help"));
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         let names: Vec<&str> = completions("/m").iter().map(|c| c.0).collect();
-        assert_eq!(names, ["/mode", "/merge"]);
+        assert_eq!(names, ["/mode", "/model", "/merge"]);
         assert_eq!(completions("/mode t"), Vec::<&(&str, &str, &str)>::new());
     }
 }

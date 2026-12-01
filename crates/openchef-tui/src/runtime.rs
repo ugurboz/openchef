@@ -105,6 +105,14 @@ where
                         }
                         continue;
                     }
+                    if let Cmd::Remember(line) = c {
+                        if let Some(path) = &app.history_file
+                            && let Err(why) = crate::history::append(path, &line)
+                        {
+                            drop(sender_for_observer.try_send(Msg::Failed(why)));
+                        }
+                        continue;
+                    }
                     if let Cmd::EditPlan { id, text } = c {
                         // The editor owns the terminal until it exits; redraw everything.
                         let edit = Arc::clone(&editor);
@@ -286,6 +294,20 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
+        Cmd::GetSettings => match client.settings().await {
+            Ok(s) => Msg::Settings(Box::new(s)),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetSettings { settings, persist } => match client
+            .set_settings(&openchef_api::SetSettingsParams {
+                settings: *settings,
+                persist,
+            })
+            .await
+        {
+            Ok(s) => Msg::Settings(Box::new(s)),
+            Err(e) => failed(&e),
+        },
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),
@@ -323,6 +345,8 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         // The session runs the editor itself; this never reaches the actor.
         // The session runs the status line command itself; this never reaches the actor.
         Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
+        // The session writes the history file itself; this never reaches the actor.
+        Cmd::Remember(_) => Msg::Tick,
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),
@@ -554,6 +578,8 @@ pub struct Start {
     pub tui: openchef_config::Tui,
     /// The permission mode new tasks get by default (settings `defaultMode`).
     pub permissions: String,
+    /// The OpenChef home, for the input history; `None` keeps it in memory.
+    pub home: Option<std::path::PathBuf>,
 }
 
 /// Opens the TUI on this terminal until the user quits, set up from `start`.
@@ -574,9 +600,13 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         let (sender, messages) = mpsc::channel(QUEUE);
         let input = Input::start(sender.clone())?;
         let editor = system_editor(input.pause_flag());
+        let cwd = std::env::current_dir().ok();
         let mut app = App {
-            cwd: std::env::current_dir()
-                .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned()),
+            cwd: cwd
+                .as_ref()
+                .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
+            cwd_problem: cwd.as_deref().and_then(repo_problem),
+            history_file: start.home.as_ref().map(|h| h.join("history")),
             layout: start.tui.layout,
             statusline: start.tui.statusline,
             default_permissions: start.permissions,
@@ -585,6 +615,12 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         };
         if let Ok(size) = terminal.size() {
             app.rows = size.height;
+        }
+        if let Some(path) = &app.history_file {
+            match crate::history::load(path) {
+                Ok(entries) => app.input.load_history(entries),
+                Err(why) => app.notice = Some(why),
+            }
         }
         if let Some(text) = prefill {
             // `openchef "<request>"`: the request waits in the input line for Enter.
@@ -605,6 +641,25 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         drop(guard);
         result.map(drop)
     })
+}
+
+/// Why `dir` cannot take requests: it is not inside a git repository. Checked once at
+/// start, so the user reads it before typing a request rather than after.
+#[must_use]
+pub(crate) fn repo_problem(dir: &std::path::Path) -> Option<String> {
+    let inside = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"));
+    if inside {
+        return None;
+    }
+    // The header already shows the directory; the line stays short enough to read.
+    Some("not a git repository — cd into a project and run openchef there".to_owned())
 }
 
 #[cfg(test)]

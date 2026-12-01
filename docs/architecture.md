@@ -456,6 +456,24 @@ matters. Effort is resolved in three steps:
    - **surplus** — pool `green` and the quota model projects that at least 40 % of the
      current window will go unused at its reset: +1, so paid capacity is not wasted.
 
+**User pins (`[models]`, R6.7d).** Per effort profile column and runtime (or Chef), the
+user may pin a model (only that runtime's agents with that model may be chosen) and an
+effort (bypassing steps 2–3 like `--effort`); `[models] profile` sets one profile for
+every pool and `[models] strategy` overrides the implement phase's strategy. A pool runs
+in the column of its profile (`minimal` with `economy`, `auto` by its plan's start). A
+task's explicit agent pin wins over the matrix; importance's tier floor still binds, so a
+pin never routes a `high` step to a `fast` agent.
+
+```toml
+[models]
+profile = "economy"
+[models.economy.claude]
+model = "sonnet"
+effort = "low"
+[models.quality.chef]
+model = "opus"
+```
+
 The result is clamped to `low…max`. `max` is reached automatically only through
 `quality` or a surplus on a pool whose start is `balanced`; on entry plans automatic
 effort never exceeds `high`. An explicit pin (agent, task or `--effort`) bypasses steps 2
@@ -828,7 +846,11 @@ with the permission mode the next task starts with (`shift+tab` cycles `manual �
 acceptEdits → plan → auto` as Claude Code; the start value is the settings'
 `defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its
 workspace mode (`ctrl+t` isolated/team; running tasks keep their modes); then a status
-line (Chef, layout, agents, waiting requests). A custom status line works as Claude
+line (Chef, layout, agents, waiting requests). `/model` opens the model matrix (D-045): the active effort profile, the selection
+strategy, and per profile column (`economy`, `balanced`, `quality`) and row (Chef, then
+every configured runtime) a model and an effort, each `auto` (§7.4, shown as what it
+resolves to) or pinned; `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
+also writes the `[models]` tables of `config.toml` (§7.4). A custom status line works as Claude
 Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
 on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at
 most one run at a time, at most once a second, 1 s timeout; its first two lines show
@@ -837,8 +859,23 @@ bottom of its cell, and the task list a `⚠ N waiting` badge. Above the input, 
 notable event (integration, stagnation, quota wait, request, task ending; `ctrl+e` lists
 the last 50). With no tasks yet the centre shows the icon (the stage tree at three
 levels, lit node by node; SVG in `docs/assets/openchef.svg`), a welcome line and example
-requests. `NO_COLOR` draws without colours; every state keeps its glyph. Approvals are a
-modal that must be focused to answer (no global single-key approvals).
+requests. `NO_COLOR` draws without colours; every state keeps its glyph.
+
+Keys are Claude Code's (D-047). The input always takes printable keys; no letter is a
+shortcut outside a box. `↑`/`↓` recall earlier inputs (kept in `<home>/history`, the
+newest 200); with the `/` popup open they move its selection, `tab` completes it,
+`enter` runs it, `esc` hides it. `ctrl+c` clears a typed line; on an empty line it warns
+once and a second press within 2 s leaves (`ctrl+d` too); leaving never stops work.
+`tab` on an empty input moves to the agents, then the tasks and the opened task; there
+arrows move, `enter` opens, `esc` returns, and a typed letter goes back to the input.
+`ctrl+o` switches an opened task between its events and its debate view. A waiting
+request or plan opens its box by itself, but only on an empty input left alone for 1 s,
+and the box ignores keys for its first 0.5 s; its choices are digits (`1` allow, `2`
+deny; plans `1` approve, `2` reject, `3` edit), a letter steps the box aside into the
+input, and `esc` leaves it for `/approvals` or `/plan` (no global single-key
+approvals). Outside a git repository the empty screen says so and requests are refused
+before they reach the daemon; with no `config.toml`, `openchef` offers to create it
+before the TUI starts.
 
 Graphical clients (a Tauri desktop app, a local web view, an editor extension) are
 post-v1 (§22). They will be ordinary clients of the daemon API (§12.3), so they need no

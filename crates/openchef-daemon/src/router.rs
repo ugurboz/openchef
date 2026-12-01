@@ -51,6 +51,9 @@ pub(crate) struct QuotaRouter {
     counters: Mutex<Counters>,
     /// The review phase's weighted shares, kept apart from the implement phase's.
     review_counters: Mutex<Counters>,
+    /// The user's `/model` pins (`[models]`); `settings/set` replaces them. A small leaf
+    /// value, cloned out and never held across `.await` (D-030).
+    models: Mutex<openchef_config::Models>,
 }
 
 impl std::fmt::Debug for QuotaRouter {
@@ -75,7 +78,119 @@ impl QuotaRouter {
             quota,
             counters: Mutex::new(Counters::new()),
             review_counters: Mutex::new(Counters::new()),
+            models: Mutex::new(cfg.models.clone()),
         }
+    }
+
+    /// The pins in force.
+    pub(crate) fn models(&self) -> openchef_config::Models {
+        self.models
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replaces the pins for the daemon's life (`settings/set`).
+    pub(crate) fn set_models(&self, models: openchef_config::Models) {
+        *self.models.lock().unwrap_or_else(PoisonError::into_inner) = models;
+    }
+
+    /// The `/model` column agent `a`'s pool runs in now.
+    fn column(
+        &self,
+        a: &Agent,
+        models: &openchef_config::Models,
+    ) -> Option<openchef_config::Column> {
+        let pool = self.cfg.pools.get(&a.pool)?;
+        Some(openchef_config::column(
+            models.profile.unwrap_or(pool.effort_profile),
+            pool.plan_tier,
+        ))
+    }
+
+    /// The pin of agent `a`'s cell, if any.
+    fn pin_of(&self, a: &Agent, models: &openchef_config::Models) -> Option<openchef_config::Pin> {
+        let runtime = a.runtime.parse().ok()?;
+        let column = self.column(a, models)?;
+        models
+            .pin(column, openchef_config::Target::Runtime(runtime))
+            .cloned()
+    }
+
+    /// What every cell of the matrix resolves to now, without quota: for a runtime the
+    /// first configured agent of it a normal step may use (a pinned model narrows it),
+    /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
+    /// §7.4's for that column's profile.
+    pub(crate) fn preview(
+        &self,
+        models: &openchef_config::Models,
+        targets: &[openchef_config::Target],
+    ) -> Vec<openchef_api::PreviewWire> {
+        use openchef_config::{Column, Target};
+        let mut out = Vec::new();
+        for column in Column::ALL {
+            let profile = match column {
+                Column::Economy => openchef_config::EffortProfile::Economy,
+                Column::Balanced => openchef_config::EffortProfile::Balanced,
+                Column::Quality => openchef_config::EffortProfile::Quality,
+            };
+            for target in targets {
+                let pin = models.pin(*column, *target);
+                let importance = if *target == Target::Chef {
+                    Importance::High
+                } else {
+                    Importance::Normal
+                };
+                let allowed = openchef_router::allowed_tiers(importance);
+                let chosen = self.agents.iter().find(|a| {
+                    let of_row = match target {
+                        Target::Chef => true,
+                        Target::Runtime(r) => a.runtime == r.as_str(),
+                    };
+                    let model_ok = pin
+                        .and_then(|p| p.model.as_deref())
+                        .is_none_or(|m| a.model.as_deref() == Some(m));
+                    let tier_ok = self
+                        .cfg
+                        .agents
+                        .get(&a.name)
+                        .is_some_and(|c| allowed.contains(&c.tier));
+                    of_row && model_ok && tier_ok
+                });
+                let Some(a) = chosen else {
+                    out.push(openchef_api::PreviewWire {
+                        column: column.to_string(),
+                        target: target.to_string(),
+                        model: String::new(),
+                        effort: "none eligible".to_owned(),
+                    });
+                    continue;
+                };
+                let plan = self.cfg.pools.get(&a.pool).and_then(|p| p.plan_tier);
+                let effort = resolve_effort(EffortInput {
+                    importance,
+                    profile,
+                    plan,
+                    health: Health::Green,
+                    surplus: false,
+                    pin: pin.and_then(|p| p.effort).or(a.effort),
+                });
+                out.push(openchef_api::PreviewWire {
+                    column: column.to_string(),
+                    target: target.to_string(),
+                    model: a.model.clone().unwrap_or_default(),
+                    effort: effort.level.to_string(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether a model pin rules agent `a` out: its cell pins another model.
+    fn pinned_away(&self, a: &Agent, models: &openchef_config::Models) -> bool {
+        self.pin_of(a, models)
+            .and_then(|p| p.model)
+            .is_some_and(|m| a.model.as_deref() != Some(m.as_str()))
     }
 
     fn candidate(
@@ -137,13 +252,16 @@ impl QuotaRouter {
         let surplus = health == Health::Green
             && free >= SURPLUS_SHARE
             && reset_in.is_some_and(|r| !r.is_zero() && r < SURPLUS_WINDOW);
+        let models = self.models();
+        let pinned = self.pin_of(a, &models).and_then(|p| p.effort);
         let effort = resolve_effort(EffortInput {
             importance,
-            profile: pool.effort_profile,
+            profile: models.profile.unwrap_or(pool.effort_profile),
             plan: pool.plan_tier,
             health,
             surplus,
-            pin: a.effort,
+            // The user's `/model` pin first, then the agent's own (§7.4).
+            pin: pinned.or(a.effort),
         });
         Agent {
             effort: Some(effort.level),
@@ -182,8 +300,13 @@ impl Router for QuotaRouter {
         let view = self.quota.view();
         let mut cands = Vec::new();
         let mut refused = Vec::new();
+        let models = self.models();
         for a in &self.agents {
             if task.agent_pin.as_ref().is_some_and(|pin| *pin != a.name) {
+                continue;
+            }
+            // An explicit agent pin on the task wins over the `/model` matrix.
+            if task.agent_pin.is_none() && self.pinned_away(a, &models) {
                 continue;
             }
             let (c, r) = self.candidate(a, &view, now, exclude);
@@ -210,11 +333,12 @@ impl Router for QuotaRouter {
                 Some(c) => c.agent.clone(),
             }
         } else {
-            let strategy = self
-                .cfg
-                .routing
-                .get(&Phase::Implement)
-                .map_or(Strategy::Auto, |p| p.strategy);
+            let strategy = models.strategy.unwrap_or_else(|| {
+                self.cfg
+                    .routing
+                    .get(&Phase::Implement)
+                    .map_or(Strategy::Auto, |p| p.strategy)
+            });
             let req = Request {
                 strategy,
                 importance,
@@ -257,11 +381,12 @@ impl Router for QuotaRouter {
         let view = self.quota.view();
         let mut cands = Vec::new();
         let mut refused = Vec::new();
-        for a in self
-            .agents
-            .iter()
-            .filter(|a| !avoid.runtimes.contains(&a.runtime) && !avoid.pools.contains(&a.pool))
-        {
+        let models = self.models();
+        for a in self.agents.iter().filter(|a| {
+            !avoid.runtimes.contains(&a.runtime)
+                && !avoid.pools.contains(&a.pool)
+                && !self.pinned_away(a, &models)
+        }) {
             let (c, r) = self.candidate(a, &view, now, &[]);
             cands.push(c);
             refused.extend(r);
@@ -428,6 +553,7 @@ mod tests {
             quota: QuotaSwitches::default(),
             debate: openchef_core::Debate::default(),
             tui: openchef_config::Tui::default(),
+            models: openchef_config::Models::default(),
         }
     }
 
@@ -629,6 +755,126 @@ mod tests {
             r.pressure("claude-max"),
             None,
             "only the auto profile adapts"
+        );
+    }
+
+    /// R6.7d: a model pin narrows a runtime to that model, an effort pin overrides §7.4,
+    /// a task's explicit agent pin wins, and importance's tier floor still binds.
+    #[test]
+    fn model_matrix_pins() {
+        use openchef_config::{Column, Pin, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.get_mut("opus").unwrap().model = Some("opus".into());
+        cfg.agents.insert(
+            "sonnet".to_owned(),
+            AgentConfig {
+                model: Some("sonnet".into()),
+                tier: Tier::Standard,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        cfg.routing
+            .get_mut(&Phase::Implement)
+            .unwrap()
+            .agents
+            .insert(0, "sonnet".into());
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.10, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let pick = |imp| route(&r, imp, None, &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            pick(Importance::Normal).name,
+            "sonnet",
+            "ordered: first in config order"
+        );
+        // claude-max is a Max plan on auto: the balanced column.
+        let mut models = openchef_config::Models::default();
+        models.pins.insert(
+            (Column::Balanced, Target::Runtime(Runtime::Claude)),
+            Pin {
+                model: Some("opus".into()),
+                effort: Some(openchef_core::Effort::Low),
+            },
+        );
+        r.set_models(models.clone());
+        let a = pick(Importance::Normal);
+        assert_eq!(
+            (a.name.as_str(), a.effort),
+            ("opus", Some(openchef_core::Effort::Low)),
+            "sonnet pinned away; the effort pin wins over §7.4"
+        );
+        assert_eq!(
+            route(&r, Importance::Normal, Some("sonnet"), &[])
+                .unwrap()
+                .name,
+            "sonnet",
+            "a task's agent pin wins over the matrix"
+        );
+        // Pin claude to the standard-tier sonnet: a high step cannot use it, codex can.
+        models.pins.insert(
+            (Column::Balanced, Target::Runtime(Runtime::Claude)),
+            Pin {
+                model: Some("sonnet".into()),
+                effort: None,
+            },
+        );
+        r.set_models(models.clone());
+        assert_eq!(
+            pick(Importance::High).name,
+            "gpt",
+            "the tier floor still binds"
+        );
+        // One profile for every pool moves claude-max to the economy column, unpinned.
+        models.profile = Some(EffortProfile::Economy);
+        r.set_models(models);
+        assert_eq!(pick(Importance::Normal).name, "sonnet");
+    }
+
+    #[test]
+    fn preview_shows_what_each_cell_resolves_to() {
+        use openchef_config::{Column, Pin, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.get_mut("opus").unwrap().model = Some("opus".into());
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let mut models = openchef_config::Models::default();
+        models.pins.insert(
+            (Column::Quality, Target::Runtime(Runtime::Codex)),
+            Pin {
+                model: None,
+                effort: Some(openchef_core::Effort::Low),
+            },
+        );
+        let targets = [
+            Target::Chef,
+            Target::Runtime(Runtime::Claude),
+            Target::Runtime(Runtime::Codex),
+        ];
+        let p = r.preview(&models, &targets);
+        assert_eq!(p.len(), 9, "three columns by three rows");
+        let cell = |c: &str, t: &str| {
+            p.iter()
+                .find(|x| x.column == c && x.target == t)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            (
+                cell("economy", "claude").model.as_str(),
+                cell("economy", "claude").effort.as_str()
+            ),
+            ("opus", "low")
+        );
+        assert_eq!(
+            cell("quality", "claude").effort,
+            "high",
+            "quality, normal importance"
+        );
+        assert_eq!(cell("quality", "codex").effort, "low", "pinned");
+        assert_eq!(
+            cell("balanced", "chef").effort,
+            "high",
+            "Chef plans at high importance"
         );
     }
 }

@@ -37,26 +37,118 @@ impl App {
         vec![Cmd::RefreshApprovals]
     }
 
-    /// Opens the plan box for the opened task when it awaits approval.
+    /// Whether task `id` has a plan waiting for approval.
+    fn plan_waiting(&self, id: &str) -> bool {
+        self.tasks
+            .iter()
+            .any(|t| t.id == id && t.status == "awaiting_approval")
+            || self
+                .details
+                .get(id)
+                .is_some_and(|d| d.task.status == "awaiting_approval")
+            || self
+                .opened
+                .as_ref()
+                .filter(|o| o.id == id)
+                .and_then(|o| o.detail.as_ref())
+                .is_some_and(|d| d.task.status == "awaiting_approval")
+    }
+
+    /// `/plan`: the plan box of the opened task, else of the first task whose plan waits.
     pub(crate) fn open_plan(&mut self) -> Vec<Cmd> {
-        let Some(id) = self.opened.as_ref().map(|o| o.id.clone()) else {
+        let opened = self.opened.as_ref().map(|o| o.id.clone());
+        let id = opened.filter(|id| self.plan_waiting(id)).or_else(|| {
+            self.tasks
+                .iter()
+                .map(|t| t.id.clone())
+                .chain(self.details.keys().cloned())
+                .find(|id| self.plan_waiting(id))
+        });
+        let Some(id) = id else {
+            self.notice = Some("no plan is waiting for approval".to_owned());
             return Vec::new();
         };
-        let awaiting = self
-            .opened
-            .as_ref()
-            .and_then(|o| o.detail.as_ref())
-            .is_some_and(|d| d.task.status == "awaiting_approval");
-        if !awaiting {
-            self.notice = Some(format!("task {id} has no plan waiting for approval"));
-            return Vec::new();
-        }
+        self.dismissed_plans.remove(&id);
+        self.plan_box(id)
+    }
+
+    fn plan_box(&mut self, id: String) -> Vec<Cmd> {
         self.modal = Some(Modal::Plan {
             id: id.clone(),
             plan: None,
             scroll: 0,
         });
         vec![Cmd::GetPlan(id)]
+    }
+
+    /// `/approvals`: the box of the waiting requests, dismissed ones included.
+    pub(crate) fn open_approvals(&mut self) {
+        if self.approvals.is_empty() {
+            self.notice = Some("no request is waiting".to_owned());
+            return;
+        }
+        self.dismissed.clear();
+        self.modal = Some(Modal::Approvals {
+            index: 0,
+            answer: input::Line::default(),
+        });
+    }
+
+    /// Opens a waiting request or plan by itself, as Claude Code's permission prompt —
+    /// but only on an empty input left alone for a moment, so typing never lands in it
+    /// (D-047). Dismissed ones wait for `/approvals` or `/plan`.
+    pub(crate) fn prompt_waiting(&mut self) -> Vec<Cmd> {
+        if self.modal.is_some() || self.popup.is_some() || !self.input.text().is_empty() {
+            return Vec::new();
+        }
+        if self
+            .since(self.last_typed)
+            .is_some_and(|d| d < crate::app::IDLE_BEFORE_BOX)
+        {
+            return Vec::new();
+        }
+        let request = self
+            .approvals
+            .iter()
+            .position(|a| !self.dismissed.contains(&a.id));
+        if let Some(index) = request {
+            self.modal = Some(Modal::Approvals {
+                index,
+                answer: input::Line::default(),
+            });
+            self.modal_opened = self.now;
+            return Vec::new();
+        }
+        let opened = self.opened.as_ref().map(|o| o.id.clone());
+        let plan = opened
+            .into_iter()
+            .chain(self.tasks.iter().map(|t| t.id.clone()))
+            .chain(self.details.keys().cloned())
+            .find(|id| self.plan_waiting(id) && !self.dismissed_plans.contains(id));
+        if let Some(id) = plan {
+            self.modal_opened = self.now;
+            return self.plan_box(id);
+        }
+        Vec::new()
+    }
+
+    /// `esc` on a box: close it; what it showed does not reopen by itself.
+    pub(crate) fn dismiss_modal(&mut self) {
+        match self.modal.take() {
+            Some(Modal::Approvals { .. }) => {
+                self.dismissed.extend(self.approvals.iter().map(|a| a.id));
+                self.notice = Some(format!(
+                    "{} waiting · /approvals to open",
+                    self.approvals.len()
+                ));
+            }
+            Some(Modal::Plan { id, .. }) => {
+                self.notice = Some(format!("plan of {id} waits · /plan to open"));
+                self.dismissed_plans.insert(id);
+            }
+            Some(Modal::Model { .. }) | None => {}
+        }
+        self.modal_opened = None;
     }
 
     pub(crate) fn got_plan(&mut self, p: Box<PlanResult>) {
@@ -89,13 +181,44 @@ impl App {
 
     pub(crate) fn modal_key(&mut self, k: KeyEvent) -> Vec<Cmd> {
         if k.code == KeyCode::Esc {
-            self.modal = None;
+            self.dismiss_modal();
             return Vec::new();
+        }
+        if self.types_through(k) {
+            // A letter is the start of a request, never a choice (D-047): the box
+            // steps aside and the letter lands in the input.
+            self.dismiss_modal();
+            self.focus = crate::app::Focus::Input;
+            return self.input_key(k);
         }
         match self.modal.take() {
             Some(Modal::Approvals { index, answer }) => self.approval_key(k, index, answer),
             Some(Modal::Plan { id, plan, scroll }) => self.plan_key(k.code, id, plan, scroll),
+            Some(Modal::Model {
+                settings,
+                row,
+                column,
+            }) => self.model_key(k, settings, row, column),
             None => Vec::new(),
+        }
+    }
+
+    /// Whether `k` is a letter typed at a box whose choices are digits: a permission
+    /// request or a plan (a question's box takes text).
+    fn types_through(&self, k: KeyEvent) -> bool {
+        let KeyCode::Char(c) = k.code else {
+            return false;
+        };
+        if c.is_ascii_digit() || k.modifiers.contains(KeyModifiers::CONTROL) {
+            return false;
+        }
+        match &self.modal {
+            Some(Modal::Approvals { index, .. }) => self
+                .approvals
+                .get(*index)
+                .is_some_and(|a| a.kind != ApprovalKind::Question),
+            Some(Modal::Plan { .. }) => true,
+            Some(Modal::Model { .. }) | None => false,
         }
     }
 
@@ -122,11 +245,11 @@ impl App {
         self.modal = match k.code {
             KeyCode::Tab | KeyCode::Down => keep((index + 1) % n, input::Line::default()),
             KeyCode::BackTab | KeyCode::Up => keep((index + n - 1) % n, input::Line::default()),
-            KeyCode::Char('y') if !question => {
+            KeyCode::Char('1') if !question => {
                 cmds = decide(Verdict::Allow, None);
                 keep(index, answer)
             }
-            KeyCode::Char('n') if !question => {
+            KeyCode::Char('2') if !question => {
                 cmds = decide(Verdict::Deny, None);
                 keep(index, answer)
             }
@@ -177,9 +300,9 @@ impl App {
             Some(Modal::Plan { id, plan, scroll })
         };
         let (modal, cmds) = match code {
-            KeyCode::Char('y') if loaded => (None, vec![Cmd::ApprovePlan(id)]),
-            KeyCode::Char('x') if loaded => (None, vec![Cmd::RejectPlan(id)]),
-            KeyCode::Char('e') => {
+            KeyCode::Char('1') if loaded => (None, vec![Cmd::ApprovePlan(id)]),
+            KeyCode::Char('2') if loaded => (None, vec![Cmd::RejectPlan(id)]),
+            KeyCode::Char('3') => {
                 let text = plan
                     .as_ref()
                     .and_then(|p| serde_json::to_string_pretty(&p.plan).ok());
@@ -191,10 +314,8 @@ impl App {
                     None => (reopen(scroll, plan, id), Vec::new()),
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => (reopen(scroll + 1, plan, id), Vec::new()),
-            KeyCode::Up | KeyCode::Char('k') => {
-                (reopen(scroll.saturating_sub(1), plan, id), Vec::new())
-            }
+            KeyCode::Down => (reopen(scroll + 1, plan, id), Vec::new()),
+            KeyCode::Up => (reopen(scroll.saturating_sub(1), plan, id), Vec::new()),
             _ => (reopen(scroll, plan, id), Vec::new()),
         };
         self.modal = modal;

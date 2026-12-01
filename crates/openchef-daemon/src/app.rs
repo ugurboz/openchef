@@ -72,20 +72,15 @@ async fn services(
     offset: UtcOffset,
     tokens: crate::auth::Tokens,
 ) -> Result<Services, String> {
-    let cfg = match Config::load(&paths.config) {
-        Ok(cfg) => cfg,
-        Err(e @ openchef_config::Error::NotFound { .. }) => {
-            return Err(format!("{e} (run `openchef init` first)"));
-        }
-        Err(e) => return Err(e.to_string()),
-    };
+    // A missing file's error already names `openchef init`.
+    let cfg = Config::load(&paths.config).map_err(|e| e.to_string())?;
     paths.ensure_dirs().map_err(|e| e.to_string())?;
     let store = Store::open(&paths.state).await.map_err(|e| e.to_string())?;
     let quota = match start_quota(&cfg, &store, offset).await {
         Ok(q) => q,
         Err(e) => return Err(close_after(store, e).await),
     };
-    let service = match build(&cfg, &paths, &version, &store, &quota, tokens) {
+    let (service, router) = match build(&cfg, &paths, &version, &store, &quota, tokens) {
         Ok(s) => s,
         Err(e) => {
             quota.stop().await;
@@ -109,6 +104,11 @@ async fn services(
     }
     let mut methods = service_methods(service.clone());
     methods.extend(quota_methods(quota.clone()));
+    methods.extend(crate::settings::settings_methods(
+        router,
+        cfg.clone(),
+        paths.config.clone(),
+    ));
     let on_stop: OnStop = {
         let service = service.clone();
         Box::new(move || {
@@ -160,7 +160,7 @@ fn build(
     store: &Store,
     quota: &Quota,
     tokens: crate::auth::Tokens,
-) -> Result<Service, String> {
+) -> Result<(Service, Arc<QuotaRouter>), String> {
     let mut runtimes: Runtimes = HashMap::new();
     let claude = ClaudeRuntime::new(ClaudeOptions::default());
     let codex = CodexRuntime::new(CodexOptions {
@@ -198,7 +198,13 @@ fn build(
     };
     let spec_for: SpecFor =
         Arc::new(move |t: &Task, a: &Agent, role: AttemptRole| session.spec(t, a, role));
-    let mut engine = EngineConfig::new(store.clone(), runtimes, router, spec_for, &paths.home);
+    let mut engine = EngineConfig::new(
+        store.clone(),
+        runtimes,
+        Arc::clone(&router) as _,
+        spec_for,
+        &paths.home,
+    );
     engine.verify_env = openchef_engine::verify::minimal_env(std::env::vars_os(), &[]);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
@@ -234,7 +240,7 @@ fn build(
     })
     .map_err(|e| e.to_string())?;
     queue.set(service.clone());
-    Ok(service)
+    Ok((service, router))
 }
 
 /// What every session spec is built from.
@@ -398,6 +404,7 @@ mod tests {
             quota: Quota::default(),
             debate: openchef_core::Debate::default(),
             tui: openchef_config::Tui::default(),
+            models: openchef_config::Models::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
