@@ -56,17 +56,28 @@ fn notice(id: &str, text: &str) -> Event {
     e
 }
 
-/// An app connected to a daemon with two tasks.
+/// An app connected to a daemon with two tasks, the task list focused.
 fn connected() -> App {
     let mut app = App::default();
     assert_eq!(
         app.update(Msg::Connected),
         [Cmd::RefreshTasks, Cmd::RefreshApprovals]
     );
-    app.update(Msg::Tasks(vec![
-        task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
-        task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
-    ]));
+    assert_eq!(
+        app.update(Msg::Tasks(vec![
+            task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
+            task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
+        ])),
+        [Cmd::Watch(A.into()), Cmd::Get(A.into())],
+        "the running task is followed for the centre"
+    );
+    assert_eq!(
+        app.focus,
+        Focus::Agents,
+        "the agents have the keys at start"
+    );
+    app.update(key(KeyCode::Tab));
+    assert_eq!(app.focus, Focus::List);
     app
 }
 
@@ -99,7 +110,12 @@ fn opening_watches_and_switching_unwatches() {
     let mut app = connected();
     assert_eq!(
         app.update(key(KeyCode::Enter)),
-        [Cmd::Watch(A.into()), Cmd::Get(A.into())]
+        [
+            Cmd::Unwatch(A.into()),
+            Cmd::Watch(A.into()),
+            Cmd::Get(A.into())
+        ],
+        "watched for the centre already: watched again for the replay"
     );
     assert_eq!(app.focus, Focus::Task);
     assert_eq!(
@@ -114,11 +130,8 @@ fn opening_watches_and_switching_unwatches() {
     app.update(key(KeyCode::Down));
     assert_eq!(
         app.update(key(KeyCode::Enter)),
-        [
-            Cmd::Unwatch(A.into()),
-            Cmd::Watch(B.into()),
-            Cmd::Get(B.into())
-        ]
+        [Cmd::Watch(B.into()), Cmd::Get(B.into())],
+        "the running task stays watched for the centre"
     );
 }
 
@@ -669,5 +682,129 @@ fn edits_show_a_short_diff() {
             "    + b",
             "    + … 2 more"
         ]
+    );
+}
+
+/// R6.7a: three agents at work on task A (claude implements, codex reviews, agy plans),
+/// each with a little output.
+fn with_agents() -> App {
+    let mut app = connected();
+    let attempt = |id: i64, step: u32, role: &str, runtime: &str, model: &str| {
+        json!({"id": id, "step": step, "role": role, "agent": runtime, "runtime": runtime,
+               "model": model, "pool": runtime, "status": "running",
+               "startedAt": format!("2026-11-30T10:0{id}:00Z")})
+    };
+    let mut d = serde_json::to_value(detail(A)).unwrap();
+    d["attempts"] = json!([
+        attempt(1, 2, "implement", "claude", "sonnet"),
+        attempt(2, 1, "review", "codex", "gpt-5"),
+        attempt(3, 0, "plan", "agy", "gemini"),
+        {"id": 9, "step": 1, "role": "implement", "agent": "claude", "runtime": "claude",
+         "pool": "claude", "status": "succeeded", "startedAt": "2026-11-30T09:00:00Z"}
+    ]);
+    app.update(Msg::Detail(Box::new(serde_json::from_value(d).unwrap())));
+    let said = |attempt: i64, text: &str| {
+        let mut e = ev(A, EventKind::Agent);
+        e.attempt = Some(attempt);
+        e.runtime = Some(openchef_runtime::Event {
+            at: time::OffsetDateTime::UNIX_EPOCH,
+            body: openchef_runtime::EventBody::Text(text.into()),
+        });
+        Msg::Event(Box::new(e))
+    };
+    app.update(said(1, "Moving the refund rule into the service.\n"));
+    app.update(said(2, "Blocker: the migration adds a NOT NULL column.\n"));
+    app.update(said(3, "Three steps: table, screen, check.\n"));
+    app.update(key(KeyCode::Tab)); // back to the agents
+    app
+}
+
+#[test]
+fn running_attempts_become_agents_with_their_own_streams() {
+    let app = with_agents();
+    let agents = app.agents();
+    let labels: Vec<String> = agents
+        .iter()
+        .map(openchef_tui::agents::Agent::label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["claude · sonnet", "codex · gpt-5", "agy · gemini"],
+        "running attempts only, oldest first"
+    );
+    assert_eq!(agents[0].place(), format!("{A} › step 2/2 › implement"));
+    assert_eq!(agents[2].place(), format!("{A} › plan › plan"));
+    assert_eq!(agents[1].stream.unwrap().len(), 1);
+    let mut app = app;
+    let mut ended = serde_json::to_value(app.details[A].clone()).unwrap();
+    ended["attempts"][1]["status"] = json!("succeeded");
+    app.update(Msg::Detail(Box::new(
+        serde_json::from_value(ended).unwrap(),
+    )));
+    assert_eq!(app.agents().len(), 2);
+    assert!(
+        !app.streams.contains_key(&2),
+        "an ended attempt's stream is dropped"
+    );
+}
+
+#[test]
+fn agents_keys_move_zoom_and_switch_layouts() {
+    let mut app = with_agents();
+    assert_eq!(app.focus, Focus::Agents);
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.cell, 2, "stops at the last agent");
+    app.update(key(KeyCode::Enter));
+    assert!(app.zoom);
+    app.update(key(KeyCode::Esc));
+    assert!(!app.zoom);
+    let ctrl = |c| Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::Tabs);
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::List);
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::Grid);
+    assert_eq!(app.notice.as_deref(), Some("layout: grid"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "layout tabs");
+    assert_eq!(app.layout, openchef_config::Layout::Tabs);
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "layout split");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("/layout must be one of grid, tabs, list")
+    );
+    assert!(app.side);
+    app.update(ctrl('b'));
+    assert!(!app.side, "ctrl+b hides the right column");
+}
+
+#[test]
+fn agent_layouts() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("agents_grid", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::Tabs;
+    insta::assert_snapshot!("agents_tabs", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::List;
+    insta::assert_snapshot!("agents_list", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::Grid;
+    app.cell = 1;
+    app.zoom = true;
+    insta::assert_snapshot!("agents_zoomed", screen(&app, 140, 24));
+}
+
+#[test]
+fn a_grid_that_does_not_fit_shows_tabs() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("agents_narrow_fallback", screen(&app, 90, 16));
+    assert_eq!(
+        app.layout,
+        openchef_config::Layout::Grid,
+        "the fallback does not change the choice"
     );
 }

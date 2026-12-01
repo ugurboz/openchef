@@ -2092,6 +2092,7 @@ dependencies = [
  "crossterm",
  "insta",
  "openchef-api",
+ "openchef-config",
  "openchef-core",
  "openchef-engine",
  "openchef-runtime",

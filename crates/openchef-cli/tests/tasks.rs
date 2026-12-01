@@ -1541,8 +1541,14 @@ fn tui_lists_and_follows_a_task() {
             }
             match &app.opened {
                 None if !app.tasks.is_empty() => {
+                    // The agents have the keys at start (D-045): tab to the task list.
+                    let k = if app.focus == openchef_tui::Focus::List {
+                        crossterm::event::KeyCode::Enter
+                    } else {
+                        crossterm::event::KeyCode::Tab
+                    };
                     Control::Inject(Msg::Key(crossterm::event::KeyEvent::new(
-                        crossterm::event::KeyCode::Enter,
+                        k,
                         crossterm::event::KeyModifiers::NONE,
                     )))
                 }
@@ -1725,7 +1731,13 @@ fn tui_approves_a_plan() {
             );
             let Some(o) = &app.opened else {
                 return if app.tasks.iter().any(|t| t.id == id) {
-                    Control::Inject(Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)))
+                    // The agents have the keys at start (D-045): tab to the task list.
+                    let k = if app.focus == openchef_tui::Focus::List {
+                        KeyCode::Enter
+                    } else {
+                        KeyCode::Tab
+                    };
+                    Control::Inject(Msg::Key(KeyEvent::new(k, KeyModifiers::NONE)))
                 } else {
                     Control::Continue
                 };
@@ -1734,7 +1746,15 @@ fn tui_approves_a_plan() {
             match (&app.modal, status) {
                 (None, Some("awaiting_approval")) => press('p'),
                 (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
-                (None, Some("done")) => Control::Stop,
+                // The detail can report done before the event reaches the transcript.
+                (None, Some("done"))
+                    if o.transcript
+                        .lines()
+                        .iter()
+                        .any(|l| l.to_string().contains("✔ done")) =>
+                {
+                    Control::Stop
+                }
                 _ => Control::Continue,
             }
         };

@@ -140,6 +140,8 @@ pub enum Command {
     Merge,
     /// `/quit`.
     Quit,
+    /// `/layout grid|tabs|list`.
+    Layout(openchef_config::Layout),
 }
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
@@ -162,6 +164,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "permission mode of new tasks",
     ),
     ("/quota", "", "each pool's health and resets"),
+    (
+        "/layout",
+        "grid|tabs|list",
+        "how the running agents are arranged",
+    ),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
@@ -228,6 +235,13 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "importance" => one_of(arg, &IMPORTANCE, "/importance").map(Command::Importance),
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
+        "layout" => arg.parse().map(Command::Layout).map_err(|_| {
+            let all: Vec<&str> = openchef_config::Layout::ALL
+                .iter()
+                .map(|l| l.as_str())
+                .collect();
+            format!("/layout must be one of {}", all.join(", "))
+        }),
         "help" => Ok(Command::Help),
         "cancel" => Ok(Command::Cancel),
         "retry" => Ok(Command::Retry),

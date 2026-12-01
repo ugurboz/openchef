@@ -115,6 +115,7 @@ impl App {
                 self.options.permissions = Some(p);
             }
             Command::Quota => return vec![Cmd::Quota],
+            Command::Layout(l) => self.set_layout(l),
             Command::Help => self.popup = Some(help_popup()),
             Command::Cancel => return self.target("cancel").map(Cmd::Cancel).into_iter().collect(),
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),

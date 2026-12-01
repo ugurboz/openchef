@@ -17,6 +17,13 @@ use clap::CommandFactory as _;
 use crate::cli::{Cli, Command, McpCommand, PENDING};
 use crate::{Deps, exit};
 
+/// The layout the TUI opens with: `[tui] layout`, or the default when the config is
+/// missing or invalid (`openchef doctor` reports an invalid config; the TUI still opens).
+fn tui_layout(paths: &openchef_config::Paths) -> openchef_config::Layout {
+    openchef_config::Config::load(&paths.config)
+        .map_or_else(|_| openchef_config::Layout::default(), |c| c.tui.layout)
+}
+
 /// Runs the parsed command and returns its exit code.
 pub(crate) fn dispatch(
     cli: Cli,
@@ -30,7 +37,7 @@ pub(crate) fn dispatch(
         None => {
             if terminal(deps) {
                 let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(tasks::tui_connect(deps, &paths), None)?;
+                openchef_tui::run(tasks::tui_connect(deps, &paths), None, tui_layout(&paths))?;
                 return Ok(exit::OK);
             }
             write!(out, "{}", Cli::command().render_long_help())?;
@@ -103,7 +110,11 @@ pub(crate) fn dispatch(
                 && terminal(deps)
             {
                 let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(tasks::tui_connect(deps, &paths), Some(request))?;
+                openchef_tui::run(
+                    tasks::tui_connect(deps, &paths),
+                    Some(request),
+                    tui_layout(&paths),
+                )?;
                 return Ok(exit::OK);
             }
             match PENDING.iter().find(|(n, _)| *n == name) {
