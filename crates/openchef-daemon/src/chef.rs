@@ -1953,6 +1953,26 @@ mod tests {
         }
 
         /// Chef's actions recorded on the task, as `tool: message`.
+        /// The task's running attempt, once it has one.
+        async fn running_attempt(&self) -> i64 {
+            for _ in 0..500 {
+                let running = self
+                    .s
+                    .get(&self.task.id)
+                    .await
+                    .unwrap()
+                    .attempts
+                    .iter()
+                    .find(|a| a.status == openchef_core::AttemptStatus::Running)
+                    .map(|a| a.id);
+                if let Some(a) = running {
+                    return a;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no running attempt");
+        }
+
         async fn actions(&self) -> Vec<String> {
             let (past, sub) = self.s.watch(&self.task.id, true).await.unwrap();
             self.s.unwatch(&sub);
@@ -2097,22 +2117,7 @@ mod tests {
             unknown.refused && unknown.text.contains("unknown tool"),
             "{unknown:?}"
         );
-        let mut attempt = None;
-        for _ in 0..500 {
-            attempt =
-                d.s.get(&d.task.id)
-                    .await
-                    .unwrap()
-                    .attempts
-                    .iter()
-                    .find(|a| a.status == openchef_core::AttemptStatus::Running)
-                    .map(|a| a.id);
-            if attempt.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let attempt = attempt.unwrap();
+        let attempt = d.running_attempt().await;
         let ghost = d
             .hands
             .act(
