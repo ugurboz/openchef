@@ -73,6 +73,9 @@ pub(crate) fn dispatch(
         Some(Command::Approvals(args)) => {
             approvals::list(out, &deps.paths(cli.home.as_ref())?, &args)
         }
+        Some(Command::Deferred(args)) => {
+            approvals::deferred(out, &deps.paths(cli.home.as_ref())?, &args)
+        }
         Some(Command::Approve(args)) => approvals::decide(
             out,
             &deps.paths(cli.home.as_ref())?,

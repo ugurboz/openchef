@@ -535,6 +535,88 @@ fn detach_then_cancel() {
     );
 }
 
+/// D-044: an unattended task says so in `status`; what was deferred for it is listed by
+/// `openchef deferred` and closed with `deferred reject`.
+#[test]
+fn deferred_lists_and_rejects() {
+    let e = CliEnv::new();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "hang"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let id = task_id_from(&out);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while e.claude.turns().is_empty() {
+        assert!(Instant::now() < deadline, "the agent never got the turn");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (_, detail, _) = e.cli(&["status", &id]);
+    assert!(detail.contains(", unattended)"), "{detail}");
+    let (code, out, _) = e.cli(&["deferred"]);
+    assert!(
+        code == exit::OK && out.contains("nothing was deferred"),
+        "{out}"
+    );
+
+    // As the daemon's approver records a critical request while the user is away.
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let deferred = rt.block_on(async {
+        let store = Store::open(&paths.state).await.unwrap();
+        let a = store
+            .record_approval(
+                openchef_store::NewApproval {
+                    task_id: id.parse().unwrap(),
+                    agent: "opus".into(),
+                    kind: ApprovalKind::Command,
+                    tool: Some("Bash".into()),
+                    summary: "git push origin main".into(),
+                    options: Vec::new(),
+                    request: None,
+                    expires_at: None,
+                },
+                openchef_core::Decision {
+                    status: ApprovalStatus::Deferred,
+                    answer: Some("critical while the user was away: network".into()),
+                    decided_by: openchef_core::DecidedBy::Unattended,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        a
+    });
+    let (code, table, err) = e.cli(&["deferred"]);
+    assert!(
+        code == exit::OK
+            && table.contains("git push origin main")
+            && table.contains("network")
+            && table.contains(&id),
+        "deferred: {err}\n{table}"
+    );
+    let n = deferred.id.to_string();
+    let (code, out, err) = e.cli(&["deferred", "reject", &n, "not", "tonight"]);
+    assert!(
+        code == exit::OK && out.contains(&format!("request {n} rejected")),
+        "reject: {err}\n{out}"
+    );
+    let (code, _, err) = e.cli(&["deferred", "reject", &n]);
+    assert!(
+        code != exit::OK && err.contains("rejected"),
+        "second reject: {err}"
+    );
+    let (_, out, _) = e.cli(&["deferred"]);
+    assert!(out.contains("nothing was deferred"), "{out}");
+    let (code, _, _) = e.cli(&["cancel", &id]);
+    assert_eq!(code, exit::OK);
+}
+
 #[test]
 fn commands_without_daemon() {
     let dir = tempfile::tempdir().unwrap();
