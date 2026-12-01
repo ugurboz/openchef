@@ -968,6 +968,58 @@ mod tests {
         assert_eq!(pick(Importance::Normal).name, "sonnet");
     }
 
+    /// R7.C1b: with Chef's pool at the reserve, a worker step goes to another pool (or
+    /// waits when pinned there), while Chef's own pick is still admitted; without a
+    /// Chef pool, or above the reserve, nothing is reserved.
+    #[test]
+    fn chef_reserve_keeps_workers_off_chefs_pool() {
+        let q = Arc::new(FakeQuota::default());
+        let mut cfg = config(Strategy::Ordered);
+        cfg.chef.reserve = 0.25;
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let chef = r.chef().unwrap();
+        let other = if chef.pool == "claude-max" {
+            ("chatgpt", "gpt")
+        } else {
+            ("claude-max", "opus")
+        };
+        q.set(&chef.pool, 0.8, H4);
+        q.set(other.0, 0.1, H4);
+        let worker = |pin: Option<&str>| route(&r, Importance::Normal, pin, &[]);
+        assert_eq!(
+            worker(Some(&chef.name)).unwrap().name,
+            chef.name,
+            "no Chef pool: nothing reserved"
+        );
+
+        r.set_chef_pool(Some(chef.pool.clone()));
+        let err = worker(Some(&chef.name)).unwrap_err();
+        assert!(err.reason.contains("reserved for Chef"), "{err:?}");
+        assert_eq!(worker(None).unwrap().name, other.1, "routed elsewhere");
+        assert_eq!(
+            r.chef().unwrap().name,
+            chef.name,
+            "Chef's own pick admitted"
+        );
+        let (health, free) = r.room(&chef.pool);
+        assert_eq!(health, openchef_quota::Health::Yellow);
+        assert!((free - 0.2).abs() < 1e-9, "{free}");
+
+        q.set(&chef.pool, 0.5, H4);
+        assert_eq!(
+            worker(Some(&chef.name)).unwrap().name,
+            chef.name,
+            "above the reserve"
+        );
+        r.set_chef_pool(None);
+        q.set(&chef.pool, 0.8, H4);
+        assert_eq!(
+            worker(Some(&chef.name)).unwrap().name,
+            chef.name,
+            "Chef off: reserve released"
+        );
+    }
+
     #[test]
     fn preview_shows_what_each_cell_resolves_to() {
         use openchef_config::{Column, Pin, Target};

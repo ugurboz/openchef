@@ -39,12 +39,16 @@ pub(crate) fn shown(c: &ChefWire) -> String {
     } else {
         String::new()
     };
+    let economy = c
+        .economy
+        .as_ref()
+        .map_or_else(String::new, |e| format!(" · saving quota: {e}"));
     let note = c
         .note
         .as_ref()
         .map_or_else(String::new, |n| format!("\nnote     {n}"));
     format!(
-        "chef     {}{agent} · {} turns{rotations}{note}",
+        "chef     {}{agent} · {} turns{rotations}{economy}{note}",
         c.state, c.turns
     )
 }
@@ -66,10 +70,20 @@ mod tests {
             rotations: 1,
             note: Some("task abc loops on cargo test".into()),
             why: Vec::new(),
+            economy: None,
         };
         assert_eq!(
             super::shown(&c),
             "chef     idle · opus (claude-opus, medium) · 3 turns, 1 rotations\nnote     task abc loops on cargo test"
+        );
+        let saving = ChefWire {
+            economy: Some("slow heartbeat".into()),
+            note: None,
+            ..c
+        };
+        assert_eq!(
+            super::shown(&saving),
+            "chef     idle · opus (claude-opus, medium) · 3 turns, 1 rotations · saving quota: slow heartbeat"
         );
         let off = ChefWire {
             state: "off".into(),

@@ -39,6 +39,10 @@ pub struct ChefWire {
     /// What triggered the last digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub why: Vec<String>,
+    /// How Chef saves its pool when it runs low (`slow heartbeat`, `triggers only`);
+    /// absent while it works normally (R7.C1b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub economy: Option<String>,
 }
 
 /// `chef/set`'s parameters.

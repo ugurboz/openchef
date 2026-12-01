@@ -8,12 +8,19 @@
 //! One turn at a time; triggers that arrive meanwhile are merged into the next digest.
 //! Past [`ROTATE_AT`] of the context, Chef writes a state summary and a new session
 //! starts from it.
+//!
+//! Chef never runs dry (R7.C1b): the router keeps the last `[chef] reserve` of Chef's
+//! pool for Chef, the heartbeat slows down and then stops while that pool runs low
+//! (the economy ladder), and before a turn Chef moves, with its summary, to the agent
+//! the router would pick for it now once that agent's pool is above the reserve; so
+//! after a reset it returns to its home agent by itself.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openchef_engine::{Agent, DynSession, Event, EventKind, Runtimes, Sink};
+use openchef_quota::Health;
 use openchef_runtime::{BoxFuture, EventBody, SessionSpec, TurnInput};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -32,6 +39,14 @@ const CONTEXT_TOKENS: u64 = 200_000;
 const ROTATE_AT: u64 = CONTEXT_TOKENS / 10 * 7;
 /// A turn longer than this is abandoned (the session is replaced).
 const TURN_LIMIT: Duration = Duration::from_secs(600);
+/// How often, at most, Chef checks before a turn whether it should move to another
+/// agent (R7.C1b).
+const RECHECK: Duration = Duration::from_secs(60);
+/// The heartbeat's factor on the economy ladder's first step.
+const SLOW_HEARTBEAT: u32 = 3;
+/// What a session is asked before it is replaced.
+const SUMMARY_PROMPT: &str = "Your session is being replaced. Write the state summary \
+your successor needs: open concerns per task, decisions made and why. At most 20 lines.";
 
 /// Chef's role, sent once at the start of every session.
 pub(crate) const SYSTEM: &str = "You are Chef, the supervisor of OpenChef, a local \
@@ -54,6 +69,11 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn spec(&self, agent: &Agent) -> Result<SessionSpec, String>;
     /// A digest of the daemon's work for these triggers.
     fn digest(&self, why: Vec<String>, tools: Recent) -> BoxFuture<'static, String>;
+    /// Tells the router the pool Chef works on (`None`: Chef is off), so workers leave
+    /// its reserve alone (R7.C1b).
+    fn chef_pool(&self, pool: Option<String>);
+    /// How much room `pool` has: its health and the tightest window's free share.
+    fn room(&self, pool: &str) -> (Health, f64);
 }
 
 /// The last tool calls per task, oldest first.
@@ -68,6 +88,10 @@ pub(crate) struct Settings {
     pub(crate) heartbeat: Duration,
     /// Silence after which an attempt counts as stalled.
     pub(crate) stall_after: Duration,
+    /// The share of Chef's pool kept for Chef (`[chef] reserve`).
+    pub(crate) reserve: f64,
+    /// How often, at most, Chef checks whether it should move to another agent.
+    pub(crate) recheck: Duration,
 }
 
 impl From<&openchef_config::Chef> for Settings {
@@ -76,6 +100,52 @@ impl From<&openchef_config::Chef> for Settings {
             enabled: c.enabled,
             heartbeat: Duration::from_secs(c.heartbeat.into()),
             stall_after: Duration::from_secs(c.stall_after.into()),
+            reserve: c.reserve,
+            recheck: RECHECK,
+        }
+    }
+}
+
+/// How Chef saves its own pool (R7.C1b economy ladder); it unwinds as quota recovers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Economy {
+    /// The configured heartbeat.
+    #[default]
+    Normal,
+    /// The pool is yellow: the heartbeat comes three times less often.
+    SlowHeartbeat,
+    /// The pool is red or at the reserve: digests only on triggers.
+    TriggersOnly,
+}
+
+impl Economy {
+    /// The ladder's step for a pool with `health` and `free` share left.
+    fn of(health: Health, free: f64, reserve: f64) -> Self {
+        if free <= reserve {
+            return Self::TriggersOnly;
+        }
+        match health {
+            Health::Green | Health::Unknown => Self::Normal,
+            Health::Yellow => Self::SlowHeartbeat,
+            Health::Red | Health::Exhausted => Self::TriggersOnly,
+        }
+    }
+
+    /// The heartbeat on this step; `None`: no heartbeat.
+    fn heartbeat(self, normal: Duration) -> Option<Duration> {
+        match self {
+            Self::Normal => Some(normal),
+            Self::SlowHeartbeat => Some(normal * SLOW_HEARTBEAT),
+            Self::TriggersOnly => None,
+        }
+    }
+
+    /// The name `chef status` shows.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::SlowHeartbeat => "slow heartbeat",
+            Self::TriggersOnly => "triggers only",
         }
     }
 }
@@ -99,6 +169,8 @@ pub(crate) struct Status {
     pub(crate) why: Vec<String>,
     /// The agent Chef named to take over, and why (R7.C1b).
     pub(crate) successor: Option<(String, String)>,
+    /// The economy ladder's step.
+    pub(crate) economy: Economy,
 }
 
 enum Command {
@@ -112,17 +184,55 @@ enum Command {
 /// Opens a session.
 type Opening = BoxFuture<'static, Result<Box<dyn DynSession>, String>>;
 
-/// A session ready for a turn, or one still to open.
+/// A session ready for a turn, one still to open, or one to replace by a session on
+/// another agent.
 enum Session {
     Open(Box<dyn DynSession>),
     New(Opening),
+    /// The old session writes its summary and closes; the new one starts from it.
+    Move(Box<dyn DynSession>, Opening),
+}
+
+/// A session ready for a turn: whether it is new, and the summary it starts from when
+/// it replaced one.
+struct Ready {
+    session: Box<dyn DynSession>,
+    fresh: bool,
+    moved: Option<String>,
 }
 
 impl Session {
-    async fn ready(self) -> Result<Box<dyn DynSession>, String> {
+    /// `fallback` stands in for a summary the old session could not write. A failure
+    /// keeps the summary of a replaced session for the next one.
+    async fn ready(self, fallback: Option<String>) -> Result<Ready, (String, Option<String>)> {
         match self {
-            Self::Open(s) => Ok(s),
-            Self::New(open) => open.await,
+            Self::Open(session) => Ok(Ready {
+                session,
+                fresh: false,
+                moved: None,
+            }),
+            Self::New(open) => open.await.map_err(|e| (e, None)).map(|session| Ready {
+                session,
+                fresh: true,
+                moved: None,
+            }),
+            Self::Move(mut old, open) => {
+                let summary = ask(&mut old, SUMMARY_PROMPT)
+                    .await
+                    .map(|(s, _)| s)
+                    .ok()
+                    .or(fallback);
+                // The summary carries everything on; the old session is not needed.
+                let _closed = old.close().await;
+                match open.await {
+                    Ok(session) => Ok(Ready {
+                        session,
+                        fresh: true,
+                        moved: summary,
+                    }),
+                    Err(e) => Err((e, summary)),
+                }
+            }
         }
     }
 }
@@ -188,6 +298,7 @@ impl Chef {
             attempts: BTreeMap::new(),
             stalled: BTreeSet::new(),
             last_turn: None,
+            rechecked: None,
             status: Status {
                 enabled: settings.enabled,
                 state: state_of(settings.enabled),
@@ -321,6 +432,8 @@ struct Actor {
     /// Attempts already reported as stalled; cleared when they speak again.
     stalled: BTreeSet<i64>,
     last_turn: Option<Instant>,
+    /// When Chef last checked whether to move to another agent.
+    rechecked: Option<Instant>,
     status: Status,
 }
 
@@ -347,6 +460,9 @@ impl Actor {
                         if !on {
                             self.pending.clear();
                         }
+                        // Off, Chef uses nothing: workers may have its reserve.
+                        let pool = self.agent.as_ref().filter(|_| on).map(|a| a.pool.clone());
+                        self.kitchen.chef_pool(pool);
                         drop(reply.send(self.status.clone()));
                     }
                     Some(Command::Stop(reply)) => {
@@ -479,12 +595,26 @@ impl Actor {
             self.stalled.insert(a);
             self.pending.insert(why);
         }
+        if !self.pending.is_empty() || self.busy {
+            return;
+        }
         let due = self
-            .last_turn
-            .is_none_or(|t| now - t >= self.settings.heartbeat);
-        if due && self.pending.is_empty() && !self.busy {
+            .economy()
+            .heartbeat(self.settings.heartbeat)
+            .is_some_and(|every| self.last_turn.is_none_or(|t| now - t >= every));
+        if due {
             self.pending.insert("heartbeat".into());
         }
+    }
+
+    /// The economy ladder's step for Chef's pool now (R7.C1b).
+    fn economy(&mut self) -> Economy {
+        let step = self.agent.as_ref().map_or(Economy::Normal, |a| {
+            let (health, free) = self.kitchen.room(&a.pool);
+            Economy::of(health, free, self.settings.reserve)
+        });
+        self.status.economy = step;
+        step
     }
 
     /// Starts a turn on the pending triggers, opening a session first when there is
@@ -493,11 +623,16 @@ impl Actor {
         let why: Vec<String> = std::mem::take(&mut self.pending).into_iter().collect();
         self.last_turn = Some(Instant::now());
         let session = match self.session.take() {
-            Some(s) => Session::Open(s),
-            None => match self.opener() {
+            Some(s) => match self.move_to() {
+                Some((agent, open)) => {
+                    self.switch(agent);
+                    Session::Move(s, open)
+                }
+                None => Session::Open(s),
+            },
+            None => match self.kitchen.agent().and_then(|a| self.opener(a)) {
                 Ok((agent, open)) => {
-                    self.agent = Some(agent);
-                    self.status.agent.clone_from(&self.agent);
+                    self.switch(agent);
                     Session::New(open)
                 }
                 Err(e) => {
@@ -516,25 +651,26 @@ impl Actor {
             .map(|(t, calls)| (t.clone(), calls.iter().cloned().collect()))
             .collect();
         let summary = self.summary.take();
+        let fallback = self.status.note.clone();
         let kitchen = Arc::clone(&self.kitchen);
         drop(tokio::spawn(async move {
-            let fresh = matches!(session, Session::New(_));
-            let out = match session.ready().await {
-                Err(e) => Done {
+            let out = match session.ready(fallback).await {
+                Err((e, moved)) => Done {
                     session: None,
                     note: Err(e),
-                    summary: None,
+                    // Kept for the next session, which starts from it.
+                    summary: moved.or(summary),
                 },
-                Ok(s) => {
+                Ok(r) => {
                     let digest = kitchen.digest(why, tools).await;
-                    let text = match (fresh, summary) {
+                    let text = match (r.fresh, r.moved.or(summary)) {
                         (_, Some(sum)) => format!(
                             "{SYSTEM}\n\nYour state summary before rotation:\n{sum}\n\n{digest}"
                         ),
                         (true, None) => format!("{SYSTEM}\n\n{digest}"),
                         (false, None) => digest,
                     };
-                    turn(s, &text).await
+                    turn(r.session, &text).await
                 }
             };
             // The actor outlives its turns; if it stopped, nobody needs the result.
@@ -542,9 +678,39 @@ impl Actor {
         }));
     }
 
-    /// Chef's agent now and the future that opens its session.
-    fn opener(&self) -> Result<(Agent, Opening), String> {
-        let agent = self.kitchen.agent()?;
+    /// The agent Chef should move to before this turn, checked at most every
+    /// `recheck`: the router's pick for Chef now when it differs from the session's
+    /// agent and its pool is above the reserve (R7.C1b). After a quota switch this is
+    /// how Chef returns home once the home pool has reset.
+    fn move_to(&mut self) -> Option<(Agent, Opening)> {
+        let now = Instant::now();
+        if self
+            .rechecked
+            .is_some_and(|t| now - t < self.settings.recheck)
+        {
+            return None;
+        }
+        self.rechecked = Some(now);
+        let agent = self.kitchen.agent().ok()?;
+        if self.agent.as_ref() == Some(&agent) {
+            return None;
+        }
+        let (_, free) = self.kitchen.room(&agent.pool);
+        if free <= self.settings.reserve {
+            return None;
+        }
+        self.opener(agent).ok()
+    }
+
+    /// Chef works on `agent` from this turn on; the router keeps its pool's reserve.
+    fn switch(&mut self, agent: Agent) {
+        self.kitchen.chef_pool(Some(agent.pool.clone()));
+        self.agent = Some(agent);
+        self.status.agent.clone_from(&self.agent);
+    }
+
+    /// The future that opens a session for `agent`.
+    fn opener(&self, agent: Agent) -> Result<(Agent, Opening), String> {
         let spec = self.kitchen.spec(&agent)?;
         let runtime = self
             .runtimes
@@ -849,6 +1015,14 @@ impl Kitchen for DaemonKitchen {
             digest(&why, &tasks, &pools, &pending)
         })
     }
+
+    fn chef_pool(&self, pool: Option<String>) {
+        self.router.set_chef_pool(pool);
+    }
+
+    fn room(&self, pool: &str) -> (Health, f64) {
+        self.router.room(pool)
+    }
 }
 
 /// Delivers every event to several sinks (quota tracking and Chef).
@@ -881,6 +1055,7 @@ fn to_wire(s: Status) -> openchef_api::ChefWire {
         rotations: s.rotations,
         note: s.note,
         why: s.why,
+        economy: (s.economy != Economy::Normal).then(|| s.economy.name().to_owned()),
     }
 }
 
@@ -1146,27 +1321,39 @@ mod tests {
     use openchef_core::{Effort, TaskId};
     use openchef_engine::{Agent, DynRuntime, Event, EventKind, Runtimes, Sink};
     use openchef_fake::{FakeRuntime, Turn};
+    use openchef_quota::Health;
     use openchef_runtime::{BoxFuture, SessionSpec, Usage};
 
     use tokio_util::sync::CancellationToken;
 
-    use super::{Chef, ChefTap, Kitchen, NoTools, ROTATE_AT, Recent, Settings, Status};
+    use super::{
+        Chef, ChefTap, Economy, Kitchen, NoTools, ROTATE_AT, Recent, SUMMARY_PROMPT, Settings,
+        Status,
+    };
 
-    /// Records every digest's triggers; the digest text names them.
+    /// Records every digest's triggers; the digest text names them. The agent the
+    /// router would pick and the pools' room can change while Chef runs.
     struct TestKitchen {
         dir: tempfile::TempDir,
         whys: Arc<Mutex<Vec<Vec<String>>>>,
+        agent: Arc<Mutex<Agent>>,
+        room: Arc<Mutex<(Health, f64)>>,
+        pools: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    fn chef_agent(name: &str, pool: &str) -> Agent {
+        Agent {
+            name: name.into(),
+            runtime: "claude".into(),
+            model: Some("opus".into()),
+            pool: pool.into(),
+            effort: Some(Effort::Medium),
+        }
     }
 
     impl Kitchen for TestKitchen {
         fn agent(&self) -> Result<Agent, String> {
-            Ok(Agent {
-                name: "chef".into(),
-                runtime: "claude".into(),
-                model: Some("opus".into()),
-                pool: "claude-max".into(),
-                effort: Some(Effort::Medium),
-            })
+            Ok(self.agent.lock().unwrap().clone())
         }
 
         fn spec(&self, a: &Agent) -> Result<SessionSpec, String> {
@@ -1191,12 +1378,23 @@ mod tests {
             self.whys.lock().unwrap().push(why.clone());
             Box::pin(async move { format!("DIGEST {} | tools {tools:?}", why.join("; ")) })
         }
+
+        fn chef_pool(&self, pool: Option<String>) {
+            self.pools.lock().unwrap().push(pool);
+        }
+
+        fn room(&self, _: &str) -> (Health, f64) {
+            *self.room.lock().unwrap()
+        }
     }
 
     struct Rig {
         chef: Chef,
         fake: FakeRuntime,
         whys: Arc<Mutex<Vec<Vec<String>>>>,
+        agent: Arc<Mutex<Agent>>,
+        room: Arc<Mutex<(Health, f64)>>,
+        pools: Arc<Mutex<Vec<Option<String>>>>,
         task: TaskId,
     }
 
@@ -1208,14 +1406,23 @@ mod tests {
             Arc::new(fake.clone()) as Arc<dyn DynRuntime>,
         );
         let whys = Arc::new(Mutex::new(Vec::new()));
+        let agent = Arc::new(Mutex::new(chef_agent("chef", "claude-max")));
+        let room = Arc::new(Mutex::new((Health::Green, 1.0)));
+        let pools = Arc::new(Mutex::new(Vec::new()));
         let kitchen = TestKitchen {
             dir: tempfile::tempdir().unwrap(),
             whys: Arc::clone(&whys),
+            agent: Arc::clone(&agent),
+            room: Arc::clone(&room),
+            pools: Arc::clone(&pools),
         };
         Rig {
             chef: Chef::start(Arc::new(kitchen), runtimes, settings),
             fake,
             whys,
+            agent,
+            room,
+            pools,
             task: TaskId::generate().unwrap(),
         }
     }
@@ -1225,6 +1432,8 @@ mod tests {
             enabled: true,
             heartbeat: Duration::from_secs(heartbeat),
             stall_after: Duration::from_secs(stall_after),
+            reserve: 0.15,
+            recheck: Duration::ZERO,
         }
     }
 
@@ -1348,6 +1557,129 @@ mod tests {
             sent[2].starts_with(super::SYSTEM) && sent[2].contains("task x loops on tests"),
             "a new session starts from the summary: {}",
             sent[2]
+        );
+        r.chef.stop().await;
+    }
+
+    /// R7.C1b: Chef tells the router its pool when it opens a session, and gives the
+    /// reserve back while it is off.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_reports_its_pool_and_releases_it_when_off() {
+        let r = rig(settings(60, 60));
+        r.fake.push([Turn::completed("ok")]);
+        assert!(r.pools.lock().unwrap().is_empty(), "no session, no reserve");
+        r.publish(EventKind::StepStarted, None);
+        r.until("one turn", |s| s.turns == 1).await;
+        r.chef.enable(false).await;
+        r.chef.enable(true).await;
+        assert_eq!(
+            *r.pools.lock().unwrap(),
+            [
+                Some("claude-max".to_owned()),
+                None,
+                Some("claude-max".to_owned())
+            ]
+        );
+        r.chef.stop().await;
+    }
+
+    /// R7.C1b economy ladder: a yellow pool slows the heartbeat down, a pool at the
+    /// reserve stops it (triggers only), and recovery brings it back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn economy_ladder_slows_then_stops_the_heartbeat() {
+        let r = rig(settings(1, 600));
+        r.fake
+            .push((0..40).map(|i| Turn::completed(format!("note {i}"))));
+        r.publish(EventKind::AttemptStarted, Some(7));
+        r.until("a first heartbeat", |s| s.turns >= 1).await;
+        let beats = || {
+            r.whys
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .filter(|w| *w == "heartbeat")
+                .count()
+        };
+
+        *r.room.lock().unwrap() = (Health::Yellow, 0.5);
+        r.until("slow heartbeat", |s| {
+            s.economy == Economy::SlowHeartbeat && s.state == "idle"
+        })
+        .await;
+        let before = beats();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let slow = beats() - before;
+        assert!(slow <= 2, "at most one per 3 s, not one per second: {slow}");
+        let wire = super::to_wire(r.chef.status().await);
+        assert_eq!(wire.economy.as_deref(), Some("slow heartbeat"));
+
+        *r.room.lock().unwrap() = (Health::Green, 0.10);
+        r.until("triggers only", |s| {
+            s.economy == Economy::TriggersOnly && s.state == "idle"
+        })
+        .await;
+        let before = beats();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(beats(), before, "no heartbeat at the reserve");
+
+        *r.room.lock().unwrap() = (Health::Green, 0.9);
+        r.until("the ladder unwinds", |s| s.economy == Economy::Normal)
+            .await;
+        let back = beats();
+        r.until("heartbeat again", |_| beats() > back).await;
+        r.chef.stop().await;
+    }
+
+    /// R7.C1b: once the router picks another agent for Chef (its home agent after a
+    /// reset) and that pool is above the reserve, Chef writes its summary and the next
+    /// session starts from it on that agent; below the reserve it stays where it is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_returns_home_with_its_summary() {
+        let r = rig(settings(60, 60));
+        *r.agent.lock().unwrap() = chef_agent("away", "chatgpt");
+        r.fake.push([
+            Turn::completed("first"),
+            Turn::completed("second"),
+            Turn::completed("SUMMARY: task x waits for its review"),
+            Turn::completed("home again"),
+        ]);
+        r.publish(EventKind::StepStarted, None);
+        r.until("on the way", |s| s.turns == 1 && s.state == "idle")
+            .await;
+
+        *r.agent.lock().unwrap() = chef_agent("home", "claude-max");
+        *r.room.lock().unwrap() = (Health::Green, 0.10);
+        r.publish(EventKind::StepFinished, None);
+        let s = r
+            .until("stays away", |s| s.turns == 2 && s.state == "idle")
+            .await;
+        assert_eq!(
+            s.agent.unwrap().name,
+            "away",
+            "home is still at the reserve"
+        );
+
+        *r.room.lock().unwrap() = (Health::Green, 0.9);
+        r.publish(EventKind::StepStarted, None);
+        let s = r.until("home", |s| s.turns == 3 && s.state == "idle").await;
+        assert_eq!(s.agent.unwrap().name, "home");
+        assert_eq!(s.note.as_deref(), Some("home again"));
+        let sent = r.fake.turns();
+        assert!(
+            !sent[1].starts_with(super::SYSTEM),
+            "same session: {}",
+            sent[1]
+        );
+        assert_eq!(sent[2], SUMMARY_PROMPT);
+        assert!(
+            sent[3].starts_with(super::SYSTEM) && sent[3].contains("task x waits for its review"),
+            "the home session starts from the summary: {}",
+            sent[3]
+        );
+        assert_eq!(
+            *r.pools.lock().unwrap(),
+            [Some("chatgpt".to_owned()), Some("claude-max".to_owned())]
         );
         r.chef.stop().await;
     }

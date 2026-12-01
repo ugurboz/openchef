@@ -454,19 +454,36 @@ fn chef_settings() {
     let plain = Config::parse(VALID).unwrap();
     assert!(plain.chef.enabled);
     assert_eq!((plain.chef.heartbeat, plain.chef.stall_after), (300, 180));
+    assert!(
+        (plain.chef.reserve - 0.15).abs() < f64::EPSILON,
+        "R7.C1b default"
+    );
     let cfg = Config::parse(&format!(
-        "{VALID}[chef]\nenabled = false\nheartbeat = 600\nstall_after = 60\n"
+        "{VALID}[chef]\nenabled = false\nheartbeat = 600\nstall_after = 60\nreserve = 0.25\n"
     ))
     .unwrap();
     assert!(!cfg.chef.enabled);
     assert_eq!((cfg.chef.heartbeat, cfg.chef.stall_after), (600, 60));
+    assert!((cfg.chef.reserve - 0.25).abs() < f64::EPSILON);
     let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
     assert_eq!(again.chef, cfg.chef, "round trip");
+    assert!(
+        !plain.to_toml().unwrap().contains("reserve"),
+        "the default is not written"
+    );
     let bad = Config::parse(&format!("{VALID}[chef]\nheartbeat = 0\n")).unwrap_err();
     assert_eq!(
         problems(bad),
         ["chef.heartbeat: must be positive (seconds)"]
     );
+    for share in ["0.5", "-0.1", "nan"] {
+        let bad = Config::parse(&format!("{VALID}[chef]\nreserve = {share}\n")).unwrap_err();
+        assert_eq!(
+            problems(bad),
+            ["chef.reserve: must be a share from 0 to below 0.5"],
+            "{share}"
+        );
+    }
 }
 
 /// D-049: `[workspace] roots` replaces the default project folders and round-trips.
