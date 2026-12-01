@@ -148,6 +148,7 @@ async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Q
         interval: DEFAULT_PROBE_INTERVAL,
         clock: Arc::new(OffsetDateTime::now_utc),
         budgets: budgets_for(cfg),
+        pools: cfg.pools.keys().cloned().collect(),
         offset,
     })
     .await
