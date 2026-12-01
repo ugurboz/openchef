@@ -1236,3 +1236,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
 - **Consequences:** tasks gain a workspace kind (migration); gitws learns shadow
   worktrees; control files move outside work trees; team mode stays git-only; `undo`
   appears for folder tasks; the R6.7f "not a git repository" refusal goes.
+- **Amended (2026-12-01, review of #102, owner's decisions):**
+  - A folder task works in the user's folder, so nothing is thrown away wholesale
+    there: failover continues in place (no reset), a restore removes only what the task
+    added and keeps the folder's own empty directories, and `undo` first keeps the
+    folder as it was in a commit it names. Undo after a finished task refuses when the
+    folder changed since (the user's work); after a cancelled or failed task it removes
+    the agent's unfinished work.
+  - Shadows are private to OpenChef and isolated from the user's git configuration
+    (line endings, signing, excludes, hooks, filters). A folder holding a git
+    repository, overlapping OpenChef's home, or overlapping an active folder task's
+    folder is refused.
+  - (f) is narrowed. Outside its folder a folder task also asks before touching files
+    that run code or hold secrets: home dotfiles and dot-directories, any `.git/`,
+    and on Windows `AppData` and the PowerShell profiles. A sandbox lifts only the
+    questions about system and such paths; the user's ask rules, the mode's asks and
+    commands no rule allows still ask. `--sandbox` is refused for a whole home or root
+    folder, which the sandbox would leave writable.
