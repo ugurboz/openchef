@@ -62,6 +62,8 @@ pub enum Msg {
     Acted(String),
     /// The pools' quota, for `/quota`.
     Quota(Box<QuotaResult>),
+    /// Chef's state (D-046).
+    Chef(Box<openchef_api::ChefWire>),
     /// The requests waiting for the user (pending only).
     Approvals(Vec<Approval>),
     /// A request was settled.
@@ -112,6 +114,8 @@ pub enum Cmd {
     Merge(String),
     /// Read the pools' quota.
     Quota,
+    /// Read Chef's state, or turn Chef on or off first.
+    Chef(Option<bool>),
     /// List the pending requests.
     RefreshApprovals,
     /// Settle a request.
@@ -318,6 +322,8 @@ pub struct App {
     pub ticks: u64,
     /// The pools' quota, for the right column.
     pub quota: Option<QuotaResult>,
+    /// Chef's state, for the status line (D-046).
+    pub chef: Option<openchef_api::ChefWire>,
     /// `/quota` asked for the popup with the next answer.
     pub quota_popup: bool,
     /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
@@ -398,6 +404,7 @@ impl Default for App {
             now: None,
             ticks: 0,
             quota: None,
+            chef: None,
             quota_popup: false,
             default_permissions: "manual".to_owned(),
             statusline: None,
@@ -431,6 +438,26 @@ impl App {
         usize::from(self.rows.saturating_sub(8)).max(1)
     }
 
+    /// A new connection: everything is read again; it has no watches, so the opened
+    /// task's is re-established.
+    fn connected(&mut self) -> Vec<Cmd> {
+        self.link = Link::Up;
+        self.notice = None;
+        self.watching.clear();
+        let mut cmds = vec![
+            Cmd::RefreshTasks,
+            Cmd::RefreshApprovals,
+            Cmd::Quota,
+            Cmd::Chef(None),
+        ];
+        if let Some(o) = &self.opened {
+            self.watching.insert(o.id.clone());
+            cmds.push(Cmd::Watch(o.id.clone()));
+            cmds.push(Cmd::Get(o.id.clone()));
+        }
+        cmds
+    }
+
     /// Applies `msg` and returns the daemon calls it needs.
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
@@ -445,19 +472,7 @@ impl App {
                 Vec::new()
             }
             Msg::StatusLine(out) => self.status_line_done(out),
-            Msg::Connected => {
-                self.link = Link::Up;
-                self.notice = None;
-                // A new connection has no watches: the task list re-establishes them.
-                self.watching.clear();
-                let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Quota];
-                if let Some(o) = &self.opened {
-                    self.watching.insert(o.id.clone());
-                    cmds.push(Cmd::Watch(o.id.clone()));
-                    cmds.push(Cmd::Get(o.id.clone()));
-                }
-                cmds
-            }
+            Msg::Connected => self.connected(),
             Msg::Disconnected(why) => {
                 self.link = Link::Down(why);
                 Vec::new()
@@ -516,6 +531,10 @@ impl App {
                     self.popup = Some(crate::prompting::quota_popup(&q));
                 }
                 self.quota = Some(*q);
+                Vec::new()
+            }
+            Msg::Chef(c) => {
+                self.chef = Some(*c);
                 Vec::new()
             }
             Msg::Approvals(list) => {
@@ -897,6 +916,7 @@ impl App {
         };
         if !cmds.is_empty() && self.ticks.is_multiple_of(every) {
             cmds.push(Cmd::Quota);
+            cmds.push(Cmd::Chef(None));
         }
         cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {

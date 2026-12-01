@@ -156,6 +156,29 @@ pub struct Config {
     pub unattended: Unattended,
     /// Where the user's projects live (`[workspace]`, D-049).
     pub workspace: Workspace,
+    /// The supervising agent (`[chef]`, D-046).
+    pub chef: Chef,
+}
+
+/// `[chef]`: the supervising agent (D-046). Durations are seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chef {
+    /// Chef runs.
+    pub enabled: bool,
+    /// At most one digest this often while any attempt runs; none while idle.
+    pub heartbeat: u32,
+    /// An attempt with no event for this long is reported to Chef as stalled.
+    pub stall_after: u32,
+}
+
+impl Default for Chef {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            heartbeat: 300,
+            stall_after: 180,
+        }
+    }
 }
 
 /// `[workspace]`: folders whose subfolders are projects the TUI offers to move to when a

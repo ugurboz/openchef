@@ -36,6 +36,24 @@ struct RawConfig {
     unattended: RawUnattended,
     #[serde(default, skip_serializing_if = "RawWorkspace::is_empty")]
     workspace: RawWorkspace,
+    #[serde(default, skip_serializing_if = "RawChef::is_empty")]
+    chef: RawChef,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawChef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heartbeat: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stall_after: Option<i64>,
+}
+
+impl RawChef {
+    const fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.heartbeat.is_none() && self.stall_after.is_none()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -303,6 +321,14 @@ const ROOT: Schema = Schema::Keys(&[
     ("models", MODELS),
     ("unattended", UNATTENDED),
     ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
+    (
+        "chef",
+        Schema::Keys(&[
+            ("enabled", Schema::Leaf),
+            ("heartbeat", Schema::Leaf),
+            ("stall_after", Schema::Leaf),
+        ]),
+    ),
 ]);
 
 pub(crate) fn parse(text: &str) -> Result<Config, Error> {
@@ -424,6 +450,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
         .map_or_else(crate::model::Workspace::default, |roots| {
             crate::model::Workspace { roots }
         });
+    let chef = validate_chef(&raw.chef, &mut p);
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -435,6 +462,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             models,
             unattended,
             workspace,
+            chef,
         })
     } else {
         Err(p.0)
@@ -806,6 +834,24 @@ fn count(key: &str, value: Option<i64>, p: &mut Problems) -> Option<u32> {
     n
 }
 
+fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
+    let mut chef = crate::model::Chef::default();
+    if let Some(on) = raw.enabled {
+        chef.enabled = on;
+    }
+    for (key, value, field) in [
+        ("chef.heartbeat", raw.heartbeat, &mut chef.heartbeat),
+        ("chef.stall_after", raw.stall_after, &mut chef.stall_after),
+    ] {
+        match count(key, value, p) {
+            Some(0) => p.add(format!("{key}: must be positive (seconds)")),
+            Some(n) => *field = n,
+            None => {}
+        }
+    }
+    chef
+}
+
 fn validate_debate(raw: &RawDebate, p: &mut Problems) -> Debate {
     let mut debate = Debate::default();
     if let Some(max) = count("debate.max_turns_per_task", raw.max_turns_per_task, p) {
@@ -923,6 +969,14 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         unattended: RawUnattended {
             routine: config.unattended.routine.clone(),
             critical: config.unattended.critical.clone(),
+        },
+        chef: {
+            let (c, d) = (&config.chef, crate::model::Chef::default());
+            RawChef {
+                enabled: (c.enabled != d.enabled).then_some(c.enabled),
+                heartbeat: (c.heartbeat != d.heartbeat).then_some(i64::from(c.heartbeat)),
+                stall_after: (c.stall_after != d.stall_after).then_some(i64::from(c.stall_after)),
+            }
         },
         workspace: RawWorkspace {
             roots: (config.workspace != crate::model::Workspace::default())

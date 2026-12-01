@@ -169,6 +169,10 @@ impl App {
             format!("{what} for new tasks: {}", v.unwrap_or("default"))
         };
         match c {
+            Command::Chef(on) => {
+                self.notice = Some(format!("chef {}", if on { "on" } else { "off" }));
+                return vec![Cmd::Chef(Some(on))];
+            }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
                     Ok(dir) => self.move_to(&dir),

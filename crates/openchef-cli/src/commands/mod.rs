@@ -1,6 +1,7 @@
 //! One module per command.
 
 pub(crate) mod approvals;
+pub(crate) mod chef;
 pub(crate) mod daemon;
 pub(crate) mod doctor;
 pub(crate) mod init;
@@ -144,6 +145,7 @@ pub(crate) fn dispatch(
         Some(Command::Merge(args)) => tasks::merge(out, &paths()?, &args),
         Some(Command::Undo(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Undo),
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
+        Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),
         }) => mcp::ask_user(deps, &paths()?, &args),

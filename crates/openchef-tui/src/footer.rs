@@ -69,8 +69,20 @@ pub fn mode_line(app: &App) -> Line<'static> {
     ])
 }
 
-/// `◉ Chef — · <layout> · N agents · ⚠ N waiting`; the Chef segment shows the
-/// supervising agent once it exists (D-046).
+/// ` opus·medium idle`, ` off`, or ` —` before the daemon answered (D-046).
+fn chef(app: &App) -> String {
+    let Some(c) = &app.chef else {
+        return " —".to_owned();
+    };
+    let who = match (&c.agent, &c.effort) {
+        (Some(a), Some(e)) => format!(" {a}·{e}"),
+        (Some(a), None) => format!(" {a}"),
+        (None, _) => String::new(),
+    };
+    format!("{who} {}", c.state)
+}
+
+/// `◉ Chef <agent·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046).
 #[must_use]
 pub fn status_line(app: &App) -> Line<'static> {
     let dim = Style::new().fg(DIM);
@@ -78,7 +90,7 @@ pub fn status_line(app: &App) -> Line<'static> {
     let agents = app.agents().len();
     let mut spans = vec![
         Span::styled(" ◉ Chef", Style::new().fg(ACCENT)),
-        Span::styled(" —", dim),
+        Span::styled(chef(app), dim),
         sep(),
         Span::styled(app.layout.to_string(), dim),
         sep(),

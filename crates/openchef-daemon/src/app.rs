@@ -21,6 +21,7 @@ use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
 use crate::approver::{LateQueue, PolicyApprover};
+use crate::chef::{Chef, ChefTap, DaemonKitchen, Tee};
 use crate::env::session_env;
 use crate::notify::desktop_notifier;
 use crate::policy::Policies;
@@ -73,7 +74,7 @@ async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Se
         Ok(q) => q,
         Err(e) => return Err(close_after(store, e).await),
     };
-    let (service, router) = match build(&cfg, &paths, &version, &store, &quota) {
+    let (service, router, chef) = match build(&cfg, &paths, &version, &store, &quota) {
         Ok(s) => s,
         Err(e) => {
             quota.stop().await;
@@ -97,6 +98,7 @@ async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Se
     }
     let mut methods = service_methods(service.clone());
     methods.extend(quota_methods(quota.clone()));
+    methods.extend(crate::chef::chef_methods(chef.clone()));
     methods.extend(crate::settings::settings_methods(
         router,
         cfg.clone(),
@@ -112,6 +114,7 @@ async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Se
                     .stop(SERVICE_STOP)
                     .await
                     .map_err(|e| e.to_string())?;
+                chef.stop().await;
                 // After the engine: its last events may still carry quota records.
                 quota.stop().await;
                 store.close().await.map_err(|e| e.to_string())
@@ -152,7 +155,7 @@ fn build(
     version: &str,
     store: &Store,
     quota: &Quota,
-) -> Result<(Service, Arc<QuotaRouter>), String> {
+) -> Result<(Service, Arc<QuotaRouter>, Chef), String> {
     let mut runtimes: Runtimes = HashMap::new();
     let claude = ClaudeRuntime::new(ClaudeOptions::default());
     let codex = CodexRuntime::new(CodexOptions {
@@ -166,6 +169,7 @@ fn build(
     runtimes.insert("claude".into(), Arc::new(claude) as Arc<dyn DynRuntime>);
     runtimes.insert("codex".into(), Arc::new(codex) as Arc<dyn DynRuntime>);
     runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
+    let chef_runtimes = runtimes.clone();
 
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
     let policies = Policies::new(paths)?;
@@ -208,6 +212,19 @@ fn build(
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
     });
+    let cell = Arc::new(std::sync::OnceLock::new());
+    let chef = Chef::start(
+        Arc::new(DaemonKitchen {
+            router: Arc::clone(&router),
+            quota: quota.clone(),
+            service: Arc::clone(&cell),
+            dir: paths.home.join("chef"),
+            env: std::env::vars().collect(),
+            pools: cfg.pools.clone(),
+        }),
+        chef_runtimes,
+        (&cfg.chef).into(),
+    );
     let tap = QuotaTap {
         quota: quota.clone(),
         pool_of: cfg
@@ -227,7 +244,10 @@ fn build(
         })),
         approval_timeout: None,
         notify: desktop_notifier(),
-        tap: Some(Arc::new(tap)),
+        tap: Some(Arc::new(Tee(vec![
+            Arc::new(tap),
+            Arc::new(ChefTap(chef.clone())),
+        ]))),
         sandbox_check: Some(Arc::new(|| {
             openchef_sandbox::check()
                 .map(|_| ())
@@ -236,7 +256,9 @@ fn build(
     })
     .map_err(|e| e.to_string())?;
     queue.set(service.clone());
-    Ok((service, router))
+    // Only this composition root sets the cell, once.
+    let _first = cell.set(service.clone());
+    Ok((service, router, chef))
 }
 
 /// What every session spec is built from.
@@ -411,6 +433,7 @@ mod tests {
             models: openchef_config::Models::default(),
             unattended: openchef_config::Unattended::default(),
             workspace: openchef_config::Workspace::default(),
+            chef: openchef_config::Chef::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

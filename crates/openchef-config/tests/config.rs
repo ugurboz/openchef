@@ -448,6 +448,27 @@ fn unattended_rules_parse_and_round_trip() {
     assert_eq!(again.unattended, cfg.unattended, "round trip");
 }
 
+/// D-046: `[chef]` defaults, overrides, validation and round trip.
+#[test]
+fn chef_settings() {
+    let plain = Config::parse(VALID).unwrap();
+    assert!(plain.chef.enabled);
+    assert_eq!((plain.chef.heartbeat, plain.chef.stall_after), (300, 180));
+    let cfg = Config::parse(&format!(
+        "{VALID}[chef]\nenabled = false\nheartbeat = 600\nstall_after = 60\n"
+    ))
+    .unwrap();
+    assert!(!cfg.chef.enabled);
+    assert_eq!((cfg.chef.heartbeat, cfg.chef.stall_after), (600, 60));
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.chef, cfg.chef, "round trip");
+    let bad = Config::parse(&format!("{VALID}[chef]\nheartbeat = 0\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["chef.heartbeat: must be positive (seconds)"]
+    );
+}
+
 /// D-049: `[workspace] roots` replaces the default project folders and round-trips.
 #[test]
 fn workspace_roots_default_and_round_trip() {

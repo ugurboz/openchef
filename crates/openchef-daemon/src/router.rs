@@ -117,6 +117,49 @@ impl QuotaRouter {
             .cloned()
     }
 
+    /// Chef's agent now (D-046): the strongest admitted agent its `/model` pin allows
+    /// (frontier first, in configured order), at the pinned effort or `medium`.
+    ///
+    /// # Errors
+    ///
+    /// [`NoAgent`] when no agent may work now.
+    pub(crate) fn chef(&self) -> Result<Agent, NoAgent> {
+        let models = self.models();
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let mut refused = Vec::new();
+        let mut best: Option<(openchef_core::Tier, Agent, Option<openchef_config::Pin>)> = None;
+        for a in &self.agents {
+            let pin = self
+                .column(a, &models)
+                .and_then(|c| models.pin(c, openchef_config::Target::Chef))
+                .cloned();
+            if pin
+                .as_ref()
+                .and_then(|p| p.model.as_deref())
+                .is_some_and(|m| a.model.as_deref() != Some(m))
+            {
+                continue;
+            }
+            let (c, r) = self.candidate(a, &view, now, &[]);
+            refused.extend(r);
+            if c.excluded || best.as_ref().is_some_and(|(t, _, _)| *t >= c.tier) {
+                continue;
+            }
+            best = Some((c.tier, a.clone(), pin));
+        }
+        let Some((_, a, pin)) = best else {
+            return Err(no_agent("no agent can be Chef now".into(), &refused, true));
+        };
+        Ok(Agent {
+            effort: Some(
+                pin.and_then(|p| p.effort)
+                    .unwrap_or(openchef_core::Effort::Medium),
+            ),
+            ..a
+        })
+    }
+
     /// What every cell of the matrix resolves to now, without quota: for a runtime the
     /// first configured agent of it a normal step may use (a pinned model narrows it),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
@@ -556,6 +599,7 @@ mod tests {
             models: openchef_config::Models::default(),
             unattended: openchef_config::Unattended::default(),
             workspace: openchef_config::Workspace::default(),
+            chef: openchef_config::Chef::default(),
         }
     }
 
@@ -762,6 +806,57 @@ mod tests {
 
     /// R6.7d: a model pin narrows a runtime to that model, an effort pin overrides §7.4,
     /// a task's explicit agent pin wins, and importance's tier floor still binds.
+    /// D-046: Chef is the strongest admitted agent (frontier before standard), at
+    /// `medium` unless its `/model` cell pins a model or effort.
+    #[test]
+    fn chef_is_the_strongest_admitted_agent() {
+        use openchef_config::{Column, Pin, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "sonnet".to_owned(),
+            AgentConfig {
+                model: Some("sonnet".into()),
+                tier: Tier::Standard,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        cfg.agents.get_mut("gpt").unwrap().model = Some("gpt-5".into());
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.10, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            chef.name, "opus",
+            "the first frontier agent in configured order"
+        );
+        assert_eq!(chef.effort, Some(openchef_core::Effort::Medium));
+        q.set("claude-max", 1.0, H4);
+        let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(chef.name, "gpt", "an exhausted pool is skipped");
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.10, H4);
+        let mut models = openchef_config::Models::default();
+        for col in [Column::Economy, Column::Balanced, Column::Quality] {
+            models.pins.insert(
+                (col, Target::Chef),
+                Pin {
+                    model: Some("sonnet".into()),
+                    effort: Some(openchef_core::Effort::Low),
+                },
+            );
+        }
+        r.set_models(models);
+        let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            (chef.name.as_str(), chef.effort),
+            ("sonnet", Some(openchef_core::Effort::Low)),
+            "the pin wins"
+        );
+        q.set("claude-max", 1.0, H4);
+        assert!(r.chef().is_err(), "the pinned model's pool is exhausted");
+    }
+
     #[test]
     fn model_matrix_pins() {
         use openchef_config::{Column, Pin, Target};

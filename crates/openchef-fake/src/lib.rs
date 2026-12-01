@@ -53,6 +53,8 @@ pub struct Turn {
     /// Put to the approver before `edit`; the answer becomes the final text unless
     /// `text` is set.
     pub ask: Option<Question>,
+    /// The usage a completed turn reports.
+    pub usage: Usage,
 }
 
 impl fmt::Debug for Turn {
@@ -66,6 +68,7 @@ impl fmt::Debug for Turn {
             .field("text", &self.text)
             .field("approve", &self.approve)
             .field("ask", &self.ask)
+            .field("usage", &self.usage)
             .finish()
     }
 }
@@ -510,7 +513,7 @@ impl Player {
         EventBody::TurnCompleted(TurnResult {
             final_text: turn.text,
             structured: None,
-            usage: Usage::default(),
+            usage: turn.usage,
             denials: 0,
             models: Vec::new(),
             duration: start.elapsed(),
