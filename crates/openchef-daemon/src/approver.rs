@@ -145,13 +145,21 @@ pub(crate) struct ChefRoute {
 }
 
 impl ChefRoute {
-    fn takes(&self, req: &ApprovalRequest) -> bool {
+    /// Whether Chef decides `req`, which the rules left `open` under the session's
+    /// `policy`. The user keeps what their own `ask` rule names and any command naming
+    /// a path their deny rules refuse (deny rules bind Chef, D-046), also in a sandbox.
+    fn takes(&self, req: &ApprovalRequest, open: &Open, policy: &Evaluator) -> bool {
         if req.kind == RequestKind::ModeChange
+            || open.rule.is_some()
             || !self.ready.load(std::sync::atomic::Ordering::Relaxed)
         {
             return false;
         }
-        self.sandboxed || self.classes.classify(&permission_request(req)).risk == Risk::Routine
+        let request = permission_request(req);
+        if self.classes.refused_path(&request, policy).is_some() {
+            return false;
+        }
+        self.sandboxed || self.classes.classify_with(&request, policy).risk == Risk::Routine
     }
 }
 
@@ -333,7 +341,10 @@ impl Approver for PolicyApprover {
         if let Some(classes) = &self.unattended {
             return self.settle_away(classes, &request, &open);
         }
-        let chef = self.chef.as_ref().is_some_and(|c| c.takes(&request));
+        let chef = self
+            .chef
+            .as_ref()
+            .is_some_and(|c| c.takes(&request, &open, &self.eval));
         let asked = self.queue.ask(
             self.ask_request(&request, &open.reason, chef),
             cancel.clone(),
@@ -825,7 +836,13 @@ mod tests {
     #[tokio::test]
     async fn routine_requests_go_to_chef_first() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let (pols, ws) = test_policies(dir.path(), "");
+        let (pols, ws) = test_policies(
+            dir.path(),
+            "[permissions]
+ask = [\"Bash(make:*)\"]
+deny = [\"Read(./.env)\"]
+",
+        );
         let ps = pols
             .session(
                 &test_task(&ws, PermissionMode::Manual),
@@ -871,6 +888,14 @@ mod tests {
             "sandboxed → Chef"
         );
         assert!(!routed(mode(), true).await, "a mode change → user");
+        assert!(
+            !routed(bash("cat .env"), true).await,
+            "a path the deny rules refuse → user, even sandboxed"
+        );
+        assert!(
+            !routed(bash("make release"), true).await,
+            "the user's own ask rule → user, even sandboxed"
+        );
         ready.store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(
             !routed(bash("cargo test"), false).await,

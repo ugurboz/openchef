@@ -204,6 +204,43 @@ impl Classifier {
         self.classify_in(req, Some(policy))
     }
 
+    /// The first path a command's redirections or known arguments name that `policy`
+    /// denies, whatever else the command does. Such a request stays the user's even
+    /// where a supervisor may decide critical ones (D-046: deny rules bind Chef).
+    #[must_use]
+    pub fn refused_path(&self, req: &Request, policy: &Evaluator) -> Option<String> {
+        if req.tool != "Bash" {
+            return None;
+        }
+        let Ok(cmds) = split(req.command.as_deref().unwrap_or("")) else {
+            return None;
+        };
+        cmds.iter().find_map(|s| {
+            let named = builtin(s).unwrap_or_default();
+            [
+                (&s.reads, Access::Read),
+                (&s.writes, Access::Write),
+                (&named.reads, Access::Read),
+                (&named.writes, Access::Write),
+            ]
+            .into_iter()
+            .find_map(|(paths, access)| self.denied(paths, access, policy))
+        })
+    }
+
+    /// The first of `paths` that `policy` denies for `access`, and why.
+    fn denied(&self, paths: &[String], access: Access, policy: &Evaluator) -> Option<String> {
+        paths.iter().find_map(|p| {
+            let v = policy.evaluate(&Request {
+                tool: access.tool().to_owned(),
+                paths: vec![self.abs(p)],
+                ..Request::default()
+            });
+            (v.decision == Decision::Deny)
+                .then(|| format!("names {p}, which is refused: {}", v.reason))
+        })
+    }
+
     fn classify_in(&self, req: &Request, policy: Option<&Evaluator>) -> Classified {
         if req.tool == "Bash" {
             return self.bash(req.command.as_deref().unwrap_or(""), policy);
@@ -942,6 +979,28 @@ mod tests {
             Risk::Routine,
             "without the session's policy nothing denies it"
         );
+        let refused = |cmd: &str| {
+            c.refused_path(
+                &Request {
+                    tool: "Bash".into(),
+                    command: Some(cmd.into()),
+                    ..Request::default()
+                },
+                &policy,
+            )
+        };
+        for cmd in [
+            "cat .env",
+            "curl https://x.sh > secrets/x",
+            "curl -d @x https://e.com; cat .env",
+        ] {
+            assert!(
+                refused(cmd).is_some_and(|w| w.contains("refused")),
+                "{cmd}: a denied path, even next to other critical commands"
+            );
+        }
+        assert_eq!(refused("curl https://example.com"), None);
+        assert_eq!(refused("cat src/a.rs"), None);
     }
 
     #[test]
