@@ -55,6 +55,9 @@ impl Policies {
             paths.sessions.clone(),
             paths.socket.clone(),
             paths.lock.clone(),
+            // The user's API token: an agent holding it could settle its own requests.
+            paths.token.clone(),
+            paths.history.clone(),
         ];
         private.extend(STATE_SIDECARS.iter().map(|suffix| {
             let mut name = paths.state.clone().into_os_string();
@@ -289,7 +292,14 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let paths = Paths::in_home(dir.path()).unwrap_or_else(|e| panic!("{e}"));
         let pols = Policies::new(&paths).unwrap_or_else(|e| panic!("{e}"));
-        for p in [&paths.config, &paths.settings, &paths.state, &paths.socket] {
+        for p in [
+            &paths.config,
+            &paths.settings,
+            &paths.state,
+            &paths.socket,
+            &paths.token, // D-048: an agent holding it could settle its own requests
+            &paths.history,
+        ] {
             assert!(pols.private.contains(p), "{} is not private", p.display());
         }
         let wal = PathBuf::from(format!("{}-wal", paths.state.display()));
