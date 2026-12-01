@@ -278,6 +278,7 @@ const MODELS: Schema = Schema::Keys(&[
     ("quality", Schema::Named(&PIN)),
 ]);
 const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf), ("statusline", STATUS_LINE)]);
+const UNATTENDED: Schema = Schema::Keys(&[("routine", Schema::Leaf), ("critical", Schema::Leaf)]);
 const ROOT: Schema = Schema::Keys(&[
     ("pools", Schema::Named(&POOL)),
     ("agents", Schema::Named(&AGENT)),
@@ -286,6 +287,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("debate", DEBATE),
     ("tui", TUI),
     ("models", MODELS),
+    ("unattended", UNATTENDED),
 ]);
 
 pub(crate) fn parse(text: &str) -> Result<Config, Error> {

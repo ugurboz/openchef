@@ -435,6 +435,19 @@ fn tui_statusline_command() {
     );
 }
 
+/// D-044: `[unattended]` is a known section; its rules parse and round-trip.
+#[test]
+fn unattended_rules_parse_and_round_trip() {
+    let cfg = Config::parse(&format!(
+        "{VALID}[unattended]\nroutine = [\"Bash(make test)\"]\ncritical = [\"Bash(make deploy)\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(cfg.unattended.routine, ["Bash(make test)"]);
+    assert_eq!(cfg.unattended.critical, ["Bash(make deploy)"]);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.unattended, cfg.unattended, "round trip");
+}
+
 #[test]
 fn models_pins_parse_validate_and_round_trip() {
     use openchef_config::{Column, Pin, Target};
