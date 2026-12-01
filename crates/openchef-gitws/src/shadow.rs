@@ -35,13 +35,20 @@ pub const MAX_FILES: usize = 20_000;
 /// More bytes than this to track: the folder is too big for shadow tracking.
 pub const MAX_BYTES: u64 = 1 << 30;
 
+/// Excludes of a shadow that tracks nothing: its commits and diffs are empty, so the
+/// engine runs it like any other worktree, and recovery recognises it by this file.
+const NOTHING: &str = "*\n";
+
 /// What tracking a folder found.
 #[derive(Debug)]
 pub enum Tracked {
     /// The folder is tracked; work in it through this worktree.
     Shadow(Worktree),
-    /// Too big (or a root like the home directory) to track: work in place untracked.
-    TooLarge {
+    /// Too big (or a root like the home directory) to track: the agent works in place
+    /// and this worktree tracks nothing (empty commits and diffs).
+    Untracked {
+        /// The shadow that tracks nothing.
+        wt: Worktree,
         /// Why, for the user.
         reason: String,
     },
@@ -114,27 +121,21 @@ pub(crate) async fn track_with(
             "a shadow needs absolute folder and git directory paths".into(),
         ));
     }
+    let wt = worktree(base, folder, git_dir, branch);
+    let exclude = git_dir.join("info").join("exclude");
     if git_dir.join("HEAD").exists() {
-        return Ok(Tracked::Shadow(worktree(base, folder, git_dir, branch)));
-    }
-    if is_root(folder, home) {
-        return Ok(Tracked::TooLarge {
-            reason: format!(
-                "{} is a whole home or root folder; work there is not tracked",
-                folder.display()
-            ),
+        return Ok(match std::fs::read_to_string(&exclude) {
+            Ok(e) if e == NOTHING => Tracked::Untracked {
+                wt,
+                reason: format!("{} is not tracked", folder.display()),
+            },
+            Ok(_) | Err(_) => Tracked::Shadow(wt),
         });
     }
     std::fs::create_dir_all(git_dir)
         .map_err(|e| Error::io(format!("create {}", git_dir.display()), e))?;
-    let wt = worktree(base, folder, git_dir, branch);
-    let started = init(&wt, git_dir, branch).await;
-    let outcome = match started {
-        Ok(None) => baseline(&wt).await.map(|()| Tracked::Shadow(wt)),
-        Ok(Some(reason)) => Ok(Tracked::TooLarge { reason }),
-        Err(e) => Err(e),
-    };
-    if !matches!(outcome, Ok(Tracked::Shadow(_))) {
+    let outcome = start(&wt, git_dir, branch, is_root(folder, home)).await;
+    if outcome.is_err() {
         // Nothing half-made stays behind: a later start tries again from scratch.
         let removed = std::fs::remove_dir_all(git_dir);
         drop(removed);
@@ -142,20 +143,53 @@ pub(crate) async fn track_with(
     outcome
 }
 
-/// Creates the shadow repository and its excludes; `Some(reason)` when the folder is
-/// too big to track.
-async fn init(wt: &Worktree, git_dir: &Path, branch: &str) -> Result<Option<String>, Error> {
+/// Creates the shadow and its baseline; a root or too big folder gets one that tracks
+/// nothing.
+async fn start(wt: &Worktree, git_dir: &Path, branch: &str, root: bool) -> Result<Tracked, Error> {
+    let reason = if root {
+        init(wt, git_dir, branch, NOTHING).await?;
+        Some(format!(
+            "{} is a whole home or root folder; work there is not tracked",
+            wt.path.display()
+        ))
+    } else {
+        init(wt, git_dir, branch, &(DEFAULT_EXCLUDES.join("\n") + "\n")).await?;
+        let reason = too_big(wt).await?;
+        if reason.is_some() {
+            write_excludes(git_dir, NOTHING)?;
+        }
+        reason
+    };
+    baseline(wt).await?;
+    Ok(match reason {
+        Some(reason) => Tracked::Untracked {
+            wt: wt.clone(),
+            reason,
+        },
+        None => Tracked::Shadow(wt.clone()),
+    })
+}
+
+fn write_excludes(git_dir: &Path, excludes: &str) -> Result<(), Error> {
+    let info = git_dir.join("info");
+    std::fs::create_dir_all(&info)
+        .map_err(|e| Error::io(format!("create {}", info.display()), e))?;
+    std::fs::write(info.join("exclude"), excludes)
+        .map_err(|e| Error::io("write the shadow's excludes", e))
+}
+
+/// Creates the shadow repository with `excludes`.
+async fn init(wt: &Worktree, git_dir: &Path, branch: &str, excludes: &str) -> Result<(), Error> {
     wt.git.run(&wt.path, None, &["init", "--quiet"]).await?;
     let head = format!("refs/heads/{branch}");
     wt.git
         .run(&wt.path, None, &["symbolic-ref", "HEAD", &head])
         .await?;
-    let info = git_dir.join("info");
-    std::fs::create_dir_all(&info)
-        .map_err(|e| Error::io(format!("create {}", info.display()), e))?;
-    let excludes = DEFAULT_EXCLUDES.join("\n") + "\n";
-    std::fs::write(info.join("exclude"), excludes)
-        .map_err(|e| Error::io("write the shadow's excludes", e))?;
+    write_excludes(git_dir, excludes)
+}
+
+/// `Some(reason)` when the folder has too much to track.
+async fn too_big(wt: &Worktree) -> Result<Option<String>, Error> {
     let out = wt
         .git
         .run(
@@ -354,10 +388,13 @@ mod tests {
         assert!(matches!(again, Tracked::Shadow(_)), "reopened for recovery");
     }
 
+    /// A root or a huge folder gets a shadow that tracks nothing: empty commits and
+    /// diffs, recognised again on recovery, and undo leaves every file alone.
     #[tokio::test]
     async fn home_and_huge_folders_are_not_tracked() {
         let home = tempfile::tempdir().unwrap();
         let base = env(home.path());
+        std::fs::write(home.path().join("mine.txt"), "keep\n").unwrap();
         let shadows = tempfile::tempdir().unwrap();
         let git_dir = shadows.path().join("t2.git");
         let got = track_with(
@@ -369,20 +406,42 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(got, Tracked::TooLarge { .. }), "the home folder");
-        assert!(!git_dir.exists());
+        let Tracked::Untracked { wt, .. } = got else {
+            panic!("the home folder is not tracked")
+        };
+        let baseline = wt.head().await.unwrap();
+        std::fs::write(home.path().join("new.txt"), "new\n").unwrap();
+        assert!(wt.changed().await.unwrap().is_empty(), "nothing is tracked");
+        assert_eq!(wt.diff_from(&baseline, 10_000).await.unwrap(), "");
+        wt.restore(&baseline).await.unwrap();
+        assert!(home.path().join("new.txt").exists(), "undo removes nothing");
+        assert!(home.path().join("mine.txt").exists());
+        let again = track_with(
+            &base,
+            home.path(),
+            &git_dir,
+            "openchef/t2",
+            Some(home.path()),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(again, Tracked::Untracked { .. }),
+            "recovery knows it"
+        );
 
         let folder = tempfile::tempdir().unwrap();
         for i in 0..=super::MAX_FILES {
             std::fs::write(folder.path().join(format!("f{i}")), "").unwrap();
         }
-        let got = track_with(&base, folder.path(), &git_dir, "openchef/t2", None)
+        let git_dir = shadows.path().join("t3.git");
+        let got = track_with(&base, folder.path(), &git_dir, "openchef/t3", None)
             .await
             .unwrap();
-        let Tracked::TooLarge { reason } = got else {
+        let Tracked::Untracked { wt, reason } = got else {
             panic!("too many files")
         };
         assert!(reason.contains("files"), "{reason}");
-        assert!(!git_dir.exists(), "nothing half-made stays");
+        assert!(wt.changed().await.unwrap().is_empty(), "nothing is tracked");
     }
 }
