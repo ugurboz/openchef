@@ -146,3 +146,82 @@ pub(crate) fn run(
     writeln!(out, "Next:     openchef doctor")?;
     Ok(exit::OK)
 }
+
+/// The TUI's first start without a configuration (D-047): says so, asks, and runs
+/// `create` (init's detection) on yes. Whether the TUI should open.
+///
+/// # Errors
+///
+/// When the answer cannot be read or `create` fails.
+pub(crate) fn offer(
+    out: &mut dyn Write,
+    input: &mut dyn std::io::BufRead,
+    paths: &Paths,
+    create: impl FnOnce(&mut dyn Write) -> anyhow::Result<i32>,
+) -> anyhow::Result<bool> {
+    write!(
+        out,
+        "OpenChef is not set up yet: no configuration at {}.\n\
+         It finds your agent CLIs (claude, codex, agy) and writes one.\n\
+         Create it now? [Y/n] ",
+        paths.config.display()
+    )?;
+    out.flush()?;
+    let mut answer = String::new();
+    let _bytes = input.read_line(&mut answer).context("read answer")?;
+    if !matches!(answer.trim().to_lowercase().as_str(), "" | "y" | "yes") {
+        writeln!(out, "Run `openchef init` when you are ready.")?;
+        return Ok(false);
+    }
+    let code = create(out)?;
+    if code != exit::OK {
+        return Ok(false);
+    }
+    writeln!(out)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod offer_tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::offer;
+
+    fn paths() -> (tempfile::TempDir, openchef_config::Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = openchef_config::Paths::in_home(dir.path()).unwrap();
+        (dir, p)
+    }
+
+    #[test]
+    fn yes_creates_and_opens_no_explains() {
+        let (_dir, p) = paths();
+        let mut out = Vec::new();
+        let mut called = false;
+        let open = offer(&mut out, &mut "\n".as_bytes(), &p, |_| {
+            called = true;
+            Ok(crate::exit::OK)
+        })
+        .unwrap();
+        assert!(open && called, "enter means yes");
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("Create it now? [Y/n]")
+        );
+
+        let mut out = Vec::new();
+        let open = offer(&mut out, &mut "n\n".as_bytes(), &p, |_| {
+            panic!("not asked to")
+        })
+        .unwrap();
+        assert!(!open);
+        assert!(String::from_utf8(out).unwrap().contains("openchef init"));
+
+        let err = offer(&mut Vec::new(), &mut "y\n".as_bytes(), &p, |_| {
+            anyhow::bail!("no usable agent CLI found")
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("no usable agent CLI"));
+    }
+}

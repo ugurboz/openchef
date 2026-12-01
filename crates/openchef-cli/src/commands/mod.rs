@@ -27,7 +27,36 @@ fn tui_start(paths: &openchef_config::Paths) -> openchef_tui::Start {
     let permissions = openchef_permissions::load(Some(&paths.settings), cwd.as_deref())
         .map_or_else(|_| openchef_core::PermissionMode::Manual, |p| p.mode)
         .to_string();
-    openchef_tui::Start { tui, permissions }
+    openchef_tui::Start {
+        tui,
+        permissions,
+        home: Some(paths.home.clone()),
+    }
+}
+
+/// Before the TUI's first start: no configuration means the daemon cannot start, so
+/// offer to create one (D-047). Whether to open the TUI.
+fn ready(out: &mut dyn Write, deps: &Deps, paths: &openchef_config::Paths) -> anyhow::Result<bool> {
+    if paths.config.exists() {
+        return Ok(true);
+    }
+    let mut input = std::io::stdin().lock();
+    init::offer(out, &mut input, paths, |out| {
+        init::run(out, deps, paths, &crate::cli::InitArgs::default())
+    })
+}
+
+/// Opens the TUI, after the first-run offer when there is no configuration yet.
+fn open_tui(
+    out: &mut dyn Write,
+    deps: &Deps,
+    paths: &openchef_config::Paths,
+    prefill: Option<&str>,
+) -> anyhow::Result<i32> {
+    if ready(out, deps, paths)? {
+        openchef_tui::run(tasks::tui_connect(deps, paths), prefill, tui_start(paths))?;
+    }
+    Ok(exit::OK)
 }
 
 /// Runs the parsed command and returns its exit code.
@@ -42,9 +71,7 @@ pub(crate) fn dispatch(
         // (a pipe, a script) it prints help.
         None => {
             if terminal(deps) {
-                let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(tasks::tui_connect(deps, &paths), None, tui_start(&paths))?;
-                return Ok(exit::OK);
+                return open_tui(out, deps, &deps.paths(cli.home.as_ref())?, None);
             }
             write!(out, "{}", Cli::command().render_long_help())?;
             Ok(exit::OK)
@@ -118,13 +145,7 @@ pub(crate) fn dispatch(
                 && request.contains(char::is_whitespace)
                 && terminal(deps)
             {
-                let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(
-                    tasks::tui_connect(deps, &paths),
-                    Some(request),
-                    tui_start(&paths),
-                )?;
-                return Ok(exit::OK);
+                return open_tui(out, deps, &deps.paths(cli.home.as_ref())?, Some(request));
             }
             match PENDING.iter().find(|(n, _)| *n == name) {
                 Some((_, milestone)) => {

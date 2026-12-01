@@ -120,7 +120,7 @@ pub(crate) enum Command {
     Pending(Vec<String>),
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub(crate) struct InitArgs {
     /// Overwrite an existing configuration.
     #[arg(long)]

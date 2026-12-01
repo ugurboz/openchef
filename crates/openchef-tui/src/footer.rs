@@ -43,10 +43,11 @@ fn permission_badge(mode: &str) -> (&'static str, String, Style) {
 fn keys(app: &App) -> &'static str {
     match app.focus {
         Focus::Agents if app.zoom => "esc all agents · tab tasks",
-        Focus::Agents => "←→ agent · enter full · tab tasks · ctrl+l layout",
-        Focus::List => "↑↓ select · enter open · tab agents · q quit",
-        Focus::Task => "↑↓ scroll · d debate · esc tasks · tab agents",
-        Focus::Input => "enter submit · ↑↓ history · tab complete · esc back",
+        Focus::Agents => "←→ agent · enter full · tab tasks · esc input",
+        Focus::List => "↑↓ select · enter open · tab next · esc input",
+        Focus::Task => "↑↓ scroll · ctrl+o debate · ← tasks · esc input",
+        Focus::Input if !app.menu().is_empty() => "↑↓ choose · tab complete · enter run · esc hide",
+        Focus::Input => "/ commands · ↑ history · tab agents and tasks",
     }
 }
 
@@ -99,7 +100,7 @@ pub fn status_line(app: &App) -> Line<'static> {
     if !app.approvals.is_empty() {
         spans.push(sep());
         spans.push(Span::styled(
-            format!("⚠ {} waiting · a to answer", app.approvals.len()),
+            format!("⚠ {} waiting · /approvals", app.approvals.len()),
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         ));
     }
