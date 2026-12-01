@@ -673,7 +673,8 @@ async fn chef_decides_in_time_or_the_user_gets_it() {
             .is_some_and(|a| !a.chef)
     })
     .await;
-    assert_eq!(notes.lock().unwrap().len(), 1, "the user is called");
+    // The handover writes the store, then calls the user.
+    wait_for(async || notes.lock().unwrap().len() == 1).await;
     let late = s
         .decide_as(p.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
         .await;
