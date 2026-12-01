@@ -64,6 +64,10 @@ pub struct RunParams {
     /// pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// After plan approval nothing waits for a person (D-044): routine requests are
+    /// allowed, critical ones deferred, questions answered "away".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// `task/merge`'s result.
@@ -195,6 +199,9 @@ pub struct TaskWire {
     pub created_at: String,
     /// Last changed (RFC 3339).
     pub updated_at: String,
+    /// Runs without waiting for a person (D-044).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 impl From<&Task> for TaskWire {
@@ -219,6 +226,7 @@ impl From<&Task> for TaskWire {
             resume_at: opt_time(t.resume_at),
             created_at: time_text(t.created_at),
             updated_at: time_text(t.updated_at),
+            unattended: t.unattended,
         }
     }
 }

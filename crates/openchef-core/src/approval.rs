@@ -43,14 +43,26 @@ string_enum! {
         Expired => "expired",
         /// The agent stopped waiting (its turn ended, the task was cancelled).
         Withdrawn => "withdrawn",
+        /// An unattended task's critical request (D-044): denied to the agent at once,
+        /// kept for the user, who approves it later (R7.2) or rejects it.
+        Deferred => "deferred",
+        /// The user rejected a deferred request.
+        Rejected => "rejected",
     }
 }
 
 impl ApprovalStatus {
-    /// Whether the request is settled.
+    /// Whether the request is settled for the agent (a deferred one is: the agent
+    /// was told no and went on).
     #[must_use]
     pub const fn is_final(self) -> bool {
         !matches!(self, Self::Pending)
+    }
+
+    /// Whether the user still has to look at it: waiting, or deferred.
+    #[must_use]
+    pub const fn needs_user(self) -> bool {
+        matches!(self, Self::Pending | Self::Deferred)
     }
 }
 
@@ -63,6 +75,8 @@ string_enum! {
         Timeout => "timeout",
         /// The daemon: a restart, a cancel or a turn that ended.
         Daemon => "daemon",
+        /// Unattended mode's risk classes, while the user was away (D-044).
+        Unattended => "unattended",
     }
 }
 
@@ -124,7 +138,10 @@ impl Decision {
     /// Checks that this decision can settle a request of `kind`.
     pub fn validate(&self, kind: ApprovalKind) -> Result<(), Error> {
         match self.status {
-            ApprovalStatus::Allowed | ApprovalStatus::Denied => {
+            ApprovalStatus::Allowed
+            | ApprovalStatus::Denied
+            | ApprovalStatus::Deferred
+            | ApprovalStatus::Rejected => {
                 if kind == ApprovalKind::Question {
                     return Err(Error::Invalid(format!(
                         "a question is answered, not {}",

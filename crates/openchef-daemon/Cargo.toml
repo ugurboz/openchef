@@ -47,6 +47,7 @@ tokio-util.workspace = true
 uds_windows.workspace = true
 
 [dev-dependencies]
+openchef-fake.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 

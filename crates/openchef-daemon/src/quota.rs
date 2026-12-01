@@ -1370,6 +1370,7 @@ mod tests {
             debate: openchef_core::Debate::default(),
             tui: openchef_config::Tui::default(),
             models: openchef_config::Models::default(),
+            unattended: openchef_config::Unattended::default(),
         };
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let names = |cfg: &Config| -> Vec<(String, String)> {

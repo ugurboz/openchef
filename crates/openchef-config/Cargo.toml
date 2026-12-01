@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 openchef-core.workspace = true
+openchef-permissions.workspace = true
 # One resolver for doctor and the adapters (#61).
 openchef-runtime.workspace = true
 serde.workspace = true

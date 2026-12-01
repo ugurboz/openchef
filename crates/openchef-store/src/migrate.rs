@@ -57,6 +57,10 @@ pub(crate) fn embedded() -> Vec<Migration> {
             "0007_integration_audit.sql",
             include_str!("../migrations/0007_integration_audit.sql"),
         ),
+        Migration::new(
+            "0008_unattended.sql",
+            include_str!("../migrations/0008_unattended.sql"),
+        ),
     ]
 }
 
