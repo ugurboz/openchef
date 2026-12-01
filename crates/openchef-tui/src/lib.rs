@@ -8,6 +8,7 @@ pub mod debate;
 pub mod footer;
 pub mod icon;
 pub mod input;
+pub mod picker;
 mod prompting;
 mod runtime;
 pub mod side;

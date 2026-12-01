@@ -286,6 +286,20 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
+        Cmd::GetSettings => match client.settings().await {
+            Ok(s) => Msg::Settings(Box::new(s)),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetSettings { settings, persist } => match client
+            .set_settings(&openchef_api::SetSettingsParams {
+                settings: *settings,
+                persist,
+            })
+            .await
+        {
+            Ok(s) => Msg::Settings(Box::new(s)),
+            Err(e) => failed(&e),
+        },
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),

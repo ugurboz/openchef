@@ -456,6 +456,24 @@ matters. Effort is resolved in three steps:
    - **surplus** — pool `green` and the quota model projects that at least 40 % of the
      current window will go unused at its reset: +1, so paid capacity is not wasted.
 
+**User pins (`[models]`, R6.7d).** Per effort profile column and runtime (or Chef), the
+user may pin a model (only that runtime's agents with that model may be chosen) and an
+effort (bypassing steps 2–3 like `--effort`); `[models] profile` sets one profile for
+every pool and `[models] strategy` overrides the implement phase's strategy. A pool runs
+in the column of its profile (`minimal` with `economy`, `auto` by its plan's start). A
+task's explicit agent pin wins over the matrix; importance's tier floor still binds, so a
+pin never routes a `high` step to a `fast` agent.
+
+```toml
+[models]
+profile = "economy"
+[models.economy.claude]
+model = "sonnet"
+effort = "low"
+[models.quality.chef]
+model = "opus"
+```
+
 The result is clamped to `low…max`. `max` is reached automatically only through
 `quality` or a surplus on a pool whose start is `balanced`; on entry plans automatic
 effort never exceeds `high`. An explicit pin (agent, task or `--effort`) bypasses steps 2
@@ -828,7 +846,11 @@ with the permission mode the next task starts with (`shift+tab` cycles `manual �
 acceptEdits → plan → auto` as Claude Code; the start value is the settings'
 `defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its
 workspace mode (`ctrl+t` isolated/team; running tasks keep their modes); then a status
-line (Chef, layout, agents, waiting requests). A custom status line works as Claude
+line (Chef, layout, agents, waiting requests). `/model` opens the model matrix (D-045): the active effort profile, the selection
+strategy, and per profile column (`economy`, `balanced`, `quality`) and row (Chef, then
+every configured runtime) a model and an effort, each `auto` (§7.4, shown as what it
+resolves to) or pinned; `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
+also writes the `[models]` tables of `config.toml` (§7.4). A custom status line works as Claude
 Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
 on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at
 most one run at a time, at most once a second, 1 s timeout; its first two lines show

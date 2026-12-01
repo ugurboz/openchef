@@ -32,6 +32,8 @@ pub enum Msg {
     Tasks(Vec<TaskWire>),
     /// The custom status line's output, or why it failed.
     StatusLine(Result<Vec<String>, String>),
+    /// The `/model` matrix.
+    Settings(Box<openchef_api::SettingsWire>),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -121,6 +123,15 @@ pub enum Cmd {
     },
     /// Store an edited plan.
     SavePlan(Box<openchef_api::EditParams>),
+    /// Read the `/model` matrix.
+    GetSettings,
+    /// Replace the `/model` matrix; `persist` also writes `config.toml`.
+    SetSettings {
+        /// The matrix.
+        settings: Box<openchef_api::SettingsWire>,
+        /// Write the config file too.
+        persist: bool,
+    },
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
@@ -163,6 +174,15 @@ pub enum Modal {
         index: usize,
         /// A question's typed answer.
         answer: input::Line,
+    },
+    /// `/model`: the matrix, once read; the selected row and column.
+    Model {
+        /// The matrix.
+        settings: Option<Box<openchef_api::SettingsWire>>,
+        /// The row: profile, selection, then Chef and the runtimes.
+        row: usize,
+        /// The column of a matrix row.
+        column: usize,
     },
     /// A pipeline's plan.
     Plan {
@@ -364,10 +384,11 @@ impl App {
                 Vec::new()
             }
             Msg::Tick => self.tick(),
-            Msg::StatusLine(out) => {
-                self.status_line_done(out);
+            Msg::Settings(s) => {
+                self.got_settings(*s);
                 Vec::new()
             }
+            Msg::StatusLine(out) => self.status_line_done(out),
             Msg::Connected => {
                 self.link = Link::Up;
                 self.notice = None;
@@ -758,12 +779,13 @@ impl App {
     }
 
     /// Keeps the status line command's first two lines, or says why it failed.
-    fn status_line_done(&mut self, out: Result<Vec<String>, String>) {
+    fn status_line_done(&mut self, out: Result<Vec<String>, String>) -> Vec<Cmd> {
         self.status_busy = false;
         self.status_extra = match out {
             Ok(lines) => lines.into_iter().take(2).collect(),
             Err(why) => vec![format!("status line: {why}")],
         };
+        Vec::new()
     }
 
     /// The permission mode the next task starts with.
