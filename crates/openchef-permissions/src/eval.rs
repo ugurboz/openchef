@@ -92,9 +92,11 @@ pub enum Scope {
     /// A git task: inside its worktree; edits elsewhere are refused, reads ask.
     #[default]
     Workspace,
-    /// A folder task: anywhere, but system paths ask.
+    /// A folder task: anywhere, but system paths, and outside its folder the files that
+    /// run code or hold secrets, ask.
     Anywhere,
-    /// A sandboxed folder task: the sandbox bounds it, so nothing asks.
+    /// A sandboxed folder task: the sandbox bounds where it reaches, so those paths do
+    /// not ask; the user's rules and the mode still do.
     Sandboxed,
 }
 
@@ -178,14 +180,7 @@ impl Evaluator {
         } else {
             self.other(req)
         };
-        let v = self.apply_mode(req, v);
-        if self.scope == Scope::Sandboxed && v.decision == Decision::Ask {
-            return Verdict::new(
-                Decision::Allow,
-                format!("{} (the sandbox bounds this folder task)", v.reason),
-            );
-        }
-        v
+        self.apply_mode(req, v)
     }
 
     /// Applies the mode to what the rules said (§9.1, §9.3):
@@ -349,18 +344,33 @@ impl Evaluator {
         if let Some(rest) = p.strip_prefix("~/") {
             return self.home.join(rest);
         }
+        let path = Path::new(p);
+        // Absolute first: on Windows a verbatim (`\\?\C:\x`) or UNC path also starts
+        // with `\` but has its own prefix.
+        if path.is_absolute() {
+            return path.components().collect();
+        }
         if cfg!(windows) && (p.starts_with('/') || p.starts_with('\\')) {
             // Rooted but without a drive (/etc/x in Git Bash, \x in cmd): never inside
             // the workspace. Resolve it on the workspace's volume so it counts as outside.
             let volume: PathBuf = self.workspace.components().take(2).collect();
             return volume.join(p.trim_start_matches(['/', '\\']));
         }
-        let path = Path::new(p);
-        if path.is_absolute() {
-            path.components().collect()
-        } else {
-            self.workspace.join(path)
+        self.workspace.join(path)
+    }
+
+    /// Why a folder task asks about a path despite working anywhere (D-049): the
+    /// operating system's files, and outside its folder the files that run code or hold
+    /// secrets.
+    fn guarded(&self, resolved: &Path, given: &Path, inside: bool) -> Option<&'static str> {
+        let any = |f: &dyn Fn(&Path) -> bool| f(resolved) || f(given);
+        if any(&|p| crate::system::is_system(p, &self.home)) {
+            return Some("a system path");
         }
+        if !inside && any(&|p| crate::system::is_sensitive(p, &self.home)) {
+            return Some("outside the folder and runs code or holds secrets");
+        }
+        None
     }
 
     fn private(&self, p: &Path) -> bool {
@@ -444,14 +454,16 @@ impl Evaluator {
         if let Some(r) = first(&self.policy.allow, matcher(&judged)) {
             return Ok(Verdict::by(Decision::Allow, r.raw.clone(), ""));
         }
-        if anywhere
-            && (crate::system::is_system(&resolved, &self.home)
-                || crate::system::is_system(&given, &self.home))
-        {
-            return Ok(Verdict::new(
-                Decision::Ask,
-                format!("{shown} is a system path"),
-            ));
+        if anywhere && let Some(what) = self.guarded(&resolved, &given, inside) {
+            // A sandbox bounds what the agent can reach, so these paths need no
+            // question there; every other ask (the user's rules, the mode) stands.
+            if self.scope == Scope::Sandboxed {
+                return Ok(Verdict::new(
+                    Decision::Allow,
+                    format!("{shown} is {what} (the sandbox bounds this folder task)"),
+                ));
+            }
+            return Ok(Verdict::new(Decision::Ask, format!("{shown} is {what}")));
         }
         if inside || anywhere {
             Ok(Verdict::allow())

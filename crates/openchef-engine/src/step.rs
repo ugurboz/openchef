@@ -831,7 +831,11 @@ impl Run<'_> {
         let wt = self.worktree()?;
         let (abs, rel) = patch_path(wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
         let saved = wt.capture_patch(&abs).await? || abs.exists();
-        wt.reset_to(&self.last_verified(i)).await?;
+        // In the user's own folder (D-049) the next agent continues in place: a reset
+        // would also revert what the user changed there since the last verified state.
+        if !wt.in_place() {
+            wt.reset_to(&self.last_verified(i)).await?;
+        }
         self.store()
             .end_attempt(a.id, AttemptStatus::FailedOver, f.kind.as_str())
             .await?;
@@ -901,8 +905,16 @@ impl Run<'_> {
 /// user's folder clean.
 pub(crate) fn patch_path(wt: &Worktree, name: &str) -> (std::path::PathBuf, String) {
     let abs = wt.control_dir().join("patches").join(name);
-    let shown = abs
-        .strip_prefix(&wt.path)
-        .map_or_else(|_| abs.display().to_string(), |r| r.display().to_string());
+    // Inside the worktree the agent gets a `/`-separated relative path on every OS,
+    // as before folder tasks; outside it, the absolute path as the OS writes it.
+    let shown = abs.strip_prefix(&wt.path).map_or_else(
+        |_| abs.display().to_string(),
+        |r| {
+            r.components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        },
+    );
     (abs, shown)
 }

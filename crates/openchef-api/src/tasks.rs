@@ -88,6 +88,17 @@ pub struct MergeResult {
     pub conflicts: Vec<String>,
 }
 
+/// `task/undo`'s result (D-049).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoResult {
+    /// The task.
+    pub task: TaskWire,
+    /// The commit that keeps the folder as it was just before the undo.
+    pub saved: String,
+    /// A command that brings that state back.
+    pub recover: String,
+}
+
 /// Names a task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParams {
@@ -493,7 +504,7 @@ impl Client {
     /// # Errors
     ///
     /// When the call fails.
-    pub async fn undo(&self, id: &str) -> Result<TaskWire, Error> {
+    pub async fn undo(&self, id: &str) -> Result<UndoResult, Error> {
         self.call(METHOD_TASK_UNDO, TaskParams { id: id.to_owned() })
             .await
     }

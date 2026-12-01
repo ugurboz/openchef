@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use openchef_core::{Approval, ApprovalKind, ApprovalStatus, DecidedBy, TaskId};
+use openchef_core::{Approval, ApprovalKind, ApprovalStatus, AttemptRole, DecidedBy, TaskId};
 use openchef_engine::service::{AskRequest, Error as ServiceError, Service};
 use openchef_permissions::{Classifier, Decision as Verdict, Evaluator, Request, Risk};
 use openchef_runtime::{
@@ -25,6 +25,27 @@ pub(crate) const DEFERRED: &str = "This needs the user, who is away; it has been
 /// What an unattended task's agent is told when it asks a question (D-044).
 pub(crate) const AWAY: &str = "The user is away. Make the most reasonable assumption, \
     state it in your final answer, and continue.";
+
+/// Whether a role works after plan approval, when an unattended task stops waiting for
+/// the user (D-044). The planner and the council work while the user is still there to
+/// approve the plan, so their requests and questions reach the user as usual.
+pub(crate) const fn after_plan(role: AttemptRole) -> bool {
+    match role {
+        AttemptRole::Plan | AttemptRole::Council => false,
+        AttemptRole::Implement
+        | AttemptRole::Review
+        | AttemptRole::Arbiter
+        | AttemptRole::Audit => true,
+    }
+}
+
+/// Why the rules left a request to a person: their reason, and the user's own `ask`
+/// rule when one decided it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Open {
+    reason: String,
+    rule: Option<String>,
+}
 
 /// Queues a request for the user and waits for the answer ([`Service::ask`]).
 pub(crate) trait Queue: Send + Sync + 'static {
@@ -152,11 +173,14 @@ struct Audit<'a> {
 }
 
 impl PolicyApprover {
-    /// The evaluator's immediate decision, or `Err(reason)` when a person decides.
-    /// A mode change is always the user's call.
-    fn evaluate(&self, req: &ApprovalRequest) -> Result<Decision, String> {
+    /// The evaluator's immediate decision, or why a person decides. A mode change is
+    /// always the user's call.
+    fn evaluate(&self, req: &ApprovalRequest) -> Result<Decision, Open> {
         if req.kind == RequestKind::ModeChange {
-            return Err(String::new());
+            return Err(Open {
+                reason: String::new(),
+                rule: None,
+            });
         }
         let v = self.eval.evaluate(&permission_request(req));
         match v.decision {
@@ -168,7 +192,10 @@ impl PolicyApprover {
                     v.reason
                 )))
             }
-            Verdict::Ask => Err(v.reason),
+            Verdict::Ask => Err(Open {
+                reason: v.reason,
+                rule: v.rule,
+            }),
         }
     }
 
@@ -195,22 +222,27 @@ impl PolicyApprover {
 
 impl PolicyApprover {
     /// An unattended task's request the rules leave open (D-044): routine → allowed,
-    /// critical (and every mode change) → deferred and refused; both recorded. When the
-    /// record fails the request is refused: nothing unrecorded runs.
+    /// critical (every mode change, and whatever the user's own `ask` rule names) →
+    /// deferred and refused; both recorded. When the record fails the request is
+    /// refused: nothing unrecorded runs.
     fn settle_away(
         &self,
         classes: &Classifier,
         request: &ApprovalRequest,
-        reason: &str,
+        open: &Open,
     ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
-        let class = if request.kind == RequestKind::ModeChange {
-            openchef_permissions::Classified {
-                risk: Risk::Critical,
-                reason: "a permission mode change".to_owned(),
-            }
-        } else {
-            classes.classify(&permission_request(request))
+        let critical = |reason: String| openchef_permissions::Classified {
+            risk: Risk::Critical,
+            reason,
         };
+        let class = if request.kind == RequestKind::ModeChange {
+            critical("a permission mode change".to_owned())
+        } else if let Some(rule) = &open.rule {
+            critical(format!("the user asks to see this ({rule})"))
+        } else {
+            classes.classify_with(&permission_request(request), &self.eval)
+        };
+        let reason = open.reason.as_str();
         let (status, verdict) = match class.risk {
             Risk::Routine => (ApprovalStatus::Allowed, Decision::allow()),
             Risk::Critical => (ApprovalStatus::Deferred, Decision::deny(DEFERRED)),
@@ -240,7 +272,7 @@ impl PolicyApprover {
 }
 
 /// The daemon log notes a question answered "away" that could not be recorded.
-fn log_unrecorded(e: &ServiceError) {
+pub(crate) fn log_unrecorded(e: &ServiceError) {
     use std::io::Write as _;
     // The daemon log is best effort.
     let _logged = writeln!(std::io::stderr(), "unattended: question not recorded: {e}");
@@ -294,17 +326,18 @@ impl Approver for PolicyApprover {
         request: ApprovalRequest,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
-        let reason = match self.evaluate(&request) {
+        let open = match self.evaluate(&request) {
             Ok(d) => return Box::pin(async move { Ok(d) }),
-            Err(reason) => reason,
+            Err(open) => open,
         };
         if let Some(classes) = &self.unattended {
-            return self.settle_away(classes, &request, &reason);
+            return self.settle_away(classes, &request, &open);
         }
         let chef = self.chef.as_ref().is_some_and(|c| c.takes(&request));
-        let asked = self
-            .queue
-            .ask(self.ask_request(&request, &reason, chef), cancel.clone());
+        let asked = self.queue.ask(
+            self.ask_request(&request, &open.reason, chef),
+            cancel.clone(),
+        );
         Box::pin(async move {
             match asked.await {
                 Ok(got) => Ok(decision(&got)),
@@ -843,6 +876,73 @@ mod tests {
             !routed(bash("cargo test"), false).await,
             "Chef not ready → user"
         );
+    }
+
+    /// D-044: while the user is away, a request their own `ask` rule names is deferred
+    /// even when the classifier would call it routine, and a deny rule reaches the
+    /// paths a command's arguments name (`cat .env`), which the evaluator alone only
+    /// checks for redirections.
+    #[tokio::test]
+    async fn unattended_tasks_keep_the_users_ask_and_deny_rules() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(
+            dir.path(),
+            "[permissions]\nask = [\"Bash(cargo test:*)\"]\ndeny = [\"Read(./.env)\"]\n",
+        );
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let classes = Arc::new(
+            Classifier::new(
+                openchef_permissions::Classes::default(),
+                &ws,
+                &dir.path().join("home"),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let q = Arc::new(FakeQueue::default());
+        let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+        a.unattended = Some(classes);
+        let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
+        for (cmd, allowed) in [
+            ("cargo test -p x", false),
+            ("cat .env", false),
+            ("cat main.go", true),
+        ] {
+            let d = a
+                .approve(bash(cmd), CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(d.allow, allowed, "{cmd}: {d:?}");
+        }
+        let answers: Vec<String> = q
+            .recorded()
+            .iter()
+            .map(|(_, d)| d.answer.clone().unwrap_or_default())
+            .collect();
+        assert!(
+            answers[0].contains("the user asks to see this (Bash(cargo test:*))"),
+            "{answers:?}"
+        );
+        assert!(answers[1].contains("Read(./.env)"), "{answers:?}");
+    }
+
+    #[test]
+    fn only_roles_after_plan_approval_work_unattended() {
+        use openchef_core::AttemptRole;
+        for (role, after) in [
+            (AttemptRole::Plan, false),
+            (AttemptRole::Council, false),
+            (AttemptRole::Implement, true),
+            (AttemptRole::Review, true),
+            (AttemptRole::Arbiter, true),
+            (AttemptRole::Audit, true),
+        ] {
+            assert_eq!(super::after_plan(role), after, "{role}");
+        }
     }
 
     #[tokio::test]

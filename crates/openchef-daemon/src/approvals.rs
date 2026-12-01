@@ -8,7 +8,7 @@ use openchef_api::{
     METHOD_APPROVAL_ASK, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, METHOD_APPROVAL_REJECT,
     RejectDeferredParams, Verdict, rpc_error,
 };
-use openchef_core::{ApprovalKind, ApprovalStatus};
+use openchef_core::{ApprovalKind, ApprovalStatus, AttemptStatus, DecidedBy, Decision};
 use openchef_engine::service::{AskRequest, Error as ServiceError, Service};
 use openchef_runtime::linerpc::RpcError;
 use openchef_store::ApprovalFilter;
@@ -16,6 +16,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::Method;
+use crate::approver::{AWAY, log_unrecorded};
 use crate::tasks::{decode, decode_required, encode, rpc_err, task_id};
 
 /// The approval methods, served by `service`.
@@ -102,6 +103,44 @@ async fn decide(s: &Service, params: Value) -> Result<Value, RpcError> {
     }
 }
 
+/// Whether the user is away for this question (D-044): the task is unattended and the
+/// asking agent's running attempt works after plan approval. The decision rests on the
+/// daemon's own records, not on anything the asking process says.
+async fn away(s: &Service, req: &AskRequest) -> Result<bool, ServiceError> {
+    let detail = s.get(&req.task).await?;
+    if !detail.task.unattended {
+        return Ok(false);
+    }
+    Ok(detail
+        .attempts
+        .iter()
+        .rev()
+        .find(|a| a.agent == req.agent && a.status == AttemptStatus::Running)
+        .is_some_and(|a| crate::approver::after_plan(a.role)))
+}
+
+/// Answers at once with the away answer and records it; a failed record never blocks
+/// the agent, as for questions asked through the runtime ([`crate::approver`]).
+async fn answer_away(s: &Service, req: AskRequest) -> Result<Value, RpcError> {
+    let recorded = s
+        .record(
+            req,
+            Decision {
+                status: ApprovalStatus::Answered,
+                answer: Some(AWAY.to_owned()),
+                decided_by: DecidedBy::Unattended,
+            },
+        )
+        .await;
+    if let Err(e) = recorded {
+        log_unrecorded(&e);
+    }
+    encode(&AskResult {
+        status: ApprovalStatus::Answered.to_string(),
+        answer: Some(AWAY.to_owned()),
+    })
+}
+
 /// Waits for the answer; the client going away withdraws the question.
 async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Value, RpcError> {
     let p: AskParams = decode_required(params)?;
@@ -121,6 +160,9 @@ async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Va
         raw: None,
         chef: false,
     };
+    if away(s, &req).await.map_err(|e| rpc_err(&e))? {
+        return answer_away(s, req).await;
+    }
     let a = s.ask(req, &cancel).await.map_err(|e| rpc_err(&e))?;
     let answered = a.status == ApprovalStatus::Answered;
     encode(&AskResult {

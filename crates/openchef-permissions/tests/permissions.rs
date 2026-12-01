@@ -552,7 +552,8 @@ fn folder_scope() {
     );
     assert_eq!(
         boxed.evaluate(&bash("make deploy")).decision,
-        Decision::Allow
+        Decision::Ask,
+        "the sandbox lifts path questions only; a command no rule allows still asks"
     );
     assert_eq!(
         boxed.evaluate(&file("Read", &private)).decision,
@@ -564,4 +565,124 @@ fn folder_scope() {
         Decision::Deny,
         "plan stays read-only"
     );
+}
+
+/// D-049 (owner's decisions, 2026-12-01): outside its folder, a folder task asks before
+/// touching files that run code or hold secrets; a sandbox lifts only path questions,
+/// never the user's ask rules or the mode's.
+#[test]
+fn folder_tasks_ask_for_sensitive_files_and_sandboxes_keep_the_rules() {
+    let p = |mode, ask: &[&str]| policy(mode, &[], ask, &[]);
+    // Real, resolved directories: a made-up /home/u resolves into /System on macOS
+    // (/home is a link there), which is a system path before it is a dotfile.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (real_ws, real_home) = (root.join("ws"), root.join("home"));
+    std::fs::create_dir_all(&real_ws).unwrap();
+    std::fs::create_dir_all(&real_home).unwrap();
+    let folder = Evaluator::new(
+        p(PermissionMode::AcceptEdits, &[]),
+        &real_ws,
+        &real_home,
+        Vec::new(),
+    )
+    .unwrap()
+    .with_scope(Scope::Anywhere);
+    for f in [
+        real_home.join(".bashrc"),
+        real_home.join(".ssh").join("authorized_keys"),
+        real_home.join(".gitconfig"),
+        root.join("other")
+            .join(".git")
+            .join("hooks")
+            .join("pre-commit"),
+    ] {
+        let f = f.to_string_lossy().into_owned();
+        let v = folder.evaluate(&file("Edit", &f));
+        assert_eq!(v.decision, Decision::Ask, "{f}: {v:?}");
+        assert!(v.reason.contains("runs code or holds secrets"), "{v:?}");
+    }
+    let folder = evaluator(p(PermissionMode::AcceptEdits, &[])).with_scope(Scope::Anywhere);
+    assert_eq!(
+        folder
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Allow
+    );
+
+    let ask = abs_rule("Edit", "/data/**");
+    let boxed = evaluator(p(PermissionMode::AcceptEdits, &[&ask])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{}/.bashrc", home())))
+            .decision,
+        Decision::Allow,
+        "the sandbox bounds what the agent reaches"
+    );
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Ask,
+        "the user's ask rule stands in a sandbox"
+    );
+    let manual = evaluator(p(PermissionMode::Manual, &[])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        manual
+            .evaluate(&file("Edit", &format!("{}/main.go", ws())))
+            .decision,
+        Decision::Ask,
+        "manual mode still asks before an edit in a sandbox"
+    );
+}
+
+/// A workspace spelled as `canonicalize` returns it on Windows (`\\?\C:\…`) keeps its
+/// rules: the verbatim prefix is not mistaken for a path rooted without a drive.
+#[cfg(windows)]
+#[test]
+fn verbatim_workspace_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = std::fs::canonicalize(tmp.path()).unwrap();
+    assert!(
+        ws.to_string_lossy().starts_with(r"\\?\"),
+        "{}",
+        ws.display()
+    );
+    let rules = |r: &[&str]| r.iter().map(|s| Rule::parse(s).unwrap()).collect();
+    let e = Evaluator::new(
+        Policy {
+            mode: PermissionMode::AcceptEdits,
+            deny: rules(&["Read(./.env)"]),
+            ask: rules(&["Edit(./migrations/**)"]),
+            ..Policy::default()
+        },
+        &ws,
+        &ws.join("home"),
+        Vec::new(),
+    )
+    .unwrap();
+    let file = |tool: &str, p: std::path::PathBuf| Request {
+        tool: tool.into(),
+        paths: vec![p],
+        ..Request::default()
+    };
+    let cases = [
+        (file("Read", ws.join(".env")), Decision::Deny),
+        (
+            file("Read", ws.join("src").join("main.rs")),
+            Decision::Allow,
+        ),
+        (
+            file("Edit", ws.join("migrations").join("1.sql")),
+            Decision::Ask,
+        ),
+        (
+            file("Edit", ws.join("src").join("main.rs")),
+            Decision::Allow,
+        ),
+        (file("Read", "/etc/hosts".into()), Decision::Ask),
+    ];
+    for (req, want) in cases {
+        assert_eq!(e.evaluate(&req).decision, want, "{req:?}");
+    }
 }

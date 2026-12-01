@@ -95,6 +95,14 @@ pub(crate) fn dispatch(
 ) -> anyhow::Result<i32> {
     let Cli { home, dir, command } = cli;
     let paths = || deps.paths(home.as_ref());
+    // `--dir` only picks the TUI's folder; silently ignoring it would run a task in the
+    // current directory instead (D-049).
+    if dir.is_some() && !matches!(command, None | Some(Command::Pending(_))) {
+        anyhow::bail!(
+            "--dir only sets the folder the TUI starts in; for other commands, run them in \
+             that folder"
+        );
+    }
     match command {
         // Like `claude` and `codex`: no command opens the TUI on a terminal; anywhere else
         // (a pipe, a script) it prints help.
@@ -143,7 +151,7 @@ pub(crate) fn dispatch(
         ),
         Some(Command::Retry(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Retry),
         Some(Command::Merge(args)) => tasks::merge(out, &paths()?, &args),
-        Some(Command::Undo(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Undo),
+        Some(Command::Undo(args)) => tasks::undo(out, &paths()?, &args),
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
         Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
         Some(Command::Mcp {

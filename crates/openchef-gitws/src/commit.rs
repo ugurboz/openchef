@@ -249,6 +249,10 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn reset_to(&self, commit: &str) -> Result<(), Error> {
+        if self.in_place {
+            // The user's folder: only what the task added goes (D-049).
+            return self.restore(commit).await;
+        }
         let target = format!("{commit}^{{commit}}");
         self.git
             .run(&self.path, None, &["reset", "--hard", "--quiet", &target])

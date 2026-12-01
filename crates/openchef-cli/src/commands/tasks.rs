@@ -26,8 +26,6 @@ pub(crate) enum Action {
     Cancel,
     /// `openchef retry`.
     Retry,
-    /// `openchef undo`.
-    Undo,
 }
 
 /// A daemon refusal, shown as its message.
@@ -518,7 +516,6 @@ pub(crate) fn act(
         let result = match action {
             Action::Cancel => c.cancel(&args.task).await,
             Action::Retry => c.retry(&args.task).await,
-            Action::Undo => c.undo(&args.task).await,
         };
         c.close();
         let t = result.map_err(|e| api(&e))?;
@@ -528,9 +525,29 @@ pub(crate) fn act(
                 "task {} restarted; follow it with: openchef logs {} -f",
                 t.id, t.id
             ),
-            Action::Undo => format!("{} is back as it was before task {}", t.repo, t.id),
         };
         report(out, args.json, &t, &text)?;
+        Ok(exit::OK)
+    })
+}
+
+/// `openchef undo`: puts a folder task's folder back as it was before the task (D-049),
+/// and says where the folder as it was just before is kept.
+pub(crate) fn undo(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
+    client_runtime()?.block_on(async {
+        let c = connect(None, paths).await?;
+        let result = c.undo(&args.task).await;
+        c.close();
+        let u = result.map_err(|e| api(&e))?;
+        let text = format!(
+            "{} is back as it was before task {}\nthe folder as it was before the undo is kept \
+             as {}; to bring it back: {}",
+            u.task.repo,
+            u.task.id,
+            short_sha(&u.saved),
+            u.recover
+        );
+        report(out, args.json, &u, &text)?;
         Ok(exit::OK)
     })
 }

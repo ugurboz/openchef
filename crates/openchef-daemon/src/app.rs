@@ -156,6 +156,7 @@ async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Q
         interval: DEFAULT_PROBE_INTERVAL,
         clock: Arc::new(OffsetDateTime::now_utc),
         budgets: budgets_for(cfg),
+        pools: cfg.pools.keys().cloned().collect(),
         offset,
     })
     .await
@@ -265,6 +266,8 @@ fn build(
         &paths.home,
     );
     engine.verify_env = openchef_engine::verify::minimal_env(std::env::vars_os(), &[]);
+    // One name for the shadows, which the policies keep private (D-049).
+    engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
     engine.pool_exhausted = Some({
@@ -361,7 +364,7 @@ impl SessionDeps {
                 eval: policy.eval,
                 task: t.id.clone(),
                 agent: a.name.clone(),
-                unattended: self.away(t)?,
+                unattended: self.away(t, role)?,
                 chef: Some(ChefRoute {
                     classes: self.classifier(t)?,
                     sandboxed: t.backend == Backend::Sandbox,
@@ -375,13 +378,17 @@ impl SessionDeps {
         })
     }
 
-    /// An unattended task's classifier over its worktree (D-044); `None` when attended.
-    fn away(&self, t: &Task) -> Result<Option<Arc<openchef_permissions::Classifier>>, String> {
-        if t.unattended {
-            self.classifier(t).map(Some)
-        } else {
-            Ok(None)
+    /// An unattended task's classifier over its worktree (D-044), for the roles that
+    /// work after plan approval; `None` when attended or still planning.
+    fn away(
+        &self,
+        t: &Task,
+        role: AttemptRole,
+    ) -> Result<Option<Arc<openchef_permissions::Classifier>>, String> {
+        if !t.unattended || !crate::approver::after_plan(role) {
+            return Ok(None);
         }
+        self.classifier(t).map(Some)
     }
 
     /// The task's risk classes over its worktree (D-044).
@@ -456,6 +463,9 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod unattended_e2e;
 
 #[cfg(test)]
 mod tests {
@@ -581,5 +591,80 @@ mod tests {
             "the queue, not the CLI, ends a wait"
         );
         assert_eq!(spec.mode, openchef_core::PermissionMode::AcceptEdits);
+    }
+
+    /// D-044: an unattended task settles requests itself only after plan approval. The
+    /// planner's and the council's requests still go to the user's queue (here not yet
+    /// connected, so asking fails), the other roles' are recorded as settled (failing
+    /// the same way, but as a record).
+    #[tokio::test]
+    async fn unattended_settling_starts_after_plan_approval() {
+        use openchef_core::AttemptRole;
+        use openchef_runtime::{ApprovalRequest, RequestKind, SessionRef};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (policies, ws) = crate::policy::tests::test_policies(dir.path(), "");
+        let session = super::SessionDeps {
+            sandboxes: crate::sandbox::Sandboxes {
+                exe: "/bin/openchef".into(),
+                home: dir.path().to_path_buf(),
+                paths: openchef_config::Paths::in_home(&dir.path().join("oc"))
+                    .unwrap_or_else(|e| panic!("{e}")),
+                private: Vec::new(),
+            },
+            exe: "/bin/openchef".into(),
+            home: dir.path().join("h"),
+            env: Vec::new(),
+            pools: BTreeMap::new(),
+            policies,
+            queue: crate::approver::LateQueue::default(),
+            classes: openchef_permissions::Classes::default(),
+            tokens: crate::auth::Tokens::from_secret([3; 32]),
+            chef_ready: std::sync::Arc::default(),
+        };
+        let mut t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::Manual);
+        t.unattended = true;
+        let a = openchef_engine::Agent {
+            name: "opus".into(),
+            runtime: "claude".into(),
+            model: None,
+            pool: "p".into(),
+            effort: None,
+        };
+        // Reading outside the workspace asks in every mode, plan mode included.
+        let outside = dir.path().join("elsewhere.txt");
+        let read = ApprovalRequest {
+            session: SessionRef {
+                runtime: "claude".into(),
+                id: "s".into(),
+            },
+            kind: RequestKind::Tool,
+            tool: "Read".into(),
+            command: None,
+            paths: vec![outside.to_string_lossy().into_owned()],
+            description: String::new(),
+            input: serde_json::Value::Null,
+            raw: serde_json::Value::Null,
+        };
+        for (role, away) in [
+            (AttemptRole::Plan, false),
+            (AttemptRole::Council, false),
+            (AttemptRole::Implement, true),
+            (AttemptRole::Audit, true),
+        ] {
+            let spec = session
+                .spec(&t, &a, role)
+                .unwrap_or_else(|e| panic!("{role}: {e}"));
+            let d = spec
+                .approver
+                .approve(read.clone(), tokio_util::sync::CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{role}: {e}"));
+            let want = if away {
+                "could not record this while the user is away"
+            } else {
+                "could not ask the user"
+            };
+            assert!(!d.allow && d.message.contains(want), "{role}: {d:?}");
+        }
     }
 }

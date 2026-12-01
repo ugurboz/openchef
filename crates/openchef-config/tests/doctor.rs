@@ -15,6 +15,7 @@ use std::time::Duration;
 use openchef_config::{
     CommandOutput, Detector, Login, Runner, Runtime, RuntimeStatus, SystemRunner,
 };
+use openchef_runtime::ProgramProblem;
 
 /// Answers commands from a `"path args…"` table.
 struct Table(BTreeMap<String, Result<CommandOutput, String>>);
@@ -169,6 +170,55 @@ fn detect_problems() {
             && got[&Runtime::Agy].problem.is_some()
             && !got[&Runtime::Agy].usable()
     );
+}
+
+/// #61: a CLI installed only as a script shim fails its check without being run, and
+/// says which shim it found; a resolved native executable is the path reported.
+#[test]
+fn script_shim_fails_the_runtime_check() {
+    let d = Detector::with_resolver(
+        |bin| match bin {
+            "codex" => Err(ProgramProblem::ScriptShim {
+                shim: PathBuf::from("/npm/codex.cmd"),
+            }),
+            "claude" => Ok(PathBuf::from("/vendor/claude.exe")),
+            _ => Err(ProgramProblem::NotFound),
+        },
+        Table(
+            [
+                (
+                    "/vendor/claude.exe --version".to_owned(),
+                    out("2.1.325 (Claude Code)\n"),
+                ),
+                (
+                    "/vendor/claude.exe auth status".to_owned(),
+                    out(r#"{"loggedIn": true}"#),
+                ),
+            ]
+            .into(),
+        ),
+        Duration::from_secs(1),
+    );
+    let got = by_runtime(d.detect());
+    let codex = &got[&Runtime::Codex];
+    assert!(
+        codex.found && !codex.usable() && codex.path.is_none(),
+        "{codex:?}"
+    );
+    assert!(
+        codex
+            .problem
+            .as_deref()
+            .is_some_and(|p| p.contains("script shim") && p.contains("codex.cmd")),
+        "{codex:?}"
+    );
+    let claude = &got[&Runtime::Claude];
+    assert!(claude.usable(), "{claude:?}");
+    assert_eq!(
+        claude.path.as_deref(),
+        Some(Path::new("/vendor/claude.exe"))
+    );
+    assert!(!got[&Runtime::Agy].found);
 }
 
 #[test]

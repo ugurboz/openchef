@@ -453,6 +453,12 @@ async fn unattended_migration_keeps_approvals() {
         .unwrap();
     assert_eq!(rejected.status, openchef_core::ApprovalStatus::Rejected);
     assert_eq!(rejected.decided_by, Some(openchef_core::DecidedBy::User));
+    assert_eq!(
+        rejected.answer.as_deref(),
+        Some("critical: network\nRejected by the user: not tonight"),
+        "the deferral's reason stays for the report"
+    );
+    assert_eq!(store.approval(deferred.id).await.unwrap(), rejected);
     assert!(matches!(
         store.reject_deferred(deferred.id, None).await,
         Err(Error::Conflict { .. })

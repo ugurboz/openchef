@@ -131,6 +131,51 @@ pub struct RunRequest {
     pub unattended: bool,
 }
 
+/// Where an admitted request works, before a folder gets its shadow (D-049).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Located {
+    /// A git repository's root.
+    Git(PathBuf),
+    /// A folder outside any repository.
+    Folder(PathBuf),
+}
+
+impl Located {
+    fn root(&self) -> &Path {
+        match self {
+            Self::Git(p) | Self::Folder(p) => p,
+        }
+    }
+}
+
+/// `p` without the verbatim prefix `canonicalize` gives on Windows (`\\?\C:\x` is
+/// `C:\x`, `\\?\UNC\host\share` is `\\host\share`): agents, tools and the user's own
+/// rules use the plain spelling.
+fn plain_path(p: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return p;
+    }
+    let text = p.to_string_lossy().into_owned();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(_) | None => p,
+    }
+}
+
+/// What `undo` did (D-049).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undone {
+    /// The task.
+    pub task: Task,
+    /// The commit that keeps the folder as it was just before the undo.
+    pub saved: String,
+    /// A command that brings that state back.
+    pub recover: String,
+}
+
 /// Everything known about one task.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Detail {
@@ -339,7 +384,8 @@ impl Service {
         self.create(req, Kind::Pipeline, approve).await
     }
 
-    async fn create(&self, req: RunRequest, kind: Kind, approve: bool) -> Result<Task, Error> {
+    /// The request's prompt and mode, or why it cannot run at all.
+    fn check_request(&self, req: &RunRequest, kind: Kind) -> Result<(String, Mode), Error> {
         let prompt = req.prompt.trim().to_owned();
         if prompt.is_empty() {
             return Err(Error::Invalid("empty prompt".into()));
@@ -359,9 +405,15 @@ impl Service {
                     .into(),
             ));
         }
-        let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
-        let (root, workspace) = self.inner.workspace(&id, &req.dir, kind, mode).await?;
-        let permissions = self.inner.permissions(&root, req.permissions)?;
+        Ok((prompt, mode))
+    }
+
+    /// Why `permissions` cannot be used with this request, if they cannot.
+    fn check_permissions(
+        req: &RunRequest,
+        mode: Mode,
+        permissions: PermissionMode,
+    ) -> Result<(), Error> {
         if mode == Mode::Team && permissions == PermissionMode::BypassPermissions {
             // Team workers share the integration branch's refs; bypass stays in one
             // isolated worktree (§9.3).
@@ -375,6 +427,19 @@ impl Service {
                 "bypassPermissions with --unattended needs --sandbox: nothing would stop or ask about anything".into(),
             ));
         }
+        Ok(())
+    }
+
+    async fn create(&self, req: RunRequest, kind: Kind, approve: bool) -> Result<Task, Error> {
+        let (prompt, mode) = self.check_request(&req, kind)?;
+        let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
+        let located = self.inner.locate(&req.dir, mode, req.sandbox).await?;
+        let root = located.root().to_path_buf();
+        let permissions = self.inner.permissions(&root, req.permissions)?;
+        Self::check_permissions(&req, mode, permissions)?;
+        // Every check is done: only now does a folder get its shadow, so a refused
+        // request leaves nothing behind.
+        let workspace = self.inner.track(&id, &located, kind).await?;
         let importance = req.importance.unwrap_or(Importance::Normal);
         let now = self.inner.now();
         let task = Task {
@@ -429,6 +494,9 @@ impl Service {
             .create_task(task, steps)
             .await
             .map_err(|e| {
+                if workspace != Workspace::Git {
+                    crate::engine::remove_shadow(&self.inner.engine.cfg, &id);
+                }
                 if e.is_invalid() {
                     Error::Invalid(e.to_string())
                 } else {
@@ -589,13 +657,19 @@ impl Service {
     }
 
     /// Puts a folder task's folder back as it was before the task (`openchef undo`,
-    /// D-049): changed files restored, added files removed, excluded files untouched.
+    /// D-049): changed files restored, added files removed, excluded files and the
+    /// folder's own empty directories untouched. The folder as it was just before is
+    /// kept in a commit first, so nothing is lost; [`Undone`] says how to get it back.
+    ///
+    /// After a task that finished, every change of the task is in its commits, so a
+    /// change since then is the user's and undo refuses rather than revert it. After a
+    /// cancelled or failed task, uncommitted changes are the agent's unfinished work.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for git or untracked tasks, a task still working, or a folder
-    /// changed since the task (undo would lose that work); git failures.
-    pub async fn undo(&self, id: &TaskId) -> Result<Task, Error> {
+    /// [`Error::Invalid`] for git or untracked tasks, a task still working, a task
+    /// without a shadow, or a finished task's folder changed since; git failures.
+    pub async fn undo(&self, id: &TaskId) -> Result<Undone, Error> {
         let t = self.inner.store.task(id).await?;
         match t.workspace {
             Workspace::Folder => {}
@@ -619,20 +693,49 @@ impl Service {
         let Some(base) = t.base_commit.clone() else {
             return Err(Error::Invalid(format!("task {id} changed nothing")));
         };
-        let wt = match crate::engine::shadow(&self.inner.engine.cfg, id, &t.repo_root).await? {
-            Tracked::Shadow(wt) | Tracked::Untracked { wt, .. } => wt,
+        let cfg = &self.inner.engine.cfg;
+        // Opened, never started: a new baseline now would make undo a no-op.
+        let wt = match crate::engine::open_shadow(cfg, id, &t.repo_root)? {
+            Some(Tracked::Shadow(wt)) => wt,
+            Some(Tracked::Untracked { .. }) => {
+                return Err(Error::Invalid(format!(
+                    "task {id} worked in a folder too big to track; there is nothing to undo with"
+                )));
+            }
+            None => {
+                return Err(Error::Invalid(format!(
+                    "OpenChef has no record of {} for task {id}",
+                    t.repo_root.display()
+                )));
+            }
         };
         let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
         let changed = wt.changed().await.map_err(git)?;
-        if !changed.is_empty() {
+        if t.status == TaskStatus::Done && !changed.is_empty() {
             return Err(Error::Invalid(format!(
-                "{} changed after task {id} ({}); undo would lose that",
+                "{} changed after task {id} finished ({}); undo would lose that",
                 t.repo_root.display(),
                 changed.join(", ")
             )));
         }
+        let saved = wt
+            .snapshot(
+                &format!("OpenChef: the folder before undoing task {id}"),
+                "refs/openchef/before-undo",
+            )
+            .await
+            .map_err(git)?;
         wt.restore(&base).await.map_err(git)?;
-        Ok(t)
+        let recover = format!(
+            "git --git-dir \"{}\" --work-tree \"{}\" checkout {saved} -- .",
+            crate::engine::shadow_dir(cfg, id).display(),
+            t.repo_root.display()
+        );
+        Ok(Undone {
+            task: t,
+            saved,
+            recover,
+        })
     }
 
     /// Gives a running implementer attempt Chef's order (D-046): its turn loop takes it
@@ -815,17 +918,14 @@ impl Inner {
         self.events.publish(ev);
     }
 
-    /// What `dir` is (D-049): a git repository, or a folder tracked by a shadow that
-    /// admission starts (so the baseline is the folder before anything ran).
-    async fn workspace(
-        &self,
-        id: &TaskId,
-        dir: &Path,
-        kind: Kind,
-        mode: Mode,
-    ) -> Result<(PathBuf, Workspace), Error> {
+    /// Where a request works (D-049): a git repository, or a folder outside any, which
+    /// gets no shadow yet. A folder is refused when another active task works in it or
+    /// around it (each would take the other's edits, and undo them), when it holds
+    /// OpenChef's own files, and for `--sandbox` when it is a whole home or root folder,
+    /// which the sandbox would leave entirely writable.
+    async fn locate(&self, dir: &Path, mode: Mode, sandbox: bool) -> Result<Located, Error> {
         match Repo::open(dir).await {
-            Ok(repo) => return Ok((repo.root, Workspace::Git)),
+            Ok(repo) => return Ok(Located::Git(repo.root)),
             Err(openchef_gitws::Error::NotRepository { .. }) => {}
             Err(e) => return Err(Error::Invalid(e.to_string())),
         }
@@ -834,20 +934,74 @@ impl Inner {
                 "team mode needs a git repository: its workers work in separate checkouts".into(),
             ));
         }
-        let folder = std::fs::canonicalize(dir)
-            .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-        match crate::engine::shadow(&self.engine.cfg, id, &folder).await? {
-            Tracked::Shadow(_) => Ok((folder, Workspace::Folder)),
+        let folder = plain_path(
+            std::fs::canonicalize(dir)
+                .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?,
+        );
+        let cfg = &self.engine.cfg;
+        // Compared resolved, as the folder is: the home may be spelled through a link
+        // (macOS /var -> /private/var) or a Windows 8.3 short name (RUNNER~1).
+        let own = cfg.shadow_root.parent().map(|home| {
+            std::fs::canonicalize(home).map_or_else(|_| home.to_path_buf(), plain_path)
+        });
+        if let Some(own) = own
+            && (folder.starts_with(&own) || own.starts_with(&folder))
+        {
+            return Err(Error::Invalid(format!(
+                "{} holds OpenChef's own files ({}); choose another folder",
+                folder.display(),
+                own.display()
+            )));
+        }
+        if sandbox && openchef_gitws::is_root(&folder, cfg.user_home.as_deref()) {
+            return Err(Error::Invalid(format!(
+                "--sandbox cannot bound {}: a sandbox in a whole home or root folder could                  write everywhere in it",
+                folder.display()
+            )));
+        }
+        let active = self
+            .store
+            .tasks(TaskFilter {
+                active: true,
+                limit: None,
+            })
+            .await?;
+        if let Some(t) = active.iter().find(|t| {
+            t.workspace != Workspace::Git
+                && (t.repo_root.starts_with(&folder) || folder.starts_with(&t.repo_root))
+        }) {
+            return Err(Error::Invalid(format!(
+                "task {} is working in {}; wait for it or cancel it (two tasks in one folder                  would take, and undo, each other's changes)",
+                t.id,
+                t.repo_root.display()
+            )));
+        }
+        Ok(Located::Folder(folder))
+    }
+
+    /// The workspace kind of a located request; a folder gets its shadow now, with the
+    /// baseline of the folder before anything ran.
+    async fn track(&self, id: &TaskId, located: &Located, kind: Kind) -> Result<Workspace, Error> {
+        let folder = match located {
+            Located::Git(_) => return Ok(Workspace::Git),
+            Located::Folder(f) => f,
+        };
+        let cfg = &self.engine.cfg;
+        let tracked = match crate::engine::shadow(cfg, id, folder).await {
+            Ok(t) => t,
+            Err(crate::engine::Error::Git(e)) => return Err(Error::Invalid(e.to_string())),
+            Err(e) => return Err(e.into()),
+        };
+        match tracked {
+            Tracked::Shadow(_) => Ok(Workspace::Folder),
             Tracked::Untracked { reason, .. } if kind == Kind::Pipeline => {
                 // Nothing to review or audit without a diff; the shadow is not needed.
-                let gone =
-                    std::fs::remove_dir_all(self.engine.cfg.shadow_root.join(format!("{id}.git")));
-                drop(gone);
+                crate::engine::remove_shadow(cfg, id);
                 Err(Error::Invalid(format!(
                     "{reason}; only `openchef run` works there (a pipeline reviews diffs)"
                 )))
             }
-            Tracked::Untracked { .. } => Ok((folder, Workspace::Plain)),
+            Tracked::Untracked { .. } => Ok(Workspace::Plain),
         }
     }
 

@@ -58,6 +58,9 @@ impl Policies {
             // The user's API token: an agent holding it could settle its own requests.
             paths.token.clone(),
             paths.history.clone(),
+            // Folder tasks' shadows (D-049): an agent editing one could hide its work
+            // from review and undo, or plant config that OpenChef's own git runs.
+            paths.shadow.clone(),
         ];
         private.extend(STATE_SIDECARS.iter().map(|suffix| {
             let mut name = paths.state.clone().into_os_string();
@@ -299,6 +302,7 @@ pub(crate) mod tests {
             &paths.socket,
             &paths.token, // D-048: an agent holding it could settle its own requests
             &paths.history,
+            &paths.shadow, // D-049: a folder task's agent must not edit its own shadow
         ] {
             assert!(pols.private.contains(p), "{} is not private", p.display());
         }
@@ -311,5 +315,37 @@ pub(crate) mod tests {
                 .any(|p| p.starts_with(&paths.worktrees) || paths.worktrees.starts_with(p)),
             "worktrees must stay reachable"
         );
+    }
+
+    /// D-049: even a folder task, which may work anywhere, cannot reach the shadows that
+    /// track folders (their excludes, refs, patches and git config).
+    #[test]
+    fn folder_tasks_cannot_touch_shadows() {
+        use openchef_permissions::{Decision, Request};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let paths = Paths::in_home(&dir.path().join("oc")).unwrap_or_else(|e| panic!("{e}"));
+        let pols = Policies::new(&paths).unwrap_or_else(|e| panic!("{e}"));
+        let ws = dir.path().join("notes");
+        std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("{e}"));
+        let mut t = test_task(&ws, PermissionMode::AcceptEdits);
+        t.workspace = Workspace::Folder;
+        let eval = pols
+            .session(&t, openchef_core::AttemptRole::Implement)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .eval;
+        for (tool, file) in [
+            ("Edit", "t.git/info/exclude"),
+            ("Edit", "t.git/config"),
+            ("Write", "t.git.control/patches/p.patch"),
+            ("Read", "t.git/HEAD"),
+        ] {
+            let v = eval.evaluate(&Request {
+                tool: tool.into(),
+                command: None,
+                paths: vec![paths.shadow.join(file)],
+                url: None,
+            });
+            assert_eq!(v.decision, Decision::Deny, "{tool} {file}: {v:?}");
+        }
     }
 }

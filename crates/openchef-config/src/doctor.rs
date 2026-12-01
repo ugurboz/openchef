@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use openchef_runtime::{ProgramProblem, resolve_program};
+
 use crate::Runtime;
 
 openchef_core::string_enum! {
@@ -33,7 +35,8 @@ pub struct RuntimeStatus {
     pub binary: &'static str,
     /// Whether it was found.
     pub found: bool,
-    /// Where it was found.
+    /// The executable that will be started: on Windows the native executable behind
+    /// an npm script shim, never the shim.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     /// The version it reported.
@@ -80,8 +83,8 @@ pub trait Runner: Send + Sync {
     ) -> Result<CommandOutput, String>;
 }
 
-/// Finds an executable on `PATH`.
-type LookPath = Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+/// Resolves an agent CLI to the executable that will be started.
+type LookPath = Box<dyn Fn(&str) -> Result<PathBuf, ProgramProblem> + Send + Sync>;
 
 /// Finds and inspects agent CLIs.
 pub struct Detector {
@@ -99,20 +102,38 @@ impl std::fmt::Debug for Detector {
 }
 
 impl Detector {
-    /// A detector for the real `PATH` and processes.
+    /// A detector for the real `PATH` and processes. It resolves each CLI the way the
+    /// adapters do ([`resolve_program`]), so doctor reports what will be started.
     #[must_use]
     pub fn system() -> Self {
-        Self::new(look_path, SystemRunner, Duration::from_secs(15))
+        Self::with_resolver(
+            |binary| resolve_program(Path::new(binary)),
+            SystemRunner,
+            Duration::from_secs(15),
+        )
     }
 
-    /// A detector with explicit lookup and runner (tests).
+    /// A detector with explicit lookup and runner (tests); `None` means not installed.
     pub fn new(
         look_path: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'static,
         runner: impl Runner + 'static,
         timeout: Duration,
     ) -> Self {
+        Self::with_resolver(
+            move |binary| look_path(binary).ok_or(ProgramProblem::NotFound),
+            runner,
+            timeout,
+        )
+    }
+
+    /// A detector with an explicit resolver and runner (tests).
+    pub fn with_resolver(
+        resolve: impl Fn(&str) -> Result<PathBuf, ProgramProblem> + Send + Sync + 'static,
+        runner: impl Runner + 'static,
+        timeout: Duration,
+    ) -> Self {
         Self {
-            look_path: Box::new(look_path),
+            look_path: Box::new(resolve),
             runner: Box::new(runner),
             timeout,
         }
@@ -137,9 +158,17 @@ impl Detector {
             login_detail: None,
             problem: None,
         };
-        let Some(path) = (self.look_path)(binary) else {
-            st.problem = Some("not installed (not found on PATH)".to_owned());
-            return st;
+        let path = match (self.look_path)(binary) {
+            Ok(path) => path,
+            Err(problem) => {
+                // A script shim is installed but cannot be started: found, unusable.
+                st.found = match problem {
+                    ProgramProblem::NotFound => false,
+                    ProgramProblem::ScriptShim { .. } => true,
+                };
+                st.problem = Some(problem.to_string());
+                return st;
+            }
         };
         st.found = true;
         match self.runner.run(&path, &["--version"], self.timeout) {
@@ -219,40 +248,6 @@ fn claude_login(out: &CommandOutput) -> (Login, Option<String>) {
                 out.code
             )),
         ),
-    }
-}
-
-/// Finds `binary` on `PATH` (with `PATHEXT` on Windows).
-fn look_path(binary: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let extensions: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned())
-            .split(';')
-            .map(str::to_owned)
-            .collect()
-    } else {
-        vec![String::new()]
-    };
-    std::env::split_paths(&path)
-        .flat_map(|dir| {
-            extensions
-                .iter()
-                .map(move |ext| dir.join(format!("{binary}{ext}")))
-        })
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(p: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        p.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        p.is_file()
     }
 }
 

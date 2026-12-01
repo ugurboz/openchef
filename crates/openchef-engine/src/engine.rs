@@ -598,12 +598,45 @@ pub(crate) async fn shadow(
     task: &TaskId,
     folder: &std::path::Path,
 ) -> Result<Tracked, Error> {
-    let git_dir = cfg.shadow_root.join(format!("{task}.git"));
     Ok(openchef_gitws::track_folder(
         folder,
-        &git_dir,
+        &shadow_dir(cfg, task),
         &format!("openchef/{task}"),
         cfg.user_home.as_deref(),
     )
     .await?)
+}
+
+/// The shadow of a folder task if it was started, without starting one (D-049).
+///
+/// # Errors
+///
+/// When its state cannot be read.
+pub(crate) fn open_shadow(
+    cfg: &Config,
+    task: &TaskId,
+    folder: &std::path::Path,
+) -> Result<Option<Tracked>, Error> {
+    Ok(openchef_gitws::open_folder(
+        folder,
+        &shadow_dir(cfg, task),
+        &format!("openchef/{task}"),
+    )?)
+}
+
+/// Where a folder task's shadow git directory lives.
+pub(crate) fn shadow_dir(cfg: &Config, task: &TaskId) -> PathBuf {
+    cfg.shadow_root.join(format!("{task}.git"))
+}
+
+/// Removes a folder task's shadow (a task that was never admitted); what is not there
+/// is fine.
+pub(crate) fn remove_shadow(cfg: &Config, task: &TaskId) {
+    let git_dir = shadow_dir(cfg, task);
+    let mut control = git_dir.clone().into_os_string();
+    control.push(".control");
+    for dir in [git_dir, PathBuf::from(control)] {
+        // Best effort: a leftover only costs disk space, never a wrong result.
+        drop(std::fs::remove_dir_all(dir));
+    }
 }

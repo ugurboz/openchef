@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use openchef_core::StateMachine as _;
 use openchef_core::{
     Approval, ApprovalKind, ApprovalStatus, DecidedBy, PermissionMode, Task, TaskId, TaskStatus,
 };
@@ -2605,12 +2606,24 @@ async fn audit_resumes_after_restart() {
     stop(&second).await;
 }
 
-/// A folder with one file, outside any repository.
-fn folder(e: &Env) -> PathBuf {
-    let dir = e.dir.path().join("notes");
+/// A folder with one file, outside any repository and outside OpenChef's home (the
+/// env's directory); the guard keeps it alive.
+fn folder() -> (tempfile::TempDir, PathBuf) {
+    let guard = tempfile::tempdir().unwrap();
+    let dir = guard.path().join("notes");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
-    dir.canonicalize().unwrap()
+    let dir = plain(dir.canonicalize().unwrap());
+    (guard, dir)
+}
+
+/// `p` without Windows' verbatim prefix, as the service stores folders.
+fn plain(p: PathBuf) -> PathBuf {
+    let text = p.to_string_lossy().into_owned();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(_) | None => p,
+    }
 }
 
 /// D-049: a request in a plain folder works in place, tracked by a shadow outside the
@@ -2619,7 +2632,7 @@ fn folder(e: &Env) -> PathBuf {
 async fn folder_task_works_in_place_and_undoes() {
     let e = env().await;
     let s = e.service();
-    let dir = folder(&e);
+    let (_guard, dir) = folder();
     e.claude.push([Turn::editing("done", write_file)]);
     let t = s
         .run(RunRequest {
@@ -2664,7 +2677,7 @@ async fn folder_task_works_in_place_and_undoes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn folder_limits_team_and_untracked() {
     let e = env().await;
-    let dir = folder(&e);
+    let (_guard, dir) = folder();
     let home = dir.clone();
     let s = e.service_deps(|d| d.engine.user_home = Some(home));
     let team = RunRequest {
@@ -2800,5 +2813,190 @@ async fn chef_steers_a_running_attempt() {
     let t = e.wait_status(&id, TaskStatus::Done).await;
     let last = e.store.attempts(&t.id).await.unwrap();
     assert_eq!(last.last().unwrap().agent, "gpt");
+    stop(&s).await;
+}
+
+/// Review of #102: a folder is refused while another active task works in it or
+/// around it, inside OpenChef's own home, and with `--sandbox` when it is a whole home;
+/// a refused request leaves no shadow behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_admission_refusals_leave_nothing_behind() {
+    let e = env().await;
+    let (_guard, dir) = folder();
+    let home = dir.clone();
+    let s = e.service_deps(|d| {
+        d.engine.user_home = Some(home);
+        d.sandbox_check = Some(Arc::new(|| Ok(())));
+    });
+    let shadows = e.dir.path().join("shadow");
+    let count = || std::fs::read_dir(&shadows).map_or(0, Iterator::count);
+
+    let sandboxed = RunRequest {
+        dir: dir.clone(),
+        sandbox: true,
+        ..e.run("x")
+    };
+    let err = s.run(sandboxed).await.unwrap_err().to_string();
+    assert!(err.contains("--sandbox cannot bound"), "{err}");
+
+    let own = e.dir.path().join("inside-openchef");
+    std::fs::create_dir_all(&own).unwrap();
+    let inside = RunRequest {
+        dir: own,
+        ..e.run("x")
+    };
+    let err = s.run(inside).await.unwrap_err().to_string();
+    assert!(err.contains("OpenChef's own files"), "{err}");
+    assert_eq!(count(), 0, "no shadow for refused requests");
+
+    let (_other, busy) = folder();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let first = s
+        .run(RunRequest {
+            dir: busy.clone(),
+            ..e.run("work")
+        })
+        .await
+        .unwrap();
+    let sub = busy.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    for (what, d) in [("same", busy.clone()), ("inside", sub)] {
+        let err = s
+            .run(RunRequest {
+                dir: d,
+                ..e.run("x")
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("task {} is working in", first.id)),
+            "{what}: {err}"
+        );
+    }
+    assert_eq!(
+        count(),
+        2,
+        "only the admitted task's shadow (git and control)"
+    );
+    s.cancel(&first.id).await.unwrap();
+    stop(&s).await;
+}
+
+/// Review of #102: a folder task that fails over continues in place. Nothing is
+/// reset: the first agent's unfinished work and what the user changed meanwhile stay,
+/// and the next agent is told so.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_failover_continues_in_place() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let mut fail = Failure::new(FailureKind::QuotaExhausted, "limit reached");
+    fail.resets_at = Some(OffsetDateTime::now_utc() + time::Duration::hours(2));
+    let partial = |d: &Path| {
+        // The user edits their notes while the agent works.
+        std::fs::write(d.join("notes.txt"), "mine, edited\n").map_err(|e| e.to_string())?;
+        std::fs::write(d.join("partial.txt"), "half done\n").map_err(|e| e.to_string())
+    };
+    e.claude.push([Turn {
+        fail: Some(fail),
+        ..Turn::editing("", partial)
+    }]);
+    e.codex.push([Turn::editing("done", write_file)]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "mine, edited\n",
+        "the user's change is not reverted"
+    );
+    assert!(dir.join("partial.txt").exists() && dir.join("out.txt").exists());
+    let handoff = e.codex.turns();
+    assert!(
+        handoff.len() == 1 && handoff[0].contains("still in the folder"),
+        "{handoff:?}"
+    );
+    stop(&s).await;
+}
+
+/// Review of #102: after a cancelled task, undo removes the agent's unfinished work
+/// (it is not the user's) and keeps the folder as it was in a commit it names.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_after_a_cancelled_task_keeps_a_copy() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    e.claude.push([Turn {
+        fail: Some(Failure::new(FailureKind::Crashed, "boom")),
+        ..Turn::editing("", write_file)
+    }]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    wait_for(async || dir.join("out.txt").exists()).await;
+    if !s.get(&t.id).await.unwrap().task.status.is_terminal() {
+        s.cancel(&t.id).await.unwrap();
+    }
+    wait_for(async || s.get(&t.id).await.unwrap().task.status.is_terminal()).await;
+    let undone = s.undo(&t.id).await.unwrap();
+    assert!(!dir.join("out.txt").exists(), "the agent's work is gone");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(
+        undone.recover.contains(&undone.saved) && undone.recover.contains("checkout"),
+        "{undone:?}"
+    );
+    stop(&s).await;
+}
+
+/// D-049 acceptance: a pipeline in a folder plans, runs and is reviewed on the shadow's
+/// diff by the other provider, all in place and without writing into the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_pipeline_is_reviewed_on_the_shadow_diff() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let plan = serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
+        "files": ["out.txt"], "verify": "git --version", "size": "small", "importance": "normal",
+        "reason": "r"}]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let t = s
+        .pipeline(
+            RunRequest {
+                dir: dir.clone(),
+                ..e.run("reviewed")
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Folder);
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    e.claude.push([Turn::editing("wrote it", write_file)]);
+    e.codex.push([Turn::completed(review_answer(&[]))]);
+    let _approved = s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let review_turn = e.codex.turns()[0].clone();
+    assert!(
+        review_turn.contains("You are the reviewer") && review_turn.contains("out.txt"),
+        "the reviewer sees the shadow's diff: {review_turn}"
+    );
+    assert!(dir.join("out.txt").exists());
+    assert!(!dir.join(".git").exists() && !dir.join(".openchef").exists());
     stop(&s).await;
 }

@@ -1,5 +1,6 @@
-//! System paths (D-049): outside a git repository an agent may work anywhere, but
-//! changing or reading the operating system's own files still asks.
+//! System and sensitive paths (D-049): outside a git repository an agent may work
+//! anywhere, but the operating system's own files, and the user's files that run code
+//! or hold secrets, still ask.
 
 use std::path::Path;
 
@@ -35,19 +36,84 @@ pub fn is_system(p: &Path, home: &Path) -> bool {
 
 fn windows(p: &Path) -> bool {
     let text = p.to_string_lossy().replace('/', "\\").to_lowercase();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    let Some(rest) = text.get(1..).filter(|r| r.starts_with(":\\")) else {
+    let Some(first) = below_drive(&text) else {
         return false;
     };
-    let first = rest[2..].split('\\').next().unwrap_or("");
     first == "windows" || first == "programdata" || first.starts_with("program files")
+}
+
+/// The first folder below a drive's root, for `C:\x`, `\\?\C:\x`, and the
+/// administrative shares `\\host\c$\x` and `\\?\UNC\host\c$\x` that reach the same
+/// drive (lowercase, `\`-separated input).
+fn below_drive(text: &str) -> Option<&str> {
+    let unc = text
+        .strip_prefix(r"\\?\unc\")
+        .or_else(|| text.strip_prefix(r"\\").filter(|t| !t.starts_with(r"?\")));
+    let rest = if let Some(host_share) = unc {
+        let mut parts = host_share.splitn(3, '\\');
+        let (_host, share) = (parts.next()?, parts.next()?);
+        if !(share.len() == 2 && share.ends_with('$')) {
+            return None;
+        }
+        parts.next().unwrap_or("")
+    } else {
+        let local = text.strip_prefix(r"\\?\").unwrap_or(text);
+        local.get(1..).and_then(|r| r.strip_prefix(":\\"))?
+    };
+    Some(rest.split('\\').next().unwrap_or(""))
+}
+
+/// Whether `p` (absolute) is a file whose change runs code later or that holds
+/// secrets: anything in a git directory (its hooks and config run on the next git
+/// call), the user's dotfiles and dot-directories (shell profiles, `.ssh`, `.aws`,
+/// `.gnupg`, `.gitconfig`, `.config/autostart` …), and on Windows the user's `AppData`
+/// (the Startup folder among it) and PowerShell profiles. The evaluator asks for these
+/// outside a folder task's own folder.
+#[must_use]
+pub fn is_sensitive(p: &Path, home: &Path) -> bool {
+    let path = comparable(p);
+    if path.split('/').any(|part| part == ".git") {
+        return true;
+    }
+    let home = comparable(home);
+    let Some(rel) = path
+        .strip_prefix(home.trim_end_matches('/'))
+        .and_then(|r| r.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let mut parts = rel.split('/');
+    let first = parts.next().unwrap_or("");
+    if first.starts_with('.') {
+        return true;
+    }
+    cfg!(windows)
+        && (first == "appdata"
+            || (first == "documents"
+                && parts
+                    .next()
+                    .is_some_and(|d| d == "windowspowershell" || d == "powershell")))
+}
+
+/// `p` as `/`-separated text without a verbatim prefix, lowercase where file systems
+/// usually ignore case (macOS, Windows).
+fn comparable(p: &Path) -> String {
+    let text = p.to_string_lossy().replace('\\', "/");
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    if cfg!(any(windows, target_os = "macos")) {
+        text.to_lowercase()
+    } else {
+        text.to_owned()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{is_system, windows};
+    #[cfg(unix)]
+    use super::is_system;
+    use super::windows;
 
     #[cfg(unix)]
     #[test]
@@ -106,11 +172,62 @@ mod tests {
             r"c:\program files (x86)\x",
             r"C:\ProgramData\y",
             r"\\?\C:\Windows",
+            r"\\localhost\C$\Windows\win.ini",
+            r"\\?\UNC\localhost\c$\Program Files\x",
+            r"//server/c$/windows",
         ] {
             assert!(windows(Path::new(p)), "{p}");
         }
-        for p in [r"C:\Users\u\notes.txt", r"D:\work", r"C:\Programs"] {
+        for p in [
+            r"C:\Users\u\notes.txt",
+            r"D:\work",
+            r"C:\Programs",
+            r"\\server\share\Windows",
+            r"\\?\UNC\server\data\windows",
+        ] {
             assert!(!windows(Path::new(p)), "{p}");
         }
+    }
+
+    #[test]
+    fn sensitive_paths() {
+        let home = if cfg!(windows) {
+            r"C:\Users\u"
+        } else {
+            "/home/u"
+        };
+        let at = |rel: &str| Path::new(home).join(rel);
+        for rel in [
+            ".bashrc",
+            ".zshrc",
+            ".ssh/authorized_keys",
+            ".aws/credentials",
+            ".gitconfig",
+            ".config/autostart/x.desktop",
+            "code/other/.git/hooks/pre-commit",
+            "code/other/.git/config",
+        ] {
+            assert!(super::is_sensitive(&at(rel), Path::new(home)), "{rel}");
+        }
+        assert!(super::is_sensitive(
+            Path::new("/srv/repo/.git/config"),
+            Path::new(home)
+        ));
+        for rel in ["notes.txt", "code/other/src/main.rs", "Documents/a.md"] {
+            assert!(!super::is_sensitive(&at(rel), Path::new(home)), "{rel}");
+        }
+        #[cfg(windows)]
+        for rel in [
+            r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.lnk",
+            r"Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1",
+            r"documents\PowerShell\profile.ps1",
+        ] {
+            assert!(super::is_sensitive(&at(rel), Path::new(home)), "{rel}");
+        }
+        #[cfg(windows)]
+        assert!(super::is_sensitive(
+            Path::new(r"\\?\C:\Users\U\.ssh\id_rsa"),
+            Path::new(home)
+        ));
     }
 }

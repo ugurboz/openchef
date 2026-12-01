@@ -230,6 +230,21 @@ fn init_dry_run_writes_nothing() {
     assert!(!env.paths.config.exists(), "dry run wrote a file");
 }
 
+/// D-049: `--dir` picks the TUI's folder only; with another command it is refused,
+/// not ignored (the task would run in the current directory instead).
+#[test]
+fn dir_is_only_for_the_tui() {
+    let env = fake_env(&[], &[]);
+    for args in [&["--dir", ".", "version"][..], &["--dir", ".", "status"]] {
+        let (code, _, err) = run_with(&env, args);
+        assert_eq!(code, exit::FAILURE, "{args:?}");
+        assert!(
+            err.contains("--dir only sets the folder"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
 #[test]
 fn init_errors() {
     let none = fake_env(&[], &[]);

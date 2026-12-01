@@ -77,7 +77,7 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>, chef: bool) -> Ve
         let what = if p.health == Health::Exhausted {
             format!("exhausted ↻ {}", countdown(now, p.reset_at))
         } else {
-            "unknown".to_owned()
+            "no data yet".to_owned()
         };
         return vec![Line::from(vec![
             Span::raw(format!("{mark}{name:<7} ")),
