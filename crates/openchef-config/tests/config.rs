@@ -448,6 +448,19 @@ fn unattended_rules_parse_and_round_trip() {
     assert_eq!(again.unattended, cfg.unattended, "round trip");
 }
 
+/// D-044: a malformed `[unattended]` rule is reported when the configuration loads,
+/// with the list and the position, not only when the daemon starts.
+#[test]
+fn bad_unattended_rules_are_refused() {
+    let err = Config::parse(&format!(
+        "{VALID}[unattended]\nroutine = [\"Bash(make test)\", \"Bash(\"]\ncritical = [\"Edit(\"]\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unattended.routine[1]"), "{err}");
+    assert!(err.contains("unattended.critical[0]"), "{err}");
+}
+
 #[test]
 fn models_pins_parse_validate_and_round_trip() {
     use openchef_config::{Column, Pin, Target};

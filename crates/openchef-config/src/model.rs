@@ -157,8 +157,8 @@ pub struct Config {
 }
 
 /// `[unattended]`: rules (permission rule syntax, §9.1) checked before the built-in
-/// risk classes. A request matching both lists is critical. The daemon validates the
-/// rules when it starts.
+/// risk classes. A request matching both lists is critical. Every rule parses, or the
+/// configuration does not load.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Unattended {
     /// Requests OpenChef may allow while the user is away.
