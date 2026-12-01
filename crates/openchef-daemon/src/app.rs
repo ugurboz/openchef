@@ -52,7 +52,9 @@ pub fn daemon_options(
 ) -> Options {
     let init: Init = {
         let (paths, version) = (paths.clone(), version.clone());
-        Box::new(move || Box::pin(async move { services(paths, version, local_offset).await }))
+        Box::new(move |tokens| {
+            Box::pin(async move { services(paths, version, local_offset, tokens).await })
+        })
     };
     Options {
         paths,
@@ -64,7 +66,12 @@ pub fn daemon_options(
     }
 }
 
-async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Services, String> {
+async fn services(
+    paths: Paths,
+    version: String,
+    offset: UtcOffset,
+    tokens: crate::auth::Tokens,
+) -> Result<Services, String> {
     let cfg = match Config::load(&paths.config) {
         Ok(cfg) => cfg,
         Err(e @ openchef_config::Error::NotFound { .. }) => {
@@ -78,7 +85,7 @@ async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Se
         Ok(q) => q,
         Err(e) => return Err(close_after(store, e).await),
     };
-    let service = match build(&cfg, &paths, &version, &store, &quota) {
+    let service = match build(&cfg, &paths, &version, &store, &quota, tokens) {
         Ok(s) => s,
         Err(e) => {
             quota.stop().await;
@@ -152,6 +159,7 @@ fn build(
     version: &str,
     store: &Store,
     quota: &Quota,
+    tokens: crate::auth::Tokens,
 ) -> Result<Service, String> {
     let mut runtimes: Runtimes = HashMap::new();
     let claude = ClaudeRuntime::new(ClaudeOptions::default());
@@ -186,6 +194,7 @@ fn build(
         pools: cfg.pools.clone(),
         policies: policies.clone(),
         queue: queue.clone(),
+        tokens,
     };
     let spec_for: SpecFor =
         Arc::new(move |t: &Task, a: &Agent, role: AttemptRole| session.spec(t, a, role));
@@ -242,6 +251,8 @@ struct SessionDeps {
     policies: Policies,
     /// The service's approval queue, connected once the service exists.
     queue: LateQueue,
+    /// Mints each task's ask-only token (D-048).
+    tokens: crate::auth::Tokens,
 }
 
 impl SessionDeps {
@@ -298,10 +309,17 @@ impl SessionDeps {
             ]
             .map(str::to_owned)
             .to_vec(),
-            env: vec![(
-                openchef_config::HOME_ENV.to_owned(),
-                self.home.to_string_lossy().into_owned(),
-            )],
+            env: vec![
+                (
+                    openchef_config::HOME_ENV.to_owned(),
+                    self.home.to_string_lossy().into_owned(),
+                ),
+                // Questions for this task only; it cannot settle a request (#45).
+                (
+                    openchef_api::ASK_TOKEN_ENV.to_owned(),
+                    self.tokens.ask(t.id.as_str()),
+                ),
+            ],
             tool_timeout: Some(APPROVAL_TIMEOUT + ASK_USER_GRACE),
         }
     }
@@ -406,6 +424,7 @@ mod tests {
             pools: BTreeMap::new(),
             policies,
             queue: crate::approver::LateQueue::default(),
+            tokens: crate::auth::Tokens::from_secret([3; 32]),
         };
         let t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::AcceptEdits);
         let a = openchef_engine::Agent {
@@ -435,6 +454,19 @@ mod tests {
             ]
         );
         assert_eq!(m.env[0].0, openchef_config::HOME_ENV);
+        let tokens = crate::auth::Tokens::from_secret([3; 32]);
+        assert_eq!(
+            m.env[1],
+            (
+                openchef_api::ASK_TOKEN_ENV.to_owned(),
+                tokens.ask(t.id.as_str())
+            )
+        );
+        assert_eq!(
+            tokens.grant(&m.env[1].1),
+            Some(crate::auth::Grant::Ask(t.id.to_string())),
+            "the server may ask for its own task only"
+        );
         assert!(
             m.tool_timeout > Some(openchef_core::APPROVAL_TIMEOUT),
             "the queue, not the CLI, ends a wait"
