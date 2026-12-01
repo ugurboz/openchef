@@ -1062,6 +1062,19 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `tasks.unattended`. The report (R7.4) reads everything from the approvals table. A
   routine classification is never stronger than a deny rule, and it never fires for an
   attended task.
+- **Amended (2026-12-01, review of #97, owner's decisions):**
+  - Built-in routine commands accept only the options in their argument table
+    (`risk/commands.rs`); any other option is critical. Every path an argument names,
+    option values included, must stay in the workspace; written paths also pass
+    pathguard's protected directories; read and written paths also pass the session's
+    deny rules and private paths.
+  - A request the user's own `ask` rule names is critical while the user is away.
+  - A command known only at run time is critical before user `routine` rules apply.
+  - Only roles that work after plan approval (implement, review, arbiter, audit) are
+    settled unattended; the planner's and the council's requests and questions reach
+    the user. This also holds for `ask_user` over MCP, decided from the asking agent's
+    running attempt.
+  - `deferred reject` keeps the deferral's reason and appends the user's.
 
 ## D-045 — TUI redesign: agents in the centre, quota and stage tree on the right, Claude Code footer
 *2026-11-30 · R6.7 (supersedes the R6.5 progress tree)*

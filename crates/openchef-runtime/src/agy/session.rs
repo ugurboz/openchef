@@ -378,7 +378,7 @@ impl Actor {
         );
         args.push(self.options.cli_dir_name.clone());
         let spec = Spec {
-            program: self.options.binary.clone(),
+            program: crate::program::start_program(super::NAME, &self.options.binary)?,
             args: args.into_iter().map(Into::into).collect(),
             dir: Some(self.spec.dir.clone()),
             env: self

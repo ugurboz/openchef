@@ -225,14 +225,23 @@ impl Store {
                     got: a.status.to_string(),
                 });
             }
-            let reason = reason.filter(|r| !r.trim().is_empty());
-            let _ = tx.execute(
+            // The deferral's reason stays: the report (R7.4) explains from it why the
+            // request waited; the user's reason follows it.
+            let rejected = match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => format!("Rejected by the user: {r}"),
+                None => "Rejected by the user.".to_owned(),
+            };
+            let answer = match a.answer.as_deref() {
+                Some(deferred) if !deferred.is_empty() => format!("{deferred}\n{rejected}"),
+                Some(_) | None => rejected,
+            };
+            let _updated = tx.execute(
                 "UPDATE approvals SET status = 'rejected', answer = ?1, decided_by = 'user', decided_at = ?2 \
                  WHERE id = ?3 AND status = 'deferred'",
-                params![reason.as_deref(), format_time(now), id],
+                params![answer, format_time(now), id],
             )?;
             a.status = ApprovalStatus::Rejected;
-            a.answer = reason;
+            a.answer = Some(answer);
             a.decided_by = Some(DecidedBy::User);
             a.decided_at = Some(now);
             Ok(a)

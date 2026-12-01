@@ -1914,6 +1914,8 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "openchef-core",
+ "openchef-permissions",
+ "openchef-runtime",
  "serde",
  "serde_json",
  "tempfile",
@@ -1943,6 +1945,7 @@ dependencies = [
  "openchef-config",
  "openchef-core",
  "openchef-engine",
+ "openchef-fake",
  "openchef-permissions",
  "openchef-procs",
  "openchef-quota",

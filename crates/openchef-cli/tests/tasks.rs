@@ -951,6 +951,114 @@ fn ask_user_through_the_daemon() {
     assert_eq!(code, exit::OK, "cancel: {err}\n{out}");
 }
 
+/// D-044: on an unattended task, an `ask_user` call through the MCP server (Claude's
+/// and Codex's MCP path, not only Codex's native questions) is answered "away" at
+/// once, recorded as answered by `unattended`, and never waits in the queue.
+#[test]
+fn ask_user_on_an_unattended_task_is_answered_away() {
+    use openchef_runtime::linerpc::{self, Peer};
+
+    let e = CliEnv::new();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "work"]);
+    assert_eq!(code, exit::OK, "run: {err}\n{out}");
+    let id = task_id_from(&out);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while e.claude.turns().is_empty() {
+        assert!(Instant::now() < deadline, "the agent never got the turn");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let (server_in, to_server) = std::io::pipe().unwrap();
+    let (from_server, server_out) = std::io::pipe().unwrap();
+    let stdio = Mutex::new(Some((server_in, server_out)));
+    let mut deps = deps_for(e.deps.home.as_ref().unwrap());
+    deps.mcp_stdio = Some(Arc::new(move || {
+        let (r, w) = stdio.lock().unwrap().take().unwrap();
+        (
+            Box::new(r) as Box<dyn std::io::Read + Send>,
+            Box::new(w) as Box<dyn std::io::Write + Send>,
+        )
+    }));
+    std::thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            cli_with(
+                &deps,
+                &["mcp", "ask-user", "--task", &id, "--agent", "opus"],
+            )
+        });
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let sink = Arc::new(PipeSink(Mutex::new(Some(to_server))));
+        let r = rt.block_on(async {
+            let (agent, _notes) = Peer::new(
+                from_server,
+                Arc::clone(&sink) as Arc<dyn linerpc::LineSink>,
+                linerpc::Options::default(),
+            );
+            let cancel = CancellationToken::new();
+            agent
+                .call_value(
+                    "initialize",
+                    json!({"protocolVersion": "2025-06-18"}),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            let call = agent.call_value(
+                "tools/call",
+                json!({"name": "ask_user", "arguments": {"question": "Which port?"}}),
+                &cancel,
+            );
+            // Nobody answers: only the away answer can end the call in time.
+            tokio::time::timeout(Duration::from_secs(10), call)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let text = r["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("The user is away."), "tool result {r}");
+        drop(sink.0.lock().unwrap().take()); // the agent exits: the server ends
+        let (code, out, err) = served.join().unwrap();
+        assert_eq!(code, exit::OK, "server: {err}\n{out}");
+    });
+
+    let paths = Paths::in_home(&e.dir.path().join("h")).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let recorded = rt.block_on(async {
+        let store = Store::open(&paths.state).await.unwrap();
+        let all = store
+            .approvals(openchef_store::ApprovalFilter::default())
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        all
+    });
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(
+        (
+            recorded[0].status,
+            recorded[0].decided_by,
+            recorded[0].summary.as_str()
+        ),
+        (
+            ApprovalStatus::Answered,
+            Some(openchef_core::DecidedBy::Unattended),
+            "Which port?"
+        )
+    );
+    let (code, out, err) = e.cli(&["cancel", &id]);
+    assert_eq!(code, exit::OK, "cancel: {err}\n{out}");
+}
+
 #[test]
 fn quota_command() {
     use openchef_quota::{Observation, Source, Window};

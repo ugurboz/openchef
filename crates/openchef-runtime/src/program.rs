@@ -1,0 +1,421 @@
+//! Which executable an adapter starts, shared with `openchef doctor` so the two cannot
+//! disagree (S3, `docs/research/s3-windows.md` Part A).
+//!
+//! Adapters start native executables only. On Windows npm installs a CLI such as
+//! `codex` as script shims (`codex.cmd`, `codex.ps1`) around a Node launcher, which
+//! `std::process::Command` cannot start. Running the shim through `cmd /c` is not a
+//! fallback: the Job Object and stdin EOF semantics (§5.1) are verified for native
+//! executables only, and `.cmd` argument quoting is an injection risk. So a shim is
+//! mapped to the native executable its npm package vendors, or refused.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::Error;
+
+/// Why an agent CLI cannot be started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramProblem {
+    /// Nothing by that name on `PATH`.
+    NotFound,
+    /// Only a script shim was found, with no native executable behind it.
+    ScriptShim {
+        /// The shim that was found.
+        shim: PathBuf,
+    },
+}
+
+impl fmt::Display for ProgramProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("not installed (not found on PATH)"),
+            Self::ScriptShim { shim } => write!(
+                f,
+                "only a script shim was found ({}) and no native executable behind it; \
+                 reinstall the CLI or set its binary to the native executable",
+                shim.display()
+            ),
+        }
+    }
+}
+
+/// Resolves `binary` to the executable that will be started: a bare name is looked up
+/// on `PATH` (on Windows a native `.exe`/`.com`, or the native executable behind an
+/// npm script shim); a path is kept, except that a script shim is mapped as well.
+///
+/// # Errors
+///
+/// [`ProgramProblem`] when no startable executable exists.
+pub fn resolve_program(binary: &Path) -> Result<PathBuf, ProgramProblem> {
+    Search::from_env().resolve(binary)
+}
+
+/// [`resolve_program`] for an adapter about to start `runtime`'s CLI.
+pub(crate) fn start_program(runtime: &'static str, binary: &Path) -> Result<PathBuf, Error> {
+    resolve_program(binary).map_err(|problem| Error::Start {
+        runtime,
+        message: format!("start {}: {problem}", binary.display()),
+    })
+}
+
+/// Script shim extensions, lower case.
+const SHIM_EXTENSIONS: [&str; 3] = ["cmd", "bat", "ps1"];
+/// Native executable extensions on Windows, in lookup order.
+const NATIVE_EXTENSIONS: [&str; 2] = ["exe", "com"];
+
+/// A `PATH` lookup. `windows` selects the Windows rules, so that they are tested on
+/// every OS.
+#[derive(Debug, Clone)]
+struct Search {
+    dirs: Vec<PathBuf>,
+    windows: bool,
+    /// The Rust target triple npm packages vendor their binaries under.
+    triple: &'static str,
+}
+
+impl Search {
+    fn from_env() -> Self {
+        Self {
+            dirs: std::env::var_os("PATH")
+                .map_or_else(Vec::new, |p| std::env::split_paths(&p).collect()),
+            windows: cfg!(windows),
+            triple: if cfg!(target_arch = "aarch64") {
+                "aarch64-pc-windows-msvc"
+            } else {
+                "x86_64-pc-windows-msvc"
+            },
+        }
+    }
+
+    fn resolve(&self, binary: &Path) -> Result<PathBuf, ProgramProblem> {
+        if binary.components().count() > 1 {
+            return if self.windows && is_shim(binary) {
+                self.native_behind(binary)
+                    .ok_or_else(|| ProgramProblem::ScriptShim {
+                        shim: binary.to_path_buf(),
+                    })
+            } else {
+                Ok(binary.to_path_buf())
+            };
+        }
+        let mut shim = None;
+        for dir in &self.dirs {
+            if !self.windows {
+                let candidate = dir.join(binary);
+                if is_unix_executable(&candidate) {
+                    return Ok(candidate);
+                }
+                continue;
+            }
+            if let Some(native) = native_in(dir, binary) {
+                return Ok(native);
+            }
+            for found in shims_in(dir, binary) {
+                match self.native_behind(&found) {
+                    Some(native) => return Ok(native),
+                    None => {
+                        shim.get_or_insert(found);
+                    }
+                }
+            }
+        }
+        Err(shim.map_or(ProgramProblem::NotFound, |shim| {
+            ProgramProblem::ScriptShim { shim }
+        }))
+    }
+
+    /// The native executable an npm script shim launches: the shim names its package
+    /// (`node_modules\<package>\…`), and the package, or one of its own dependencies,
+    /// vendors `vendor\<triple>\bin\<name>.exe`.
+    fn native_behind(&self, shim: &Path) -> Option<PathBuf> {
+        let dir = shim.parent()?;
+        let exe = Path::new(shim.file_stem()?).with_extension("exe");
+        let text = std::fs::read(shim).ok()?;
+        let package = dir.join(npm_package(&String::from_utf8_lossy(&text))?);
+        let vendored = |root: &Path| root.join("vendor").join(self.triple).join("bin").join(&exe);
+        std::iter::once(vendored(&package))
+            .chain(dependencies(&package).iter().map(|d| vendored(d)))
+            .find(|c| c.is_file())
+    }
+}
+
+/// A native executable named `binary` in `dir` (Windows rules).
+fn native_in(dir: &Path, binary: &Path) -> Option<PathBuf> {
+    if binary.extension().is_some() {
+        let candidate = dir.join(binary);
+        return (has_extension(&candidate, &NATIVE_EXTENSIONS) && candidate.is_file())
+            .then_some(candidate);
+    }
+    NATIVE_EXTENSIONS
+        .iter()
+        .map(|ext| dir.join(binary).with_extension(ext))
+        .find(|c| c.is_file())
+}
+
+/// The shims named `binary` in `dir`, in extension order.
+fn shims_in(dir: &Path, binary: &Path) -> Vec<PathBuf> {
+    if binary.extension().is_some() {
+        let candidate = dir.join(binary);
+        return if is_shim(&candidate) && candidate.is_file() {
+            vec![candidate]
+        } else {
+            Vec::new()
+        };
+    }
+    SHIM_EXTENSIONS
+        .iter()
+        .map(|ext| dir.join(binary).with_extension(ext))
+        .filter(|c| c.is_file())
+        .collect()
+}
+
+fn is_shim(path: &Path) -> bool {
+    has_extension(path, &SHIM_EXTENSIONS)
+}
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// The package directory, relative to the shim's directory, that an npm shim runs:
+/// the first `node_modules\<name>` or `node_modules\@scope\<name>` in its text.
+fn npm_package(shim: &str) -> Option<PathBuf> {
+    let start = shim.find("node_modules")?;
+    let mut parts = shim[start..]
+        .split(['\\', '/'])
+        .map(|p| p.trim_matches(|c: char| c == '"' || c == '\''));
+    let mut package = PathBuf::from(parts.next()?);
+    let name = parts.next().filter(|n| !n.is_empty())?;
+    package.push(name);
+    if name.starts_with('@') {
+        package.push(parts.next().filter(|n| !n.is_empty())?);
+    }
+    Some(package)
+}
+
+/// The packages installed under `package\node_modules` (scoped ones included).
+fn dependencies(package: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in read_dirs(&package.join("node_modules")) {
+        let scoped = entry
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('@'));
+        if scoped {
+            found.extend(read_dirs(&entry));
+        } else {
+            found.push(entry);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The subdirectories of `dir`; none when it cannot be read.
+fn read_dirs(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        },
+    )
+}
+
+fn is_unix_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::{Path, PathBuf};
+
+    use super::{ProgramProblem, Search, npm_package};
+
+    const TRIPLE: &str = "x86_64-pc-windows-msvc";
+
+    /// The `codex.cmd` npm writes (codex-cli 0.172.0), trimmed to what matters.
+    const CODEX_CMD: &str = "@ECHO off\r\nSET dp0=%~dp0\r\n\"%_prog%\"  \
+        \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+
+    fn windows(dirs: &[&Path]) -> Search {
+        Search {
+            dirs: dirs.iter().map(|d| d.to_path_buf()).collect(),
+            windows: true,
+            triple: TRIPLE,
+        }
+    }
+
+    fn touch(path: &Path, text: &str) -> PathBuf {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        path.to_path_buf()
+    }
+
+    /// A global npm install of codex: the shims and the vendored native binary in the
+    /// platform package nested under `@openai/codex`.
+    fn npm_codex(npm: &Path) -> PathBuf {
+        touch(&npm.join("codex.cmd"), CODEX_CMD);
+        touch(
+            &npm.join("codex.ps1"),
+            "& \"$basedir/node_modules/@openai/codex/bin/codex.js\"",
+        );
+        touch(
+            &npm.join("node_modules/@openai/codex/bin/codex.js"),
+            "// launcher",
+        );
+        touch(
+            &npm.join(format!(
+                "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/{TRIPLE}/bin/codex.exe"
+            )),
+            "MZ",
+        )
+    }
+
+    #[test]
+    fn npm_shim_resolves_to_the_vendored_exe() {
+        let npm = tempfile::tempdir().unwrap();
+        let exe = npm_codex(npm.path());
+        let search = windows(&[npm.path()]);
+        assert_eq!(search.resolve(Path::new("codex")).unwrap(), exe);
+        let shim = npm.path().join("codex.cmd");
+        assert_eq!(
+            search.resolve(&shim).unwrap(),
+            exe,
+            "a shim given as a path"
+        );
+    }
+
+    #[test]
+    fn package_vendoring_its_own_binary() {
+        let npm = tempfile::tempdir().unwrap();
+        touch(
+            &npm.path().join("tool.cmd"),
+            "\"%dp0%\\node_modules\\tool\\bin\\tool.js\" %*",
+        );
+        let exe = touch(
+            &npm.path()
+                .join(format!("node_modules/tool/vendor/{TRIPLE}/bin/tool.exe")),
+            "MZ",
+        );
+        assert_eq!(
+            windows(&[npm.path()]).resolve(Path::new("tool")).unwrap(),
+            exe
+        );
+    }
+
+    #[test]
+    fn shim_without_its_package_is_a_clear_error() {
+        let npm = tempfile::tempdir().unwrap();
+        let shim = touch(&npm.path().join("codex.cmd"), CODEX_CMD);
+        let err = windows(&[npm.path()])
+            .resolve(Path::new("codex"))
+            .unwrap_err();
+        assert_eq!(err, ProgramProblem::ScriptShim { shim: shim.clone() });
+        let text = err.to_string();
+        assert!(
+            text.contains("script shim") && text.contains(&shim.display().to_string()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn native_exe_wins_over_a_shim() {
+        let npm = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        touch(&npm.path().join("claude.cmd"), CODEX_CMD);
+        let exe = touch(&bin.path().join("claude.exe"), "MZ");
+        let search = windows(&[npm.path(), bin.path()]);
+        assert_eq!(search.resolve(Path::new("claude")).unwrap(), exe);
+    }
+
+    #[test]
+    fn first_path_dir_with_a_native_exe_wins() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let first = touch(&a.path().join("agy.exe"), "MZ");
+        touch(&b.path().join("agy.exe"), "MZ");
+        let search = windows(&[a.path(), b.path()]);
+        assert_eq!(search.resolve(Path::new("agy")).unwrap(), first);
+    }
+
+    #[test]
+    fn missing_everywhere_is_not_found() {
+        let empty = tempfile::tempdir().unwrap();
+        let search = windows(&[empty.path()]);
+        assert_eq!(
+            search.resolve(Path::new("codex")).unwrap_err(),
+            ProgramProblem::NotFound
+        );
+        assert_eq!(
+            ProgramProblem::NotFound.to_string(),
+            "not installed (not found on PATH)"
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_shim_is_kept() {
+        let search = windows(&[]);
+        let path = Path::new("some/dir/fake-codex");
+        assert_eq!(search.resolve(path).unwrap(), path);
+    }
+
+    #[test]
+    fn npm_package_names() {
+        assert_eq!(
+            npm_package(CODEX_CMD),
+            Some(PathBuf::from("node_modules").join("@openai").join("codex"))
+        );
+        assert_eq!(
+            npm_package("$basedir/node_modules/tool/bin/tool.js"),
+            Some(PathBuf::from("node_modules").join("tool"))
+        );
+        assert_eq!(npm_package("@ECHO off"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_looks_for_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        touch(&a.path().join("codex"), "not executable");
+        let exe = touch(&b.path().join("codex"), "#!/bin/sh\n");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = Search {
+            dirs: vec![a.path().to_path_buf(), b.path().to_path_buf()],
+            windows: false,
+            triple: TRIPLE,
+        };
+        assert_eq!(search.resolve(Path::new("codex")).unwrap(), exe);
+    }
+
+    /// The real lookup on Windows: a fake npm layout on `PATH` resolves to its exe.
+    #[cfg(windows)]
+    #[test]
+    fn windows_resolve_program_uses_path() {
+        let npm = tempfile::tempdir().unwrap();
+        let exe = npm_codex(npm.path());
+        let search = super::Search {
+            dirs: vec![npm.path().to_path_buf()],
+            ..super::Search::from_env()
+        };
+        assert_eq!(search.resolve(Path::new("codex")).unwrap(), exe);
+    }
+}

@@ -413,10 +413,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
     let debate = validate_debate(&raw.debate, &mut p);
     let tui = validate_tui(&raw.tui, &mut p);
     let models = validate_models(&raw.models, &raw.agents, &mut p);
-    let unattended = crate::model::Unattended {
-        routine: raw.unattended.routine.clone(),
-        critical: raw.unattended.critical.clone(),
-    };
+    let unattended = validate_unattended(&raw.unattended, &mut p);
     let workspace = raw
         .workspace
         .roots
@@ -438,6 +435,22 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
         })
     } else {
         Err(p.0)
+    }
+}
+
+/// `[unattended]` rules must parse as permission rules (§9.1), so a typo shows when
+/// the configuration loads, not when a task runs unattended.
+fn validate_unattended(raw: &RawUnattended, p: &mut Problems) -> crate::model::Unattended {
+    for (key, rules) in [("routine", &raw.routine), ("critical", &raw.critical)] {
+        for (i, rule) in rules.iter().enumerate() {
+            if let Err(e) = openchef_permissions::Rule::parse(rule) {
+                p.add(format!("unattended.{key}[{i}]: {e}"));
+            }
+        }
+    }
+    crate::model::Unattended {
+        routine: raw.routine.clone(),
+        critical: raw.critical.clone(),
     }
 }
 

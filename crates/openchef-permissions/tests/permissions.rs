@@ -565,3 +565,54 @@ fn folder_scope() {
         "plan stays read-only"
     );
 }
+
+/// A workspace spelled as `canonicalize` returns it on Windows (`\\?\C:\…`) keeps its
+/// rules: the verbatim prefix is not mistaken for a path rooted without a drive.
+#[cfg(windows)]
+#[test]
+fn verbatim_workspace_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = std::fs::canonicalize(tmp.path()).unwrap();
+    assert!(
+        ws.to_string_lossy().starts_with(r"\\?\"),
+        "{}",
+        ws.display()
+    );
+    let rules = |r: &[&str]| r.iter().map(|s| Rule::parse(s).unwrap()).collect();
+    let e = Evaluator::new(
+        Policy {
+            mode: PermissionMode::AcceptEdits,
+            deny: rules(&["Read(./.env)"]),
+            ask: rules(&["Edit(./migrations/**)"]),
+            ..Policy::default()
+        },
+        &ws,
+        &ws.join("home"),
+        Vec::new(),
+    )
+    .unwrap();
+    let file = |tool: &str, p: std::path::PathBuf| Request {
+        tool: tool.into(),
+        paths: vec![p],
+        ..Request::default()
+    };
+    let cases = [
+        (file("Read", ws.join(".env")), Decision::Deny),
+        (
+            file("Read", ws.join("src").join("main.rs")),
+            Decision::Allow,
+        ),
+        (
+            file("Edit", ws.join("migrations").join("1.sql")),
+            Decision::Ask,
+        ),
+        (
+            file("Edit", ws.join("src").join("main.rs")),
+            Decision::Allow,
+        ),
+        (file("Read", "/etc/hosts".into()), Decision::Ask),
+    ];
+    for (req, want) in cases {
+        assert_eq!(e.evaluate(&req).decision, want, "{req:?}");
+    }
+}
