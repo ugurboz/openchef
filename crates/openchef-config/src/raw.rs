@@ -50,6 +50,8 @@ struct RawChef {
     stall_after: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decide_within: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserve: Option<f64>,
 }
 
 impl RawChef {
@@ -58,6 +60,7 @@ impl RawChef {
             && self.heartbeat.is_none()
             && self.stall_after.is_none()
             && self.decide_within.is_none()
+            && self.reserve.is_none()
     }
 }
 
@@ -333,6 +336,7 @@ const ROOT: Schema = Schema::Keys(&[
             ("heartbeat", Schema::Leaf),
             ("stall_after", Schema::Leaf),
             ("decide_within", Schema::Leaf),
+            ("reserve", Schema::Leaf),
         ]),
     ),
 ]);
@@ -860,6 +864,13 @@ fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
             None => {}
         }
     }
+    if let Some(r) = raw.reserve {
+        if (0.0..0.5).contains(&r) {
+            chef.reserve = r;
+        } else {
+            p.add("chef.reserve: must be a share from 0 to below 0.5");
+        }
+    }
     chef
 }
 
@@ -989,6 +1000,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 stall_after: (c.stall_after != d.stall_after).then_some(i64::from(c.stall_after)),
                 decide_within: (c.decide_within != d.decide_within)
                     .then_some(i64::from(c.decide_within)),
+                reserve: ((c.reserve - d.reserve).abs() > f64::EPSILON).then_some(c.reserve),
             }
         },
         workspace: RawWorkspace {

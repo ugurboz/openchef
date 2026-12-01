@@ -54,6 +54,9 @@ pub(crate) struct QuotaRouter {
     /// The user's `/model` pins (`[models]`); `settings/set` replaces them. A small leaf
     /// value, cloned out and never held across `.await` (D-030).
     models: Mutex<openchef_config::Models>,
+    /// The pool Chef works on now, whose last `[chef] reserve` workers may not use
+    /// (D-046). A small leaf value, never held across `.await` (D-030).
+    chef_pool: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for QuotaRouter {
@@ -79,7 +82,31 @@ impl QuotaRouter {
             counters: Mutex::new(Counters::new()),
             review_counters: Mutex::new(Counters::new()),
             models: Mutex::new(cfg.models.clone()),
+            chef_pool: Mutex::new(None),
         }
+    }
+
+    /// Records the pool Chef works on, so workers leave its reserve alone (D-046).
+    pub(crate) fn set_chef_pool(&self, pool: Option<String>) {
+        *self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = pool;
+    }
+
+    /// How much room Chef's `pool` has left: its health and the tightest window's free
+    /// share (1 when nothing is known).
+    pub(crate) fn room(&self, pool: &str) -> (Health, f64) {
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let state = view.state(pool, now);
+        let (health, _) = view.health(pool, now);
+        let free = if state.windows.is_empty() {
+            1.0
+        } else {
+            headroom(&state, now).0
+        };
+        (health, free)
     }
 
     /// The pins in force.
@@ -141,7 +168,7 @@ impl QuotaRouter {
             {
                 continue;
             }
-            let (c, r) = self.candidate(a, &view, now, &[]);
+            let (c, r) = self.candidate(a, &view, now, &[], true);
             refused.extend(r);
             if c.excluded || best.as_ref().is_some_and(|(t, _, _)| *t >= c.tier) {
                 continue;
@@ -236,17 +263,30 @@ impl QuotaRouter {
             .is_some_and(|m| a.model.as_deref() != Some(m.as_str()))
     }
 
+    /// `for_chef`: Chef's own pick, which may use the reserve kept for it.
     fn candidate(
         &self,
         a: &Agent,
         view: &View,
         now: OffsetDateTime,
         exclude: &[String],
+        for_chef: bool,
     ) -> (Candidate, Option<Refusal>) {
         let state = view.state(&a.pool, now);
         let (health, reset) = view.health(&a.pool, now);
+        let reserved = !for_chef
+            && !state.windows.is_empty()
+            && self
+                .chef_pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_deref()
+                == Some(a.pool.as_str())
+            && headroom(&state, now).0 <= self.cfg.chef.reserve;
         let refusal = if exclude.contains(&a.pool) {
             Some("ran out on this step".to_owned())
+        } else if reserved {
+            Some("reserved for Chef".to_owned())
         } else {
             match admit(health, &state, view.estimate(&a.pool)) {
                 Admission::Admitted => None,
@@ -352,7 +392,7 @@ impl Router for QuotaRouter {
             if task.agent_pin.is_none() && self.pinned_away(a, &models) {
                 continue;
             }
-            let (c, r) = self.candidate(a, &view, now, exclude);
+            let (c, r) = self.candidate(a, &view, now, exclude, false);
             cands.push(c);
             refused.extend(r);
         }
@@ -430,7 +470,7 @@ impl Router for QuotaRouter {
                 && !avoid.pools.contains(&a.pool)
                 && !self.pinned_away(a, &models)
         }) {
-            let (c, r) = self.candidate(a, &view, now, &[]);
+            let (c, r) = self.candidate(a, &view, now, &[], false);
             cands.push(c);
             refused.extend(r);
         }
