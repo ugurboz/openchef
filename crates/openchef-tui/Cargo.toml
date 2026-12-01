@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 crossterm.workspace = true
 openchef-api.workspace = true
+openchef-config.workspace = true
 openchef-core.workspace = true
 openchef-engine.workspace = true
 openchef-runtime.workspace = true

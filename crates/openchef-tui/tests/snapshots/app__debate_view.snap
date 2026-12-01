@@ -2,29 +2,29 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 26)"
 ---
-┌ tasks ───────────────────────────┐┌ task aaaaaaaaa1 · debate ────────────────────────────────────────────────────────┐
-│◆ aaaaaaaaa1 add rate limiting    ││◆ running  pipeline, team, high importance                                        │
-│✔ bbbbbbbbb2 older but finished   ││openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                        │
-│                                  ││add rate limiting                                                                 │
-│                                  ││debate turns 2 of 8                                                               │
-│                                  ││                                                                                  │
-│                                  ││Plan council                                                                      │
-│                                  ││  round 1 · gpt (chatgpt-plus)                                                    │
-│                                  ││    gpt/F1 [major] src/limit.rs:12  gpt/F1 is wrong  → fixed                      │
-│                                  ││                                                                                  │
-│                                  ││Step 1 · one · review                                                             │
-│                                  ││  round 1 · gpt (chatgpt-plus)                                                    │
-│                                  ││    F1 [blocker] src/limit.rs:12  F1 is wrong  → fixed                            │
-│                                  ││    F2 [major] src/limit.rs:12  F2 is wrong  → disputed: the test covers it       │
-│                                  ││  round 2 · gem (gemini)                                                          │
-│                                  ││    F3 [major] src/limit.rs:12  F3 is wrong  → dismissed: arbiter: not a defect   │
-│                                  ││                                                                                  │
-│                                  ││Integration audit                                                                 │
-│                                  ││  round 1 · verification, gem (gemini)                                            │
-│                                  ││    V1 [blocker] src/limit.rs:12  V1 is wrong  → open                             │
-│                                  ││    F1 [nit] src/limit.rs:12  F1 is wrong  → nit                                  │
-└──────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────┘
-┌ request ─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│press / for commands or i to type a request                                                                           │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-↑↓ scroll  pgup/pgdn  d debate  esc tasks  / command
+ ◉ OpenChef                                                                                         ● 1 task · 0 agents
+ task aaaaaaaaa1 · debate                                                           │ Tasks
+● running  pipeline, team, high importance                                          │ ● aaaaaaaaa1 add rate limiting
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │ ✓ bbbbbbbbb2 older but finished
+add rate limiting                                                                   │
+debate turns 2 of 8                                                                 │
+                                                                                    │
+Plan council                                                                        │
+  round 1 · gpt (chatgpt-plus)                                                      │
+    gpt/F1 [major] src/limit.rs:12  gpt/F1 is wrong  → fixed                        │
+                                                                                    │
+Step 1 · one · review                                                               │
+  round 1 · gpt (chatgpt-plus)                                                      │
+    F1 [blocker] src/limit.rs:12  F1 is wrong  → fixed                              │
+    F2 [major] src/limit.rs:12  F2 is wrong  → disputed: the test covers it         │
+  round 2 · gem (gemini)                                                            │
+    F3 [major] src/limit.rs:12  F3 is wrong  → dismissed: arbiter: not a defect     │
+                                                                                    │
+Integration audit                                                                   │
+  round 1 · verification, gem (gemini)                                              │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ↑↓ scroll · pgup/pgdn · d debate · esc tasks · tab agents
+ grid

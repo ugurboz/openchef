@@ -170,6 +170,10 @@ struct Inner {
     tracker: TaskTracker,
     /// A small leaf value, never held across `.await` (D-030).
     state: Mutex<State>,
+    /// Orders a request's events by its lifecycle (#71): held from writing a request or
+    /// decision to the store until its event is published, so `approval_requested`
+    /// always reaches viewers before the request's `approval_decided`.
+    announce: tokio::sync::Mutex<()>,
 }
 
 /// Runs tasks. Cheap to clone; methods are safe for concurrent use.
@@ -237,6 +241,7 @@ impl Service {
                 life: CancellationToken::new(),
                 tracker: TaskTracker::new(),
                 state: Mutex::new(State::default()),
+                announce: tokio::sync::Mutex::new(()),
             }),
         })
     }

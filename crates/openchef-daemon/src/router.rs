@@ -427,6 +427,7 @@ mod tests {
             )]),
             quota: QuotaSwitches::default(),
             debate: openchef_core::Debate::default(),
+            tui: openchef_config::Tui::default(),
         }
     }
 

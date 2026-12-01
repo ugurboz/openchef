@@ -488,12 +488,17 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Opens the TUI on this terminal until the user quits.
+/// Opens the TUI on this terminal until the user quits, arranging the agents as
+/// `layout` (`[tui] layout`).
 ///
 /// # Errors
 ///
 /// When the terminal or the runtime cannot be set up, or drawing fails.
-pub fn run(connect: Connect, prefill: Option<&str>) -> Result<(), Error> {
+pub fn run(
+    connect: Connect,
+    prefill: Option<&str>,
+    layout: openchef_config::Layout,
+) -> Result<(), Error> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -509,6 +514,7 @@ pub fn run(connect: Connect, prefill: Option<&str>) -> Result<(), Error> {
         let mut app = App {
             cwd: std::env::current_dir()
                 .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned()),
+            layout,
             ..App::default()
         };
         if let Ok(size) = terminal.size() {

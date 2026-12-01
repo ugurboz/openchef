@@ -1,6 +1,7 @@
 //! Terminal user interface (ratatui), §12.2 and D-043: a client of the daemon that lists
 //! the tasks and follows one live. Closing it never stops work (§3).
 
+pub mod agents;
 pub mod app;
 pub mod approving;
 pub mod debate;

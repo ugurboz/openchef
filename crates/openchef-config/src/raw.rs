@@ -11,8 +11,8 @@ use toml::de::{DeTable, DeValue};
 
 use crate::Error;
 use crate::model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Phase, PhaseRouting, PlanTier,
-    Pool, Provider, Quota, Runtime, Strategy,
+    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Layout, Phase, PhaseRouting,
+    PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -27,6 +27,20 @@ struct RawConfig {
     quota: RawQuota,
     #[serde(default, skip_serializing_if = "RawDebate::is_empty")]
     debate: RawDebate,
+    #[serde(default, skip_serializing_if = "RawTui::is_empty")]
+    tui: RawTui,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawTui {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<String>,
+}
+
+impl RawTui {
+    const fn is_empty(&self) -> bool {
+        self.layout.is_none()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -187,12 +201,14 @@ const DEBATE: Schema = Schema::Keys(&[
     ("high", DEPTH),
     ("critical", DEPTH),
 ]);
+const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf)]);
 const ROOT: Schema = Schema::Keys(&[
     ("pools", Schema::Named(&POOL)),
     ("agents", Schema::Named(&AGENT)),
     ("routing", Schema::Named(&PHASE)),
     ("quota", QUOTA),
     ("debate", DEBATE),
+    ("tui", TUI),
 ]);
 
 pub(crate) fn parse(text: &str) -> Result<Config, Error> {
@@ -301,6 +317,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
     let routing = validate_routing(&raw.routing, &raw.agents, &mut p);
     let quota = validate_quota(&raw.quota, &mut p);
     let debate = validate_debate(&raw.debate, &mut p);
+    let tui = validate_tui(&raw.tui, &mut p);
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -308,6 +325,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             routing,
             quota,
             debate,
+            tui,
         })
     } else {
         Err(p.0)
@@ -489,6 +507,18 @@ fn validate_weights(
     out
 }
 
+fn validate_tui(raw: &RawTui, p: &mut Problems) -> Tui {
+    let mut tui = Tui::default();
+    if let Some(layout) = raw
+        .layout
+        .as_deref()
+        .and_then(|v| p.one_of("tui.layout", v, Layout::ALL))
+    {
+        tui.layout = layout;
+    }
+    tui
+}
+
 fn validate_quota(raw: &RawQuota, p: &mut Problems) -> Quota {
     let mut providers = BTreeMap::new();
     for (name, on) in &raw.providers {
@@ -631,6 +661,9 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 .collect(),
         },
         debate: encode_debate(&config.debate),
+        tui: RawTui {
+            layout: (config.tui != Tui::default()).then(|| config.tui.layout.to_string()),
+        },
     };
     toml::to_string(&raw).map_err(|e| Error::Encode(e.to_string()))
 }

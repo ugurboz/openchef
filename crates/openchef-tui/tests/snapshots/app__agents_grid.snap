@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 140, 24)"
+---
+ ◉ OpenChef · /work/repo                                                                                                ● 1 task · 3 agents
+›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                  │ Tasks
+    Moving the refund rule into the service.                                                            │ ● aaaaaaaaa1 add rate limiting
+                                                                                                        │ ✓ bbbbbbbbb2 older but finished
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+────────────────────────────────────────────────────────────────────────────────────────────────────────│
+ ◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review   │ ● agy · gemini   aaaaaaaaa1 › plan › plan         │
+    Blocker: the migration adds a NOT NULL column.  │    Three steps: table, screen, check.             │
+                                                    │                                                   │
+                                                    │                                                   │
+                                                    │                                                   │
+                                                    │                                                   │
+                                                    │                                                   │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands (i to start typing)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ←→ agent · enter full screen · tab tasks · ctrl+l layout · ctrl+b side · / command
+ grid
