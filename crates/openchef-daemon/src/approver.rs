@@ -838,10 +838,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let (pols, ws) = test_policies(
             dir.path(),
-            "[permissions]
-ask = [\"Bash(make:*)\"]
-deny = [\"Read(./.env)\"]
-",
+            "[permissions]\nask = [\"Bash(make:*)\"]\ndeny = [\"Read(./.env)\"]\n",
         );
         let ps = pols
             .session(

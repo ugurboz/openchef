@@ -2872,8 +2872,7 @@ async fn chef_steers_a_running_attempt() {
     let d = s.get(&id).await.unwrap();
     assert_eq!(d.steps[0].retries, 0, "Chef's message spends no retry");
     let stray = std::path::Path::new(d.task.worktree.as_deref().unwrap()).join("stray.txt");
-    std::fs::write(&stray, "half-done
-").unwrap();
+    std::fs::write(&stray, "half-done\n").unwrap();
 
     e.claude.push([Turn {
         hang: true,
