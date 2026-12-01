@@ -1915,6 +1915,7 @@ dependencies = [
  "insta",
  "openchef-core",
  "openchef-permissions",
+ "openchef-runtime",
  "serde",
  "serde_json",
  "tempfile",
