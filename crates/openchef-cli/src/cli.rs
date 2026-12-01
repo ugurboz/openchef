@@ -213,6 +213,10 @@ pub(crate) struct RunArgs {
     /// (default normal).
     #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]
     pub(crate) importance: Option<String>,
+    /// Finish without you: after plan approval routine requests are allowed, critical
+    /// ones deferred for later (`openchef deferred`), questions answered "away".
+    #[arg(long)]
+    pub(crate) unattended: bool,
     /// Print only the final result.
     #[arg(short, long)]
     pub(crate) quiet: bool,

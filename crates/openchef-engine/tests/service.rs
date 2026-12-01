@@ -586,6 +586,7 @@ async fn pending_one(s: &Service, id: &TaskId) -> Approval {
     let filter = ApprovalFilter {
         task: Some(id.clone()),
         pending: true,
+        deferred: false,
         limit: None,
     };
     let mut got = Vec::new();
@@ -692,6 +693,7 @@ async fn instant_decision_wakes_the_asker() {
     let filter = ApprovalFilter {
         task: Some(id.clone()),
         pending: true,
+        deferred: false,
         limit: None,
     };
     for _ in 0..200 {
@@ -793,6 +795,7 @@ async fn restart_expires_pending_requests() {
         .approvals(ApprovalFilter {
             task: Some(id.clone()),
             pending: false,
+            deferred: false,
             limit: None,
         })
         .await

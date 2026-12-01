@@ -189,6 +189,7 @@ mod tests {
             backend: openchef_core::Backend::Local,
             importance: Importance::High,
             agent_pin: None,
+            unattended: false,
             permissions: openchef_core::PermissionMode::Manual,
             branch: None,
             worktree: None,

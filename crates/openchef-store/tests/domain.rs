@@ -76,6 +76,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         backend: Backend::Local,
         importance: Importance::Normal,
         agent_pin: None,
+        unattended: false,
         permissions: PermissionMode::AcceptEdits,
         branch: None,
         worktree: None,
@@ -1352,6 +1353,7 @@ async fn approval_lifecycle() {
         .approvals(ApprovalFilter {
             task: Some(t.id.clone()),
             pending: false,
+            deferred: false,
             limit: Some(1),
         })
         .await

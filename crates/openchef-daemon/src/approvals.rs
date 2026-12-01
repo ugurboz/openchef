@@ -54,6 +54,7 @@ async fn list(s: &Service, params: Value) -> Result<Value, RpcError> {
     let filter = ApprovalFilter {
         task: p.task.as_deref().map(task_id).transpose()?,
         pending: !p.all,
+        deferred: false,
         limit: p.limit,
     };
     encode(&s.approvals(filter).await.map_err(|e| rpc_err(&e))?)

@@ -264,6 +264,7 @@ fn valid_task() -> Task {
         backend: Backend::Local,
         importance: Importance::Normal,
         agent_pin: None,
+        unattended: false,
         permissions: PermissionMode::AcceptEdits,
         branch: None,
         worktree: None,

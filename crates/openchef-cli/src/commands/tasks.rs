@@ -106,6 +106,7 @@ fn start(
             sandbox: args.sandbox,
             importance: args.importance.clone(),
             mode: pipeline.and_then(|p| p.mode.clone()),
+            unattended: args.unattended,
         };
         let started = match pipeline {
             None => c.run(&params).await,
