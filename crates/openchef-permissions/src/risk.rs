@@ -357,6 +357,12 @@ fn file_util(program: &str, args: &[String], inside: impl Fn(&str) -> bool) -> R
             if let Some(a) = args.iter().find(|a| FIND_ACTIONS.contains(&a.as_str())) {
                 return Err(format!("runs or writes through {a}"));
             }
+            // Only the starting points are paths; `-name '*.rs'` and the like are patterns.
+            let starts = args
+                .iter()
+                .position(|a| a.starts_with('-') || a == "(" || a == "!")
+                .unwrap_or(args.len());
+            return operands_inside(&args[..starts], inside);
         }
         "sed" => return sed(args, inside),
         "rg" => {
@@ -559,6 +565,7 @@ mod tests {
             "cat ../other/secret",
             "cp src/a.rs /tmp/a.rs",
             "find . -delete",
+            "find .. -name '*.rs'",
             "find . -exec rm {} ;",
             "find . -fprint /tmp/x",
             "sed -i s/a/b/ src/a.rs",
