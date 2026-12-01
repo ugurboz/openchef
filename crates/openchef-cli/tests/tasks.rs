@@ -266,6 +266,7 @@ fn start_daemon(
                         interval: Duration::from_hours(1),
                         clock: Arc::new(time::OffsetDateTime::now_utc),
                         budgets: std::collections::BTreeMap::new(),
+                        pools: Vec::new(),
                         offset: time::UtcOffset::UTC,
                     })
                     .await?;
