@@ -573,17 +573,36 @@ fn folder_scope() {
 #[test]
 fn folder_tasks_ask_for_sensitive_files_and_sandboxes_keep_the_rules() {
     let p = |mode, ask: &[&str]| policy(mode, &[], ask, &[]);
-    let folder = evaluator(p(PermissionMode::AcceptEdits, &[])).with_scope(Scope::Anywhere);
+    // Real, resolved directories: a made-up /home/u resolves into /System on macOS
+    // (/home is a link there), which is a system path before it is a dotfile.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (real_ws, real_home) = (root.join("ws"), root.join("home"));
+    std::fs::create_dir_all(&real_ws).unwrap();
+    std::fs::create_dir_all(&real_home).unwrap();
+    let folder = Evaluator::new(
+        p(PermissionMode::AcceptEdits, &[]),
+        &real_ws,
+        &real_home,
+        Vec::new(),
+    )
+    .unwrap()
+    .with_scope(Scope::Anywhere);
     for f in [
-        format!("{}/.bashrc", home()),
-        format!("{}/.ssh/authorized_keys", home()),
-        format!("{}/.gitconfig", home()),
-        format!("{ROOT}/srv/other/.git/hooks/pre-commit"),
+        real_home.join(".bashrc"),
+        real_home.join(".ssh").join("authorized_keys"),
+        real_home.join(".gitconfig"),
+        root.join("other")
+            .join(".git")
+            .join("hooks")
+            .join("pre-commit"),
     ] {
+        let f = f.to_string_lossy().into_owned();
         let v = folder.evaluate(&file("Edit", &f));
         assert_eq!(v.decision, Decision::Ask, "{f}: {v:?}");
         assert!(v.reason.contains("runs code or holds secrets"), "{v:?}");
     }
+    let folder = evaluator(p(PermissionMode::AcceptEdits, &[])).with_scope(Scope::Anywhere);
     assert_eq!(
         folder
             .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))

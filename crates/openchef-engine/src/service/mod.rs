@@ -861,8 +861,13 @@ impl Inner {
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?,
         );
         let cfg = &self.engine.cfg;
-        if let Some(own) = cfg.shadow_root.parent()
-            && (folder.starts_with(own) || own.starts_with(&folder))
+        // Compared resolved, as the folder is: the home may be spelled through a link
+        // (macOS /var -> /private/var) or a Windows 8.3 short name (RUNNER~1).
+        let own = cfg.shadow_root.parent().map(|home| {
+            std::fs::canonicalize(home).map_or_else(|_| home.to_path_buf(), plain_path)
+        });
+        if let Some(own) = own
+            && (folder.starts_with(&own) || own.starts_with(&folder))
         {
             return Err(Error::Invalid(format!(
                 "{} holds OpenChef's own files ({}); choose another folder",
