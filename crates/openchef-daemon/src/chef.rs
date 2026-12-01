@@ -44,6 +44,8 @@ const TURN_LIMIT: Duration = Duration::from_secs(600);
 const RECHECK: Duration = Duration::from_secs(60);
 /// The heartbeat's factor on the economy ladder's first step.
 const SLOW_HEARTBEAT: u32 = 3;
+/// How long stopping waits for a cancelled turn to hand its session back.
+const STOP_WAIT: Duration = Duration::from_secs(30);
 /// What a session is asked before it is replaced.
 const SUMMARY_PROMPT: &str = "Your session is being replaced. Write the state summary \
 your successor needs: open concerns per task, decisions made and why. At most 20 lines.";
@@ -74,6 +76,9 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn chef_pool(&self, pool: Option<String>);
     /// How much room `pool` has: its health and the tightest window's free share.
     fn room(&self, pool: &str) -> (Health, f64);
+    /// Hands every request waiting for Chef to the user: Chef was turned off or
+    /// cannot work (D-046).
+    fn release(&self);
 }
 
 /// The last tool calls per task, oldest first.
@@ -204,7 +209,11 @@ struct Ready {
 impl Session {
     /// `fallback` stands in for a summary the old session could not write. A failure
     /// keeps the summary of a replaced session for the next one.
-    async fn ready(self, fallback: Option<String>) -> Result<Ready, (String, Option<String>)> {
+    async fn ready(
+        self,
+        fallback: Option<String>,
+        stop: &CancellationToken,
+    ) -> Result<Ready, (String, Option<String>)> {
         match self {
             Self::Open(session) => Ok(Ready {
                 session,
@@ -217,7 +226,7 @@ impl Session {
                 moved: None,
             }),
             Self::Move(mut old, open) => {
-                let summary = ask(&mut old, SUMMARY_PROMPT)
+                let summary = ask(&mut old, SUMMARY_PROMPT, stop)
                     .await
                     .map(|(s, _)| s)
                     .ok()
@@ -299,6 +308,7 @@ impl Chef {
             stalled: BTreeSet::new(),
             last_turn: None,
             rechecked: None,
+            stop: CancellationToken::new(),
             status: Status {
                 enabled: settings.enabled,
                 state: state_of(settings.enabled),
@@ -427,13 +437,15 @@ struct Actor {
     /// The state summary a rotated session starts from.
     summary: Option<String>,
     tools: BTreeMap<String, VecDeque<String>>,
-    /// Running attempts and where they belong (`task step N`).
-    attempts: BTreeMap<i64, String>,
+    /// Running attempts: their task and where they belong (`task step N`).
+    attempts: BTreeMap<i64, (String, String)>,
     /// Attempts already reported as stalled; cleared when they speak again.
     stalled: BTreeSet<i64>,
     last_turn: Option<Instant>,
     /// When Chef last checked whether to move to another agent.
     rechecked: Option<Instant>,
+    /// Stops the turn under way (`/chef off`, the daemon stopping).
+    stop: CancellationToken,
     status: Status,
 }
 
@@ -459,6 +471,10 @@ impl Actor {
                         }
                         if !on {
                             self.pending.clear();
+                            // Chef acts no more: its turn stops, its requests go to
+                            // the user.
+                            self.stop.cancel();
+                            self.kitchen.release();
                         }
                         // Off, Chef uses nothing: workers may have its reserve.
                         let pool = self.agent.as_ref().filter(|_| on).map(|a| a.pool.clone());
@@ -466,6 +482,12 @@ impl Actor {
                         drop(reply.send(self.status.clone()));
                     }
                     Some(Command::Stop(reply)) => {
+                        self.stop.cancel();
+                        if self.busy
+                            && let Ok(Some(done)) = tokio::time::timeout(STOP_WAIT, done_rx.recv()).await
+                        {
+                            self.finished(done);
+                        }
                         self.close().await;
                         // Stop's caller may have gone; the actor ends either way.
                         let _replied = reply.send(());
@@ -501,7 +523,7 @@ impl Actor {
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
-                    self.attempts.insert(a, place);
+                    self.attempts.insert(a, (ev.task.to_string(), place));
                 }
             }
             EventKind::AttemptEnded => {
@@ -577,8 +599,14 @@ impl Actor {
         }
         let now = Instant::now();
         let heard = self.activity.snapshot();
+        // An attempt the tap forgot ended, even if its event did not reach the queue.
+        self.attempts.retain(|a, _| heard.contains_key(a));
+        self.stalled.retain(|a| heard.contains_key(a));
+        if self.attempts.is_empty() {
+            return;
+        }
         let mut stalls = Vec::new();
-        for (a, place) in &self.attempts {
+        for (a, (_, place)) in &self.attempts {
             let silent = heard.get(a).map_or(Duration::ZERO, |t| now - *t);
             if silent >= self.settings.stall_after {
                 if !self.stalled.contains(a) {
@@ -650,11 +678,17 @@ impl Actor {
             .iter()
             .map(|(t, calls)| (t.clone(), calls.iter().cloned().collect()))
             .collect();
+        // This digest still shows them; tasks with nothing running are dropped after.
+        let attempts = &self.attempts;
+        self.tools
+            .retain(|t, _| attempts.values().any(|(task, _)| task == t));
+        self.stop = CancellationToken::new();
+        let stop = self.stop.clone();
         let summary = self.summary.take();
         let fallback = self.status.note.clone();
         let kitchen = Arc::clone(&self.kitchen);
         drop(tokio::spawn(async move {
-            let out = match session.ready(fallback).await {
+            let out = match session.ready(fallback, &stop).await {
                 Err((e, moved)) => Done {
                     session: None,
                     note: Err(e),
@@ -670,7 +704,7 @@ impl Actor {
                         (true, None) => format!("{SYSTEM}\n\n{digest}"),
                         (false, None) => digest,
                     };
-                    turn(r.session, &text).await
+                    turn(r.session, &text, &stop).await
                 }
             };
             // The actor outlives its turns; if it stopped, nobody needs the result.
@@ -722,9 +756,13 @@ impl Actor {
         Ok((agent, open))
     }
 
+    /// Whether requests may go to Chef; when not, those waiting for it go to the user.
     fn set_ready(&self, ready: bool) {
         self.ready
             .store(ready, std::sync::atomic::Ordering::Relaxed);
+        if !ready {
+            self.kitchen.release();
+        }
     }
 
     fn finished(&mut self, done: Done) {
@@ -812,8 +850,8 @@ fn one_line(s: &str) -> String {
 }
 
 /// Sends `text` and waits for the answer; rotates when the context is mostly used.
-async fn turn(mut session: Box<dyn DynSession>, text: &str) -> Done {
-    let answer = ask(&mut session, text).await;
+async fn turn(mut session: Box<dyn DynSession>, text: &str, stop: &CancellationToken) -> Done {
+    let answer = ask(&mut session, text, stop).await;
     let (note, used) = match answer {
         Ok(a) => a,
         Err(e) => {
@@ -837,6 +875,7 @@ async fn turn(mut session: Box<dyn DynSession>, text: &str) -> Done {
         &mut session,
         "Your context is nearly full. Write the state summary your successor needs: \
          open concerns per task, decisions made and why. At most 20 lines.",
+        stop,
     )
     .await
     .map_or_else(|_| note.clone(), |(s, _)| s);
@@ -849,9 +888,13 @@ async fn turn(mut session: Box<dyn DynSession>, text: &str) -> Done {
     }
 }
 
-/// One turn: the final text and the context it used.
-async fn ask(session: &mut Box<dyn DynSession>, text: &str) -> Result<(String, u64), String> {
-    let cancel = CancellationToken::new();
+/// One turn: the final text and the context it used. `stop` cancels it.
+async fn ask(
+    session: &mut Box<dyn DynSession>,
+    text: &str,
+    stop: &CancellationToken,
+) -> Result<(String, u64), String> {
+    let cancel = stop.child_token();
     let mut rx = session
         .turn(TurnInput::text(text), cancel.clone())
         .await
@@ -873,6 +916,7 @@ async fn ask(session: &mut Box<dyn DynSession>, text: &str) -> Result<(String, u
                 cancel.cancel();
                 return Err(format!("no answer in {}s", TURN_LIMIT.as_secs()));
             }
+            () = cancel.cancelled() => return Err("Chef was stopped".into()),
         }
     }
 }
@@ -1023,6 +1067,12 @@ impl Kitchen for DaemonKitchen {
     fn room(&self, pool: &str) -> (Health, f64) {
         self.router.room(pool)
     }
+
+    fn release(&self) {
+        if let Some(s) = self.service.get() {
+            s.release_chef_all();
+        }
+    }
 }
 
 /// Delivers every event to several sinks (quota tracking and Chef).
@@ -1070,6 +1120,8 @@ pub(crate) struct Hands {
     pub(crate) chef: Chef,
     pub(crate) service: Arc<std::sync::OnceLock<openchef_engine::service::Service>>,
     pub(crate) notify: Option<openchef_engine::service::Notify>,
+    /// The configured agents' names, which a successor must be one of.
+    pub(crate) agents: Vec<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1112,15 +1164,31 @@ impl Hands {
         tool: &str,
         args: serde_json::Value,
     ) -> openchef_api::ChefActResult {
+        let task = args
+            .get("task")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|t| t.parse::<openchef_core::TaskId>().ok());
         match self.run(tool, args).await {
             Ok(text) => openchef_api::ChefActResult {
                 text,
                 refused: false,
             },
-            Err(text) => openchef_api::ChefActResult {
-                text,
-                refused: true,
-            },
+            Err(text) => {
+                // A refused call on a task is recorded too (D-046: Chef cannot widen
+                // what it may do, and people can see it tried).
+                if let (Some(task), Some(s)) = (task, self.service.get()) {
+                    let tool: String = tool.chars().take(64).collect();
+                    let why: String = format!("refused: {text}")
+                        .chars()
+                        .take(MAX_REASON)
+                        .collect();
+                    record(s.chef_action(&task, "chef", &tool, &why).await);
+                }
+                openchef_api::ChefActResult {
+                    text,
+                    refused: true,
+                }
+            }
         }
     }
 
@@ -1131,12 +1199,11 @@ impl Hands {
             .get()
             .cloned()
             .ok_or("the daemon is still starting")?;
-        let me = self
-            .chef
-            .status()
-            .await
-            .agent
-            .map_or_else(|| "chef".to_owned(), |a| a.name);
+        let status = self.chef.status().await;
+        if !status.enabled {
+            return Err("Chef is off: the user decides now".to_owned());
+        }
+        let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
         match tool {
             "approve" | "deny" => decide(&s, &me, tool, &a).await,
             "cancel" => {
@@ -1162,6 +1229,9 @@ impl Hands {
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
+                if !self.agents.contains(&agent) {
+                    return Err(format!("no agent named {agent}"));
+                }
                 self.chef.nominate(agent.clone(), why).await;
                 Ok(format!("{agent} nominated"))
             }
@@ -1386,6 +1456,8 @@ mod tests {
         fn room(&self, _: &str) -> (Health, f64) {
             *self.room.lock().unwrap()
         }
+
+        fn release(&self) {}
     }
 
     struct Rig {
@@ -1524,6 +1596,27 @@ mod tests {
         r.chef.enable(true).await;
         r.publish(EventKind::StepFinished, None);
         r.until("a turn after on", |s| s.turns == 1).await;
+        r.chef.stop().await;
+    }
+
+    /// `/chef off` stops a turn under way: Chef acts no more once it is off.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn off_stops_the_turn_under_way() {
+        let r = rig(settings(60, 60));
+        r.fake.push([Turn {
+            hang: true,
+            ..Turn::default()
+        }]);
+        r.publish(EventKind::StepStarted, None);
+        r.until("thinking", |s| s.state == "thinking").await;
+        r.chef.enable(false).await;
+        let s = r
+            .until("the turn ended", |s| s.turns == 1 && s.state == "off")
+            .await;
+        assert!(
+            s.note.as_deref().is_some_and(|n| n.contains("stopped")),
+            "{s:?}"
+        );
         r.chef.stop().await;
     }
 
@@ -1814,6 +1907,7 @@ mod tests {
                 chef: rig.chef.clone(),
                 service: Arc::new(std::sync::OnceLock::from(s.clone())),
                 notify: None,
+                agents: vec!["opus".into(), "gpt".into()],
             };
             Self {
                 _dir: dir,
@@ -2042,12 +2136,27 @@ mod tests {
         assert!(!cancelled.refused, "{cancelled:?}");
         let t = d.s.get(&d.task.id).await.unwrap().task;
         assert_eq!(t.status, openchef_core::TaskStatus::Cancelled);
+        let ghost_heir = d
+            .hands
+            .act(
+                "nominate_successor",
+                json!({"agent": "ghost", "reason": "most headroom"}),
+            )
+            .await;
+        assert!(ghost_heir.refused, "{ghost_heir:?}");
+        let actions = d.actions().await;
         assert_eq!(
-            d.actions().await,
+            actions[3..],
             [
                 format!("message: attempt {attempt}: run the tests first"),
                 "cancel: loops forever".to_owned()
             ]
+        );
+        assert!(
+            actions[0].starts_with("edit_plan: refused: ")
+                && actions[1] == "set_mode: refused: unknown tool set_mode"
+                && actions[2].starts_with("reassign: refused: "),
+            "refused calls are recorded too: {actions:?}"
         );
         let kept: Vec<String> =
             d.s.get(&d.task.id)
@@ -2057,7 +2166,23 @@ mod tests {
                 .iter()
                 .map(|c| format!("{} {}", c.agent, c.tool))
                 .collect();
-        assert_eq!(kept, ["chef message", "chef cancel"], "stored for status");
+        assert_eq!(
+            kept,
+            [
+                "chef edit_plan",
+                "chef set_mode",
+                "chef reassign",
+                "chef message",
+                "chef cancel"
+            ],
+            "stored for status"
+        );
+        d.rig.chef.enable(false).await;
+        let off = d
+            .hands
+            .act("cancel", json!({"task": task, "reason": "x"}))
+            .await;
+        assert!(off.refused && off.text.contains("Chef is off"), "{off:?}");
         d.close().await;
     }
 }

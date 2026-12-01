@@ -109,6 +109,7 @@ async fn services(
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
+        agents: cfg.agents.keys().cloned().collect(),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));
     methods.extend(crate::settings::settings_methods(

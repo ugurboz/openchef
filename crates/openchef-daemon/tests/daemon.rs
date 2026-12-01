@@ -272,8 +272,6 @@ mod socket {
         r.done.await.unwrap().unwrap();
     }
 
-    /// D-048 (#45): every connection shows a token; a task's ask-only token may ask
-    /// questions for that task and do nothing else, so an agent cannot settle its own
     /// A connection with `token` is refused before any call.
     async fn refused_at_initialize(socket: &std::path::Path, token: Option<String>) {
         let raw = openchef_api::transport::dial(socket, linerpc::Options::default())
@@ -307,6 +305,8 @@ mod socket {
         }
     }
 
+    /// D-048 (#45): every connection shows a token; a task's ask-only token may ask
+    /// questions for that task and do nothing else, so an agent cannot settle its own
     /// requests.
     #[tokio::test(flavor = "multi_thread")]
     async fn tokens_limit_what_a_connection_may_do() {
