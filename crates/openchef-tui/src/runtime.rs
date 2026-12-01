@@ -361,6 +361,7 @@ fn merged(m: &MergeResult) -> String {
     match m.outcome.as_str() {
         "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
         "merge" => format!("merged {branch} ({commit})"),
+        "in_place" => format!("task {} worked in its folder; nothing to merge", m.task.id),
         _ => format!(
             "merging {branch} conflicts in {}; nothing was changed",
             m.conflicts.join(", ")
@@ -576,6 +577,10 @@ impl Drop for TerminalGuard {
 pub struct Start {
     /// `[tui]` from `config.toml`.
     pub tui: openchef_config::Tui,
+    /// The folder new tasks run in (`--dir`); `None` is the current directory.
+    pub dir: Option<std::path::PathBuf>,
+    /// `[workspace] roots`, expanded: where projects a request names are found.
+    pub roots: Vec<std::path::PathBuf>,
     /// The permission mode new tasks get by default (settings `defaultMode`).
     pub permissions: String,
     /// The OpenChef home, for the input history; `None` keeps it in memory.
@@ -600,12 +605,13 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         let (sender, messages) = mpsc::channel(QUEUE);
         let input = Input::start(sender.clone())?;
         let editor = system_editor(input.pause_flag());
-        let cwd = std::env::current_dir().ok();
+        let cwd = start.dir.clone().or_else(|| std::env::current_dir().ok());
         let mut app = App {
             cwd: cwd
                 .as_ref()
                 .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
-            cwd_problem: cwd.as_deref().and_then(repo_problem),
+            cwd_kind: cwd.as_deref().map(crate::folders::kind),
+            roots: start.roots.clone(),
             history_file: start.home.as_ref().map(|h| h.join("history")),
             layout: start.tui.layout,
             statusline: start.tui.statusline,
@@ -641,25 +647,6 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         drop(guard);
         result.map(drop)
     })
-}
-
-/// Why `dir` cannot take requests: it is not inside a git repository. Checked once at
-/// start, so the user reads it before typing a request rather than after.
-#[must_use]
-pub(crate) fn repo_problem(dir: &std::path::Path) -> Option<String> {
-    let inside = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"));
-    if inside {
-        return None;
-    }
-    // The header already shows the directory; the line stays short enough to read.
-    Some("not a git repository — cd into a project and run openchef there".to_owned())
 }
 
 #[cfg(test)]

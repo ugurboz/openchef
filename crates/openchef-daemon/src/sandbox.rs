@@ -80,11 +80,16 @@ impl Sandboxes {
         let sandbox = self.paths.home.join("sandbox");
         let temp =
             private_dir(&sandbox.join("tmp").join(t.id.as_str())).map_err(|e| e.to_string())?;
-        // Worktrees live in <worktrees>/<repo-id>/<task>, so the parent names the repo.
-        let repo = worktree
-            .parent()
-            .and_then(Path::file_name)
-            .map_or_else(|| OsString::from("default"), std::ffi::OsStr::to_os_string);
+        // Worktrees live in <worktrees>/<repo-id>/<task>, so the parent names the repo;
+        // a folder task (D-049) works in the user's folder and gets a cache of its own.
+        let repo = if t.workspace == openchef_core::Workspace::Git {
+            worktree
+                .parent()
+                .and_then(Path::file_name)
+                .map_or_else(|| OsString::from("default"), std::ffi::OsStr::to_os_string)
+        } else {
+            OsString::from(format!("folder-{}", t.id))
+        };
         let cache = private_dir(&sandbox.join("cache").join(repo)).map_err(|e| e.to_string())?;
         let mut writable = vec![worktree.clone(), temp.clone(), cache.clone()];
         let mut readable = Policy::toolchains(&self.home);

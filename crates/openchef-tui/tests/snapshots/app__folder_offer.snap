@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 24)"
+---
+ ◉ OpenChef · /work/notes                                                                           ● 1 task · 0 agents
+                                                                                    │ Quota
+ no agent is running                                                                │ reading…
+ type a request below, or open a task on the right                                  │
+                                                                                    │ Tasks
+                                                                                    │ ● aaaaaaaaa1 add rate limiting
+                                                                                    │ ✓ bbbbbbbbb2 older but finished
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+ work in /work/sahabook? enter yes · esc stay
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   / commands · ↑ history · tab agents and tasks
+ ◉ Chef — · grid · 0 agents

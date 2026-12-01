@@ -20,6 +20,9 @@ pub(crate) struct Cli {
         help = "OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)"
     )]
     pub(crate) home: Option<PathBuf>,
+    /// The folder the TUI's new tasks run in (default: the current directory).
+    #[arg(long, value_name = "DIR")]
+    pub(crate) dir: Option<PathBuf>,
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }
@@ -84,6 +87,12 @@ pub(crate) enum Command {
     /// commit. Refuses a detached HEAD or uncommitted changes to tracked files; a
     /// conflict is aborted and its files listed, leaving your branch as it was.
     Merge(TaskArgs),
+    /// Put a folder back as it was before a task.
+    ///
+    /// For tasks run in a folder that is not a git repository: files the task changed
+    /// are restored and files it added removed. Refuses while the task runs, or when
+    /// the folder changed since the task.
+    Undo(TaskArgs),
     /// List requests and questions waiting for you.
     ///
     /// Lists what agents are waiting for: permission requests (answer with `openchef

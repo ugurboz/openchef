@@ -86,10 +86,25 @@ pub struct Request {
     pub url: Option<String>,
 }
 
+/// Where an agent may work without asking (D-049).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    /// A git task: inside its worktree; edits elsewhere are refused, reads ask.
+    #[default]
+    Workspace,
+    /// A folder task: anywhere, but system paths, and outside its folder the files that
+    /// run code or hold secrets, ask.
+    Anywhere,
+    /// A sandboxed folder task: the sandbox bounds where it reaches, so those paths do
+    /// not ask; the user's rules and the mode still do.
+    Sandboxed,
+}
+
 /// Decides requests for one workspace.
 #[derive(Debug, Clone)]
 pub struct Evaluator {
     policy: Policy,
+    scope: Scope,
     workspace: PathBuf,
     home: PathBuf,
     /// Directories no agent may read: OpenChef's own state and secrets.
@@ -134,11 +149,19 @@ impl Evaluator {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             policy,
+            scope: Scope::Workspace,
             workspace: workspace.components().collect(),
             home: home.to_path_buf(),
             private,
             invariant,
         })
+    }
+
+    /// The same evaluator for a task with `scope` (D-049).
+    #[must_use]
+    pub fn with_scope(mut self, scope: Scope) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// The effective permission mode.
@@ -336,6 +359,20 @@ impl Evaluator {
         self.workspace.join(path)
     }
 
+    /// Why a folder task asks about a path despite working anywhere (D-049): the
+    /// operating system's files, and outside its folder the files that run code or hold
+    /// secrets.
+    fn guarded(&self, resolved: &Path, given: &Path, inside: bool) -> Option<&'static str> {
+        let any = |f: &dyn Fn(&Path) -> bool| f(resolved) || f(given);
+        if any(&|p| crate::system::is_system(p, &self.home)) {
+            return Some("a system path");
+        }
+        if !inside && any(&|p| crate::system::is_sensitive(p, &self.home)) {
+            return Some("outside the folder and runs code or holds secrets");
+        }
+        None
+    }
+
     fn private(&self, p: &Path) -> bool {
         self.private.iter().any(|dir| within(p, dir))
     }
@@ -378,7 +415,9 @@ impl Evaluator {
                 format!("OpenChef's own files are off limits: {}", given.display()),
             ));
         }
+        let anywhere = self.scope != Scope::Workspace;
         if is_edit(tool)
+            && (inside || !anywhere)
             && let Some(why) = pathguard::check(&self.workspace, &given).map_err(unchecked)?
         {
             return Err(Verdict::by(Decision::Deny, "invariant: workspace", why));
@@ -415,7 +454,18 @@ impl Evaluator {
         if let Some(r) = first(&self.policy.allow, matcher(&judged)) {
             return Ok(Verdict::by(Decision::Allow, r.raw.clone(), ""));
         }
-        if inside {
+        if anywhere && let Some(what) = self.guarded(&resolved, &given, inside) {
+            // A sandbox bounds what the agent can reach, so these paths need no
+            // question there; every other ask (the user's rules, the mode) stands.
+            if self.scope == Scope::Sandboxed {
+                return Ok(Verdict::new(
+                    Decision::Allow,
+                    format!("{shown} is {what} (the sandbox bounds this folder task)"),
+                ));
+            }
+            return Ok(Verdict::new(Decision::Ask, format!("{shown} is {what}")));
+        }
+        if inside || anywhere {
             Ok(Verdict::allow())
         } else {
             Ok(Verdict::new(

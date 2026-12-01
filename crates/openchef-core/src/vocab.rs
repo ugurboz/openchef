@@ -34,6 +34,18 @@ string_enum! {
 }
 
 string_enum! {
+    /// What a task works in (D-049).
+    pub enum Workspace: "workspace kind" {
+        /// A git repository: a task worktree and branch, merged by the user.
+        Git => "git",
+        /// A plain folder, changed in place and tracked by a private shadow repository.
+        Folder => "folder",
+        /// A folder too big (or too broad) to track: changed in place, untracked.
+        Plain => "plain",
+    }
+}
+
+string_enum! {
     /// How a task's integration audit ended (§7.5 phase 5, D-042).
     pub enum Audit: "audit state" {
         /// Nothing to fix (or the review was skipped and verification passed).

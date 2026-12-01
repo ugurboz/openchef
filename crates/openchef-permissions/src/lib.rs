@@ -9,10 +9,11 @@ pub mod risk;
 mod rule;
 mod settings;
 pub mod shell;
+pub mod system;
 
 use std::path::PathBuf;
 
-pub use eval::{Decision, Evaluator, Request, Verdict};
+pub use eval::{Decision, Evaluator, Request, Scope, Verdict};
 pub use risk::{Classes, Classified, Classifier, Risk};
 pub use rule::Rule;
 pub use settings::{LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, load};

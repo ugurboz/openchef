@@ -310,8 +310,8 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
         .map(|l| Line::styled(format!("{l:<13}"), Style::new().fg(ACCENT)).centered())
         .collect();
     lines.push(Line::raw(""));
-    if let Some(problem) = &app.cwd_problem {
-        lines.push(Line::styled(format!("⚠ {problem}"), Style::new().fg(Color::Yellow)).centered());
+    if let Some(kind) = &app.cwd_kind {
+        lines.push(Line::styled(kind.clone(), Style::new().fg(Color::DarkGray)).centered());
         lines.push(Line::raw(""));
     }
     lines.push(
@@ -686,6 +686,16 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
+    if let Some(o) = &app.offer {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                format!(" work in {}? enter yes · esc stay", short_dir(&o.dir)),
+                Style::new().fg(Color::Yellow),
+            )),
+            area,
+        );
+        return;
+    }
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {

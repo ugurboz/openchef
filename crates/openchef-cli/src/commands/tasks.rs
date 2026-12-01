@@ -346,6 +346,11 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
     if t.unattended {
         write!(out, ", unattended")?;
     }
+    match t.workspace.as_str() {
+        "folder" => write!(out, ", folder tracked by OpenChef")?,
+        "plain" => write!(out, ", folder not tracked")?,
+        _ => {}
+    }
     write!(out, ")\nstatus   {}", t.status)?;
     if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
         write!(out, ": {reason}")?;
@@ -514,6 +519,27 @@ pub(crate) fn act(
     })
 }
 
+/// `openchef undo`: puts a folder task's folder back as it was before the task (D-049),
+/// and says where the folder as it was just before is kept.
+pub(crate) fn undo(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
+    client_runtime()?.block_on(async {
+        let c = connect(None, paths).await?;
+        let result = c.undo(&args.task).await;
+        c.close();
+        let u = result.map_err(|e| api(&e))?;
+        let text = format!(
+            "{} is back as it was before task {}\nthe folder as it was before the undo is kept \
+             as {}; to bring it back: {}",
+            u.task.repo,
+            u.task.id,
+            short_sha(&u.saved),
+            u.recover
+        );
+        report(out, args.json, &u, &text)?;
+        Ok(exit::OK)
+    })
+}
+
 /// `openchef merge`: brings a done task's branch into the user's branch. A conflict
 /// fails with its files; nothing changed.
 pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
@@ -527,6 +553,10 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
         let text = match m.outcome.as_str() {
             "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
             "merge" => format!("merged {branch} ({commit})"),
+            "in_place" => format!(
+                "task {} worked in {} itself; nothing to merge (undo: openchef undo {})",
+                m.task.id, m.task.repo, m.task.id
+            ),
             _ => format!(
                 "merging {branch} conflicts in {}; nothing was changed",
                 m.conflicts.join(", ")

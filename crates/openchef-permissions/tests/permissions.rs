@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use openchef_core::PermissionMode;
 use openchef_permissions::shell::split;
 use openchef_permissions::{
-    Decision, Error, Evaluator, LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, Request, Rule, load,
+    Decision, Error, Evaluator, LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, Request, Rule, Scope,
+    load,
 };
 
 /// The filesystem root as tests spell it: "" on Unix, "C:" on Windows.
@@ -496,6 +497,143 @@ fn symlinked_paths() {
         let v = e.evaluate(&file(tool, &path.to_string_lossy()));
         assert_eq!(v.decision, want, "{tool} {}: {}", path.display(), v.reason);
     }
+}
+
+/// D-049: a folder task works anywhere except system paths, which ask; OpenChef's own
+/// files and deny rules still refuse; git tasks keep refusing edits outside.
+#[test]
+fn folder_scope() {
+    let system = if cfg!(windows) {
+        r"C:\Windows\win.ini"
+    } else {
+        "/etc/hosts"
+    };
+    let elsewhere = format!("{ROOT}/data/notes.txt");
+    let private = format!("{}/.openchef/state.db", home());
+    let deny = abs_rule("Edit", "/data/secret.txt");
+    let p = || policy(PermissionMode::AcceptEdits, &[], &[], &[&deny]);
+
+    let folder = evaluator(p()).with_scope(Scope::Anywhere);
+    assert_eq!(
+        folder.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Allow
+    );
+    assert_eq!(
+        folder.evaluate(&file("Read", &elsewhere)).decision,
+        Decision::Allow
+    );
+    let v = folder.evaluate(&file("Edit", system));
+    assert_eq!(v.decision, Decision::Ask, "{v:?}");
+    assert!(v.reason.contains("system path"), "{v:?}");
+    assert_eq!(
+        folder.evaluate(&file("Read", &private)).decision,
+        Decision::Deny
+    );
+    let secret = format!("{ROOT}/data/secret.txt");
+    assert_eq!(
+        folder.evaluate(&file("Edit", &secret)).decision,
+        Decision::Deny
+    );
+
+    let git = evaluator(p());
+    assert_eq!(
+        git.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Deny
+    );
+    assert_eq!(
+        git.evaluate(&file("Read", &elsewhere)).decision,
+        Decision::Ask
+    );
+
+    let boxed = evaluator(p()).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        boxed.evaluate(&file("Edit", system)).decision,
+        Decision::Allow
+    );
+    assert_eq!(
+        boxed.evaluate(&bash("make deploy")).decision,
+        Decision::Ask,
+        "the sandbox lifts path questions only; a command no rule allows still asks"
+    );
+    assert_eq!(
+        boxed.evaluate(&file("Read", &private)).decision,
+        Decision::Deny
+    );
+    let plan = evaluator(policy(PermissionMode::Plan, &[], &[], &[])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        plan.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Deny,
+        "plan stays read-only"
+    );
+}
+
+/// D-049 (owner's decisions, 2026-12-01): outside its folder, a folder task asks before
+/// touching files that run code or hold secrets; a sandbox lifts only path questions,
+/// never the user's ask rules or the mode's.
+#[test]
+fn folder_tasks_ask_for_sensitive_files_and_sandboxes_keep_the_rules() {
+    let p = |mode, ask: &[&str]| policy(mode, &[], ask, &[]);
+    // Real, resolved directories: a made-up /home/u resolves into /System on macOS
+    // (/home is a link there), which is a system path before it is a dotfile.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (real_ws, real_home) = (root.join("ws"), root.join("home"));
+    std::fs::create_dir_all(&real_ws).unwrap();
+    std::fs::create_dir_all(&real_home).unwrap();
+    let folder = Evaluator::new(
+        p(PermissionMode::AcceptEdits, &[]),
+        &real_ws,
+        &real_home,
+        Vec::new(),
+    )
+    .unwrap()
+    .with_scope(Scope::Anywhere);
+    for f in [
+        real_home.join(".bashrc"),
+        real_home.join(".ssh").join("authorized_keys"),
+        real_home.join(".gitconfig"),
+        root.join("other")
+            .join(".git")
+            .join("hooks")
+            .join("pre-commit"),
+    ] {
+        let f = f.to_string_lossy().into_owned();
+        let v = folder.evaluate(&file("Edit", &f));
+        assert_eq!(v.decision, Decision::Ask, "{f}: {v:?}");
+        assert!(v.reason.contains("runs code or holds secrets"), "{v:?}");
+    }
+    let folder = evaluator(p(PermissionMode::AcceptEdits, &[])).with_scope(Scope::Anywhere);
+    assert_eq!(
+        folder
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Allow
+    );
+
+    let ask = abs_rule("Edit", "/data/**");
+    let boxed = evaluator(p(PermissionMode::AcceptEdits, &[&ask])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{}/.bashrc", home())))
+            .decision,
+        Decision::Allow,
+        "the sandbox bounds what the agent reaches"
+    );
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Ask,
+        "the user's ask rule stands in a sandbox"
+    );
+    let manual = evaluator(p(PermissionMode::Manual, &[])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        manual
+            .evaluate(&file("Edit", &format!("{}/main.go", ws())))
+            .decision,
+        Decision::Ask,
+        "manual mode still asks before an edit in a sandbox"
+    );
 }
 
 /// A workspace spelled as `canonicalize` returns it on Windows (`\\?\C:\…`) keeps its

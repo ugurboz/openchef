@@ -48,6 +48,14 @@ impl Git {
         }
     }
 
+    /// git from `PATH` with exactly `env` (already cleaned, plus any redirection).
+    pub(crate) fn from_env(env: Vec<(OsString, OsString)>) -> Self {
+        Self {
+            program: PathBuf::from("git"),
+            env,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn with_env(env: Vec<(OsString, OsString)>) -> Self {
         Self {

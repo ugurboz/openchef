@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use openchef_core::{Step, Task, TaskId, TaskStatus};
-use openchef_gitws::{Repo, Worktree};
+use openchef_core::{Step, Task, TaskId, TaskStatus, Workspace};
+use openchef_gitws::{Repo, Tracked, Worktree};
 use openchef_runtime::{BoxFuture, SessionSpec};
 use openchef_store::{Store, TaskChange};
 use time::OffsetDateTime;
@@ -103,6 +103,10 @@ pub struct Config {
     pub confine_verify: Option<ConfineVerify>,
     /// `~/.openchef/worktrees`.
     pub worktree_root: PathBuf,
+    /// `~/.openchef/shadow`: private git directories of folder tasks (D-049).
+    pub shadow_root: PathBuf,
+    /// The user's home directory, never tracked whole (D-049).
+    pub user_home: Option<PathBuf>,
     /// `~/.openchef/sessions`.
     pub session_root: PathBuf,
     /// Limits.
@@ -137,6 +141,8 @@ impl Config {
             verify_env: Vec::new(),
             confine_verify: None,
             worktree_root: home.join("worktrees"),
+            shadow_root: home.join("shadow"),
+            user_home: std::env::home_dir(),
             session_root: home.join("sessions"),
             limits: Limits::default(),
             debate: openchef_core::Debate::default(),
@@ -457,6 +463,9 @@ impl<'e> Run<'e> {
     /// Creates (or, after a crash, finds) the task's worktree. The paths are recorded
     /// before the worktree exists, so a crash in between leaves something to clean.
     async fn workspace(&mut self) -> Result<(), Error> {
+        if self.task.workspace != Workspace::Git {
+            return self.folder_workspace().await;
+        }
         let repo = Repo::open(&self.task.repo_root).await?;
         if self.task.worktree.is_none() {
             let base = repo.head().await?;
@@ -483,6 +492,26 @@ impl<'e> Run<'e> {
             repo.create_worktree(path, branch, self.base_commit())
                 .await?,
         );
+        Ok(())
+    }
+
+    /// A folder task works in the folder itself, tracked by its shadow (D-049); an
+    /// untracked shadow's commits and diffs are empty, so the rest of the engine is the
+    /// same for every kind.
+    async fn folder_workspace(&mut self) -> Result<(), Error> {
+        let wt = match shadow(&self.e.cfg, &self.task.id, &self.task.repo_root).await? {
+            Tracked::Shadow(wt) | Tracked::Untracked { wt, .. } => wt,
+        };
+        if self.task.worktree.is_none() {
+            let base = wt.root_commit().await?;
+            self.store()
+                .set_workspace(&self.task.id, &wt.branch, &wt.path, &base)
+                .await?;
+            self.task.branch = Some(wt.branch.clone());
+            self.task.worktree = Some(wt.path.clone());
+            self.task.base_commit = Some(base);
+        }
+        self.wt = Some(wt);
         Ok(())
     }
 
@@ -550,5 +579,59 @@ impl<'e> Run<'e> {
             return Ok(());
         }
         self.set_status(to, reason, resume_at).await
+    }
+}
+
+/// Opens (or starts) the shadow tracking a folder task's folder (D-049). Idempotent, so
+/// admission and the engine (also after a restart) share it.
+///
+/// # Errors
+///
+/// When git or the file system fails.
+pub(crate) async fn shadow(
+    cfg: &Config,
+    task: &TaskId,
+    folder: &std::path::Path,
+) -> Result<Tracked, Error> {
+    Ok(openchef_gitws::track_folder(
+        folder,
+        &shadow_dir(cfg, task),
+        &format!("openchef/{task}"),
+        cfg.user_home.as_deref(),
+    )
+    .await?)
+}
+
+/// The shadow of a folder task if it was started, without starting one (D-049).
+///
+/// # Errors
+///
+/// When its state cannot be read.
+pub(crate) fn open_shadow(
+    cfg: &Config,
+    task: &TaskId,
+    folder: &std::path::Path,
+) -> Result<Option<Tracked>, Error> {
+    Ok(openchef_gitws::open_folder(
+        folder,
+        &shadow_dir(cfg, task),
+        &format!("openchef/{task}"),
+    )?)
+}
+
+/// Where a folder task's shadow git directory lives.
+pub(crate) fn shadow_dir(cfg: &Config, task: &TaskId) -> PathBuf {
+    cfg.shadow_root.join(format!("{task}.git"))
+}
+
+/// Removes a folder task's shadow (a task that was never admitted); what is not there
+/// is fine.
+pub(crate) fn remove_shadow(cfg: &Config, task: &TaskId) {
+    let git_dir = shadow_dir(cfg, task);
+    let mut control = git_dir.clone().into_os_string();
+    control.push(".control");
+    for dir in [git_dir, PathBuf::from(control)] {
+        // Best effort: a leftover only costs disk space, never a wrong result.
+        drop(std::fs::remove_dir_all(dir));
     }
 }

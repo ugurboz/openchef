@@ -19,6 +19,8 @@ pub const METHOD_TASK_CANCEL: &str = "task/cancel";
 pub const METHOD_TASK_RETRY: &str = "task/retry";
 /// Brings a done task's branch into the user's branch.
 pub const METHOD_TASK_MERGE: &str = "task/merge";
+/// Puts a finished folder task's folder back as it was before the task (D-049).
+pub const METHOD_TASK_UNDO: &str = "task/undo";
 /// Returns a task's past events, then streams new ones as [`NOTIFY_EVENT`] until
 /// [`METHOD_TASK_UNWATCH`] or the connection closes.
 pub const METHOD_TASK_WATCH: &str = "task/watch";
@@ -75,7 +77,8 @@ pub struct RunParams {
 pub struct MergeResult {
     /// The task.
     pub task: TaskWire,
-    /// `fast_forward`, `merge` or `conflict`.
+    /// `fast_forward`, `merge`, `conflict`, or `in_place` for a folder task (D-049),
+    /// whose work is already in the folder.
     pub outcome: String,
     /// The user's branch's new commit (not on a conflict).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,6 +86,17 @@ pub struct MergeResult {
     /// The conflicting files; the merge was aborted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+}
+
+/// `task/undo`'s result (D-049).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoResult {
+    /// The task.
+    pub task: TaskWire,
+    /// The commit that keeps the folder as it was just before the undo.
+    pub saved: String,
+    /// A command that brings that state back.
+    pub recover: String,
 }
 
 /// Names a task.
@@ -202,6 +216,13 @@ pub struct TaskWire {
     /// Runs without waiting for a person (D-044).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
+    /// `git`, `folder` or `plain` (D-049).
+    #[serde(default = "git_workspace")]
+    pub workspace: String,
+}
+
+fn git_workspace() -> String {
+    "git".to_owned()
 }
 
 impl From<&Task> for TaskWire {
@@ -227,6 +248,7 @@ impl From<&Task> for TaskWire {
             created_at: time_text(t.created_at),
             updated_at: time_text(t.updated_at),
             unattended: t.unattended,
+            workspace: t.workspace.to_string(),
         }
     }
 }
@@ -458,6 +480,16 @@ impl Client {
     /// When the call fails.
     pub async fn merge(&self, id: &str) -> Result<MergeResult, Error> {
         self.call(METHOD_TASK_MERGE, TaskParams { id: id.to_owned() })
+            .await
+    }
+
+    /// Puts a finished folder task's folder back as it was before the task.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn undo(&self, id: &str) -> Result<UndoResult, Error> {
+        self.call(METHOD_TASK_UNDO, TaskParams { id: id.to_owned() })
             .await
     }
 

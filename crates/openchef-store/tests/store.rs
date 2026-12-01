@@ -411,6 +411,11 @@ async fn unattended_migration_keeps_approvals() {
         !store.task(&id).await.unwrap().unattended,
         "existing tasks are attended"
     );
+    assert_eq!(
+        store.task(&id).await.unwrap().workspace,
+        openchef_core::Workspace::Git,
+        "existing tasks are git tasks (0009)"
+    );
 
     let deferred = store
         .record_approval(
@@ -452,14 +457,7 @@ async fn unattended_migration_keeps_approvals() {
         Some("critical: network\nRejected by the user: not tonight"),
         "the deferral's reason stays for the report"
     );
-    let stored = store
-        .approvals(openchef_store::ApprovalFilter::default())
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|a| a.id == deferred.id)
-        .unwrap();
-    assert_eq!(stored, rejected);
+    assert_eq!(store.approval(deferred.id).await.unwrap(), rejected);
     assert!(matches!(
         store.reject_deferred(deferred.id, None).await,
         Err(Error::Conflict { .. })

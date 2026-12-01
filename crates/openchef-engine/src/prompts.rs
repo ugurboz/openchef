@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use openchef_core::{Kind, Step, Task};
+use openchef_core::{Kind, Step, Task, Workspace};
 
 use crate::verify::Outcome;
 
@@ -87,6 +87,17 @@ pub(crate) fn handoff_prompt(
     last_commit: &str,
     patch: Option<&str>,
 ) -> String {
+    if t.workspace != Workspace::Git {
+        // A folder task is never reset (D-049): the unfinished work is where it was left.
+        let mut b = format!(
+            "You are taking over this step from another agent ({from}) that ran out of quota. Its \
+             unfinished changes are still in the folder as it left them: check them, keep what is \
+             right, and finish the step."
+        );
+        b.push_str("\n\n");
+        b.push_str(&restate(t, s, total));
+        return b;
+    }
     let mut b = format!(
         "You are taking over this step from another agent ({from}) that ran out of quota. The workspace has been \
          reset to the last verified commit {}.",

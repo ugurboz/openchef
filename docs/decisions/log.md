@@ -1185,6 +1185,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** no single global key approves anything (§12.2 still holds); help,
   footer hints and the README key table change; Windows parity of the PTY test is part
   of R6.6.
+
 ## D-048 — Capability tokens on the daemon socket
 *2026-12-01 · R7.0 (#45)*
 
@@ -1210,3 +1211,45 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** an agent that runs unsandboxed with `bypassPermissions` can still
   read the file — it can do anything the user can, and §9 documents that mode as such.
   Old clients cannot talk to a new daemon until restarted; the error says so.
+
+## D-049 — Any folder: shadow tracking in place, system paths ask, folder switching
+*2026-12-01 · R7.G*
+
+- **Context:** the maintainer wants OpenChef for anything on the computer, not only git
+  projects. Every task needs a repository today: worktrees isolate, commits record
+  steps, reviews read the diff, `merge` brings work home. Claude Code itself works in
+  any folder.
+- **Options (non-git folders):** (a) refuse (today); (b) work in place untracked;
+  (c) work in place, tracked by a private git directory whose work tree is the folder;
+  (d) copy the folder to a scratch repository and copy results back.
+  **(Permissions):** (e) keep "outside the workspace asks"; (f) free outside the
+  sandbox except system paths, which ask; nothing asks inside the sandbox.
+- **Challenge:** (a) is what the maintainer rejected. (b) loses diffs, reviews and undo.
+  (d) doubles disk use and makes the user's folder stale while work runs. (c) keeps
+  every engine path (commits, diffs, failover patches, reviews) through git without
+  touching the folder; it fails only on huge trees, where it falls back to (b). For
+  permissions the maintainer chose (f): a general assistant must reach other folders,
+  but system files stay guarded; the sandbox already bounds what a sandboxed task can
+  touch.
+- **Decision:** (c) with a size guard to (b); (f) for folder tasks, (e) unchanged for
+  git tasks; folder switching by `/cd` and by offering the project a request names.
+- **Consequences:** tasks gain a workspace kind (migration); gitws learns shadow
+  worktrees; control files move outside work trees; team mode stays git-only; `undo`
+  appears for folder tasks; the R6.7f "not a git repository" refusal goes.
+- **Amended (2026-12-01, review of #102, owner's decisions):**
+  - A folder task works in the user's folder, so nothing is thrown away wholesale
+    there: failover continues in place (no reset), a restore removes only what the task
+    added and keeps the folder's own empty directories, and `undo` first keeps the
+    folder as it was in a commit it names. Undo after a finished task refuses when the
+    folder changed since (the user's work); after a cancelled or failed task it removes
+    the agent's unfinished work.
+  - Shadows are private to OpenChef and isolated from the user's git configuration
+    (line endings, signing, excludes, hooks, filters). A folder holding a git
+    repository, overlapping OpenChef's home, or overlapping an active folder task's
+    folder is refused.
+  - (f) is narrowed. Outside its folder a folder task also asks before touching files
+    that run code or hold secrets: home dotfiles and dot-directories, any `.git/`,
+    and on Windows `AppData` and the PowerShell profiles. A sandbox lifts only the
+    questions about system and such paths; the user's ask rules, the mode's asks and
+    commands no rule allows still ask. `--sandbox` is refused for a whole home or root
+    folder, which the sandbox would leave writable.

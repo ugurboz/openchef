@@ -1091,6 +1091,37 @@ fn welcome_when_there_is_nothing_yet() {
     insta::assert_snapshot!("welcome", screen(&app, 120, 24));
 }
 
+/// D-049 acceptance: the empty screen says what kind of folder new tasks run in.
+#[test]
+fn welcome_names_the_folder_kind() {
+    for (name, kind) in [
+        ("welcome_git", "git repository"),
+        ("welcome_folder", "folder — changes tracked by OpenChef"),
+        ("welcome_plain", "large folder — not tracked"),
+    ] {
+        let mut app = App::default();
+        app.update(Msg::Connected);
+        app.update(Msg::Tasks(Vec::new()));
+        app.cwd = "/work/notes".into();
+        app.cwd_kind = Some(kind.to_owned());
+        insta::assert_snapshot!(name, screen(&app, 120, 24));
+    }
+}
+
+/// D-049 acceptance: a request naming a project offers to move there first.
+#[test]
+fn the_folder_offer() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sahabook")).unwrap();
+    let mut app = connected();
+    app.cwd = "/work/notes".into();
+    app.roots = vec![root.path().to_path_buf()];
+    typed(&mut app, "fix login in sahabook");
+    // A fixed path keeps the snapshot the same on every machine.
+    app.offer.as_mut().unwrap().dir = "/work/sahabook".into();
+    insta::assert_snapshot!("folder_offer", screen(&app, 120, 24));
+}
+
 #[test]
 fn no_color_drops_every_colour() {
     let mut app = with_agents();
@@ -1188,4 +1219,55 @@ fn model_picker() {
     app.update(key(KeyCode::Right));
     app.update(key(KeyCode::Right));
     insta::assert_snapshot!(screen(&app, 120, 24));
+}
+
+/// D-049: a request naming a project under the roots offers the move; enter runs it
+/// there, esc where the TUI is; `/cd` moves without asking.
+#[test]
+fn a_named_project_is_offered_and_cd_moves() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sahabook")).unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let here_dir = here.path().to_string_lossy().into_owned();
+    let mut app = connected();
+    app.cwd.clone_from(&here_dir);
+    app.roots = vec![root.path().to_path_buf()];
+    let dir_of = |cmds: &[Cmd]| match cmds {
+        [Cmd::Start { params, .. }] => params.dir.clone(),
+        other => panic!("{other:?}"),
+    };
+
+    assert_eq!(
+        typed(&mut app, "fix login in sahabook"),
+        Vec::new(),
+        "asks first"
+    );
+    assert!(app.offer.is_some());
+    assert!(
+        app.update(key(KeyCode::Char('x'))).is_empty(),
+        "other keys wait"
+    );
+    assert_eq!(
+        dir_of(&app.update(key(KeyCode::Esc))),
+        here_dir,
+        "esc stays"
+    );
+
+    typed(&mut app, "fix login in sahabook");
+    let there = openchef_tui::folders::canonical(&root.path().join("sahabook")).unwrap();
+    let there = there.to_string_lossy().into_owned();
+    assert_eq!(
+        dir_of(&app.update(key(KeyCode::Enter))),
+        there,
+        "enter moves"
+    );
+    assert_eq!(app.cwd, there, "and later tasks follow");
+
+    typed(&mut app, &format!("/cd {here_dir}"));
+    assert_eq!(
+        app.cwd,
+        openchef_tui::folders::canonical(here.path())
+            .unwrap()
+            .to_string_lossy()
+    );
 }

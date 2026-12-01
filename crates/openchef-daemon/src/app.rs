@@ -212,6 +212,8 @@ fn build(
         &paths.home,
     );
     engine.verify_env = openchef_engine::verify::minimal_env(std::env::vars_os(), &[]);
+    // One name for the shadows, which the policies keep private (D-049).
+    engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
     engine.pool_exhausted = Some({
@@ -437,6 +439,7 @@ mod tests {
             tui: openchef_config::Tui::default(),
             models: openchef_config::Models::default(),
             unattended: openchef_config::Unattended::default(),
+            workspace: openchef_config::Workspace::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

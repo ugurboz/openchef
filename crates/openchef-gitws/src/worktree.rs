@@ -13,9 +13,16 @@ pub struct Worktree {
     /// Its branch.
     pub branch: String,
     pub(crate) git: Git,
+    /// Where OpenChef keeps this work tree's own files (failover patches): inside a
+    /// task worktree, [`CONTROL_DIR`]; for a shadow-tracked folder, beside the shadow
+    /// git directory, so nothing is written into the user's folder (D-049).
+    pub(crate) control: PathBuf,
+    /// The user's own folder, tracked by a shadow (D-049), rather than a checkout
+    /// OpenChef owns: nothing may be reset or cleaned there wholesale.
+    pub(crate) in_place: bool,
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -56,6 +63,8 @@ impl Repo {
             path: path.to_path_buf(),
             branch: branch.to_owned(),
             git: self.git.clone(),
+            control: path.join(CONTROL_DIR),
+            in_place: false,
         };
         match std::fs::metadata(path) {
             Ok(_) => {
@@ -165,6 +174,19 @@ impl Repo {
 }
 
 impl Worktree {
+    /// Where OpenChef's own files for this work tree go (failover patches).
+    #[must_use]
+    pub fn control_dir(&self) -> &Path {
+        &self.control
+    }
+
+    /// Whether this is the user's own folder, tracked in place by a shadow (D-049):
+    /// work there is never thrown away wholesale, only on the user's `undo`.
+    #[must_use]
+    pub const fn in_place(&self) -> bool {
+        self.in_place
+    }
+
     /// The worktree's current commit.
     ///
     /// # Errors

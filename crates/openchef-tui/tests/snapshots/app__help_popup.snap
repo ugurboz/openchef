@@ -1,5 +1,6 @@
 ---
 source: crates/openchef-tui/tests/app.rs
+assertion_line: 469
 expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
@@ -18,7 +19,7 @@ expression: "screen(&app, 100, 24)"
             │ /model                       model and effort per profile and CLI       │
             │ /approvals                   the requests waiting for you               │
             │ /plan                        the plan waiting for approval              │
-            │ /cancel                      cancel the opened task                     │
+            │ /cd <path>                   the folder new tasks run in                │
             └─────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────

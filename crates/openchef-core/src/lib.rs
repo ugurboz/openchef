@@ -34,4 +34,5 @@ pub use task::{
 };
 pub use vocab::{
     AttemptRole, Audit, Backend, Effort, Importance, Kind, Mode, PermissionMode, Tier, TurnKind,
+    Workspace,
 };

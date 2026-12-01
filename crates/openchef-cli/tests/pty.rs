@@ -208,20 +208,14 @@ probes = false
 "#,
     )
     .unwrap();
-    let cwd = tempfile::tempdir().unwrap(); // not a git repository
+    let cwd = tempfile::tempdir().unwrap(); // not a git repository: a tracked folder
     let mut t = Term::spawn(home.path(), cwd.path());
     t.wait_for("type a request, or / for commands");
-    t.wait_for("⚠ not a git repository — cd into a project");
+    t.wait_for("folder — changes tracked by OpenChef");
 
     // No prefix key: letters go straight to the input.
     t.typed("hello");
     t.wait_for("› hello");
-    t.send("\r");
-    let s = t.wait_for("cd into a project and run openchef there");
-    assert!(
-        s.contains("› hello"),
-        "a refused request stays in the input:\n{s}"
-    );
     t.send("\x15"); // ctrl+u
     t.wait_gone("› hello");
 
