@@ -24,6 +24,9 @@ use crate::steer::Order;
 use crate::turn::TurnEnd;
 use crate::verify::{self, Outcome};
 
+/// Restarts Chef may order on one step; later ones become messages (D-046).
+const MAX_CHEF_RESTARTS: u32 = 3;
+
 /// What the step loop does after an attempt.
 pub(crate) enum AttemptEnd {
     /// Next step.
@@ -541,10 +544,26 @@ impl Run<'_> {
                         chef_prompt(&self.task, &self.steps[i], self.total(), &text),
                     );
                 }
+                TurnEnd::Steered(Order::Restart(reason) | Order::Reassign { reason, .. })
+                    if progress.chef_restarts >= MAX_CHEF_RESTARTS =>
+                {
+                    // Restarts are bounded like any breaker (D-046); the agent goes on.
+                    self.notice(
+                        self.steps[i].index,
+                        Some(a.id),
+                        format!("Chef's restart refused: {MAX_CHEF_RESTARTS} already on this step"),
+                    );
+                    (kind, msg) = (
+                        TurnKind::Nudge,
+                        chef_prompt(&self.task, &self.steps[i], self.total(), &reason),
+                    );
+                }
                 TurnEnd::Steered(Order::Restart(reason)) => {
+                    progress.chef_restarts += 1;
                     return self.steered(i, a, agent, live.take(), &reason, None).await;
                 }
                 TurnEnd::Steered(Order::Reassign { agent: to, reason }) => {
+                    progress.chef_restarts += 1;
                     return self
                         .steered(i, a, agent, live.take(), &reason, Some(to))
                         .await;
@@ -629,8 +648,15 @@ impl Run<'_> {
         let index = self.steps[i].index;
         self.close_quietly(live, index, a.id).await;
         self.ensure_active().await?;
-        self.worktree()?.reset_to(&self.last_verified(i)).await?;
-        let why = format!("restarted by Chef: {reason}");
+        let wt = self.worktree()?;
+        // In the user's own folder (D-049) the work stays: a reset would also revert
+        // what the user changed there since the last verified state.
+        let why = if wt.in_place() {
+            format!("restarted by Chef, work kept in the folder: {reason}")
+        } else {
+            wt.reset_to(&self.last_verified(i)).await?;
+            format!("restarted by Chef: {reason}")
+        };
         self.store()
             .end_attempt(a.id, AttemptStatus::Interrupted, &why)
             .await?;
@@ -897,6 +923,7 @@ impl Run<'_> {
         ev.status = Some(status.to_string());
         ev.message = Some(message.to_owned());
         self.publish(ev);
+        self.e.board.clear(a.id);
     }
 }
 

@@ -100,6 +100,8 @@ impl Run<'_> {
         live: &mut Option<Live>,
         progress: &mut Progress,
     ) -> Result<AttemptEnd, Error> {
+        // Implementing is over: Chef's orders would be lost in review and fix turns.
+        let _held = self.e.board.hold(a.id);
         // Review belongs to the pipeline (§7.5); a single-step `run` stays the fast path,
         // and the audit's fix step is itself the audit's one fix round (D-042).
         if self.task.kind != openchef_core::Kind::Pipeline || self.is_audit_fix(i).await? {

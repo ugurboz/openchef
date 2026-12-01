@@ -2869,6 +2869,11 @@ async fn chef_steers_a_running_attempt() {
         e.claude.turns()[1]
     );
     assert_eq!(implementer(&e, &id).await.id, first.id, "same attempt");
+    let d = s.get(&id).await.unwrap();
+    assert_eq!(d.steps[0].retries, 0, "Chef's message spends no retry");
+    let stray = std::path::Path::new(d.task.worktree.as_deref().unwrap()).join("stray.txt");
+    std::fs::write(&stray, "half-done
+").unwrap();
 
     e.claude.push([Turn {
         hang: true,
@@ -2878,6 +2883,7 @@ async fn chef_steers_a_running_attempt() {
         .await
         .unwrap();
     wait_for(async || e.claude.turns().len() == 3).await;
+    assert!(!stray.exists(), "a restart discards the unverified work");
     let second = implementer(&e, &id).await;
     assert_ne!(second.id, first.id, "a new attempt");
     let old = e.store.attempts(&id).await.unwrap();

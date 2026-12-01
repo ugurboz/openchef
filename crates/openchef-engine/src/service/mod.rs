@@ -782,7 +782,11 @@ impl Service {
                 .admit_named(&t, agent)
                 .map_err(|why| Error::Invalid(format!("cannot reassign to {agent}: {why}")))?;
         }
-        self.inner.engine.board.post(attempt, order);
+        if !self.inner.engine.board.post(attempt, order) {
+            return Err(Error::Invalid(format!(
+                "attempt {attempt} has finished implementing (its step is in review)"
+            )));
+        }
         Ok(())
     }
 

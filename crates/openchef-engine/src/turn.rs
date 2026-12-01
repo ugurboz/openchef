@@ -49,6 +49,17 @@ impl Run<'_> {
         schema: Option<&serde_json::Value>,
     ) -> Result<TurnEnd, Error> {
         let lim = self.e.cfg.limits;
+        // An order left before the turn: a message joins the prompt; a restart or a
+        // reassignment ends the attempt before anything is sent.
+        let noted;
+        let msg = match self.e.board.take(a.id) {
+            Some(crate::steer::Order::Message(text)) => {
+                noted = crate::prompts::chef_note(msg, &text);
+                noted.as_str()
+            }
+            Some(order) => return Ok(TurnEnd::Steered(order)),
+            None => msg,
+        };
         let row = self.store().begin_turn(live.row, kind, msg).await?;
         // The turn's deadline: adapters report a cancelled turn as `timeout`.
         let deadline = CancellationToken::new();
@@ -87,9 +98,6 @@ impl Run<'_> {
     ) -> Result<TurnEnd, Error> {
         let lim = self.e.cfg.limits;
         let board = std::sync::Arc::clone(&self.e.board);
-        if let Some(order) = board.take(a.id) {
-            return Ok(TurnEnd::Steered(order));
-        }
         let input = TurnInput {
             text: msg.to_owned(),
             output_schema: schema.cloned(),
@@ -207,7 +215,13 @@ impl Run<'_> {
                 "the turn ended without a result",
             )),
             // Completed despite an interrupt: the work is done; verification decides.
-            (Some(EventBody::TurnCompleted(r)), _) => TurnEnd::Completed(Box::new(r)),
+            // Chef's order waits for the next turn, if verification asks for one.
+            (Some(EventBody::TurnCompleted(r)), why) => {
+                if let Some(TurnEnd::Steered(order)) = why {
+                    board.post(a.id, order);
+                }
+                TurnEnd::Completed(Box::new(r))
+            }
             (Some(_), Some(why)) => why,
             (Some(EventBody::TurnFailed(f)), None)
                 if f.kind == FailureKind::Timeout && deadline.is_cancelled() =>
