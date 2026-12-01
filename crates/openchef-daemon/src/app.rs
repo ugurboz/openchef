@@ -389,6 +389,9 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
 }
 
 #[cfg(test)]
+mod unattended_e2e;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
