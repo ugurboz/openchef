@@ -20,6 +20,9 @@ pub(crate) struct Cli {
         help = "OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)"
     )]
     pub(crate) home: Option<PathBuf>,
+    /// The folder the TUI's new tasks run in (default: the current directory).
+    #[arg(long, value_name = "DIR")]
+    pub(crate) dir: Option<PathBuf>,
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }

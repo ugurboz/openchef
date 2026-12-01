@@ -448,6 +448,22 @@ fn unattended_rules_parse_and_round_trip() {
     assert_eq!(again.unattended, cfg.unattended, "round trip");
 }
 
+/// D-049: `[workspace] roots` replaces the default project folders and round-trips.
+#[test]
+fn workspace_roots_default_and_round_trip() {
+    let plain = Config::parse(VALID).unwrap();
+    assert!(
+        plain
+            .workspace
+            .roots
+            .contains(&"~/Documents/GitHub".to_owned())
+    );
+    let cfg = Config::parse(&format!("{VALID}[workspace]\nroots = [\"~/work\"]\n")).unwrap();
+    assert_eq!(cfg.workspace.roots, ["~/work"]);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.workspace, cfg.workspace, "round trip");
+}
+
 #[test]
 fn models_pins_parse_validate_and_round_trip() {
     use openchef_config::{Column, Pin, Target};

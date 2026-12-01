@@ -77,6 +77,15 @@ pub enum Msg {
     },
 }
 
+/// A request that named another folder: `enter` runs it there, `esc` here (D-049).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// The folder the request named.
+    pub dir: String,
+    /// The request, as parsed.
+    pub request: crate::input::Command,
+}
+
 /// A daemon call to make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
@@ -277,8 +286,12 @@ pub struct App {
     pub history_file: Option<std::path::PathBuf>,
     /// Options of new tasks.
     pub options: Options,
-    /// The directory new tasks run on (the TUI's working directory).
+    /// The directory new tasks run on (the TUI's working directory, or `/cd`).
     pub cwd: String,
+    /// Where projects a request names are looked for (`[workspace] roots`).
+    pub roots: Vec<std::path::PathBuf>,
+    /// A request waiting for the user to say where it runs (D-049).
+    pub offer: Option<Offer>,
     /// A box over the panes.
     pub popup: Option<Popup>,
     /// The requests waiting for the user.
@@ -370,6 +383,8 @@ impl Default for App {
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
+            roots: Vec::new(),
+            offer: None,
             popup: None,
             approvals: Vec::new(),
             modal: None,
@@ -691,6 +706,9 @@ impl App {
         }
         if self.popup.take().is_some() {
             return Vec::new(); // any key closes the box
+        }
+        if self.offer.is_some() {
+            return self.offer_key(k.code);
         }
         if k.code == KeyCode::BackTab && self.modal.is_none() {
             self.cycle_permissions();

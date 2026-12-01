@@ -155,6 +155,8 @@ pub enum Command {
     Approvals,
     /// `/plan`: the plan waiting for approval.
     Plan,
+    /// `/cd <path>`: the folder new tasks run in.
+    Cd(String),
 }
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
@@ -185,6 +187,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/model", "", "model and effort per profile and CLI"),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
+    ("/cd", "<path>", "the folder new tasks run in"),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
@@ -265,6 +268,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "cancel" => Ok(Command::Cancel),
         "retry" => Ok(Command::Retry),
         "merge" => Ok(Command::Merge),
+        "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
         "quit" | "exit" => Ok(Command::Quit),
         other => Err(format!("unknown command /{other}; /help lists them")),
     }

@@ -34,6 +34,20 @@ struct RawConfig {
     models: RawModels,
     #[serde(default, skip_serializing_if = "RawUnattended::is_empty")]
     unattended: RawUnattended,
+    #[serde(default, skip_serializing_if = "RawWorkspace::is_empty")]
+    workspace: RawWorkspace,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawWorkspace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    roots: Option<Vec<String>>,
+}
+
+impl RawWorkspace {
+    const fn is_empty(&self) -> bool {
+        self.roots.is_none()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -288,6 +302,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("tui", TUI),
     ("models", MODELS),
     ("unattended", UNATTENDED),
+    ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
 ]);
 
 pub(crate) fn parse(text: &str) -> Result<Config, Error> {
@@ -402,6 +417,13 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
         routine: raw.unattended.routine.clone(),
         critical: raw.unattended.critical.clone(),
     };
+    let workspace = raw
+        .workspace
+        .roots
+        .clone()
+        .map_or_else(crate::model::Workspace::default, |roots| {
+            crate::model::Workspace { roots }
+        });
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -412,6 +434,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             tui,
             models,
             unattended,
+            workspace,
         })
     } else {
         Err(p.0)
@@ -900,6 +923,10 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         unattended: RawUnattended {
             routine: config.unattended.routine.clone(),
             critical: config.unattended.critical.clone(),
+        },
+        workspace: RawWorkspace {
+            roots: (config.workspace != crate::model::Workspace::default())
+                .then(|| config.workspace.roots.clone()),
         },
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),

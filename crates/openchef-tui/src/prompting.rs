@@ -121,10 +121,60 @@ impl App {
     }
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
+        if let Command::Pipeline(prompt) | Command::Run(prompt) = &c
+            && let Some(dir) =
+                crate::folders::named(prompt, std::path::Path::new(&self.cwd), &self.roots)
+        {
+            self.offer = Some(crate::app::Offer {
+                dir: dir.to_string_lossy().into_owned(),
+                request: c,
+            });
+            return Vec::new();
+        }
+        self.start(c)
+    }
+
+    /// `enter` runs the offered request in the folder it named, `esc` here; other keys
+    /// leave the question open (D-049).
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: only enter and esc answer"
+    )]
+    pub(crate) fn offer_key(&mut self, k: KeyCode) -> Vec<Cmd> {
+        let Some(offer) = self.offer.take() else {
+            return Vec::new();
+        };
+        match k {
+            KeyCode::Enter => {
+                self.move_to(std::path::Path::new(&offer.dir));
+                self.start(offer.request)
+            }
+            KeyCode::Esc => self.start(offer.request),
+            _ => {
+                self.offer = Some(offer);
+                Vec::new()
+            }
+        }
+    }
+
+    /// New tasks run in `dir` from now on.
+    fn move_to(&mut self, dir: &std::path::Path) {
+        self.cwd_kind = Some(crate::folders::kind(dir));
+        self.cwd = dir.to_string_lossy().into_owned();
+        self.notice = Some(format!("new tasks run in {}", self.cwd));
+    }
+
+    fn start(&mut self, c: Command) -> Vec<Cmd> {
         let set = |what: &str, v: Option<&str>| {
             format!("{what} for new tasks: {}", v.unwrap_or("default"))
         };
         match c {
+            Command::Cd(arg) => {
+                match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
+                    Ok(dir) => self.move_to(&dir),
+                    Err(why) => self.notice = Some(why),
+                }
+            }
             Command::Pipeline(prompt) => {
                 let mut params = self.params(prompt);
                 params.mode.clone_from(&self.options.mode);

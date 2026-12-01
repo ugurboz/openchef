@@ -679,6 +679,16 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
+    if let Some(o) = &app.offer {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                format!(" work in {}? enter yes · esc stay", short_dir(&o.dir)),
+                Style::new().fg(Color::Yellow),
+            )),
+            area,
+        );
+        return;
+    }
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {

@@ -577,6 +577,10 @@ impl Drop for TerminalGuard {
 pub struct Start {
     /// `[tui]` from `config.toml`.
     pub tui: openchef_config::Tui,
+    /// The folder new tasks run in (`--dir`); `None` is the current directory.
+    pub dir: Option<std::path::PathBuf>,
+    /// `[workspace] roots`, expanded: where projects a request names are found.
+    pub roots: Vec<std::path::PathBuf>,
     /// The permission mode new tasks get by default (settings `defaultMode`).
     pub permissions: String,
     /// The OpenChef home, for the input history; `None` keeps it in memory.
@@ -601,12 +605,13 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         let (sender, messages) = mpsc::channel(QUEUE);
         let input = Input::start(sender.clone())?;
         let editor = system_editor(input.pause_flag());
-        let cwd = std::env::current_dir().ok();
+        let cwd = start.dir.clone().or_else(|| std::env::current_dir().ok());
         let mut app = App {
             cwd: cwd
                 .as_ref()
                 .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
-            cwd_kind: cwd.as_deref().map(folder_kind),
+            cwd_kind: cwd.as_deref().map(crate::folders::kind),
+            roots: start.roots.clone(),
             history_file: start.home.as_ref().map(|h| h.join("history")),
             layout: start.tui.layout,
             statusline: start.tui.statusline,
@@ -642,29 +647,6 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         drop(guard);
         result.map(drop)
     })
-}
-
-/// What kind of folder `dir` is for tasks (D-049), shown before the first request.
-/// shortcut: a folder with too many files shows as tracked; the daemon decides and
-/// `status` shows the real kind — count files here if users are misled.
-#[must_use]
-pub(crate) fn folder_kind(dir: &std::path::Path) -> String {
-    let inside = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"));
-    let whole = dir.parent().is_none() || std::env::home_dir().is_some_and(|h| h == dir);
-    if inside {
-        "git repository".to_owned()
-    } else if whole {
-        "large folder — not tracked".to_owned()
-    } else {
-        "folder — changes tracked by OpenChef".to_owned()
-    }
 }
 
 #[cfg(test)]
@@ -715,27 +697,6 @@ mod tests {
                 .await
                 .unwrap_err()
                 .starts_with("exited with")
-        );
-    }
-
-    /// D-049: the empty screen names the kind of folder requests will run in.
-    #[test]
-    fn folder_kinds() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            super::folder_kind(dir.path()),
-            "folder — changes tracked by OpenChef"
-        );
-        let made = std::process::Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap();
-        assert!(made.success());
-        assert_eq!(super::folder_kind(dir.path()), "git repository");
-        assert_eq!(
-            super::folder_kind(std::path::Path::new("/")),
-            "large folder — not tracked"
         );
     }
 }

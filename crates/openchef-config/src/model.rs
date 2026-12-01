@@ -154,6 +154,32 @@ pub struct Config {
     pub models: crate::models::Models,
     /// The user's risk rules for unattended tasks (`[unattended]`, D-044).
     pub unattended: Unattended,
+    /// Where the user's projects live (`[workspace]`, D-049).
+    pub workspace: Workspace,
+}
+
+/// `[workspace]`: folders whose subfolders are projects the TUI offers to move to when a
+/// request names one (D-049).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    /// Folders holding projects; `~/` means the user's home.
+    pub roots: Vec<String>,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            roots: [
+                "~/Documents/GitHub",
+                "~/Projects",
+                "~/src",
+                "~/code",
+                "~/Developer",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        }
+    }
 }
 
 /// `[unattended]`: rules (permission rule syntax, §9.1) checked before the built-in

@@ -410,6 +410,7 @@ mod tests {
             tui: openchef_config::Tui::default(),
             models: openchef_config::Models::default(),
             unattended: openchef_config::Unattended::default(),
+            workspace: openchef_config::Workspace::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

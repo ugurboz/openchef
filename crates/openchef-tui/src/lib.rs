@@ -5,6 +5,7 @@ pub mod agents;
 pub mod app;
 pub mod approving;
 pub mod debate;
+pub mod folders;
 pub mod footer;
 pub mod history;
 pub mod icon;

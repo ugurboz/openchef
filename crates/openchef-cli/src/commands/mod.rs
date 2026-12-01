@@ -20,18 +20,42 @@ use crate::{Deps, exit};
 /// What the TUI starts with: `[tui]` from `config.toml` and the settings' default
 /// permission mode for this directory. A missing or invalid file gives the defaults
 /// (`openchef doctor` reports it; the TUI still opens).
-fn tui_start(paths: &openchef_config::Paths) -> openchef_tui::Start {
-    let tui = openchef_config::Config::load(&paths.config)
-        .map_or_else(|_| openchef_config::Tui::default(), |c| c.tui);
-    let cwd = std::env::current_dir().ok();
+fn tui_start(
+    paths: &openchef_config::Paths,
+    dir: Option<&std::path::Path>,
+) -> anyhow::Result<openchef_tui::Start> {
+    let (tui, workspace) = openchef_config::Config::load(&paths.config).map_or_else(
+        |_| {
+            (
+                openchef_config::Tui::default(),
+                openchef_config::Workspace::default(),
+            )
+        },
+        |c| (c.tui, c.workspace),
+    );
+    let dir = dir
+        .map(|d| {
+            d.canonicalize()
+                .ok()
+                .filter(|d| d.is_dir())
+                .ok_or_else(|| anyhow::anyhow!("--dir {}: not a folder", d.display()))
+        })
+        .transpose()?;
+    let cwd = dir.clone().or_else(|| std::env::current_dir().ok());
     let permissions = openchef_permissions::load(Some(&paths.settings), cwd.as_deref())
         .map_or_else(|_| openchef_core::PermissionMode::Manual, |p| p.mode)
         .to_string();
-    openchef_tui::Start {
+    Ok(openchef_tui::Start {
         tui,
+        dir,
+        roots: workspace
+            .roots
+            .iter()
+            .map(|r| openchef_tui::folders::expand(r))
+            .collect(),
         permissions,
         home: Some(paths.home.clone()),
-    }
+    })
 }
 
 /// Before the TUI's first start: no configuration means the daemon cannot start, so
@@ -52,9 +76,11 @@ fn open_tui(
     deps: &Deps,
     paths: &openchef_config::Paths,
     prefill: Option<&str>,
+    dir: Option<&std::path::Path>,
 ) -> anyhow::Result<i32> {
+    let start = tui_start(paths, dir)?;
     if ready(out, deps, paths)? {
-        openchef_tui::run(tasks::tui_connect(deps, paths), prefill, tui_start(paths))?;
+        openchef_tui::run(tasks::tui_connect(deps, paths), prefill, start)?;
     }
     Ok(exit::OK)
 }
@@ -66,46 +92,33 @@ pub(crate) fn dispatch(
     err: &mut dyn Write,
     deps: &Deps,
 ) -> anyhow::Result<i32> {
-    match cli.command {
+    let Cli { home, dir, command } = cli;
+    let paths = || deps.paths(home.as_ref());
+    match command {
         // Like `claude` and `codex`: no command opens the TUI on a terminal; anywhere else
         // (a pipe, a script) it prints help.
         None => {
             if terminal(deps) {
-                return open_tui(out, deps, &deps.paths(cli.home.as_ref())?, None);
+                return open_tui(out, deps, &paths()?, None, dir.as_deref());
             }
             write!(out, "{}", Cli::command().render_long_help())?;
             Ok(exit::OK)
         }
         Some(Command::Version { json }) => version::run(out, json),
-        Some(Command::Doctor { json }) => {
-            doctor::run(out, deps, &deps.paths(cli.home.as_ref())?, json)
-        }
-        Some(Command::Init(args)) => init::run(out, deps, &deps.paths(cli.home.as_ref())?, &args),
-        Some(Command::Daemon { command }) => {
-            daemon::run(out, &deps.paths(cli.home.as_ref())?, &command)
-        }
-        Some(Command::Run(args)) => tasks::run(out, deps, &deps.paths(cli.home.as_ref())?, &args),
-        Some(Command::Pipeline(args)) => {
-            tasks::pipeline(out, deps, &deps.paths(cli.home.as_ref())?, &args)
-        }
-        Some(Command::Plan(args)) => plans::run(out, &deps.paths(cli.home.as_ref())?, &args),
-        Some(Command::Status(args)) => tasks::status(out, &deps.paths(cli.home.as_ref())?, &args),
-        Some(Command::Logs(args)) => tasks::logs(out, &deps.paths(cli.home.as_ref())?, &args),
-        Some(Command::Cancel(args)) => tasks::act(
-            out,
-            &deps.paths(cli.home.as_ref())?,
-            &args,
-            tasks::Action::Cancel,
-        ),
-        Some(Command::Approvals(args)) => {
-            approvals::list(out, &deps.paths(cli.home.as_ref())?, &args)
-        }
-        Some(Command::Deferred(args)) => {
-            approvals::deferred(out, &deps.paths(cli.home.as_ref())?, &args)
-        }
+        Some(Command::Doctor { json }) => doctor::run(out, deps, &paths()?, json),
+        Some(Command::Init(args)) => init::run(out, deps, &paths()?, &args),
+        Some(Command::Daemon { command }) => daemon::run(out, &paths()?, &command),
+        Some(Command::Run(args)) => tasks::run(out, deps, &paths()?, &args),
+        Some(Command::Pipeline(args)) => tasks::pipeline(out, deps, &paths()?, &args),
+        Some(Command::Plan(args)) => plans::run(out, &paths()?, &args),
+        Some(Command::Status(args)) => tasks::status(out, &paths()?, &args),
+        Some(Command::Logs(args)) => tasks::logs(out, &paths()?, &args),
+        Some(Command::Cancel(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Cancel),
+        Some(Command::Approvals(args)) => approvals::list(out, &paths()?, &args),
+        Some(Command::Deferred(args)) => approvals::deferred(out, &paths()?, &args),
         Some(Command::Approve(args)) => approvals::decide(
             out,
-            &deps.paths(cli.home.as_ref())?,
+            &paths()?,
             &args.id,
             openchef_api::Verdict::Allow,
             &[],
@@ -113,7 +126,7 @@ pub(crate) fn dispatch(
         ),
         Some(Command::Deny(args)) => approvals::decide(
             out,
-            &deps.paths(cli.home.as_ref())?,
+            &paths()?,
             &args.id,
             openchef_api::Verdict::Deny,
             &args.message,
@@ -121,29 +134,19 @@ pub(crate) fn dispatch(
         ),
         Some(Command::Answer(args)) => approvals::decide(
             out,
-            &deps.paths(cli.home.as_ref())?,
+            &paths()?,
             &args.id,
             openchef_api::Verdict::Answer,
             &args.text,
             args.json,
         ),
-        Some(Command::Retry(args)) => tasks::act(
-            out,
-            &deps.paths(cli.home.as_ref())?,
-            &args,
-            tasks::Action::Retry,
-        ),
-        Some(Command::Merge(args)) => tasks::merge(out, &deps.paths(cli.home.as_ref())?, &args),
-        Some(Command::Undo(args)) => tasks::act(
-            out,
-            &deps.paths(cli.home.as_ref())?,
-            &args,
-            tasks::Action::Undo,
-        ),
-        Some(Command::Quota(args)) => quota::run(out, &deps.paths(cli.home.as_ref())?, &args),
+        Some(Command::Retry(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Retry),
+        Some(Command::Merge(args)) => tasks::merge(out, &paths()?, &args),
+        Some(Command::Undo(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Undo),
+        Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),
-        }) => mcp::ask_user(deps, &deps.paths(cli.home.as_ref())?, &args),
+        }) => mcp::ask_user(deps, &paths()?, &args),
         Some(Command::Pending(words)) => {
             let name = words.first().map_or("", String::as_str);
             // `openchef "add rate limiting"`: the TUI with the request ready to submit.
@@ -151,7 +154,7 @@ pub(crate) fn dispatch(
                 && request.contains(char::is_whitespace)
                 && terminal(deps)
             {
-                return open_tui(out, deps, &deps.paths(cli.home.as_ref())?, Some(request));
+                return open_tui(out, deps, &paths()?, Some(request), dir.as_deref());
             }
             match PENDING.iter().find(|(n, _)| *n == name) {
                 Some((_, milestone)) => {

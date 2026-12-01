@@ -1189,3 +1189,52 @@ fn model_picker() {
     app.update(key(KeyCode::Right));
     insta::assert_snapshot!(screen(&app, 120, 24));
 }
+
+/// D-049: a request naming a project under the roots offers the move; enter runs it
+/// there, esc where the TUI is; `/cd` moves without asking.
+#[test]
+fn a_named_project_is_offered_and_cd_moves() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sahabook")).unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let here_dir = here.path().to_string_lossy().into_owned();
+    let mut app = connected();
+    app.cwd.clone_from(&here_dir);
+    app.roots = vec![root.path().to_path_buf()];
+    let dir_of = |cmds: &[Cmd]| match cmds {
+        [Cmd::Start { params, .. }] => params.dir.clone(),
+        other => panic!("{other:?}"),
+    };
+
+    assert_eq!(
+        typed(&mut app, "fix login in sahabook"),
+        Vec::new(),
+        "asks first"
+    );
+    assert!(app.offer.is_some());
+    assert!(
+        app.update(key(KeyCode::Char('x'))).is_empty(),
+        "other keys wait"
+    );
+    assert_eq!(
+        dir_of(&app.update(key(KeyCode::Esc))),
+        here_dir,
+        "esc stays"
+    );
+
+    typed(&mut app, "fix login in sahabook");
+    let there = root.path().join("sahabook").canonicalize().unwrap();
+    let there = there.to_string_lossy().into_owned();
+    assert_eq!(
+        dir_of(&app.update(key(KeyCode::Enter))),
+        there,
+        "enter moves"
+    );
+    assert_eq!(app.cwd, there, "and later tasks follow");
+
+    typed(&mut app, &format!("/cd {here_dir}"));
+    assert_eq!(
+        app.cwd,
+        here.path().canonicalize().unwrap().to_string_lossy()
+    );
+}
