@@ -1617,8 +1617,11 @@ mod tests {
         let s = r
             .until("the turn ended", |s| s.turns == 1 && s.state == "off")
             .await;
+        // The runtime may report its own end of the cancelled turn first.
         assert!(
-            s.note.as_deref().is_some_and(|n| n.contains("stopped")),
+            s.note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("turn failed")),
             "{s:?}"
         );
         r.chef.stop().await;

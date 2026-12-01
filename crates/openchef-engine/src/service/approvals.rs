@@ -67,6 +67,9 @@ impl Service {
         cancel: &CancellationToken,
     ) -> Result<Approval, Error> {
         let inner = &self.inner;
+        // Subscribed before the request exists: Chef stopping at any point after this
+        // hands it to the user (a later subscription could miss that).
+        let mut gone = inner.chef_gone.subscribe();
         let announcing = inner.announce.lock().await;
         let a = inner
             .store
@@ -101,7 +104,6 @@ impl Service {
         let wait = Duration::try_from(a.expires_at - inner.now()).unwrap_or(Duration::ZERO);
         let expiry = tokio::time::sleep(wait);
         let handover = tokio::time::sleep(inner.chef_window);
-        let mut gone = inner.chef_gone.subscribe();
         tokio::pin!(expiry, handover, rx);
         let mut with_chef = a.chef;
         let settle = loop {
