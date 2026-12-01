@@ -449,6 +449,20 @@ impl Router for QuotaRouter {
         self.agents.iter().find(|a| a.name == name).cloned()
     }
 
+    fn admit_named(&self, task: &Task, name: &str) -> Result<Agent, String> {
+        if let Some(pin) = task.agent_pin.as_deref().filter(|p| *p != name) {
+            return Err(format!("task {} is pinned to {pin}", task.id));
+        }
+        let a = self
+            .agent_named(name)
+            .ok_or_else(|| format!("no agent named {name}"))?;
+        let (_, refused) = self.candidate(&a, &self.quota.view(), self.quota.now(), &[], false);
+        match refused {
+            Some(r) => Err(r.reason),
+            None => Ok(a),
+        }
+    }
+
     fn pressure(&self, pool: &str) -> Option<String> {
         let profile = self.cfg.pools.get(pool)?.effort_profile;
         if profile != openchef_config::EffortProfile::Auto {
@@ -1011,8 +1025,18 @@ mod tests {
             chef.name,
             "above the reserve"
         );
-        r.set_chef_pool(None);
         q.set(&chef.pool, 0.8, H4);
+        let task = crate::policy::tests::test_task(
+            std::path::Path::new("/w"),
+            openchef_core::PermissionMode::Manual,
+        );
+        let moved = r.admit_named(&task, &chef.name).unwrap_err();
+        assert!(
+            moved.contains("reserved for Chef"),
+            "a reassignment keeps off the reserve too: {moved}"
+        );
+        assert_eq!(r.admit_named(&task, other.1).unwrap().name, other.1);
+        r.set_chef_pool(None);
         assert_eq!(
             worker(Some(&chef.name)).unwrap().name,
             chef.name,
