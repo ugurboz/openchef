@@ -152,6 +152,7 @@ pub(crate) mod tests {
             backend: Backend::Local,
             importance: Importance::Normal,
             agent_pin: None,
+            unattended: false,
             permissions,
             branch: None,
             worktree: Some(ws.to_path_buf()),

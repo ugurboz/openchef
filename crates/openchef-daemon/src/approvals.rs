@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use openchef_api::{
     ApprovalListParams, AskParams, AskResult, CODE_INVALID_PARAMS, CODE_TASK_INVALID, DecideParams,
-    METHOD_APPROVAL_ASK, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, Verdict, rpc_error,
+    METHOD_APPROVAL_ASK, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, METHOD_APPROVAL_REJECT,
+    RejectDeferredParams, Verdict, rpc_error,
 };
 use openchef_core::{ApprovalKind, ApprovalStatus};
 use openchef_engine::service::{AskRequest, Error as ServiceError, Service};
@@ -38,6 +39,14 @@ pub fn approval_methods(service: Service) -> HashMap<String, Method> {
             Box::pin(async move { decide(&s, params).await })
         }),
     );
+    let s = Arc::clone(&service);
+    methods.insert(
+        METHOD_APPROVAL_REJECT.into(),
+        Arc::new(move |_conn, params, _cancel| {
+            let s = Arc::clone(&s);
+            Box::pin(async move { reject(&s, params).await })
+        }),
+    );
     let s = service;
     methods.insert(
         METHOD_APPROVAL_ASK.into(),
@@ -53,10 +62,25 @@ async fn list(s: &Service, params: Value) -> Result<Value, RpcError> {
     let p: ApprovalListParams = decode(params)?;
     let filter = ApprovalFilter {
         task: p.task.as_deref().map(task_id).transpose()?,
-        pending: !p.all,
+        // Deferred ones are settled for the agent, so they need `all` off on their own.
+        pending: !p.all && !p.deferred,
+        deferred: p.deferred,
         limit: p.limit,
     };
     encode(&s.approvals(filter).await.map_err(|e| rpc_err(&e))?)
+}
+
+async fn reject(s: &Service, params: Value) -> Result<Value, RpcError> {
+    let p: RejectDeferredParams = decode_required(params)?;
+    let reason = p.reason.filter(|r| !r.trim().is_empty());
+    match s.reject_deferred(p.id, reason).await {
+        Ok(a) => encode(&a),
+        Err(ServiceError::Store(e)) if e.is_not_found() => Err(rpc_error(
+            CODE_TASK_INVALID,
+            format!("no such request {}", p.id),
+        )),
+        Err(e) => Err(rpc_err(&e)),
+    }
 }
 
 async fn decide(s: &Service, params: Value) -> Result<Value, RpcError> {

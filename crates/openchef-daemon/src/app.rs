@@ -169,6 +169,10 @@ fn build(
 
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
     let policies = Policies::new(paths)?;
+    // Checked once at start: a bad rule must not surface only when a task is away.
+    let classes =
+        openchef_permissions::Classes::parse(&cfg.unattended.routine, &cfg.unattended.critical)
+            .map_err(|e| format!("config [unattended]: {e}"))?;
     let queue = LateQueue::default();
     let exe =
         std::env::current_exe().map_err(|e| format!("locate the openchef executable: {e}"))?;
@@ -186,6 +190,7 @@ fn build(
         pools: cfg.pools.clone(),
         policies: policies.clone(),
         queue: queue.clone(),
+        classes,
     };
     let spec_for: SpecFor =
         Arc::new(move |t: &Task, a: &Agent, role: AttemptRole| session.spec(t, a, role));
@@ -248,6 +253,8 @@ struct SessionDeps {
     policies: Policies,
     /// The service's approval queue, connected once the service exists.
     queue: LateQueue,
+    /// `[unattended]` rules, for unattended tasks' sessions (D-044).
+    classes: openchef_permissions::Classes,
 }
 
 impl SessionDeps {
@@ -279,12 +286,27 @@ impl SessionDeps {
                 eval: policy.eval,
                 task: t.id.clone(),
                 agent: a.name.clone(),
+                unattended: self.away(t)?,
             }),
             ask_user: Some(self.ask_user(t, a)),
             log_path: None,
             on_spawn: None,
             confine,
         })
+    }
+
+    /// An unattended task's classifier over its worktree (D-044); `None` when attended.
+    fn away(&self, t: &Task) -> Result<Option<Arc<openchef_permissions::Classifier>>, String> {
+        if !t.unattended {
+            return Ok(None);
+        }
+        let workspace = t
+            .worktree
+            .as_deref()
+            .ok_or_else(|| format!("task {} has no worktree yet", t.id))?;
+        openchef_permissions::Classifier::new(self.classes.clone(), workspace, &self.policies.home)
+            .map(|c| Some(Arc::new(c)))
+            .map_err(|e| e.to_string())
     }
 
     /// The `ask_user` MCP server for one task's agent: this executable's hidden `mcp
@@ -387,6 +409,7 @@ mod tests {
             debate: openchef_core::Debate::default(),
             tui: openchef_config::Tui::default(),
             models: openchef_config::Models::default(),
+            unattended: openchef_config::Unattended::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
@@ -413,6 +436,7 @@ mod tests {
             pools: BTreeMap::new(),
             policies,
             queue: crate::approver::LateQueue::default(),
+            classes: openchef_permissions::Classes::default(),
         };
         let t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::AcceptEdits);
         let a = openchef_engine::Agent {

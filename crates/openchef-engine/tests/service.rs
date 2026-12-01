@@ -586,6 +586,7 @@ async fn pending_one(s: &Service, id: &TaskId) -> Approval {
     let filter = ApprovalFilter {
         task: Some(id.clone()),
         pending: true,
+        deferred: false,
         limit: None,
     };
     let mut got = Vec::new();
@@ -692,6 +693,7 @@ async fn instant_decision_wakes_the_asker() {
     let filter = ApprovalFilter {
         task: Some(id.clone()),
         pending: true,
+        deferred: false,
         limit: None,
     };
     for _ in 0..200 {
@@ -793,6 +795,7 @@ async fn restart_expires_pending_requests() {
         .approvals(ApprovalFilter {
             task: Some(id.clone()),
             pending: false,
+            deferred: false,
             limit: None,
         })
         .await
@@ -808,6 +811,137 @@ async fn restart_expires_pending_requests() {
         "the expiry was not logged"
     );
     stop(&second).await;
+}
+
+/// A decision unattended mode made.
+fn away(status: ApprovalStatus, answer: Option<String>) -> openchef_core::Decision {
+    openchef_core::Decision {
+        status,
+        answer,
+        decided_by: DecidedBy::Unattended,
+    }
+}
+
+/// D-044: what an unattended task settles is recorded without waiting; viewers see it
+/// requested, then decided; a deferred request keeps the asking attempt and stays for
+/// the user, who may reject it once.
+#[tokio::test]
+async fn unattended_records_without_waiting() {
+    let e = env().await;
+    let s = e.service();
+    let id = running_task(&e, &s).await;
+    let (_, mut sub) = s.watch(&id, false).await.unwrap();
+    let allowed = s
+        .record(
+            request(&id, ApprovalKind::Command, Some("Bash"), "cargo test"),
+            away(
+                ApprovalStatus::Allowed,
+                Some("routine while the user was away".into()),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.status, ApprovalStatus::Allowed);
+    let deferred = s
+        .record(
+            request(&id, ApprovalKind::Command, Some("Bash"), "git push"),
+            away(ApprovalStatus::Deferred, Some("critical: network".into())),
+        )
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    wait_for(async || {
+        while let Ok(ev) = sub.rx.try_recv() {
+            if let Some(a) = &ev.approval {
+                seen.push((ev.kind, a.id, a.status));
+            }
+        }
+        seen.len() >= 4
+    })
+    .await;
+    assert_eq!(
+        seen,
+        [
+            (
+                EventKind::ApprovalRequested,
+                allowed.id,
+                ApprovalStatus::Pending
+            ),
+            (
+                EventKind::ApprovalDecided,
+                allowed.id,
+                ApprovalStatus::Allowed
+            ),
+            (
+                EventKind::ApprovalRequested,
+                deferred.id,
+                ApprovalStatus::Pending
+            ),
+            (
+                EventKind::ApprovalDecided,
+                deferred.id,
+                ApprovalStatus::Deferred
+            ),
+        ]
+    );
+    s.unwatch(&sub);
+    let listed = s
+        .approvals(ApprovalFilter {
+            task: Some(id.clone()),
+            pending: false,
+            deferred: true,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        std::slice::from_ref(&deferred),
+        "only the deferred one is the user's"
+    );
+    let rejected = s
+        .reject_deferred(deferred.id, Some("not tonight".into()))
+        .await
+        .unwrap();
+    assert_eq!(rejected.status, ApprovalStatus::Rejected);
+    assert!(matches!(
+        s.reject_deferred(deferred.id, None).await,
+        Err(Error::Settled {
+            status: ApprovalStatus::Rejected,
+            ..
+        })
+    ));
+    assert!(
+        matches!(
+            s.record(
+                request(&id, ApprovalKind::Question, None, "which db?"),
+                away(ApprovalStatus::Allowed, None),
+            )
+            .await,
+            Err(Error::Invalid(_))
+        ),
+        "a question is answered, not allowed"
+    );
+    stop(&s).await;
+}
+
+/// D-044: nobody watches and nothing asks, so bypass needs the OS sandbox.
+#[tokio::test]
+async fn unattended_bypass_needs_a_sandbox() {
+    let e = env().await;
+    let s = e.service();
+    let mut req = e.run("p");
+    req.unattended = true;
+    req.permissions = Some(openchef_core::PermissionMode::BypassPermissions);
+    let err = s.run(req).await.unwrap_err();
+    assert!(err.to_string().contains("needs --sandbox"), "{err}");
+    let mut req = e.run("p");
+    req.unattended = true;
+    e.claude.push([Turn::editing("", write_file)]);
+    let t = s.run(req).await.unwrap();
+    assert!(t.unattended, "the flag is kept on the task");
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    stop(&s).await;
 }
 
 /// A plan document as a planner answers it (final text).

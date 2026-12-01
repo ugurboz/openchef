@@ -167,6 +167,79 @@ impl Service {
         Ok(got)
     }
 
+    /// Records a request OpenChef settled without the user (unattended mode, D-044):
+    /// an allowed routine request, an "away" answer, or a deferred critical request,
+    /// which keeps the asking agent's running attempt so approving it can resume that
+    /// work (R7.2). Viewers see it requested and decided, in that order (#71).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the decision does not fit the request; store failures.
+    pub async fn record(&self, req: AskRequest, decision: Decision) -> Result<Approval, Error> {
+        let inner = &self.inner;
+        let attempt = if decision.status == ApprovalStatus::Deferred {
+            inner
+                .store
+                .attempts(&req.task)
+                .await?
+                .into_iter()
+                .rev()
+                .find(|a| a.agent == req.agent && a.status == openchef_core::AttemptStatus::Running)
+                .map(|a| a.id)
+        } else {
+            None
+        };
+        let _announcing = inner.announce.lock().await;
+        let new = NewApproval {
+            task_id: req.task,
+            agent: req.agent,
+            kind: req.kind,
+            tool: req.tool,
+            summary: req.summary,
+            options: req.options,
+            request: req.raw,
+            expires_at: None,
+        };
+        let got = match inner.store.record_approval(new, decision, attempt).await {
+            Ok(got) => got,
+            Err(openchef_store::Error::Domain(e)) => return Err(Error::Invalid(e.to_string())),
+            Err(e) => return Err(e.into()),
+        };
+        let mut asked = got.clone();
+        asked.status = ApprovalStatus::Pending;
+        asked.answer = None;
+        asked.decided_by = None;
+        asked.decided_at = None;
+        inner.approval_event(EventKind::ApprovalRequested, &asked);
+        inner.approval_event(EventKind::ApprovalDecided, &got);
+        Ok(got)
+    }
+
+    /// Rejects a deferred request for the user (`openchef deferred reject`, D-044).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Settled`] when it is not deferred; store failures.
+    pub async fn reject_deferred(
+        &self,
+        id: i64,
+        reason: Option<String>,
+    ) -> Result<Approval, Error> {
+        let _announcing = self.inner.announce.lock().await;
+        let got = match self.inner.store.reject_deferred(id, reason).await {
+            Ok(got) => got,
+            Err(openchef_store::Error::Conflict { got, .. }) => {
+                let status = got
+                    .parse()
+                    .map_err(|e: openchef_core::Error| Error::Invalid(e.to_string()))?;
+                return Err(Error::Settled { id, status });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        self.inner.approval_event(EventKind::ApprovalDecided, &got);
+        Ok(got)
+    }
+
     /// Requests, oldest first.
     ///
     /// # Errors

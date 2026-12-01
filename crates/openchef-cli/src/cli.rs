@@ -90,6 +90,12 @@ pub(crate) enum Command {
     /// approve <id>` or `openchef deny <id>`) and questions (`openchef answer <id>
     /// <text>`). Unanswered requests are denied after 15 minutes.
     Approvals(ApprovalsArgs),
+    /// List what was deferred while you were away, or reject one.
+    ///
+    /// An unattended task (`--unattended`) never waits for you: critical requests
+    /// (network, installs, paths outside the workspace, …) are refused to the agent and
+    /// kept here. `openchef deferred reject <id> [reason]` closes one.
+    Deferred(DeferredArgs),
     /// Allow a waiting request.
     Approve(DecideArgs),
     /// Deny a waiting request, optionally telling the agent why.
@@ -213,6 +219,10 @@ pub(crate) struct RunArgs {
     /// (default normal).
     #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]
     pub(crate) importance: Option<String>,
+    /// Finish without you: after plan approval routine requests are allowed, critical
+    /// ones deferred for later (`openchef deferred`), questions answered "away".
+    #[arg(long)]
+    pub(crate) unattended: bool,
     /// Print only the final result.
     #[arg(short, long)]
     pub(crate) quiet: bool,
@@ -328,6 +338,29 @@ pub(crate) struct ApprovalsArgs {
 }
 
 #[derive(Debug, clap::Args)]
+pub(crate) struct DeferredArgs {
+    #[command(subcommand)]
+    pub(crate) action: Option<DeferredAction>,
+    /// Only this task's deferred requests.
+    #[arg(long, value_name = "TASK")]
+    pub(crate) task: Option<String>,
+    /// Print as JSON.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DeferredAction {
+    /// Reject a deferred request, optionally saying why.
+    Reject {
+        /// The request id from `openchef deferred`.
+        id: String,
+        /// Why (kept for the report).
+        reason: Vec<String>,
+    },
+}
+
+#[derive(Debug, clap::Args)]
 pub(crate) struct DecideArgs {
     /// The request id shown by `openchef approvals`.
     pub(crate) id: String,
@@ -367,5 +400,4 @@ pub(crate) enum OnOff {
 }
 
 /// Commands of §12.1 that later milestones build, and the milestone that does.
-pub(crate) const PENDING: &[(&str, &str)] =
-    &[("deferred", "R7"), ("report", "R7"), ("attach", "R3")];
+pub(crate) const PENDING: &[(&str, &str)] = &[("report", "R7"), ("attach", "R3")];

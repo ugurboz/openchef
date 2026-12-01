@@ -12,6 +12,8 @@ pub const METHOD_APPROVAL_LIST: &str = "approval/list";
 pub const METHOD_APPROVAL_DECIDE: &str = "approval/decide";
 /// Queues an agent's question and waits for the answer (the `ask_user` MCP server).
 pub const METHOD_APPROVAL_ASK: &str = "approval/ask";
+/// Rejects a request deferred while the user was away (D-044).
+pub const METHOD_APPROVAL_REJECT: &str = "approval/reject";
 
 /// A request was already settled; the message says how.
 pub const CODE_APPROVAL_SETTLED: i64 = -32011;
@@ -25,6 +27,9 @@ pub struct ApprovalListParams {
     /// Include settled requests; by default only pending ones.
     #[serde(default)]
     pub all: bool,
+    /// Only requests deferred while the user was away (D-044).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
     /// At most the newest this many.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -68,6 +73,16 @@ pub struct AskParams {
     pub options: Vec<String>,
 }
 
+/// `approval/reject`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectDeferredParams {
+    /// The deferred request.
+    pub id: i64,
+    /// Why, kept for the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// How a question was settled; `answer` is set only when it was answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskResult {
@@ -95,6 +110,16 @@ impl Client {
     /// When the call fails; a late decision carries [`CODE_APPROVAL_SETTLED`].
     pub async fn decide(&self, p: &DecideParams) -> Result<Approval, Error> {
         self.call(METHOD_APPROVAL_DECIDE, p).await
+    }
+
+    /// Rejects a deferred request.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails; a request that is not deferred carries
+    /// [`CODE_APPROVAL_SETTLED`].
+    pub async fn reject_deferred(&self, p: &RejectDeferredParams) -> Result<Approval, Error> {
+        self.call(METHOD_APPROVAL_REJECT, p).await
     }
 
     /// Puts a question to the user and waits.

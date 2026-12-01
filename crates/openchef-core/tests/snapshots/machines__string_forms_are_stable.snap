@@ -16,7 +16,9 @@ expression: "Value::Object(map)"
     "denied",
     "answered",
     "expired",
-    "withdrawn"
+    "withdrawn",
+    "deferred",
+    "rejected"
   ],
   "attempt_status": [
     "running",
@@ -33,7 +35,8 @@ expression: "Value::Object(map)"
   "decided_by": [
     "user",
     "timeout",
-    "daemon"
+    "daemon",
+    "unattended"
   ],
   "effort": [
     "low",

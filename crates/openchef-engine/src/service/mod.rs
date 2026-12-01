@@ -124,6 +124,8 @@ pub struct RunRequest {
     pub sandbox: bool,
     /// The workspace mode; `None` is isolated. `team` is for pipelines only (§8.1).
     pub mode: Option<Mode>,
+    /// After plan approval nothing waits for a person (D-044).
+    pub unattended: bool,
 }
 
 /// Everything known about one task.
@@ -358,6 +360,12 @@ impl Service {
                 "bypassPermissions is only allowed in an isolated worktree".into(),
             ));
         }
+        if req.unattended && permissions == PermissionMode::BypassPermissions && !req.sandbox {
+            // Nobody watches and nothing asks: only the OS sandbox still bounds it (§9.3).
+            return Err(Error::Invalid(
+                "bypassPermissions with --unattended needs --sandbox: nothing would stop or ask about anything".into(),
+            ));
+        }
         let importance = req.importance.unwrap_or(Importance::Normal);
         let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
         let now = self.inner.now();
@@ -376,6 +384,7 @@ impl Service {
             },
             importance,
             agent_pin: req.agent.filter(|a| !a.is_empty()),
+            unattended: req.unattended,
             permissions,
             branch: None,
             worktree: None,

@@ -32,6 +32,22 @@ struct RawConfig {
     tui: RawTui,
     #[serde(default, skip_serializing_if = "RawModels::is_empty")]
     models: RawModels,
+    #[serde(default, skip_serializing_if = "RawUnattended::is_empty")]
+    unattended: RawUnattended,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawUnattended {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    routine: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    critical: Vec<String>,
+}
+
+impl RawUnattended {
+    const fn is_empty(&self) -> bool {
+        self.routine.is_empty() && self.critical.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -380,6 +396,10 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
     let debate = validate_debate(&raw.debate, &mut p);
     let tui = validate_tui(&raw.tui, &mut p);
     let models = validate_models(&raw.models, &raw.agents, &mut p);
+    let unattended = crate::model::Unattended {
+        routine: raw.unattended.routine.clone(),
+        critical: raw.unattended.critical.clone(),
+    };
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -389,6 +409,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             debate,
             tui,
             models,
+            unattended,
         })
     } else {
         Err(p.0)
@@ -874,6 +895,10 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         },
         debate: encode_debate(&config.debate),
         models: encode_models(&config.models),
+        unattended: RawUnattended {
+            routine: config.unattended.routine.clone(),
+            critical: config.unattended.critical.clone(),
+        },
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
             statusline: config
