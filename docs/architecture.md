@@ -859,8 +859,23 @@ bottom of its cell, and the task list a `⚠ N waiting` badge. Above the input, 
 notable event (integration, stagnation, quota wait, request, task ending; `ctrl+e` lists
 the last 50). With no tasks yet the centre shows the icon (the stage tree at three
 levels, lit node by node; SVG in `docs/assets/openchef.svg`), a welcome line and example
-requests. `NO_COLOR` draws without colours; every state keeps its glyph. Approvals are a
-modal that must be focused to answer (no global single-key approvals).
+requests. `NO_COLOR` draws without colours; every state keeps its glyph.
+
+Keys are Claude Code's (D-047). The input always takes printable keys; no letter is a
+shortcut outside a box. `↑`/`↓` recall earlier inputs (kept in `<home>/history`, the
+newest 200); with the `/` popup open they move its selection, `tab` completes it,
+`enter` runs it, `esc` hides it. `ctrl+c` clears a typed line; on an empty line it warns
+once and a second press within 2 s leaves (`ctrl+d` too); leaving never stops work.
+`tab` on an empty input moves to the agents, then the tasks and the opened task; there
+arrows move, `enter` opens, `esc` returns, and a typed letter goes back to the input.
+`ctrl+o` switches an opened task between its events and its debate view. A waiting
+request or plan opens its box by itself, but only on an empty input left alone for 1 s,
+and the box ignores keys for its first 0.5 s; its choices are digits (`1` allow, `2`
+deny; plans `1` approve, `2` reject, `3` edit), a letter steps the box aside into the
+input, and `esc` leaves it for `/approvals` or `/plan` (no global single-key
+approvals). Outside a git repository the empty screen says so and requests are refused
+before they reach the daemon; with no `config.toml`, `openchef` offers to create it
+before the TUI starts.
 
 Graphical clients (a Tauri desktop app, a local web view, an editor extension) are
 post-v1 (§22). They will be ordinary clients of the daemon API (§12.3), so they need no

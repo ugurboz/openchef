@@ -5,8 +5,8 @@ expression: "screen(&app, 100, 20)"
  ◉ OpenChef                                                                     ● 1 task · 0 agents
                                                                 │ Quota
  no agent is running                                            │ reading…
- type a┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc close ──┐
-       │ question · task aaaaaaaaa1 · agent opus                                            │pen
+ type a┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc later ──┐
+       │ question · task aaaaaaaaa1 · agent opus                                            │vals
        │                                                                                    │ing
        │ Which database?                                                                    │shed
        │                                                                                    │
@@ -18,7 +18,7 @@ expression: "screen(&app, 100, 20)"
                                                                 │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands (i to start typing)
+ › type a request, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter open · tab agents · q quit
- ◉ Chef — · grid · 0 agents · ⚠ 1 waiting · a to answer
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter open · tab next · esc input
+ ◉ Chef — · grid · 0 agents · ⚠ 1 waiting · /approvals

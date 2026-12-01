@@ -6,6 +6,7 @@ pub mod app;
 pub mod approving;
 pub mod debate;
 pub mod footer;
+pub mod history;
 pub mod icon;
 pub mod input;
 pub mod picker;

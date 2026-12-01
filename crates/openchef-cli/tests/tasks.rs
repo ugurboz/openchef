@@ -1541,7 +1541,7 @@ fn tui_lists_and_follows_a_task() {
             }
             match &app.opened {
                 None if !app.tasks.is_empty() => {
-                    // The agents have the keys at start (D-045): tab to the task list.
+                    // The input has the keys at start (D-047): tab to the task list.
                     let k = if app.focus == openchef_tui::Focus::List {
                         crossterm::event::KeyCode::Enter
                     } else {
@@ -1731,7 +1731,7 @@ fn tui_approves_a_plan() {
             );
             let Some(o) = &app.opened else {
                 return if app.tasks.iter().any(|t| t.id == id) {
-                    // The agents have the keys at start (D-045): tab to the task list.
+                    // The input has the keys at start (D-047): tab to the task list.
                     let k = if app.focus == openchef_tui::Focus::List {
                         KeyCode::Enter
                     } else {
@@ -1744,8 +1744,9 @@ fn tui_approves_a_plan() {
             };
             let status = o.detail.as_ref().map(|d| d.task.status.as_str());
             match (&app.modal, status) {
-                (None, Some("awaiting_approval")) => press('p'),
-                (Some(Modal::Plan { plan: Some(_), .. }), _) => press('y'),
+                // The box opens by itself (D-047); keys in its first moments are
+                // dropped, so `1` is pressed again on the next round until it lands.
+                (Some(Modal::Plan { plan: Some(_), .. }), _) => press('1'),
                 // The detail can report done before the event reaches the transcript.
                 (None, Some("done"))
                     if o.transcript

@@ -3,8 +3,8 @@ source: crates/openchef-tui/tests/app.rs
 expression: "tail(screen(&app, 120, 24))"
 ---
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands (i to start typing)
+ › type a request, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ⏵⏵ accept edits (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · ctrl+l layout
+ ⏵⏵ accept edits (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · esc input
  ◉ Chef — · grid · 3 agents
  ⎇ main · +14 −3

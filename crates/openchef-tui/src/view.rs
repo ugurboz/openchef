@@ -204,7 +204,10 @@ fn right_column(app: &App, f: &mut Frame<'_>, area: Rect) {
                 quota.extend(crate::side::quota_lines(p, app.now));
             }
         }
-        Some(_) => quota.push(Line::styled(" no pools observed yet", dim())),
+        Some(q) if q.probes.is_empty() => {
+            quota.push(Line::styled(" no pools observed yet", dim()));
+        }
+        Some(_) => quota.push(Line::styled(" probing…", dim())),
         None => quota.push(Line::styled(" reading…", dim())),
     }
     let staged = stage_task(app);
@@ -307,6 +310,10 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
         .map(|l| Line::styled(format!("{l:<13}"), Style::new().fg(ACCENT)).centered())
         .collect();
     lines.push(Line::raw(""));
+    if let Some(problem) = &app.cwd_problem {
+        lines.push(Line::styled(format!("⚠ {problem}"), Style::new().fg(Color::Yellow)).centered());
+        lines.push(Line::raw(""));
+    }
     lines.push(
         Line::styled(
             "What should we build? Type it below; OpenChef plans it.",
@@ -495,7 +502,7 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
                     ),
                     Style::new().fg(Color::Yellow),
                 ),
-                Span::styled("  a to answer", dim()),
+                Span::styled("  /approvals", dim()),
             ])),
             ask,
         );
@@ -552,7 +559,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             let keys = if question {
                 "1-9 choose · type an answer · enter send"
             } else {
-                "y allow · n deny"
+                "1 allow · 2 deny"
             };
             let mut lines = crate::approving::request_lines(a);
             if question {
@@ -560,7 +567,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             }
             (
                 format!(
-                    "request {} of {} — {keys} · tab next · esc close",
+                    "request {} of {} — {keys} · tab next · esc later",
                     index + 1,
                     app.approvals.len()
                 ),
@@ -582,7 +589,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             );
             let shown = lines.into_iter().skip(*scroll).collect();
             (
-                "plan — y approve · x reject · e edit · ↑↓ scroll · esc close".to_owned(),
+                "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
                 shown,
             )
         }
@@ -626,13 +633,10 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     f.render_widget(Paragraph::new(rule(area.width)), above_rule);
     f.render_widget(Paragraph::new(rule(area.width)), below_rule);
     let text = app.input.text();
-    let line = if text.is_empty() && !focused {
+    let line = if text.is_empty() {
         Line::from(vec![
             Span::styled(" › ", Style::new().fg(ACCENT)),
-            Span::styled(
-                "type a request, or / for commands (i to start typing)",
-                dim(),
-            ),
+            Span::styled("type a request, or / for commands", dim()),
         ])
     } else {
         Line::from(vec![
@@ -644,15 +648,24 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     if focused {
         let x = line_area.x + 3 + u16::try_from(app.input.cursor()).unwrap_or(u16::MAX);
         f.set_cursor_position((x.min(line_area.right().saturating_sub(1)), line_area.y));
-        let hints = crate::input::completions(text);
+        let hints = app.menu();
         if !hints.is_empty() {
             let rows = u16::try_from(hints.len()).unwrap_or(u16::MAX).min(area.y);
             let above = Rect::new(area.x, area.y - rows, area.width, rows);
+            let chosen = app.completion.min(hints.len() - 1);
             let lines: Vec<Line<'_>> = hints
                 .iter()
-                .map(|(name, arg, what)| {
+                .enumerate()
+                .map(|(i, (name, arg, what))| {
+                    let mark = if i == chosen { "›" } else { " " };
+                    let name_style = if i == chosen {
+                        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new().fg(ACCENT)
+                    };
                     Line::from(vec![
-                        Span::styled(format!(" {name:<13}"), Style::new().fg(ACCENT)),
+                        Span::styled(mark.to_owned(), Style::new().fg(ACCENT)),
+                        Span::styled(format!("{name:<13}"), name_style),
                         Span::raw(format!("{:<32}", first_line(arg, 32))),
                         Span::styled(format!("  {what}"), dim()),
                     ])
@@ -727,7 +740,7 @@ fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     let mut heading = title("Tasks", app.focus == Focus::List);
     if !app.approvals.is_empty() {
         heading.spans.push(Span::styled(
-            format!("  ⚠ {} waiting · a to open", app.approvals.len()),
+            format!("  ⚠ {} waiting · /approvals", app.approvals.len()),
             Style::new().fg(Color::Yellow),
         ));
     }

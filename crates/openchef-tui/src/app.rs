@@ -135,6 +135,8 @@ pub enum Cmd {
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
+    /// Keep a submitted line in the history file (handled by the session).
+    Remember(String),
 }
 
 /// Which pane keys go to.
@@ -255,8 +257,24 @@ pub struct App {
     pub quit: bool,
     /// The input line.
     pub input: input::Line,
-    /// Where keys go after the input line.
-    pub back_to: Focus,
+    /// The selected row of the `/` popup.
+    pub completion: usize,
+    /// `esc` hid the `/` popup until the input changes.
+    pub completion_hidden: bool,
+    /// The first `ctrl+c` on an empty input, waiting for the second (D-047).
+    pub quit_armed: Option<time::OffsetDateTime>,
+    /// When a key was last typed into the input; boxes open only after a pause.
+    pub last_typed: Option<time::OffsetDateTime>,
+    /// When the open box appeared; its first keys are dropped.
+    pub modal_opened: Option<time::OffsetDateTime>,
+    /// Requests the user dismissed with `esc`; they do not reopen by themselves.
+    pub dismissed: BTreeSet<i64>,
+    /// Tasks whose plan box the user dismissed.
+    pub dismissed_plans: BTreeSet<String>,
+    /// Why the working directory cannot take requests (not a git repository).
+    pub cwd_problem: Option<String>,
+    /// Where submitted lines are kept across sessions; `None` keeps them in memory.
+    pub history_file: Option<std::path::PathBuf>,
     /// Options of new tasks.
     pub options: Options,
     /// The directory new tasks run on (the TUI's working directory).
@@ -314,19 +332,42 @@ pub const PERMISSION_CYCLE: [&str; 4] = ["manual", "acceptEdits", "plan", "auto"
 /// Ticks between two quota refreshes.
 pub const QUOTA_EVERY: u64 = 15;
 
+/// Ticks between two quota refreshes while no pool has been observed yet.
+pub const QUOTA_EVERY_EARLY: u64 = 3;
+
+/// The second `ctrl+c` must come within this long of the first.
+const QUIT_WINDOW: time::Duration = time::Duration::seconds(2);
+
+/// A box opens by itself only after the input was left alone this long.
+pub(crate) const IDLE_BEFORE_BOX: time::Duration = time::Duration::seconds(1);
+
+/// Keys in a box's first moments are dropped: they were meant for the input.
+const BOX_DEAF: time::Duration = time::Duration::milliseconds(500);
+
+/// What `ctrl+c` on an empty input says first.
+pub const QUIT_HINT: &str = "press ctrl+c again to exit (tasks keep running)";
+
 impl Default for App {
     fn default() -> Self {
         Self {
             tasks: Vec::new(),
             selected: 0,
-            focus: Focus::Agents,
+            focus: Focus::Input,
             opened: None,
             link: Link::Connecting,
             notice: None,
             rows: 24,
             quit: false,
             input: input::Line::default(),
-            back_to: Focus::Agents,
+            completion: 0,
+            completion_hidden: false,
+            quit_armed: None,
+            last_typed: None,
+            modal_opened: None,
+            dismissed: BTreeSet::new(),
+            dismissed_plans: BTreeSet::new(),
+            cwd_problem: None,
+            history_file: None,
             options: Options::default(),
             cwd: String::new(),
             popup: None,
@@ -408,15 +449,11 @@ impl App {
             }
             Msg::Tasks(tasks) => {
                 self.set_tasks(tasks);
-                self.follow()
+                let mut cmds = self.follow();
+                cmds.extend(self.prompt_waiting());
+                cmds
             }
-            Msg::Detail(d) => {
-                self.set_detail(&d);
-                if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
-                    o.detail = Some(*d);
-                }
-                Vec::new()
-            }
+            Msg::Detail(d) => self.got_detail(*d),
             Msg::Watched {
                 id,
                 events,
@@ -450,6 +487,7 @@ impl App {
             }
             Msg::Started(t) => {
                 let mut cmds = self.open_id(&t.id);
+                self.focus = Focus::Input; // keep typing, as Claude Code
                 self.notice = Some(format!("started {} {}", t.kind, t.id));
                 cmds.push(Cmd::RefreshTasks);
                 cmds
@@ -467,7 +505,7 @@ impl App {
             }
             Msg::Approvals(list) => {
                 self.set_approvals(list);
-                Vec::new()
+                self.prompt_waiting()
             }
             Msg::Decided(a) => self.decided(&a),
             Msg::Plan(p) => {
@@ -530,6 +568,15 @@ impl App {
     /// Whether the centre follows task `id` (it is unfinished), so it stays watched.
     fn followed(&self, id: &str) -> bool {
         self.tasks.iter().any(|t| t.id == id && active(&t.status))
+    }
+
+    /// A task's detail: for the centre, the task pane, and a plan that may now wait.
+    fn got_detail(&mut self, d: TaskDetail) -> Vec<Cmd> {
+        self.set_detail(&d);
+        if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
+            o.detail = Some(d);
+        }
+        self.prompt_waiting()
     }
 
     /// Keeps the detail of an unfinished task for the centre.
@@ -619,14 +666,28 @@ impl App {
         Vec::new()
     }
 
+    /// How long ago `t` was; `None` without a clock or a time.
+    pub(crate) fn since(&self, t: Option<time::OffsetDateTime>) -> Option<time::Duration> {
+        Some(self.now? - t?)
+    }
+
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: keys without a binding do nothing"
+    )]
     fn key(&mut self, k: KeyEvent) -> Vec<Cmd> {
         if k.kind == KeyEventKind::Release {
             return Vec::new();
         }
-        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
-            // Leaving the TUI never stops work (§3).
-            self.quit = true;
-            return Vec::new();
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let quit_key = ctrl
+            && (k.code == KeyCode::Char('c')
+                || (k.code == KeyCode::Char('d') && self.input.text().is_empty()));
+        if !quit_key {
+            self.quit_armed = None;
+        }
+        if quit_key {
+            return self.quit_key();
         }
         if self.popup.take().is_some() {
             return Vec::new(); // any key closes the box
@@ -635,55 +696,45 @@ impl App {
             self.cycle_permissions();
             return Vec::new();
         }
-        if k.modifiers.contains(KeyModifiers::CONTROL) && self.modal.is_none() {
-            if k.code == KeyCode::Char('t') {
-                self.toggle_mode();
-                return Vec::new();
-            }
-            if k.code == KeyCode::Char('l') {
-                self.set_layout(next_layout(self.layout));
-                return Vec::new();
-            }
-            if k.code == KeyCode::Char('b') {
-                self.side = !self.side;
-                return Vec::new();
-            }
-            if k.code == KeyCode::Char('e') {
-                self.popup = Some(crate::app::Popup {
-                    title: "events".to_owned(),
-                    lines: if self.happenings.is_empty() {
-                        vec!["nothing notable yet".to_owned()]
-                    } else {
-                        self.happenings.iter().rev().cloned().collect()
-                    },
-                });
-                return Vec::new();
+        if ctrl && self.modal.is_none() {
+            match k.code {
+                KeyCode::Char('t') => {
+                    self.toggle_mode();
+                    return Vec::new();
+                }
+                KeyCode::Char('l') => {
+                    self.set_layout(next_layout(self.layout));
+                    return Vec::new();
+                }
+                KeyCode::Char('b') => {
+                    self.side = !self.side;
+                    return Vec::new();
+                }
+                // On a typed line ctrl+e moves to its end, as in a shell.
+                KeyCode::Char('e')
+                    if self.focus != Focus::Input || self.input.text().is_empty() =>
+                {
+                    self.show_happenings();
+                    return Vec::new();
+                }
+                KeyCode::Char('o') => {
+                    self.toggle_debate();
+                    return Vec::new();
+                }
+                _ => {}
             }
         }
         if self.modal.is_some() {
+            if self.since(self.modal_opened).is_some_and(|d| d < BOX_DEAF) {
+                return Vec::new(); // typed before the box appeared
+            }
             return self.modal_key(k);
         }
-        if self.focus != Focus::Input && k.code == KeyCode::Char('a') && !self.approvals.is_empty()
-        {
-            self.modal = Some(Modal::Approvals {
-                index: 0,
-                answer: input::Line::default(),
-            });
-            return Vec::new();
-        }
-        if self.focus != Focus::Input && k.code == KeyCode::Char('p') {
-            return self.open_plan();
-        }
-        if self.focus != Focus::Input
-            && matches!(k.code, KeyCode::Char('/' | 'i'))
-            && !k.modifiers.contains(KeyModifiers::CONTROL)
-        {
-            self.back_to = self.focus;
+        // Every printable key belongs to the input, whatever is focused (D-047).
+        let typed =
+            matches!(k.code, KeyCode::Char(_)) && !ctrl && !k.modifiers.contains(KeyModifiers::ALT);
+        if self.focus != Focus::Input && typed {
             self.focus = Focus::Input;
-            if k.code == KeyCode::Char('/') {
-                self.input.set("/");
-            }
-            return Vec::new();
         }
         match self.focus {
             Focus::Agents => self.agents_key(k.code),
@@ -696,25 +747,90 @@ impl App {
         }
     }
 
+    /// `ctrl+c` (or `ctrl+d` on an empty input): close a box, clear the input, or —
+    /// pressed twice — leave. Leaving never stops work (§3).
+    fn quit_key(&mut self) -> Vec<Cmd> {
+        if self.popup.take().is_some() {
+            return Vec::new();
+        }
+        if self.modal.is_some() {
+            self.dismiss_modal();
+            return Vec::new();
+        }
+        if !self.input.text().is_empty() {
+            self.input.set("");
+            self.quit_armed = None;
+            return Vec::new();
+        }
+        let armed = self.quit_armed.is_some()
+            && self.since(self.quit_armed).is_none_or(|d| d <= QUIT_WINDOW);
+        if armed {
+            self.quit = true;
+        } else {
+            self.quit_armed = Some(self.now.unwrap_or(time::OffsetDateTime::UNIX_EPOCH));
+            self.notice = Some(QUIT_HINT.to_owned());
+        }
+        Vec::new()
+    }
+
+    /// `ctrl+e`: every notable event, newest first.
+    pub(crate) fn show_happenings(&mut self) {
+        self.popup = Some(crate::app::Popup {
+            title: "events".to_owned(),
+            lines: if self.happenings.is_empty() {
+                vec!["nothing notable yet".to_owned()]
+            } else {
+                self.happenings.iter().rev().cloned().collect()
+            },
+        });
+    }
+
+    /// `ctrl+o`: the opened task's debate view instead of its events, and back.
+    fn toggle_debate(&mut self) {
+        let Some(o) = self.opened.as_mut() else {
+            self.notice = Some("open a task to see its debate".to_owned());
+            return;
+        };
+        o.debate = !o.debate;
+        // The debate reads from the top, the events from the newest.
+        o.back = if o.debate {
+            o.detail
+                .as_ref()
+                .map_or(0, |d| crate::debate::lines(d).len())
+        } else {
+            0
+        };
+    }
+
+    /// `tab` on an empty input: into the board, where the arrows move.
+    pub(crate) fn enter_board(&mut self) {
+        self.focus = if !self.agents().is_empty() {
+            Focus::Agents
+        } else if !self.tasks.is_empty() {
+            Focus::List
+        } else {
+            self.notice = Some("nothing to move to yet: type a request".to_owned());
+            Focus::Input
+        };
+    }
+
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "crossterm's KeyCode: keys without a binding do nothing"
     )]
     fn list_key(&mut self, code: KeyCode) -> Vec<Cmd> {
         match code {
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Down => {
                 if self.selected + 1 < self.tasks.len() {
                     self.selected += 1;
                 }
             }
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => return self.open(),
+            KeyCode::Enter | KeyCode::Right => return self.open(),
             KeyCode::Tab if self.opened.is_some() => self.focus = Focus::Task,
-            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Agents,
-            KeyCode::Char('r') => return self.refresh(),
-            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Input,
             _ => {}
         }
         Vec::new()
@@ -738,27 +854,14 @@ impl App {
             o.transcript.len()
         };
         match code {
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
-                self.focus = Focus::List;
-            }
-            KeyCode::Tab => self.focus = Focus::Agents,
-            KeyCode::Up | KeyCode::Char('k') => o.back = (o.back + 1).min(max),
-            KeyCode::Down | KeyCode::Char('j') => o.back = o.back.saturating_sub(1),
+            KeyCode::Left => self.focus = Focus::List,
+            KeyCode::Esc | KeyCode::Tab => self.focus = Focus::Input,
+            KeyCode::Up => o.back = (o.back + 1).min(max),
+            KeyCode::Down => o.back = o.back.saturating_sub(1),
             KeyCode::PageUp => o.back = (o.back + page).min(max),
             KeyCode::PageDown => o.back = o.back.saturating_sub(page),
-            KeyCode::Home | KeyCode::Char('g') => o.back = max,
-            KeyCode::End | KeyCode::Char('G') => o.back = 0,
-            KeyCode::Char('d') => {
-                o.debate = !o.debate;
-                // The debate reads from the top, the events from the newest.
-                o.back = if o.debate {
-                    o.detail
-                        .as_ref()
-                        .map_or(0, |d| crate::debate::lines(d).len())
-                } else {
-                    0
-                };
-            }
+            KeyCode::Home => o.back = max,
+            KeyCode::End => o.back = 0,
             _ => {}
         }
     }
@@ -768,9 +871,16 @@ impl App {
     fn tick(&mut self) -> Vec<Cmd> {
         self.ticks += 1;
         let mut cmds = self.refresh();
-        if !cmds.is_empty() && self.ticks.is_multiple_of(QUOTA_EVERY) {
+        let observed = self.quota.as_ref().is_some_and(|q| !q.pools.is_empty());
+        let every = if observed {
+            QUOTA_EVERY
+        } else {
+            QUOTA_EVERY_EARLY
+        };
+        if !cmds.is_empty() && self.ticks.is_multiple_of(every) {
             cmds.push(Cmd::Quota);
         }
+        cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {
             self.status_busy = true;
             cmds.push(Cmd::StatusLine(crate::footer::status_input(self)));
@@ -839,17 +949,16 @@ impl App {
         let count = self.agents().len();
         let at = self.cell_index(count);
         match code {
-            KeyCode::Left | KeyCode::Up | KeyCode::Char('h' | 'k') => {
+            KeyCode::Left | KeyCode::Up => {
                 self.cell = at.saturating_sub(1);
             }
-            KeyCode::Right | KeyCode::Down | KeyCode::Char('l' | 'j') => {
+            KeyCode::Right | KeyCode::Down => {
                 self.cell = (at + 1).min(count.saturating_sub(1));
             }
             KeyCode::Enter if count > 0 => self.zoom = true,
-            KeyCode::Esc => self.zoom = false,
+            KeyCode::Esc if self.zoom => self.zoom = false,
+            KeyCode::Esc => self.focus = Focus::Input,
             KeyCode::Tab => self.focus = Focus::List,
-            KeyCode::Char('r') => return self.refresh(),
-            KeyCode::Char('q') => self.quit = true,
             _ => {}
         }
         Vec::new()
