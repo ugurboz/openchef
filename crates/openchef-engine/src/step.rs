@@ -6,7 +6,7 @@ use std::time::Duration;
 use openchef_core::{
     Attempt, AttemptStatus, Backend, SessionState, StepStatus, TaskStatus, TurnKind, TurnStatus,
 };
-use openchef_gitws::{CONTROL_DIR, StepCommit};
+use openchef_gitws::{StepCommit, Worktree};
 use openchef_runtime::{Failure, FailureKind, SessionRef};
 use openchef_store::{NewAttempt, StepChange};
 use time::OffsetDateTime;
@@ -778,12 +778,8 @@ impl Run<'_> {
         self.ensure_active().await?;
         // The attempt id keeps patches of several failovers apart, and lets a replay of
         // this attempt (a crash after the reset) find the patch it saved.
-        let rel = format!(
-            "{CONTROL_DIR}/patches/step-{index}-{}-{}.patch",
-            agent.name, a.id
-        );
         let wt = self.worktree()?;
-        let abs = wt.path.join(&rel);
+        let (abs, rel) = patch_path(&wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
         let saved = wt.capture_patch(&abs).await? || abs.exists();
         wt.reset_to(&self.last_verified(i)).await?;
         self.store()
@@ -848,4 +844,15 @@ impl Run<'_> {
         ev.message = Some(message.to_owned());
         self.publish(ev);
     }
+}
+
+/// Where a failover patch named `name` goes, and how the agent is told to find it:
+/// relative inside a task worktree, absolute beside a shadow (D-049), which keeps the
+/// user's folder clean.
+pub(crate) fn patch_path(wt: &Worktree, name: &str) -> (std::path::PathBuf, String) {
+    let abs = wt.control_dir().join("patches").join(name);
+    let shown = abs
+        .strip_prefix(&wt.path)
+        .map_or_else(|_| abs.display().to_string(), |r| r.display().to_string());
+    (abs, shown)
 }

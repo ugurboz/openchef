@@ -13,9 +13,13 @@ pub struct Worktree {
     /// Its branch.
     pub branch: String,
     pub(crate) git: Git,
+    /// Where OpenChef keeps this work tree's own files (failover patches): inside a
+    /// task worktree, [`CONTROL_DIR`]; for a shadow-tracked folder, beside the shadow
+    /// git directory, so nothing is written into the user's folder (D-049).
+    pub(crate) control: PathBuf,
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -56,6 +60,7 @@ impl Repo {
             path: path.to_path_buf(),
             branch: branch.to_owned(),
             git: self.git.clone(),
+            control: path.join(CONTROL_DIR),
         };
         match std::fs::metadata(path) {
             Ok(_) => {
@@ -165,6 +170,12 @@ impl Repo {
 }
 
 impl Worktree {
+    /// Where OpenChef's own files for this work tree go (failover patches).
+    #[must_use]
+    pub fn control_dir(&self) -> &Path {
+        &self.control
+    }
+
     /// The worktree's current commit.
     ///
     /// # Errors
