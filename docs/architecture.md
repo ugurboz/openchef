@@ -823,8 +823,16 @@ review, merge) that fills in post-order, the current node pulsing while agents w
 `ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
 collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
 they were resolved) in the centre. At the bottom: the input between two rules with slash
-commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`), a key line
-and a status line. Approvals are a modal that must be focused to answer (no global
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`); a mode line
+with the permission mode the next task starts with (`shift+tab` cycles `manual →
+acceptEdits → plan → auto` as Claude Code; the start value is the settings'
+`defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its
+workspace mode (`ctrl+t` isolated/team; running tasks keep their modes); then a status
+line (Chef, layout, agents, waiting requests). A custom status line works as Claude
+Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
+on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at
+most one run at a time, at most once a second, 1 s timeout; its first two lines show
+under the status line, a failure as one dim line. Approvals are a modal that must be focused to answer (no global
 single-key approvals).
 
 Graphical clients (a Tauri desktop app, a local web view, an editor extension) are

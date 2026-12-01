@@ -14,5 +14,5 @@ expression: "screen(&app, 90, 14)"
 ──────────────────────────────────────────────────────────────────────────────────────────
  › /m
 ──────────────────────────────────────────────────────────────────────────────────────────
- enter submit · ↑↓ history · tab complete · esc back
- grid
+ manual (shift+tab) · isolated (ctrl+t)   enter submit · ↑↓ history · tab complete · esc b
+ ◉ Chef — · grid · 0 agents

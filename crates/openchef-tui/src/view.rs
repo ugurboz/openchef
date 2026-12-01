@@ -82,13 +82,14 @@ fn rule(width: u16) -> Line<'static> {
 /// Draws `app`: header, centre and right column, notice line, input between two rules,
 /// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
+    let extra = crate::footer::extra_lines(app);
     let [top, body, notice_area, prompt, keys_area, bottom] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(3),
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(1 + u16::try_from(extra.len()).unwrap_or(0)),
     ])
     .areas(f.area());
     header_line(app, f, top);
@@ -110,8 +111,10 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     }
     notice(app, f, notice_area);
     input(app, f, prompt);
-    key_line(app, f, keys_area);
-    status_bar(app, f, bottom);
+    f.render_widget(Paragraph::new(crate::footer::mode_line(app)), keys_area);
+    let mut status = vec![crate::footer::status_line(app)];
+    status.extend(extra);
+    f.render_widget(Paragraph::new(status), bottom);
     if let Some(p) = &app.popup {
         popup(p, f, body);
     }
@@ -226,6 +229,21 @@ fn stage_task(app: &App) -> Option<&openchef_api::TaskDetail> {
     app.tasks.iter().find_map(|t| app.details.get(&t.id))
 }
 
+/// How long an attempt has run: `3m12s`, `1h04m`; empty without a clock.
+fn elapsed(app: &App, started: &str) -> String {
+    let start =
+        time::OffsetDateTime::parse(started, &time::format_description::well_known::Rfc3339);
+    let (Some(now), Ok(start)) = (app.now, start) else {
+        return String::new();
+    };
+    let secs = (now - start).whole_seconds().max(0);
+    if secs >= 3_600 {
+        format!("{}h{:02}m", secs / 3_600, secs % 3_600 / 60)
+    } else {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    }
+}
+
 /// The running agents, arranged by the layout.
 fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
     let agents = app.agents();
@@ -241,13 +259,20 @@ fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
     if app.zoom {
-        cell(&agents[at], true, focused, f, area);
+        cell(
+            &agents[at],
+            &elapsed(app, &agents[at].attempt.started_at),
+            true,
+            focused,
+            f,
+            area,
+        );
         return;
     }
     match app.layout {
         LayoutKind::Grid => {
             if grid_fits(agents.len(), area) {
-                grid(&agents, at, focused, f, area);
+                grid(app, &agents, at, focused, f, area);
             } else {
                 let [note, rest] =
                     Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
@@ -258,11 +283,11 @@ fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
                     )),
                     note,
                 );
-                tabs(&agents, at, focused, f, rest);
+                tabs(app, &agents, at, focused, f, rest);
             }
         }
-        LayoutKind::Tabs => tabs(&agents, at, focused, f, area),
-        LayoutKind::List => agent_list(&agents, at, focused, f, area),
+        LayoutKind::Tabs => tabs(app, &agents, at, focused, f, area),
+        LayoutKind::List => agent_list(app, &agents, at, focused, f, area),
     }
 }
 
@@ -281,10 +306,17 @@ fn grid_fits(count: usize, area: Rect) -> bool {
     height >= CELL_MIN_HEIGHT && area.width / columns >= CELL_MIN_WIDTH
 }
 
-fn grid(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
+fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let (_, below) = grid_rows(agents.len());
     if below == 0 {
-        cell(&agents[0], at == 0, focused, f, area);
+        cell(
+            &agents[0],
+            &elapsed(app, &agents[0].attempt.started_at),
+            at == 0,
+            focused,
+            f,
+            area,
+        );
         return;
     }
     let [top, between, bottom] = Layout::vertical([
@@ -293,7 +325,14 @@ fn grid(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area:
         Constraint::Min(1),
     ])
     .areas(area);
-    cell(&agents[0], at == 0, focused, f, top);
+    cell(
+        &agents[0],
+        &elapsed(app, &agents[0].attempt.started_at),
+        at == 0,
+        focused,
+        f,
+        top,
+    );
     f.render_widget(Paragraph::new(rule(between.width)), between);
     let columns = u32::try_from(below).unwrap_or(1);
     let cells = Layout::horizontal((0..below).map(|_| Constraint::Ratio(1, columns))).split(bottom);
@@ -302,7 +341,14 @@ fn grid(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area:
         let block = Block::new().borders(borders).border_style(dim());
         let inner = block.inner(*r);
         f.render_widget(block, *r);
-        cell(&agents[i + 1], at == i + 1, focused, f, inner);
+        cell(
+            &agents[i + 1],
+            &elapsed(app, &agents[i + 1].attempt.started_at),
+            at == i + 1,
+            focused,
+            f,
+            inner,
+        );
     }
     let hidden = agents.len().saturating_sub(crate::agents::GRID_MAX);
     if hidden > 0 {
@@ -318,7 +364,7 @@ fn grid(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area:
     }
 }
 
-fn tabs(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
+fn tabs(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let mut spans = Vec::new();
     for (i, a) in agents.iter().enumerate() {
@@ -338,10 +384,24 @@ fn tabs(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area:
     let block = Block::new().borders(Borders::TOP).border_style(dim());
     let inner = block.inner(rest);
     f.render_widget(block, rest);
-    cell(&agents[at], true, focused, f, inner);
+    cell(
+        &agents[at],
+        &elapsed(app, &agents[at].attempt.started_at),
+        true,
+        focused,
+        f,
+        inner,
+    );
 }
 
-fn agent_list(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
+fn agent_list(
+    app: &App,
+    agents: &[Agent<'_>],
+    at: usize,
+    focused: bool,
+    f: &mut Frame<'_>,
+    area: Rect,
+) {
     let [left, right] =
         Layout::horizontal([Constraint::Length(AGENT_LIST_WIDTH), Constraint::Min(1)]).areas(area);
     let width = usize::from(AGENT_LIST_WIDTH.saturating_sub(3));
@@ -368,11 +428,18 @@ fn agent_list(agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>,
     let block = Block::new().borders(Borders::LEFT).border_style(dim());
     let inner = block.inner(right);
     f.render_widget(block, right);
-    cell(&agents[at], true, focused, f, inner);
+    cell(
+        &agents[at],
+        &elapsed(app, &agents[at].attempt.started_at),
+        true,
+        focused,
+        f,
+        inner,
+    );
 }
 
 /// One agent: `glyph runtime · model   task › step › role`, then its latest events.
-fn cell(a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
+fn cell(a: &Agent<'_>, since: &str, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let [head, stream] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let (glyph, style) = runtime_mark(&a.attempt.runtime);
     let marker = if selected && focused { "›" } else { " " };
@@ -382,14 +449,18 @@ fn cell(a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: R
         Style::new()
     };
     let label = a.label();
-    let used = label.chars().count() + 6;
+    let used = label.chars().count() + since.chars().count() + 8;
     let place = first_line(&a.place(), usize::from(head.width).saturating_sub(used));
+    let pad = usize::from(head.width)
+        .saturating_sub(label.chars().count() + place.chars().count() + since.chars().count() + 7);
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(marker, Style::new().fg(ACCENT)),
             Span::styled(glyph, style),
             Span::styled(format!(" {label}"), label_style),
             Span::styled(format!("   {place}"), dim()),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(since.to_owned(), dim()),
         ])),
         head,
     );
@@ -540,23 +611,6 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
             area,
         );
     }
-}
-
-/// The keys of the focused region (R6.7c turns this into the mode line).
-fn key_line(app: &App, f: &mut Frame<'_>, area: Rect) {
-    let keys = match app.focus {
-        Focus::Agents if app.zoom => "esc back to all agents · tab tasks · ctrl+l layout",
-        Focus::Agents => {
-            "←→ agent · enter full screen · tab tasks · ctrl+l layout · ctrl+b side · / command"
-        }
-        Focus::List => "↑↓ select · enter open · tab agents · / command · i request · q quit",
-        Focus::Task => "↑↓ scroll · pgup/pgdn · d debate · esc tasks · tab agents",
-        Focus::Input => "enter submit · ↑↓ history · tab complete · esc back",
-    };
-    f.render_widget(
-        Paragraph::new(Line::styled(format!(" {keys}"), dim())),
-        area,
-    );
 }
 
 /// A box over the panes, centred.
@@ -737,26 +791,4 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
             Style::new().add_modifier(Modifier::ITALIC),
         ),
     ]
-}
-
-/// New-task options and the waiting requests (R6.7c adds the Chef, modes and cost).
-fn status_bar(app: &App, f: &mut Frame<'_>, area: Rect) {
-    let layout = match app.layout {
-        LayoutKind::Grid => "grid",
-        LayoutKind::Tabs => "tabs",
-        LayoutKind::List => "list",
-    };
-    let mut spans = vec![Span::styled(format!(" {layout}"), dim())];
-    let options = app.options_summary();
-    if !options.is_empty() {
-        spans.push(Span::styled(format!(" · new tasks: {options}"), dim()));
-    }
-    if !app.approvals.is_empty() {
-        spans.push(Span::styled(" · ", dim()));
-        spans.push(Span::styled(
-            format!("⚠ {} waiting · a to answer", app.approvals.len()),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        ));
-    }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
 }

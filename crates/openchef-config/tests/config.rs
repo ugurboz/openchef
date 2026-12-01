@@ -418,3 +418,19 @@ fn tui_layout_defaults_to_grid_and_is_validated() {
     let unknown = Config::parse(&format!("{VALID}[tui]\ntheme = \"dark\"\n")).unwrap_err();
     assert!(problems(unknown)[0].contains("unknown key \"tui.theme\""));
 }
+
+#[test]
+fn tui_statusline_command() {
+    let cfg = Config::parse(&format!(
+        "{VALID}[tui.statusline]\ncommand = \"~/.openchef/status.sh\"\n"
+    ))
+    .unwrap();
+    assert_eq!(cfg.tui.statusline.as_deref(), Some("~/.openchef/status.sh"));
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.tui, cfg.tui, "round trip");
+    let empty = Config::parse(&format!("{VALID}[tui.statusline]\ncommand = \" \"\n")).unwrap_err();
+    assert_eq!(
+        problems(empty),
+        ["tui.statusline.command: must not be empty"]
+    );
+}

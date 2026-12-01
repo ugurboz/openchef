@@ -809,3 +809,126 @@ fn a_grid_that_does_not_fit_shows_tabs() {
         "the fallback does not change the choice"
     );
 }
+
+/// R6.7c: `shift+tab` cycles the permission mode of new tasks from the settings'
+/// default, `ctrl+t` the workspace mode; a submitted request carries both.
+#[test]
+fn shift_tab_and_ctrl_t_choose_the_modes_of_new_tasks() {
+    let mut app = connected();
+    app.default_permissions = "acceptEdits".into();
+    assert_eq!(app.permissions(), "acceptEdits");
+    let back_tab = Msg::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "plan");
+    app.update(back_tab.clone());
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "manual", "plan → auto → manual");
+    app.default_permissions = "bypassPermissions".into();
+    app.options.permissions = None;
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "manual", "bypass is never in the cycle");
+    assert_eq!(app.mode(), "isolated");
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(app.mode(), "team");
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("running tasks keep theirs")
+    );
+    app.update(back_tab);
+    app.update(key(KeyCode::Char('i')));
+    let cmds = typed(&mut app, "add a refund rule");
+    let [
+        Cmd::Start {
+            pipeline: true,
+            params,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (params.permission_mode.as_deref(), params.mode.as_deref()),
+        (Some("acceptEdits"), Some("team"))
+    );
+}
+
+#[test]
+fn the_status_line_command_runs_once_at_a_time() {
+    let mut app = connected();
+    assert!(
+        !app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_))),
+        "no command configured"
+    );
+    app.statusline = Some("status.sh".into());
+    let cmds = app.update(Msg::Tick);
+    let Some(Cmd::StatusLine(input)) = cmds.iter().find(|c| matches!(c, Cmd::StatusLine(_))) else {
+        panic!("{cmds:?}");
+    };
+    let input: serde_json::Value = serde_json::from_str(input).unwrap();
+    assert_eq!(
+        (
+            &input["permissionMode"],
+            &input["workspaceMode"],
+            &input["openTasks"]
+        ),
+        (&json!("manual"), &json!("isolated"), &json!(1))
+    );
+    assert!(
+        !app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_))),
+        "still running: not started again"
+    );
+    app.update(Msg::StatusLine(Ok(vec![
+        "⎇ main · 3 files".into(),
+        "two".into(),
+        "three".into(),
+    ])));
+    assert_eq!(app.status_extra, ["⎇ main · 3 files", "two"]);
+    app.update(Msg::StatusLine(Err("took longer than 1 s".into())));
+    assert_eq!(app.status_extra, ["status line: took longer than 1 s"]);
+    assert!(
+        app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_)))
+    );
+}
+
+#[test]
+fn footer() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.options.permissions = Some("acceptEdits".into());
+    app.status_extra = vec!["⎇ main · +14 −3".into()];
+    let tail = |s: String| {
+        s.lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    insta::assert_snapshot!("footer_accept_edits", tail(screen(&app, 120, 24)));
+    app.options.permissions = Some("plan".into());
+    app.options.mode = Some("team".into());
+    app.status_extra.clear();
+    insta::assert_snapshot!("footer_plan_team", tail(screen(&app, 120, 24)));
+}
+
+#[test]
+fn agent_cells_show_how_long_they_ran() {
+    let mut app = with_agents();
+    app.now = Some(time::macros::datetime!(2026-11-30 10:05:12 UTC));
+    let s = screen(&app, 140, 24);
+    assert!(s.contains("4m12s"), "claude started 10:01: {s}");
+    assert!(s.contains("2m12s"), "agy started 10:03");
+}

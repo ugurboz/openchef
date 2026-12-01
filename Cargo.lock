@@ -1862,6 +1862,7 @@ dependencies = [
  "openchef-daemon",
  "openchef-engine",
  "openchef-fake",
+ "openchef-permissions",
  "openchef-quota",
  "openchef-runtime",
  "openchef-sandbox",

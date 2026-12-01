@@ -17,11 +17,17 @@ use clap::CommandFactory as _;
 use crate::cli::{Cli, Command, McpCommand, PENDING};
 use crate::{Deps, exit};
 
-/// The layout the TUI opens with: `[tui] layout`, or the default when the config is
-/// missing or invalid (`openchef doctor` reports an invalid config; the TUI still opens).
-fn tui_layout(paths: &openchef_config::Paths) -> openchef_config::Layout {
-    openchef_config::Config::load(&paths.config)
-        .map_or_else(|_| openchef_config::Layout::default(), |c| c.tui.layout)
+/// What the TUI starts with: `[tui]` from `config.toml` and the settings' default
+/// permission mode for this directory. A missing or invalid file gives the defaults
+/// (`openchef doctor` reports it; the TUI still opens).
+fn tui_start(paths: &openchef_config::Paths) -> openchef_tui::Start {
+    let tui = openchef_config::Config::load(&paths.config)
+        .map_or_else(|_| openchef_config::Tui::default(), |c| c.tui);
+    let cwd = std::env::current_dir().ok();
+    let permissions = openchef_permissions::load(Some(&paths.settings), cwd.as_deref())
+        .map_or_else(|_| openchef_core::PermissionMode::Manual, |p| p.mode)
+        .to_string();
+    openchef_tui::Start { tui, permissions }
 }
 
 /// Runs the parsed command and returns its exit code.
@@ -37,7 +43,7 @@ pub(crate) fn dispatch(
         None => {
             if terminal(deps) {
                 let paths = deps.paths(cli.home.as_ref())?;
-                openchef_tui::run(tasks::tui_connect(deps, &paths), None, tui_layout(&paths))?;
+                openchef_tui::run(tasks::tui_connect(deps, &paths), None, tui_start(&paths))?;
                 return Ok(exit::OK);
             }
             write!(out, "{}", Cli::command().render_long_help())?;
@@ -113,7 +119,7 @@ pub(crate) fn dispatch(
                 openchef_tui::run(
                     tasks::tui_connect(deps, &paths),
                     Some(request),
-                    tui_layout(&paths),
+                    tui_start(&paths),
                 )?;
                 return Ok(exit::OK);
             }

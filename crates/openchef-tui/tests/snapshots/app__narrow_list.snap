@@ -12,5 +12,5 @@ expression: "screen(&app, 60, 12)"
 ────────────────────────────────────────────────────────────
  › type a request, or / for commands (i to start typing)
 ────────────────────────────────────────────────────────────
- ↑↓ select · enter open · tab agents · / command · i request
- grid
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter
+ ◉ Chef — · grid · 0 agents

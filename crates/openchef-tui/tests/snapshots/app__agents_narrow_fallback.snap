@@ -16,5 +16,5 @@ expression: "screen(&app, 90, 16)"
 ──────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands (i to start typing)
 ──────────────────────────────────────────────────────────────────────────────────────────
- ←→ agent · enter full screen · tab tasks · ctrl+l layout · ctrl+b side · / command
- grid
+ manual (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · ctrl+l layou
+ ◉ Chef — · grid · 3 agents
