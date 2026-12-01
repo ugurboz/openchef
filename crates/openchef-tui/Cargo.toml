@@ -14,6 +14,7 @@ openchef-api.workspace = true
 openchef-config.workspace = true
 openchef-core.workspace = true
 openchef-engine.workspace = true
+openchef-quota.workspace = true
 openchef-runtime.workspace = true
 ratatui.workspace = true
 serde_json.workspace = true

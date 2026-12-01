@@ -3,25 +3,25 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 26)"
 ---
  ◉ OpenChef                                                                                         ● 1 task · 0 agents
- task aaaaaaaaa1 · debate                                                           │ Tasks
-● running  pipeline, team, high importance                                          │ ● aaaaaaaaa1 add rate limiting
-openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │ ✓ bbbbbbbbb2 older but finished
-add rate limiting                                                                   │
-debate turns 2 of 8                                                                 │
-                                                                                    │
+ task aaaaaaaaa1 · debate                                                           │ Quota
+● running  pipeline, team, high importance                                          │ reading…
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │
+add rate limiting                                                                   │ Tasks
+debate turns 2 of 8                                                                 │ ● aaaaaaaaa1 add rate limiting
+                                                                                    │ ✓ bbbbbbbbb2 older but finished
 Plan council                                                                        │
   round 1 · gpt (chatgpt-plus)                                                      │
     gpt/F1 [major] src/limit.rs:12  gpt/F1 is wrong  → fixed                        │
-                                                                                    │
-Step 1 · one · review                                                               │
-  round 1 · gpt (chatgpt-plus)                                                      │
-    F1 [blocker] src/limit.rs:12  F1 is wrong  → fixed                              │
-    F2 [major] src/limit.rs:12  F2 is wrong  → disputed: the test covers it         │
-  round 2 · gem (gemini)                                                            │
-    F3 [major] src/limit.rs:12  F3 is wrong  → dismissed: arbiter: not a defect     │
-                                                                                    │
-Integration audit                                                                   │
-  round 1 · verification, gem (gemini)                                              │
+                                                                                    │ Stage tree · aaaaaaaaa1
+Step 1 · one · review                                                               │                 ○
+  round 1 · gpt (chatgpt-plus)                                                      │         ╭───────┴───────╮
+    F1 [blocker] src/limit.rs:12  F1 is wrong  → fixed                              │         ●               ○
+    F2 [major] src/limit.rs:12  F2 is wrong  → disputed: the test covers it         │     ╭───┴───╮       ╭───┴───╮
+  round 2 · gem (gemini)                                                            │     ●       ●       ○       ○
+    F3 [major] src/limit.rs:12  F3 is wrong  → dismissed: arbiter: not a defect     │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+                                                                                    │   ●   ●   ●   ●   ●   ◉   ○   ○
+Integration audit                                                                   │ ◉ delivery › implement › last ste…
+  round 1 · verification, gem (gemini)                                              │ 8/15 stages
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands (i to start typing)

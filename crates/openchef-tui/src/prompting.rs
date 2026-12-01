@@ -114,7 +114,10 @@ impl App {
                 self.notice = Some(set("permissions", Some(&p)));
                 self.options.permissions = Some(p);
             }
-            Command::Quota => return vec![Cmd::Quota],
+            Command::Quota => {
+                self.quota_popup = true;
+                return vec![Cmd::Quota];
+            }
             Command::Layout(l) => self.set_layout(l),
             Command::Help => self.popup = Some(help_popup()),
             Command::Cancel => return self.target("cancel").map(Cmd::Cancel).into_iter().collect(),

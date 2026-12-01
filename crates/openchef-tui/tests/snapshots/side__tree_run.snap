@@ -1,0 +1,13 @@
+---
+source: crates/openchef-tui/tests/side.rs
+expression: lines(&run)
+---
+                 ○
+         ╭───────┴───────╮
+         ·               ○
+     ╭───┴───╮       ╭───┴───╮
+     ·       ·       ○       ○
+   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+   ·   ·   ·   ·   ◉   ○   ○   ○
+ ◉ delivery › implement › first st…
+ 7/15 stages

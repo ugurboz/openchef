@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
-                                                                │ Tasks
- no agent is running                                            │ ● aaaaaaaaa1 add rate limiting
- type a┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc close ──┐shed
+                                                                │ Quota
+ no agent is running                                            │ reading…
+ type a┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc close ──┐
        │ question · task aaaaaaaaa1 · agent opus                                            │
-       │                                                                                    │
-       │ Which database?                                                                    │
+       │                                                                                    │ing
+       │ Which database?                                                                    │shed
        │                                                                                    │
        │   1. sqlite                                                                        │
        │   2. postgres                                                                      │

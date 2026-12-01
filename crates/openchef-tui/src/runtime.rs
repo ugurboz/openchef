@@ -91,6 +91,7 @@ where
             while let Ok(m) = messages.try_recv() {
                 batch.push(m);
             }
+            app.now = Some(time::OffsetDateTime::now_utc());
             for m in batch {
                 for c in app.update(m) {
                     if let Cmd::EditPlan { id, text } = c {

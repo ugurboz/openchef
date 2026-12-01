@@ -8,7 +8,9 @@ pub mod debate;
 pub mod input;
 mod prompting;
 mod runtime;
+pub mod side;
 pub mod transcript;
+pub mod tree;
 pub mod view;
 
 pub use app::{App, Cmd, Focus, Link, Modal, Msg, Opened, Options, Popup};

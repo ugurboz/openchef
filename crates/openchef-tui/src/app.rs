@@ -207,6 +207,10 @@ pub struct Opened {
 
 /// The whole TUI state.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent screen switches, not a state machine"
+)]
 pub struct App {
     /// The tasks, unfinished first, newest first.
     pub tasks: Vec<TaskWire>,
@@ -252,7 +256,18 @@ pub struct App {
     pub cell: usize,
     /// The focused agent fills the centre.
     pub zoom: bool,
+    /// The time now, set by the runtime before each update; countdowns use it.
+    pub now: Option<time::OffsetDateTime>,
+    /// Ticks since start: the quota refresh period and the stage tree's pulse.
+    pub ticks: u64,
+    /// The pools' quota, for the right column.
+    pub quota: Option<QuotaResult>,
+    /// `/quota` asked for the popup with the next answer.
+    pub quota_popup: bool,
 }
+
+/// Ticks between two quota refreshes.
+pub const QUOTA_EVERY: u64 = 15;
 
 impl Default for App {
     fn default() -> Self {
@@ -279,6 +294,10 @@ impl Default for App {
             watching: BTreeSet::new(),
             cell: 0,
             zoom: false,
+            now: None,
+            ticks: 0,
+            quota: None,
+            quota_popup: false,
         }
     }
 }
@@ -313,13 +332,20 @@ impl App {
                 self.rows = rows;
                 Vec::new()
             }
-            Msg::Tick => self.refresh(),
+            Msg::Tick => {
+                self.ticks += 1;
+                let mut cmds = self.refresh();
+                if !cmds.is_empty() && self.ticks.is_multiple_of(QUOTA_EVERY) {
+                    cmds.push(Cmd::Quota);
+                }
+                cmds
+            }
             Msg::Connected => {
                 self.link = Link::Up;
                 self.notice = None;
                 // A new connection has no watches: the task list re-establishes them.
                 self.watching.clear();
-                let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals];
+                let mut cmds = vec![Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Quota];
                 if let Some(o) = &self.opened {
                     self.watching.insert(o.id.clone());
                     cmds.push(Cmd::Watch(o.id.clone()));
@@ -384,7 +410,10 @@ impl App {
                 self.refresh()
             }
             Msg::Quota(q) => {
-                self.popup = Some(crate::prompting::quota_popup(&q));
+                if std::mem::take(&mut self.quota_popup) {
+                    self.popup = Some(crate::prompting::quota_popup(&q));
+                }
+                self.quota = Some(*q);
                 Vec::new()
             }
             Msg::Approvals(list) => {

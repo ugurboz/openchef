@@ -55,7 +55,7 @@ fn status_icon(status: &str) -> &'static str {
 }
 
 /// A runtime's glyph and colour, as the mockup draws them.
-fn runtime_mark(runtime: &str) -> (&'static str, Style) {
+pub(crate) fn runtime_mark(runtime: &str) -> (&'static str, Style) {
     match runtime {
         "claude" => ("✻", Style::new().fg(ACCENT)),
         "codex" => ("◆", Style::new().fg(Color::Indexed(110))),
@@ -187,7 +187,43 @@ fn right_column(app: &App, f: &mut Frame<'_>, area: Rect) {
     let block = Block::new().borders(Borders::LEFT).border_style(dim());
     let inner = block.inner(area);
     f.render_widget(block, area);
-    list(app, f, inner);
+    let mut quota = vec![title("Quota", false)];
+    match &app.quota {
+        Some(q) if !q.pools.is_empty() => {
+            for p in &q.pools {
+                quota.extend(crate::side::quota_lines(p, app.now));
+            }
+        }
+        Some(_) => quota.push(Line::styled(" no pools observed yet", dim())),
+        None => quota.push(Line::styled(" reading…", dim())),
+    }
+    let staged = stage_task(app);
+    let tree = staged.map_or_else(Vec::new, |d| {
+        let pulse = !app.agents().is_empty() && app.ticks % 2 == 1;
+        let mut lines = vec![title(&format!("Stage tree · {}", d.task.id), false)];
+        lines.extend(crate::side::stage_lines(d, pulse));
+        lines
+    });
+    let rows = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    let [quota_area, gap, tasks_area, tree_area] = Layout::vertical([
+        Constraint::Length(rows(quota.len())),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(rows(tree.len())),
+    ])
+    .areas(inner);
+    let _ = gap; // an empty line between the sections
+    f.render_widget(Paragraph::new(quota), quota_area);
+    list(app, f, tasks_area);
+    f.render_widget(Paragraph::new(tree), tree_area);
+}
+
+/// The task whose stage tree shows: the opened one, else the newest the centre follows.
+fn stage_task(app: &App) -> Option<&openchef_api::TaskDetail> {
+    if let Some(d) = app.opened.as_ref().and_then(|o| o.detail.as_ref()) {
+        return Some(d);
+    }
+    app.tasks.iter().find_map(|t| app.details.get(&t.id))
 }
 
 /// The running agents, arranged by the layout.
@@ -571,14 +607,16 @@ fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
         .iter()
         .map(|t| {
             let title = first_line(&t.prompt, width.saturating_sub(14).max(8));
-            ListItem::new(Line::from(vec![
+            let mut lines = vec![Line::from(vec![
                 Span::styled(
                     format!(" {} ", status_icon(&t.status)),
                     status_style(&t.status),
                 ),
                 Span::styled(format!("{} ", t.id), dim()),
                 Span::raw(title),
-            ]))
+            ])];
+            lines.extend(crate::side::task_lines(t, app.details.get(&t.id), app.now));
+            ListItem::new(lines)
         })
         .collect();
     let mut state = ListState::default().with_selected(Some(app.selected));
