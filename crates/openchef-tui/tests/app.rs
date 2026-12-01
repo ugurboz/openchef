@@ -1091,6 +1091,37 @@ fn welcome_when_there_is_nothing_yet() {
     insta::assert_snapshot!("welcome", screen(&app, 120, 24));
 }
 
+/// D-049 acceptance: the empty screen says what kind of folder new tasks run in.
+#[test]
+fn welcome_names_the_folder_kind() {
+    for (name, kind) in [
+        ("welcome_git", "git repository"),
+        ("welcome_folder", "folder — changes tracked by OpenChef"),
+        ("welcome_plain", "large folder — not tracked"),
+    ] {
+        let mut app = App::default();
+        app.update(Msg::Connected);
+        app.update(Msg::Tasks(Vec::new()));
+        app.cwd = "/work/notes".into();
+        app.cwd_kind = Some(kind.to_owned());
+        insta::assert_snapshot!(name, screen(&app, 120, 24));
+    }
+}
+
+/// D-049 acceptance: a request naming a project offers to move there first.
+#[test]
+fn the_folder_offer() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sahabook")).unwrap();
+    let mut app = connected();
+    app.cwd = "/work/notes".into();
+    app.roots = vec![root.path().to_path_buf()];
+    typed(&mut app, "fix login in sahabook");
+    // A fixed path keeps the snapshot the same on every machine.
+    app.offer.as_mut().unwrap().dir = "/work/sahabook".into();
+    insta::assert_snapshot!("folder_offer", screen(&app, 120, 24));
+}
+
 #[test]
 fn no_color_drops_every_colour() {
     let mut app = with_agents();

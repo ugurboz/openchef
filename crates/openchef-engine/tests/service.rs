@@ -2856,3 +2856,40 @@ async fn undo_after_a_cancelled_task_keeps_a_copy() {
     );
     stop(&s).await;
 }
+
+/// D-049 acceptance: a pipeline in a folder plans, runs and is reviewed on the shadow's
+/// diff by the other provider, all in place and without writing into the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_pipeline_is_reviewed_on_the_shadow_diff() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let plan = serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
+        "files": ["out.txt"], "verify": "git --version", "size": "small", "importance": "normal",
+        "reason": "r"}]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let t = s
+        .pipeline(
+            RunRequest {
+                dir: dir.clone(),
+                ..e.run("reviewed")
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Folder);
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    e.claude.push([Turn::editing("wrote it", write_file)]);
+    e.codex.push([Turn::completed(review_answer(&[]))]);
+    let _approved = s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let review_turn = e.codex.turns()[0].clone();
+    assert!(
+        review_turn.contains("You are the reviewer") && review_turn.contains("out.txt"),
+        "the reviewer sees the shadow's diff: {review_turn}"
+    );
+    assert!(dir.join("out.txt").exists());
+    assert!(!dir.join(".git").exists() && !dir.join(".openchef").exists());
+    stop(&s).await;
+}

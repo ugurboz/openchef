@@ -805,6 +805,27 @@ mod tests {
         ));
     }
 
+    /// The size guard also counts bytes: more than 1 GiB to track is not tracked (a
+    /// sparse file keeps the test fast).
+    #[tokio::test]
+    async fn more_than_a_gibibyte_is_not_tracked() {
+        let home = tempfile::tempdir().unwrap();
+        let base = env(home.path());
+        let folder = tempfile::tempdir().unwrap();
+        let big = std::fs::File::create(folder.path().join("video.raw")).unwrap();
+        big.set_len(super::MAX_BYTES + 1).unwrap();
+        drop(big);
+        let shadows = tempfile::tempdir().unwrap();
+        let git_dir = shadows.path().join("t8.git");
+        let got = track_with(&base, folder.path(), &git_dir, "openchef/t8", None)
+            .await
+            .unwrap();
+        let Tracked::Untracked { reason, .. } = got else {
+            panic!("too many bytes")
+        };
+        assert!(reason.contains("1 GiB"), "{reason}");
+    }
+
     /// A repository inside the folder would be invisible to review and undo.
     #[tokio::test]
     async fn a_repository_inside_the_folder_is_refused() {
