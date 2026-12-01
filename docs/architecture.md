@@ -832,8 +832,13 @@ line (Chef, layout, agents, waiting requests). A custom status line works as Cla
 Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
 on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at
 most one run at a time, at most once a second, 1 s timeout; its first two lines show
-under the status line, a failure as one dim line. Approvals are a modal that must be focused to answer (no global
-single-key approvals).
+under the status line, a failure as one dim line. An agent whose request waits gets a yellow stripe and the request at the
+bottom of its cell, and the task list a `⚠ N waiting` badge. Above the input, the newest
+notable event (integration, stagnation, quota wait, request, task ending; `ctrl+e` lists
+the last 50). With no tasks yet the centre shows the icon (the stage tree at three
+levels, lit node by node; SVG in `docs/assets/openchef.svg`), a welcome line and example
+requests. `NO_COLOR` draws without colours; every state keeps its glyph. Approvals are a
+modal that must be focused to answer (no global single-key approvals).
 
 Graphical clients (a Tauri desktop app, a local web view, an editor extension) are
 post-v1 (§22). They will be ordinary clients of the daemon API (§12.3), so they need no

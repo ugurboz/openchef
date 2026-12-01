@@ -580,6 +580,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             layout: start.tui.layout,
             statusline: start.tui.statusline,
             default_permissions: start.permissions,
+            no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
             ..App::default()
         };
         if let Ok(size) = terminal.size() {

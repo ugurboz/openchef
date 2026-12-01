@@ -6,7 +6,7 @@ expression: "screen(&app, 100, 20)"
                                                                 │ Quota
  no agent is running                                            │ reading…
  type a┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc close ──┐
-       │ question · task aaaaaaaaa1 · agent opus                                            │
+       │ question · task aaaaaaaaa1 · agent opus                                            │pen
        │                                                                                    │ing
        │ Which database?                                                                    │shed
        │                                                                                    │

@@ -121,6 +121,13 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     if let Some(m) = &app.modal {
         modal(app, m, f, body);
     }
+    if app.no_color {
+        // https://no-color.org: keep bold and reverse, drop every colour.
+        for cell in &mut f.buffer_mut().content {
+            cell.fg = Color::Reset;
+            cell.bg = Color::Reset;
+        }
+    }
 }
 
 /// `◉ OpenChef · <dir>` on the left, the daemon and the counts on the right; the
@@ -248,6 +255,10 @@ fn elapsed(app: &App, started: &str) -> String {
 fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
     let agents = app.agents();
     if agents.is_empty() {
+        if app.tasks.is_empty() {
+            welcome(app, f, area);
+            return;
+        }
         let lines = vec![
             Line::raw(""),
             Line::styled(" no agent is running", dim()),
@@ -259,14 +270,7 @@ fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
     if app.zoom {
-        cell(
-            &agents[at],
-            &elapsed(app, &agents[at].attempt.started_at),
-            true,
-            focused,
-            f,
-            area,
-        );
+        cell(app, &agents[at], true, focused, f, area);
         return;
     }
     match app.layout {
@@ -291,6 +295,55 @@ fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
     }
 }
 
+/// No tasks yet: the icon, one line of welcome and three example requests, centred.
+fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let lit = if app.link == Link::Up {
+        usize::try_from(app.ticks % 8).unwrap_or(0)
+    } else {
+        0
+    };
+    let mut lines: Vec<Line<'_>> = crate::icon::lines(lit)
+        .into_iter()
+        .map(|l| Line::styled(format!("{l:<13}"), Style::new().fg(ACCENT)).centered())
+        .collect();
+    lines.push(Line::raw(""));
+    lines.push(
+        Line::styled(
+            "What should we build? Type it below; OpenChef plans it.",
+            Style::new(),
+        )
+        .centered(),
+    );
+    lines.push(Line::raw(""));
+    let examples = [
+        "add a refund when a booking is cancelled",
+        "/run fix the flaky login test",
+        "/layout tabs   /quota   /help",
+    ];
+    let widest = examples
+        .iter()
+        .map(|e| e.chars().count())
+        .max()
+        .unwrap_or(0);
+    for example in examples {
+        lines.push(
+            Line::from(vec![
+                Span::styled("› ", Style::new().fg(ACCENT)),
+                Span::styled(format!("{example:<widest$}"), dim()),
+            ])
+            .centered(),
+        );
+    }
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let top = area.y + area.height.saturating_sub(height) / 2;
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect::new(area.x, top, area.width, height),
+    );
+}
+
 /// The grid's rows: the first agent alone on top, up to three below.
 fn grid_rows(count: usize) -> (usize, usize) {
     let shown = count.min(crate::agents::GRID_MAX);
@@ -309,14 +362,7 @@ fn grid_fits(count: usize, area: Rect) -> bool {
 fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let (_, below) = grid_rows(agents.len());
     if below == 0 {
-        cell(
-            &agents[0],
-            &elapsed(app, &agents[0].attempt.started_at),
-            at == 0,
-            focused,
-            f,
-            area,
-        );
+        cell(app, &agents[0], at == 0, focused, f, area);
         return;
     }
     let [top, between, bottom] = Layout::vertical([
@@ -325,14 +371,7 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         Constraint::Min(1),
     ])
     .areas(area);
-    cell(
-        &agents[0],
-        &elapsed(app, &agents[0].attempt.started_at),
-        at == 0,
-        focused,
-        f,
-        top,
-    );
+    cell(app, &agents[0], at == 0, focused, f, top);
     f.render_widget(Paragraph::new(rule(between.width)), between);
     let columns = u32::try_from(below).unwrap_or(1);
     let cells = Layout::horizontal((0..below).map(|_| Constraint::Ratio(1, columns))).split(bottom);
@@ -341,14 +380,7 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         let block = Block::new().borders(borders).border_style(dim());
         let inner = block.inner(*r);
         f.render_widget(block, *r);
-        cell(
-            &agents[i + 1],
-            &elapsed(app, &agents[i + 1].attempt.started_at),
-            at == i + 1,
-            focused,
-            f,
-            inner,
-        );
+        cell(app, &agents[i + 1], at == i + 1, focused, f, inner);
     }
     let hidden = agents.len().saturating_sub(crate::agents::GRID_MAX);
     if hidden > 0 {
@@ -384,14 +416,7 @@ fn tabs(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
     let block = Block::new().borders(Borders::TOP).border_style(dim());
     let inner = block.inner(rest);
     f.render_widget(block, rest);
-    cell(
-        &agents[at],
-        &elapsed(app, &agents[at].attempt.started_at),
-        true,
-        focused,
-        f,
-        inner,
-    );
+    cell(app, &agents[at], true, focused, f, inner);
 }
 
 fn agent_list(
@@ -428,19 +453,53 @@ fn agent_list(
     let block = Block::new().borders(Borders::LEFT).border_style(dim());
     let inner = block.inner(right);
     f.render_widget(block, right);
-    cell(
-        &agents[at],
-        &elapsed(app, &agents[at].attempt.started_at),
-        true,
-        focused,
-        f,
-        inner,
-    );
+    cell(app, &agents[at], true, focused, f, inner);
 }
 
 /// One agent: `glyph runtime · model   task › step › role`, then its latest events.
-fn cell(a: &Agent<'_>, since: &str, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
-    let [head, stream] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
+    let since = &elapsed(app, &a.attempt.started_at);
+    // A request of this agent waits: a warn stripe and the question at the bottom.
+    let asks = app
+        .approvals
+        .iter()
+        .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
+    let area = if asks.is_some() {
+        let block = Block::new()
+            .borders(Borders::LEFT)
+            .border_set(ratatui::symbols::border::THICK)
+            .border_style(Style::new().fg(Color::Yellow));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        inner
+    } else {
+        area
+    };
+    let [head, stream, ask] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(u16::from(asks.is_some())),
+    ])
+    .areas(area);
+    if let Some(r) = asks {
+        let what = r
+            .tool
+            .as_deref()
+            .map_or_else(|| r.summary.clone(), |t| format!("{t}({})", r.summary));
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!(
+                        " ⚠ wants: {}",
+                        first_line(&what, usize::from(ask.width).saturating_sub(25))
+                    ),
+                    Style::new().fg(Color::Yellow),
+                ),
+                Span::styled("  a to answer", dim()),
+            ])),
+            ask,
+        );
+    }
     let (glyph, style) = runtime_mark(&a.attempt.runtime);
     let marker = if selected && focused { "›" } else { " " };
     let label_style = if selected {
@@ -599,6 +658,20 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
+    if app.notice.is_none()
+        && let Some(last) = app.happenings.last()
+    {
+        let width = usize::from(area.width).saturating_sub(18);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" event ", dim()),
+                Span::raw(first_line(last, width)),
+                Span::styled("  ctrl+e all", dim()),
+            ])),
+            area,
+        );
+        return;
+    }
     if let Some(n) = &app.notice {
         f.render_widget(
             Paragraph::new(Line::styled(
@@ -643,10 +716,14 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
 
 fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    f.render_widget(
-        Paragraph::new(title("Tasks", app.focus == Focus::List)),
-        head,
-    );
+    let mut heading = title("Tasks", app.focus == Focus::List);
+    if !app.approvals.is_empty() {
+        heading.spans.push(Span::styled(
+            format!("  ⚠ {} waiting · a to open", app.approvals.len()),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    f.render_widget(Paragraph::new(heading), head);
     if app.tasks.is_empty() {
         let hint = Paragraph::new(vec![
             Line::styled(" no tasks yet", dim()),
