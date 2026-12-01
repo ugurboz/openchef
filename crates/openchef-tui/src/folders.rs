@@ -62,7 +62,7 @@ pub fn named(prompt: &str, cwd: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
     let words: Vec<String> = prompt.split_whitespace().map(trim).collect();
     let paths = words
         .iter()
-        .filter(|w| w.starts_with("~/") || w.starts_with('/'))
+        .filter(|w| w.starts_with("~/") || w.starts_with('/') || Path::new(w).is_absolute())
         .filter_map(|w| expand(w).canonicalize().ok())
         .filter(|d| d.is_dir());
     let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();

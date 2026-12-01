@@ -47,7 +47,9 @@ fn windows(p: &Path) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::{is_system, windows};
+    #[cfg(unix)]
+    use super::is_system;
+    use super::windows;
 
     #[cfg(unix)]
     #[test]
