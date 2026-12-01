@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use openchef_config::Paths;
-use openchef_core::{AttemptRole, Mode, PermissionMode, Task};
-use openchef_permissions::Evaluator;
+use openchef_core::{AttemptRole, Backend, Mode, PermissionMode, Task, Workspace};
+use openchef_permissions::{Evaluator, Scope};
 use openchef_runtime::INVARIANT_DENY_RULES;
 
 /// Why `bypassPermissions` was refused for a task.
@@ -99,8 +99,14 @@ impl Policies {
             .chain(policy.deny.iter().map(|r| r.raw.clone()))
             .collect();
         let ask_rules = policy.ask.iter().map(|r| r.raw.clone()).collect();
+        let scope = match (t.workspace, t.backend) {
+            (Workspace::Git, _) => Scope::Workspace,
+            (Workspace::Folder | Workspace::Plain, Backend::Local) => Scope::Anywhere,
+            (Workspace::Folder | Workspace::Plain, Backend::Sandbox) => Scope::Sandboxed,
+        };
         let eval = Evaluator::new(policy, workspace, &self.home, self.private.clone())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .with_scope(scope);
         Ok(SessionPolicy {
             mode,
             eval: Arc::new(eval),
@@ -121,7 +127,7 @@ pub(crate) mod tests {
     use openchef_runtime::INVARIANT_DENY_RULES;
     use time::OffsetDateTime;
 
-    use super::{BYPASS_OUTSIDE_WORKTREE, Policies};
+    use super::{BYPASS_OUTSIDE_WORKTREE, Policies, Workspace};
 
     /// Policies with `settings` as the user file, and a workspace with a `.git`.
     pub(crate) fn test_policies(dir: &Path, settings: &str) -> (Policies, PathBuf) {
@@ -250,6 +256,32 @@ pub(crate) mod tests {
                 "{role} may not edit"
             );
         }
+    }
+
+    /// D-049: a folder task's agent may change files outside its folder; a git task's
+    /// may not.
+    #[test]
+    fn folder_tasks_work_anywhere() {
+        use openchef_permissions::{Decision, Request};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let outside = Request {
+            tool: "Edit".into(),
+            command: None,
+            paths: vec![dir.path().join("elsewhere.txt")],
+            url: None,
+        };
+        let mut t = test_task(&ws, PermissionMode::AcceptEdits);
+        let decide = |t: &Task| {
+            pols.session(t, openchef_core::AttemptRole::Implement)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .eval
+                .evaluate(&outside)
+                .decision
+        };
+        assert_eq!(decide(&t), Decision::Deny, "git task");
+        t.workspace = Workspace::Folder;
+        assert_eq!(decide(&t), Decision::Allow, "folder task");
     }
 
     #[test]

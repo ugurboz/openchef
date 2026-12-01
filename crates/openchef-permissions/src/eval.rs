@@ -86,10 +86,23 @@ pub struct Request {
     pub url: Option<String>,
 }
 
+/// Where an agent may work without asking (D-049).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    /// A git task: inside its worktree; edits elsewhere are refused, reads ask.
+    #[default]
+    Workspace,
+    /// A folder task: anywhere, but system paths ask.
+    Anywhere,
+    /// A sandboxed folder task: the sandbox bounds it, so nothing asks.
+    Sandboxed,
+}
+
 /// Decides requests for one workspace.
 #[derive(Debug, Clone)]
 pub struct Evaluator {
     policy: Policy,
+    scope: Scope,
     workspace: PathBuf,
     home: PathBuf,
     /// Directories no agent may read: OpenChef's own state and secrets.
@@ -134,11 +147,19 @@ impl Evaluator {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             policy,
+            scope: Scope::Workspace,
             workspace: workspace.components().collect(),
             home: home.to_path_buf(),
             private,
             invariant,
         })
+    }
+
+    /// The same evaluator for a task with `scope` (D-049).
+    #[must_use]
+    pub fn with_scope(mut self, scope: Scope) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// The effective permission mode.
@@ -157,7 +178,14 @@ impl Evaluator {
         } else {
             self.other(req)
         };
-        self.apply_mode(req, v)
+        let v = self.apply_mode(req, v);
+        if self.scope == Scope::Sandboxed && v.decision == Decision::Ask {
+            return Verdict::new(
+                Decision::Allow,
+                format!("{} (the sandbox bounds this folder task)", v.reason),
+            );
+        }
+        v
     }
 
     /// Applies the mode to what the rules said (§9.1, §9.3):
@@ -377,7 +405,9 @@ impl Evaluator {
                 format!("OpenChef's own files are off limits: {}", given.display()),
             ));
         }
+        let anywhere = self.scope != Scope::Workspace;
         if is_edit(tool)
+            && (inside || !anywhere)
             && let Some(why) = pathguard::check(&self.workspace, &given).map_err(unchecked)?
         {
             return Err(Verdict::by(Decision::Deny, "invariant: workspace", why));
@@ -414,7 +444,16 @@ impl Evaluator {
         if let Some(r) = first(&self.policy.allow, matcher(&judged)) {
             return Ok(Verdict::by(Decision::Allow, r.raw.clone(), ""));
         }
-        if inside {
+        if anywhere
+            && (crate::system::is_system(&resolved, &self.home)
+                || crate::system::is_system(&given, &self.home))
+        {
+            return Ok(Verdict::new(
+                Decision::Ask,
+                format!("{shown} is a system path"),
+            ));
+        }
+        if inside || anywhere {
             Ok(Verdict::allow())
         } else {
             Ok(Verdict::new(

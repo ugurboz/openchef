@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use openchef_core::PermissionMode;
 use openchef_permissions::shell::split;
 use openchef_permissions::{
-    Decision, Error, Evaluator, LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, Request, Rule, load,
+    Decision, Error, Evaluator, LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, Request, Rule, Scope,
+    load,
 };
 
 /// The filesystem root as tests spell it: "" on Unix, "C:" on Windows.
@@ -496,4 +497,71 @@ fn symlinked_paths() {
         let v = e.evaluate(&file(tool, &path.to_string_lossy()));
         assert_eq!(v.decision, want, "{tool} {}: {}", path.display(), v.reason);
     }
+}
+
+/// D-049: a folder task works anywhere except system paths, which ask; OpenChef's own
+/// files and deny rules still refuse; git tasks keep refusing edits outside.
+#[test]
+fn folder_scope() {
+    let system = if cfg!(windows) {
+        r"C:\Windows\win.ini"
+    } else {
+        "/etc/hosts"
+    };
+    let elsewhere = format!("{ROOT}/data/notes.txt");
+    let private = format!("{}/.openchef/state.db", home());
+    let deny = abs_rule("Edit", "/data/secret.txt");
+    let p = || policy(PermissionMode::AcceptEdits, &[], &[], &[&deny]);
+
+    let folder = evaluator(p()).with_scope(Scope::Anywhere);
+    assert_eq!(
+        folder.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Allow
+    );
+    assert_eq!(
+        folder.evaluate(&file("Read", &elsewhere)).decision,
+        Decision::Allow
+    );
+    let v = folder.evaluate(&file("Edit", system));
+    assert_eq!(v.decision, Decision::Ask, "{v:?}");
+    assert!(v.reason.contains("system path"), "{v:?}");
+    assert_eq!(
+        folder.evaluate(&file("Read", &private)).decision,
+        Decision::Deny
+    );
+    let secret = format!("{ROOT}/data/secret.txt");
+    assert_eq!(
+        folder.evaluate(&file("Edit", &secret)).decision,
+        Decision::Deny
+    );
+
+    let git = evaluator(p());
+    assert_eq!(
+        git.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Deny
+    );
+    assert_eq!(
+        git.evaluate(&file("Read", &elsewhere)).decision,
+        Decision::Ask
+    );
+
+    let boxed = evaluator(p()).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        boxed.evaluate(&file("Edit", system)).decision,
+        Decision::Allow
+    );
+    assert_eq!(
+        boxed.evaluate(&bash("make deploy")).decision,
+        Decision::Allow
+    );
+    assert_eq!(
+        boxed.evaluate(&file("Read", &private)).decision,
+        Decision::Deny
+    );
+    let plan = evaluator(policy(PermissionMode::Plan, &[], &[], &[])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        plan.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Deny,
+        "plan stays read-only"
+    );
 }
