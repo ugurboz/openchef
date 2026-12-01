@@ -2,10 +2,10 @@
 //! and Chef or runtime (rows), with the active profile and the selection strategy on
 //! top. Every cell starts `auto` and shows what the router would choose.
 
-use std::fmt::Write as _;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use openchef_api::{PinWire, SettingsWire};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 
 use crate::app::{App, Cmd, Modal};
 
@@ -42,9 +42,20 @@ fn cell<'a>(s: &'a mut SettingsWire, column: &str, target: &str) -> &'a mut PinW
     &mut s.pins[last]
 }
 
-/// The value shown for a pinned part, or `auto → <preview>`.
+/// One part of a cell: the value, and whether the user pinned it (else OpenChef
+/// chooses, and the value is what it would choose now).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// The model or effort; `default` (the CLI's own model) or `—` when nothing
+    /// resolves.
+    pub value: String,
+    /// Set by the user rather than `auto`.
+    pub pinned: bool,
+}
+
+/// The model and effort shown for one cell.
 #[must_use]
-pub fn shown(s: &SettingsWire, column: &str, target: &str) -> (String, String) {
+pub fn shown(s: &SettingsWire, column: &str, target: &str) -> (Part, Part) {
     let pin = s
         .pins
         .iter()
@@ -53,18 +64,31 @@ pub fn shown(s: &SettingsWire, column: &str, target: &str) -> (String, String) {
         .preview
         .iter()
         .find(|p| p.column == column && p.target == target);
-    let model = pin.and_then(|p| p.model.clone()).unwrap_or_else(|| {
-        let resolved = preview.map_or("", |p| p.model.as_str());
-        if resolved.is_empty() {
-            "auto".to_owned()
-        } else {
-            format!("auto→{resolved}")
-        }
-    });
-    let effort = pin.and_then(|p| p.effort.clone()).unwrap_or_else(|| {
-        preview.map_or_else(|| "auto".to_owned(), |p| format!("auto→{}", p.effort))
-    });
-    (model, effort)
+    let part = |pinned: Option<String>, resolved: Option<&str>, none: &str| match pinned {
+        Some(value) => Part {
+            value,
+            pinned: true,
+        },
+        None => Part {
+            value: resolved
+                .filter(|r| !r.is_empty())
+                .map_or_else(|| none.to_owned(), str::to_owned),
+            pinned: false,
+        },
+    };
+    (
+        // An agent without a model runs its CLI's own default.
+        part(
+            pin.and_then(|p| p.model.clone()),
+            preview.map(|p| p.model.as_str()),
+            "default",
+        ),
+        part(
+            pin.and_then(|p| p.effort.clone()),
+            preview.map(|p| p.effort.as_str()),
+            "—",
+        ),
+    )
 }
 
 impl App {
@@ -166,49 +190,159 @@ impl App {
     }
 }
 
-/// The picker as lines, the selected row and cell marked with `›` and `[…]`.
-#[must_use]
-pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<String> {
-    let Some(s) = s else {
-        return vec!["reading the matrix…".to_owned()];
+/// Width of the row labels.
+const LABEL: usize = 11;
+/// Width of a model, then of an effort, inside a column.
+const MODEL_W: usize = 9;
+const EFFORT_W: usize = 8;
+/// Width of one profile column.
+const COLUMN_W: usize = MODEL_W + EFFORT_W + 3;
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+
+fn accent() -> Style {
+    Style::new().fg(crate::view::ACCENT)
+}
+
+/// A row's label, `›` and accent when selected.
+fn label(text: &str, selected: bool) -> Vec<Span<'static>> {
+    if selected {
+        vec![
+            Span::styled(" › ", accent()),
+            Span::styled(
+                format!("{text:<LABEL$}"),
+                accent().add_modifier(Modifier::BOLD),
+            ),
+        ]
+    } else {
+        vec![Span::raw("   "), Span::raw(format!("{text:<LABEL$}"))]
+    }
+}
+
+/// A choice row: every option, the current one marked; ←→ changes it when selected.
+fn choices(
+    name: &str,
+    options: &[&str],
+    current: &str,
+    selected: bool,
+    note: &str,
+) -> Line<'static> {
+    let mut spans = label(name, selected);
+    for o in options {
+        let style = if *o == current {
+            accent().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            dim()
+        };
+        spans.push(Span::styled(format!(" {o} "), style));
+        spans.push(Span::raw(" "));
+    }
+    if !note.is_empty() {
+        spans.push(Span::styled(format!("  {note}"), dim()));
+    }
+    Line::from(spans)
+}
+
+/// One part of a cell: a pin bright, an `auto` choice dim.
+fn part(p: &Part, width: usize, selected: bool) -> Span<'static> {
+    let text = format!("{:<width$}", p.value);
+    let style = match (p.pinned, selected) {
+        (true, true) => accent().add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        (false, true) => Style::new().add_modifier(Modifier::REVERSED),
+        (true, false) => accent().add_modifier(Modifier::BOLD),
+        (false, false) => dim(),
     };
-    let mark = |r: usize| if r == row { "›" } else { " " };
+    Span::styled(text, style)
+}
+
+/// The picker: the profile and selection as choices, then one row per Chef and runtime
+/// with model and effort under each profile. `auto` values are dim (what OpenChef would
+/// pick now), pins bright; the selected cell is reversed.
+#[must_use]
+pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'static>> {
+    let Some(s) = s else {
+        return vec![Line::styled(" reading the matrix…", dim())];
+    };
+    let profile = s.profile.as_deref().unwrap_or("auto");
+    let strategy = s.strategy.as_deref().unwrap_or("auto");
     let mut out = vec![
-        format!(
-            "{} profile    {}   (←→ change)",
-            mark(0),
-            s.profile.as_deref().unwrap_or("auto (each pool's own)")
+        Line::raw(""),
+        choices(
+            "profile",
+            &PROFILES[..PROFILES.len() - 1],
+            profile,
+            row == 0,
+            if profile == "auto" {
+                "each pool picks its own"
+            } else {
+                ""
+            },
         ),
-        format!(
-            "{} selection  {}",
-            mark(1),
-            s.strategy.as_deref().unwrap_or("auto")
+        choices(
+            "selection",
+            &STRATEGIES[..STRATEGIES.len() - 1],
+            strategy,
+            row == 1,
+            "",
         ),
-        String::new(),
-        format!(
-            "  {:<9}{:<26}{:<26}{:<26}",
-            "", COLUMNS[0], COLUMNS[1], COLUMNS[2]
-        ),
+        Line::raw(""),
     ];
+    let pad = " ".repeat(LABEL + 3);
+    let mut heads = vec![Span::raw(pad.clone())];
+    let mut subs = vec![Span::raw(pad)];
+    for (c, col) in COLUMNS.iter().enumerate() {
+        let active = *col == profile;
+        let style = if active || (row >= HEAD_ROWS && c == column) {
+            accent().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::BOLD)
+        };
+        let name = if active {
+            format!("{col} ●")
+        } else {
+            (*col).to_owned()
+        };
+        heads.push(Span::styled(format!("{name:<COLUMN_W$}"), style));
+        subs.push(Span::styled(
+            format!("{:<MODEL_W$} {:<EFFORT_W$}  ", "model", "effort"),
+            dim(),
+        ));
+    }
+    out.push(Line::from(heads));
+    out.push(Line::from(subs));
     for (i, target) in s.targets.iter().enumerate() {
         let r = HEAD_ROWS + i;
-        let mut line = format!("{} {target:<9}", mark(r));
+        if i == 1 && s.targets.first().is_some_and(|t| t == "chef") {
+            // Chef supervises the others: set apart from the runtimes.
+            out.push(Line::styled(
+                format!("   {}", "┄".repeat(LABEL + COLUMN_W * COLUMNS.len())),
+                dim(),
+            ));
+        }
+        let mut spans = label(target, r == row);
         for (c, col) in COLUMNS.iter().enumerate() {
             let (model, effort) = shown(s, col, target);
-            let text = format!("{model} · {effort}");
-            let text = if r == row && c == column {
-                format!("[{text}]")
-            } else {
-                format!(" {text} ")
-            };
-            let _w = write!(line, "{text:<26}"); // writing to a String cannot fail
+            let here = r == row && c == column;
+            spans.push(part(&model, MODEL_W, here));
+            spans.push(Span::raw(" "));
+            spans.push(part(&effort, EFFORT_W, here));
+            spans.push(Span::raw("  "));
         }
-        out.push(line);
+        out.push(Line::from(spans));
     }
-    out.push(String::new());
-    out.push(
-        "↑↓ row · ←→ column · m model · e effort · enter apply · ctrl+s save · esc close"
-            .to_owned(),
-    );
+    out.push(Line::raw(""));
+    out.push(Line::from(vec![
+        Span::raw("   "),
+        Span::styled("dim", dim()),
+        Span::raw(" = auto, OpenChef chooses   "),
+        Span::styled("bright", accent().add_modifier(Modifier::BOLD)),
+        Span::raw(" = your pin"),
+    ]));
+    out.push(Line::styled(
+        "   ↑↓ row · ←→ column · m model · e effort · enter apply · ctrl+s save · esc close",
+        dim(),
+    ));
     out
 }

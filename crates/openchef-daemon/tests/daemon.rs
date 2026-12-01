@@ -260,6 +260,7 @@ mod socket {
         let old = InitializeParams {
             version: "openchef.v0".into(),
             client: "old".into(),
+            token: None,
         };
         match raw.peer.call_value(METHOD_INITIALIZE, old, &none).await {
             Err(linerpc::Error::Rpc { error, .. }) => assert_eq!(error.code, CODE_VERSION_MISMATCH),
@@ -269,6 +270,116 @@ mod socket {
         c.close();
         r.shutdown.cancel();
         r.done.await.unwrap().unwrap();
+    }
+
+    /// D-048 (#45): every connection shows a token; a task's ask-only token may ask
+    /// questions for that task and do nothing else, so an agent cannot settle its own
+    /// requests.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tokens_limit_what_a_connection_may_do() {
+        let echo: Method = Arc::new(|_conn, params, _cancel| Box::pin(async move { Ok(params) }));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let init: openchef_daemon::Init = Box::new(move |tokens| {
+            Box::pin(async move {
+                tx.send(tokens.ask("abc123")).map_err(|e| e.to_string())?;
+                let methods = [
+                    openchef_api::METHOD_APPROVAL_ASK,
+                    openchef_api::METHOD_APPROVAL_DECIDE,
+                    "task/list",
+                ]
+                .into_iter()
+                .map(|m| (m.to_owned(), Arc::clone(&echo)))
+                .collect();
+                Ok(openchef_daemon::Services {
+                    methods,
+                    on_stop: None,
+                })
+            })
+        });
+        let (paths, _dir) = short_home();
+        let shutdown = CancellationToken::new();
+        let done = tokio::spawn(run(Options {
+            paths: paths.clone(),
+            version: "test".into(),
+            methods: HashMap::new(),
+            on_stop: None,
+            init: Some(init),
+            shutdown: shutdown.clone(),
+        }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let user = loop {
+            if let Ok(c) = Client::dial(&paths.socket, "user").await {
+                break c;
+            }
+            assert!(Instant::now() < deadline, "daemon never came up");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let ask = rx.recv().unwrap();
+        #[cfg(unix)]
+        assert_owner_only(&paths.token);
+
+        // No token, or a token of no daemon of ours: refused at initialize.
+        for token in [
+            None,
+            Some("user:0000".to_owned()),
+            Some(ask.replace("abc123", "zzz999")),
+        ] {
+            let raw = openchef_api::transport::dial(&paths.socket, linerpc::Options::default())
+                .await
+                .unwrap();
+            let p = InitializeParams {
+                version: openchef_api::VERSION.into(),
+                client: "agent".into(),
+                token: token.clone(),
+            };
+            match raw
+                .peer
+                .call_value(METHOD_INITIALIZE, p, &CancellationToken::new())
+                .await
+            {
+                Err(linerpc::Error::Rpc { error, .. }) => {
+                    assert_eq!(error.code, openchef_api::CODE_UNAUTHORIZED, "{token:?}");
+                }
+                other => panic!("{token:?} = {other:?}"),
+            }
+            raw.shutdown();
+        }
+
+        // The ask-only token: its own task's questions, nothing else.
+        let agent = Client::dial_with_token(&paths.socket, "agent", ask)
+            .await
+            .unwrap();
+        let mine: Value = agent
+            .call(openchef_api::METHOD_APPROVAL_ASK, json!({"task": "abc123"}))
+            .await
+            .unwrap();
+        assert_eq!(mine["task"], "abc123");
+        for (method, params) in [
+            (openchef_api::METHOD_APPROVAL_ASK, json!({"task": "other1"})),
+            (
+                openchef_api::METHOD_APPROVAL_DECIDE,
+                json!({"id": 1, "verdict": "allow"}),
+            ),
+            ("task/list", json!({})),
+            (METHOD_STATUS, Value::Null),
+        ] {
+            match agent.call::<Value>(method, params).await {
+                Err(openchef_api::Error::Rpc(linerpc::Error::Rpc { error, .. })) => {
+                    assert_eq!(error.code, openchef_api::CODE_UNAUTHORIZED, "{method}");
+                }
+                other => panic!("{method} with an ask token = {other:?}"),
+            }
+        }
+        // The user may do anything.
+        let decided: Value = user
+            .call(openchef_api::METHOD_APPROVAL_DECIDE, json!({"id": 1}))
+            .await
+            .unwrap();
+        assert_eq!(decided["id"], 1);
+        agent.close();
+        user.close();
+        shutdown.cancel();
+        done.await.unwrap().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

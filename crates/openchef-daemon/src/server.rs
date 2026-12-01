@@ -6,14 +6,17 @@
     allow(dead_code, unused_imports, clippy::unused_async)
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openchef_api::{
-    CODE_INVALID_PARAMS, CODE_NOT_INITIALIZED, CODE_VERSION_MISMATCH, InitializeParams,
-    InitializeResult, METHOD_INITIALIZE, METHOD_STATUS, METHOD_STOP, Status, VERSION, rpc_error,
+    CODE_INVALID_PARAMS, CODE_NOT_INITIALIZED, CODE_UNAUTHORIZED, CODE_VERSION_MISMATCH,
+    InitializeParams, InitializeResult, METHOD_APPROVAL_ASK, METHOD_INITIALIZE, METHOD_STATUS,
+    METHOD_STOP, Status, VERSION, rpc_error,
 };
+
+use crate::auth::{Grant, Tokens};
 use openchef_config::Paths;
 use openchef_runtime::BoxFuture;
 use openchef_runtime::linerpc::{
@@ -97,7 +100,8 @@ impl std::fmt::Debug for Services {
 
 /// Builds the daemon's services once it holds the single-instance lock, so only one
 /// daemon ever opens the state database or recovers earlier work (§5.3).
-pub type Init = Box<dyn FnOnce() -> BoxFuture<'static, Result<Services, String>> + Send>;
+/// It gets this start's [`Tokens`], to hand each task's `ask_user` server its token.
+pub type Init = Box<dyn FnOnce(Tokens) -> BoxFuture<'static, Result<Services, String>> + Send>;
 
 /// How to run the daemon.
 pub struct Options {
@@ -130,7 +134,8 @@ impl std::fmt::Debug for Options {
 struct Registry {
     next: u64,
     open: HashMap<u64, openchef_api::transport::Connection>,
-    initialized: HashSet<u64>,
+    /// What each initialized connection may do (D-048).
+    initialized: HashMap<u64, Grant>,
 }
 
 struct Server {
@@ -140,6 +145,7 @@ struct Server {
     methods: HashMap<String, Method>,
     stop: CancellationToken,
     registry: Mutex<Registry>,
+    tokens: Tokens,
 }
 
 impl Server {
@@ -171,11 +177,15 @@ impl Server {
         if method == METHOD_INITIALIZE {
             return ready(self.initialize(conn.id, params));
         }
-        if !self.registry().initialized.contains(&conn.id) {
+        let grant = self.registry().initialized.get(&conn.id).cloned();
+        let Some(grant) = grant else {
             return ready(Err(rpc_error(
                 CODE_NOT_INITIALIZED,
                 format!("call {METHOD_INITIALIZE} first"),
             )));
+        };
+        if let Err(e) = allowed(&grant, method, &params) {
+            return ready(Err(e));
         }
         match method {
             METHOD_STATUS => ready(
@@ -204,7 +214,17 @@ impl Server {
                 format!("daemon speaks {VERSION}, client {}", p.version),
             ));
         }
-        let _new = self.registry().initialized.insert(id);
+        let grant = p
+            .token
+            .as_deref()
+            .and_then(|t| self.tokens.grant(t))
+            .ok_or_else(|| {
+                rpc_error(
+                    CODE_UNAUTHORIZED,
+                    "missing or wrong token: only the user who started the daemon can use it (restart the daemon if it was upgraded)".to_owned(),
+                )
+            })?;
+        drop(self.registry().initialized.insert(id, grant));
         let result = InitializeResult {
             version: VERSION.to_owned(),
             daemon_version: self.version.clone(),
@@ -267,9 +287,31 @@ impl Server {
 
     fn drop_conn(&self, id: u64) {
         let mut r = self.registry();
-        let _was = r.initialized.remove(&id);
+        drop(r.initialized.remove(&id));
         if let Some(c) = r.open.remove(&id) {
             c.shutdown();
+        }
+    }
+}
+
+/// Whether a connection with `grant` may call `method`: the user anything, a task's
+/// `ask_user` server only `approval/ask` for that task (D-048, #45).
+fn allowed(grant: &Grant, method: &str, params: &Value) -> Result<(), RpcError> {
+    match grant {
+        Grant::User => Ok(()),
+        Grant::Ask(task) => {
+            let asks_own = method == METHOD_APPROVAL_ASK
+                && params.get("task").and_then(Value::as_str) == Some(task.as_str());
+            if asks_own {
+                Ok(())
+            } else {
+                Err(rpc_error(
+                    CODE_UNAUTHORIZED,
+                    format!(
+                        "this connection may only ask questions for task {task}, not call {method}"
+                    ),
+                ))
+            }
         }
     }
 }
@@ -306,9 +348,20 @@ pub async fn run(options: Options) -> Result<(), Error> {
         });
     }
     let mut lock = Lock::acquire(&paths.lock)?;
+    // Holding the lock: this start's secret replaces the last daemon's token.
+    let tokens = match Tokens::generate().and_then(|t| {
+        t.write_user(&paths.token)?;
+        Ok(t)
+    }) {
+        Ok(t) => t,
+        Err(e) => {
+            drop(lock.release()); // the token failure is the error that matters
+            return Err(e);
+        }
+    };
     let on_stop = match init {
         None => on_stop,
-        Some(init) => match init().await {
+        Some(init) => match init(tokens.clone()).await {
             Ok(services) => {
                 methods.extend(services.methods);
                 chain(services.on_stop, on_stop)
@@ -320,7 +373,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
             }
         },
     };
-    let served = serve(paths, version, methods, on_stop, shutdown).await;
+    let served = serve(paths, version, methods, on_stop, shutdown, tokens).await;
     let released = lock.release();
     served.and(released)
 }
@@ -346,6 +399,7 @@ async fn serve(
     methods: HashMap<String, Method>,
     on_stop: Option<OnStop>,
     shutdown: CancellationToken,
+    tokens: Tokens,
 ) -> Result<(), Error> {
     // Holding the lock, any socket file left behind belongs to a dead daemon. A bind
     // over it would fail (EADDRINUSE, WSAEADDRINUSE).
@@ -376,6 +430,7 @@ async fn serve(
         methods,
         stop: stop.clone(),
         registry: Mutex::new(Registry::default()),
+        tokens,
     });
     eprintln_note(&format!(
         "daemon started: pid {} socket {}",
@@ -538,6 +593,7 @@ async fn serve(
     _methods: HashMap<String, Method>,
     _on_stop: Option<OnStop>,
     _shutdown: CancellationToken,
+    _tokens: Tokens,
 ) -> Result<(), Error> {
     drop(paths);
     Err(Error::Unsupported)

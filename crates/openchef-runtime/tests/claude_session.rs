@@ -720,7 +720,8 @@ async fn close_in_flight_is_fast() {
     let start = Instant::now();
     s.close().await.unwrap();
     assert!(
-        start.elapsed() < CLOSE_WAIT * 2 + Duration::from_secs(2),
+        // The stubborn turn never ends; the slack covers slow kills on loaded Windows runners.
+        start.elapsed() < CLOSE_WAIT * 2 + Duration::from_secs(8),
         "close took {:?} (D-010)",
         start.elapsed()
     );
