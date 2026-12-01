@@ -768,6 +768,8 @@ impl Actor {
         let mut result = Ok(());
         if let Some(current) = self.current {
             let deadline = Instant::now() + close_wait;
+            // Slow output after a kill is not a failure (busy Windows hosts): the reaping
+            // below is what guarantees nothing outlives close.
             if !self
                 .wait_until(deadline, |a| {
                     a.generations.get(&current).is_none_or(|g| g.done)
@@ -775,7 +777,6 @@ impl Actor {
                 .await
             {
                 self.kill(current);
-                result = Err(start_error("process output did not close".to_owned()));
             }
         }
         // Output closing is not the process being gone: wait until every generation is

@@ -351,7 +351,7 @@ async fn main() -> ExitCode {
     };
     let init: Init = {
         let paths = paths.clone();
-        Box::new(move || Box::pin(services(paths, runtime)))
+        Box::new(move |_tokens| Box::pin(services(paths, runtime)))
     };
     let options = Options {
         paths,

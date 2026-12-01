@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::transport::{Connection, dial};
 use crate::{
-    CODE_VERSION_MISMATCH, Error, InitializeParams, InitializeResult, METHOD_INITIALIZE,
-    METHOD_STATUS, METHOD_STOP, Status, VERSION,
+    CODE_UNAUTHORIZED, CODE_VERSION_MISMATCH, Error, InitializeParams, InitializeResult,
+    METHOD_INITIALIZE, METHOD_STATUS, METHOD_STOP, Status, TOKEN_FILE, VERSION,
 };
 
 /// One connection to the daemon.
@@ -22,16 +22,49 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connects to the daemon's socket and performs the version handshake.
+    /// Connects as the user: the token is read from [`TOKEN_FILE`] beside the socket
+    /// (D-048), then the version handshake runs.
     ///
     /// # Errors
     ///
-    /// [`Error::NotRunning`], [`Error::VersionMismatch`], or a failed call.
+    /// [`Error::NotRunning`], [`Error::VersionMismatch`], [`Error::Unauthorized`]
+    /// (the token file cannot be read, e.g. inside an agent's sandbox), or a failed
+    /// call.
     pub async fn dial(socket: &Path, client: &str) -> Result<Self, Error> {
         let connection = dial(socket, Options::default()).await?;
+        let token = match user_token(socket) {
+            Ok(t) => t,
+            Err(e) => {
+                connection.shutdown();
+                return Err(e);
+            }
+        };
+        Self::handshake(connection, client, Some(token)).await
+    }
+
+    /// Connects with a task's ask-only token (`mcp ask-user`, D-048).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::dial`].
+    pub async fn dial_with_token(
+        socket: &Path,
+        client: &str,
+        token: String,
+    ) -> Result<Self, Error> {
+        let connection = dial(socket, Options::default()).await?;
+        Self::handshake(connection, client, Some(token)).await
+    }
+
+    async fn handshake(
+        connection: Connection,
+        client: &str,
+        token: Option<String>,
+    ) -> Result<Self, Error> {
         let params = InitializeParams {
             version: VERSION.to_owned(),
             client: client.to_owned(),
+            token,
         };
         let daemon = match connection
             .peer
@@ -42,6 +75,10 @@ impl Client {
             Err(linerpc::Error::Rpc { error, .. }) if error.code == CODE_VERSION_MISMATCH => {
                 connection.shutdown();
                 return Err(Error::VersionMismatch(error.message));
+            }
+            Err(linerpc::Error::Rpc { error, .. }) if error.code == CODE_UNAUTHORIZED => {
+                connection.shutdown();
+                return Err(Error::Unauthorized(error.message));
             }
             Err(e) => {
                 connection.shutdown();
@@ -108,4 +145,17 @@ impl Client {
     pub fn close(self) {
         self.connection.shutdown();
     }
+}
+
+/// The user's token beside `socket`.
+fn user_token(socket: &Path) -> Result<String, Error> {
+    let path = socket.with_file_name(TOKEN_FILE);
+    std::fs::read_to_string(&path)
+        .map(|t| t.trim().to_owned())
+        .map_err(|e| {
+            Error::Unauthorized(format!(
+                "cannot read the daemon token {}: {e} (only the user who started the daemon can use it)",
+                path.display()
+            ))
+        })
 }
