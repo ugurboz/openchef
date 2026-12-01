@@ -388,7 +388,7 @@ impl Actor {
             },
         );
         let spec = Spec {
-            program: self.options.binary.clone(),
+            program: crate::program::start_program(super::NAME, &self.options.binary)?,
             args: self
                 .options
                 .prefix_args
