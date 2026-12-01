@@ -153,6 +153,7 @@ pub(crate) mod tests {
             importance: Importance::Normal,
             agent_pin: None,
             unattended: false,
+            workspace: openchef_core::Workspace::Git,
             permissions,
             branch: None,
             worktree: Some(ws.to_path_buf()),

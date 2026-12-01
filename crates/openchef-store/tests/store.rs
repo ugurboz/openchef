@@ -411,6 +411,11 @@ async fn unattended_migration_keeps_approvals() {
         !store.task(&id).await.unwrap().unattended,
         "existing tasks are attended"
     );
+    assert_eq!(
+        store.task(&id).await.unwrap().workspace,
+        openchef_core::Workspace::Git,
+        "existing tasks are git tasks (0009)"
+    );
 
     let deferred = store
         .record_approval(

@@ -310,8 +310,8 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
         .map(|l| Line::styled(format!("{l:<13}"), Style::new().fg(ACCENT)).centered())
         .collect();
     lines.push(Line::raw(""));
-    if let Some(problem) = &app.cwd_problem {
-        lines.push(Line::styled(format!("⚠ {problem}"), Style::new().fg(Color::Yellow)).centered());
+    if let Some(kind) = &app.cwd_kind {
+        lines.push(Line::styled(kind.clone(), Style::new().fg(Color::DarkGray)).centered());
         lines.push(Line::raw(""));
     }
     lines.push(

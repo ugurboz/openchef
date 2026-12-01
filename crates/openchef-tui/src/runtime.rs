@@ -361,6 +361,7 @@ fn merged(m: &MergeResult) -> String {
     match m.outcome.as_str() {
         "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
         "merge" => format!("merged {branch} ({commit})"),
+        "in_place" => format!("task {} worked in its folder; nothing to merge", m.task.id),
         _ => format!(
             "merging {branch} conflicts in {}; nothing was changed",
             m.conflicts.join(", ")
@@ -605,7 +606,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             cwd: cwd
                 .as_ref()
                 .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
-            cwd_problem: cwd.as_deref().and_then(repo_problem),
+            cwd_kind: cwd.as_deref().map(folder_kind),
             history_file: start.home.as_ref().map(|h| h.join("history")),
             layout: start.tui.layout,
             statusline: start.tui.statusline,
@@ -643,10 +644,11 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
     })
 }
 
-/// Why `dir` cannot take requests: it is not inside a git repository. Checked once at
-/// start, so the user reads it before typing a request rather than after.
+/// What kind of folder `dir` is for tasks (D-049), shown before the first request.
+/// shortcut: a folder with too many files shows as tracked; the daemon decides and
+/// `status` shows the real kind — count files here if users are misled.
 #[must_use]
-pub(crate) fn repo_problem(dir: &std::path::Path) -> Option<String> {
+pub(crate) fn folder_kind(dir: &std::path::Path) -> String {
     let inside = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -655,11 +657,14 @@ pub(crate) fn repo_problem(dir: &std::path::Path) -> Option<String> {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"));
+    let whole = dir.parent().is_none() || std::env::home_dir().is_some_and(|h| h == dir);
     if inside {
-        return None;
+        "git repository".to_owned()
+    } else if whole {
+        "large folder — not tracked".to_owned()
+    } else {
+        "folder — changes tracked by OpenChef".to_owned()
     }
-    // The header already shows the directory; the line stays short enough to read.
-    Some("not a git repository — cd into a project and run openchef there".to_owned())
 }
 
 #[cfg(test)]
@@ -710,6 +715,27 @@ mod tests {
                 .await
                 .unwrap_err()
                 .starts_with("exited with")
+        );
+    }
+
+    /// D-049: the empty screen names the kind of folder requests will run in.
+    #[test]
+    fn folder_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::folder_kind(dir.path()),
+            "folder — changes tracked by OpenChef"
+        );
+        let made = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(super::folder_kind(dir.path()), "git repository");
+        assert_eq!(
+            super::folder_kind(std::path::Path::new("/")),
+            "large folder — not tracked"
         );
     }
 }

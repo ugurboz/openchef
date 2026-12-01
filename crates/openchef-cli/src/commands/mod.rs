@@ -134,6 +134,12 @@ pub(crate) fn dispatch(
             tasks::Action::Retry,
         ),
         Some(Command::Merge(args)) => tasks::merge(out, &deps.paths(cli.home.as_ref())?, &args),
+        Some(Command::Undo(args)) => tasks::act(
+            out,
+            &deps.paths(cli.home.as_ref())?,
+            &args,
+            tasks::Action::Undo,
+        ),
         Some(Command::Quota(args)) => quota::run(out, &deps.paths(cli.home.as_ref())?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),

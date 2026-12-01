@@ -87,18 +87,6 @@ impl App {
     }
 
     fn submit(&mut self) -> Vec<Cmd> {
-        let starts = matches!(
-            parse(self.input.text()),
-            Ok(Command::Pipeline(_) | Command::Run(_))
-        );
-        if starts
-            && !self.input.text().trim().is_empty()
-            && let Some(why) = &self.cwd_problem
-        {
-            // Kept in the input: the request is not lost.
-            self.notice = Some(why.clone());
-            return Vec::new();
-        }
         let Some(line) = self.input.submit() else {
             return Vec::new();
         };

@@ -319,12 +319,12 @@ async fn run_rejects_bad_requests() {
     let elsewhere = tempfile::tempdir().unwrap();
     let req = RunRequest {
         prompt: "x".into(),
-        dir: elsewhere.path().to_path_buf(),
+        dir: elsewhere.path().join("missing"),
         ..RunRequest::default()
     };
     assert!(
         matches!(s.run(req).await, Err(Error::Invalid(_))),
-        "not a repository"
+        "no such folder"
     );
     stop(&s).await;
 }
@@ -2601,4 +2601,97 @@ async fn audit_resumes_after_restart() {
     );
     assert_eq!(e.codex.turns().len(), 4);
     stop(&second).await;
+}
+
+/// A folder with one file, outside any repository.
+fn folder(e: &Env) -> PathBuf {
+    let dir = e.dir.path().join("notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+    dir.canonicalize().unwrap()
+}
+
+/// D-049: a request in a plain folder works in place, tracked by a shadow outside the
+/// folder; merge has nothing to do and undo puts the folder back.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_task_works_in_place_and_undoes() {
+    let e = env().await;
+    let s = e.service();
+    let dir = folder(&e);
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Folder);
+    let t = e.wait_status(&t.id, TaskStatus::Done).await;
+    assert_eq!(t.worktree.as_deref(), Some(dir.as_path()), "works in place");
+    assert!(dir.join("out.txt").exists());
+    assert!(
+        !dir.join(".git").exists(),
+        "nothing of OpenChef in the folder"
+    );
+
+    let (_, merged) = s.merge(&t.id).await.unwrap();
+    assert!(merged.is_none(), "a folder task's work is already in place");
+    s.undo(&t.id).await.unwrap();
+    assert!(
+        !dir.join("out.txt").exists(),
+        "undo removes what the task added"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "mine\n"
+    );
+
+    std::fs::write(dir.join("later.txt"), "user\n").unwrap();
+    let err = s.undo(&t.id).await.unwrap_err().to_string();
+    assert!(err.contains("changed after"), "{err}");
+    assert!(
+        dir.join("later.txt").exists(),
+        "the user's later work is kept"
+    );
+    stop(&s).await;
+}
+
+/// Team workers need checkouts; a home-sized folder is untracked, runs only `run`, and
+/// has nothing to undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_limits_team_and_untracked() {
+    let e = env().await;
+    let dir = folder(&e);
+    let home = dir.clone();
+    let s = e.service_deps(|d| d.engine.user_home = Some(home));
+    let team = RunRequest {
+        dir: dir.clone(),
+        mode: Some(openchef_core::Mode::Team),
+        ..e.run("x")
+    };
+    let err = s.pipeline(team, false).await.unwrap_err().to_string();
+    assert!(err.contains("git repository"), "{err}");
+
+    let plan = RunRequest {
+        dir: dir.clone(),
+        ..e.run("x")
+    };
+    let err = s.pipeline(plan, false).await.unwrap_err().to_string();
+    assert!(err.contains("only `openchef run`"), "{err}");
+
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Plain);
+    let t = e.wait_status(&t.id, TaskStatus::Done).await;
+    assert!(dir.join("out.txt").exists(), "works in place");
+    let err = s.undo(&t.id).await.unwrap_err().to_string();
+    assert!(err.contains("too big to track"), "{err}");
+    stop(&s).await;
 }

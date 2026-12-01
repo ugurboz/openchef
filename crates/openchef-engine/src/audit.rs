@@ -190,6 +190,7 @@ mod tests {
             importance: Importance::High,
             agent_pin: None,
             unattended: false,
+            workspace: openchef_core::Workspace::Git,
             permissions: openchef_core::PermissionMode::Manual,
             branch: None,
             worktree: None,

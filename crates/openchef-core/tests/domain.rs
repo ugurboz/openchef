@@ -265,6 +265,7 @@ fn valid_task() -> Task {
         importance: Importance::Normal,
         agent_pin: None,
         unattended: false,
+        workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,
         branch: None,
         worktree: None,

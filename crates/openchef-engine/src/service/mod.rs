@@ -17,9 +17,9 @@ pub use events::{EventLog, OnFail, SUBSCRIBER_BUFFER, Subscription};
 use openchef_core::StateMachine as _;
 use openchef_core::{
     Approval, Attempt, Backend, Importance, Kind, Mode, PermissionMode, Step, StepStatus, Task,
-    TaskId, TaskStatus,
+    TaskId, TaskStatus, Workspace,
 };
-use openchef_gitws::Repo;
+use openchef_gitws::{Repo, Tracked};
 use openchef_store::{Store, TaskChange, TaskFilter};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -349,10 +349,9 @@ impl Service {
                     .into(),
             ));
         }
-        let repo = Repo::open(&req.dir)
-            .await
-            .map_err(|e| Error::Invalid(e.to_string()))?;
-        let permissions = self.inner.permissions(&repo.root, req.permissions)?;
+        let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
+        let (root, workspace) = self.inner.workspace(&id, &req.dir, kind, mode).await?;
+        let permissions = self.inner.permissions(&root, req.permissions)?;
         if mode == Mode::Team && permissions == PermissionMode::BypassPermissions {
             // Team workers share the integration branch's refs; bypass stays in one
             // isolated worktree (§9.3).
@@ -367,14 +366,14 @@ impl Service {
             ));
         }
         let importance = req.importance.unwrap_or(Importance::Normal);
-        let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
         let now = self.inner.now();
         let task = Task {
             id: id.clone(),
             kind,
             status: kind.initial_status(),
             prompt: prompt.clone(),
-            repo_root: repo.root.clone(),
+            repo_root: root,
+            workspace,
             base_commit: None,
             mode,
             backend: if req.sandbox {
@@ -547,15 +546,22 @@ impl Service {
     ///
     /// # Errors
     ///
+    /// `None` for a folder task (D-049): its work is already in place.
+    ///
+    /// # Errors
+    ///
     /// [`Error::Invalid`] unless the task is done, on a detached HEAD or a tree with
     /// tracked changes, or when git fails.
-    pub async fn merge(&self, id: &TaskId) -> Result<(Task, Merged), Error> {
+    pub async fn merge(&self, id: &TaskId) -> Result<(Task, Option<Merged>), Error> {
         let t = self.inner.store.task(id).await?;
         if t.status != TaskStatus::Done {
             return Err(Error::Invalid(format!(
                 "task {id} is {}; only done tasks can be merged",
                 t.status
             )));
+        }
+        if t.workspace != Workspace::Git {
+            return Ok((t, None));
         }
         let Some(branch) = t.branch.clone() else {
             return Err(Error::Invalid(format!("task {id} has no branch")));
@@ -567,7 +573,54 @@ impl Service {
             .merge_into_current(&branch)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))?;
-        Ok((t, merged))
+        Ok((t, Some(merged)))
+    }
+
+    /// Puts a folder task's folder back as it was before the task (`openchef undo`,
+    /// D-049): changed files restored, added files removed, excluded files untouched.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for git or untracked tasks, a task still working, or a folder
+    /// changed since the task (undo would lose that work); git failures.
+    pub async fn undo(&self, id: &TaskId) -> Result<Task, Error> {
+        let t = self.inner.store.task(id).await?;
+        match t.workspace {
+            Workspace::Folder => {}
+            Workspace::Git => {
+                return Err(Error::Invalid(format!(
+                    "task {id} worked on its own branch; your files were not changed"
+                )));
+            }
+            Workspace::Plain => {
+                return Err(Error::Invalid(format!(
+                    "task {id} worked in a folder too big to track; there is nothing to undo with"
+                )));
+            }
+        }
+        if !t.status.is_terminal() {
+            return Err(Error::Invalid(format!(
+                "task {id} is {}; cancel it before undoing",
+                t.status
+            )));
+        }
+        let Some(base) = t.base_commit.clone() else {
+            return Err(Error::Invalid(format!("task {id} changed nothing")));
+        };
+        let wt = match crate::engine::shadow(&self.inner.engine.cfg, id, &t.repo_root).await? {
+            Tracked::Shadow(wt) | Tracked::Untracked { wt, .. } => wt,
+        };
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let changed = wt.changed().await.map_err(git)?;
+        if !changed.is_empty() {
+            return Err(Error::Invalid(format!(
+                "{} changed after task {id} ({}); undo would lose that",
+                t.repo_root.display(),
+                changed.join(", ")
+            )));
+        }
+        wt.restore(&base).await.map_err(git)?;
+        Ok(t)
     }
 
     /// Approves a pipeline's plan: its steps run (§7.5 phase 3).
@@ -682,6 +735,42 @@ impl Inner {
         ev.status = Some(status.to_string());
         ev.message = (!message.is_empty()).then(|| message.to_owned());
         self.events.publish(ev);
+    }
+
+    /// What `dir` is (D-049): a git repository, or a folder tracked by a shadow that
+    /// admission starts (so the baseline is the folder before anything ran).
+    async fn workspace(
+        &self,
+        id: &TaskId,
+        dir: &Path,
+        kind: Kind,
+        mode: Mode,
+    ) -> Result<(PathBuf, Workspace), Error> {
+        match Repo::open(dir).await {
+            Ok(repo) => return Ok((repo.root, Workspace::Git)),
+            Err(openchef_gitws::Error::NotRepository { .. }) => {}
+            Err(e) => return Err(Error::Invalid(e.to_string())),
+        }
+        if mode == Mode::Team {
+            return Err(Error::Invalid(
+                "team mode needs a git repository: its workers work in separate checkouts".into(),
+            ));
+        }
+        let folder = std::fs::canonicalize(dir)
+            .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
+        match crate::engine::shadow(&self.engine.cfg, id, &folder).await? {
+            Tracked::Shadow(_) => Ok((folder, Workspace::Folder)),
+            Tracked::Untracked { reason, .. } if kind == Kind::Pipeline => {
+                // Nothing to review or audit without a diff; the shadow is not needed.
+                let gone =
+                    std::fs::remove_dir_all(self.engine.cfg.shadow_root.join(format!("{id}.git")));
+                drop(gone);
+                Err(Error::Invalid(format!(
+                    "{reason}; only `openchef run` works there (a pipeline reviews diffs)"
+                )))
+            }
+            Tracked::Untracked { .. } => Ok((folder, Workspace::Plain)),
+        }
     }
 
     fn permissions(

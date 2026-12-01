@@ -271,8 +271,8 @@ pub struct App {
     pub dismissed: BTreeSet<i64>,
     /// Tasks whose plan box the user dismissed.
     pub dismissed_plans: BTreeSet<String>,
-    /// Why the working directory cannot take requests (not a git repository).
-    pub cwd_problem: Option<String>,
+    /// What kind of folder requests run in (D-049), for the empty screen.
+    pub cwd_kind: Option<String>,
     /// Where submitted lines are kept across sessions; `None` keeps them in memory.
     pub history_file: Option<std::path::PathBuf>,
     /// Options of new tasks.
@@ -366,7 +366,7 @@ impl Default for App {
             modal_opened: None,
             dismissed: BTreeSet::new(),
             dismissed_plans: BTreeSet::new(),
-            cwd_problem: None,
+            cwd_kind: None,
             history_file: None,
             options: Options::default(),
             cwd: String::new(),

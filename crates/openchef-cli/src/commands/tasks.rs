@@ -26,6 +26,8 @@ pub(crate) enum Action {
     Cancel,
     /// `openchef retry`.
     Retry,
+    /// `openchef undo`.
+    Undo,
 }
 
 /// A daemon refusal, shown as its message.
@@ -346,6 +348,11 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
     if t.unattended {
         write!(out, ", unattended")?;
     }
+    match t.workspace.as_str() {
+        "folder" => write!(out, ", folder tracked by OpenChef")?,
+        "plain" => write!(out, ", folder not tracked")?,
+        _ => {}
+    }
     write!(out, ")\nstatus   {}", t.status)?;
     if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
         write!(out, ": {reason}")?;
@@ -499,6 +506,7 @@ pub(crate) fn act(
         let result = match action {
             Action::Cancel => c.cancel(&args.task).await,
             Action::Retry => c.retry(&args.task).await,
+            Action::Undo => c.undo(&args.task).await,
         };
         c.close();
         let t = result.map_err(|e| api(&e))?;
@@ -508,6 +516,7 @@ pub(crate) fn act(
                 "task {} restarted; follow it with: openchef logs {} -f",
                 t.id, t.id
             ),
+            Action::Undo => format!("{} is back as it was before task {}", t.repo, t.id),
         };
         report(out, args.json, &t, &text)?;
         Ok(exit::OK)
@@ -527,6 +536,10 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
         let text = match m.outcome.as_str() {
             "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
             "merge" => format!("merged {branch} ({commit})"),
+            "in_place" => format!(
+                "task {} worked in {} itself; nothing to merge (undo: openchef undo {})",
+                m.task.id, m.task.repo, m.task.id
+            ),
             _ => format!(
                 "merging {branch} conflicts in {}; nothing was changed",
                 m.conflicts.join(", ")

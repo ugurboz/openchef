@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 
 use crate::{
     AttemptRole, AttemptStatus, Backend, Error, Importance, Kind, Mode, PermissionMode,
-    SessionState, StepStatus, TaskId, TaskStatus, TurnKind, TurnStatus,
+    SessionState, StepStatus, TaskId, TaskStatus, TurnKind, TurnStatus, Workspace,
 };
 
 /// The largest number of steps a plan may have (§4: keeps plans reviewable).
@@ -25,8 +25,11 @@ pub struct Task {
     pub status: TaskStatus,
     /// The user's request as typed.
     pub prompt: String,
-    /// The absolute path of the user's repository.
+    /// The absolute path of the user's repository, or of the folder a non-git task
+    /// works in.
     pub repo_root: PathBuf,
+    /// What `repo_root` is (D-049).
+    pub workspace: Workspace,
     /// The commit the task's branch was created from, once known.
     pub base_commit: Option<String>,
     /// The workspace mode.

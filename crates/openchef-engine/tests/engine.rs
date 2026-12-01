@@ -257,6 +257,7 @@ impl Harness {
             importance: Importance::Normal,
             agent_pin: pin.map(str::to_owned),
             unattended: false,
+            workspace: openchef_core::Workspace::Git,
             permissions: PermissionMode::AcceptEdits,
             branch: None,
             worktree: None,
