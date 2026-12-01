@@ -15,11 +15,12 @@ use crate::breakers::Progress;
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
-    handoff_prompt, loop_prompt, recovery_prompt, resume_prompt, retry_prompt, stall_prompt,
-    step_prompt,
+    chef_prompt, handoff_prompt, loop_prompt, recovery_prompt, resume_prompt, retry_prompt,
+    stall_prompt, step_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
+use crate::steer::Order;
 use crate::turn::TurnEnd;
 use crate::verify::{self, Outcome};
 
@@ -38,6 +39,8 @@ pub(crate) enum AttemptEnd {
     Parked,
     /// A carried-over attempt could not resume: start afresh.
     Restart,
+    /// Chef restarted the step, on this agent when it named one (D-046).
+    Steered(Option<String>),
 }
 
 /// An attempt left running by a daemon that stopped mid-step (§5.3).
@@ -92,10 +95,15 @@ impl Run<'_> {
             let (c, k, m) = self.carry_over(i, a).await?;
             (carry, kind, msg) = (c, k, m);
         }
+        let mut chosen: Option<String> = None;
         loop {
-            let agent = match &carry {
-                Some(c) => c.agent.clone(),
-                None => match self
+            let named = chosen
+                .take()
+                .and_then(|n| self.e.cfg.router.agent_named(&n));
+            let agent = match (&carry, named) {
+                (Some(c), _) => c.agent.clone(),
+                (None, Some(a)) => a,
+                (None, None) => match self
                     .e
                     .cfg
                     .router
@@ -114,7 +122,11 @@ impl Run<'_> {
             {
                 AttemptEnd::Verified => return Ok(true),
                 AttemptEnd::Parked => return Ok(false),
-                AttemptEnd::Restart => {
+                end @ (AttemptEnd::Restart | AttemptEnd::Steered(_)) => {
+                    if let AttemptEnd::Steered(to) = end {
+                        progress.restart(); // the workspace was reset
+                        chosen = to;
+                    }
                     (kind, msg) = (
                         TurnKind::Prompt,
                         step_prompt(&self.task, &self.steps[i], self.total()),
@@ -506,7 +518,7 @@ impl Run<'_> {
                             why.clone(),
                             stall_prompt(&self.task, &self.steps[i], self.total(), why),
                         ),
-                        TurnEnd::Completed(_) | TurnEnd::Failed(_) => {
+                        TurnEnd::Completed(_) | TurnEnd::Failed(_) | TurnEnd::Steered(_) => {
                             (String::new(), String::new())
                         }
                     };
@@ -521,6 +533,21 @@ impl Run<'_> {
                             .await;
                     }
                     (kind, msg) = (TurnKind::Nudge, next);
+                }
+                TurnEnd::Steered(Order::Message(text)) => {
+                    // Chef's word is not a failure: it spends no retry.
+                    (kind, msg) = (
+                        TurnKind::Nudge,
+                        chef_prompt(&self.task, &self.steps[i], self.total(), &text),
+                    );
+                }
+                TurnEnd::Steered(Order::Restart(reason)) => {
+                    return self.steered(i, a, agent, live.take(), &reason, None).await;
+                }
+                TurnEnd::Steered(Order::Reassign { agent: to, reason }) => {
+                    return self
+                        .steered(i, a, agent, live.take(), &reason, Some(to))
+                        .await;
                 }
                 TurnEnd::Failed(f) => match f.kind {
                     FailureKind::RateLimited if rate_limits < lim.rate_limit_retries => {
@@ -586,6 +613,29 @@ impl Run<'_> {
                 },
             }
         }
+    }
+
+    /// Chef restarts the step (D-046): the attempt ends, its unverified work is
+    /// discarded, and the step routes again — to `to` when Chef named an agent.
+    async fn steered(
+        &mut self,
+        i: usize,
+        a: &Attempt,
+        agent: &Agent,
+        live: Option<Live>,
+        reason: &str,
+        to: Option<String>,
+    ) -> Result<AttemptEnd, Error> {
+        let index = self.steps[i].index;
+        self.close_quietly(live, index, a.id).await;
+        self.ensure_active().await?;
+        self.worktree()?.reset_to(&self.last_verified(i)).await?;
+        let why = format!("restarted by Chef: {reason}");
+        self.store()
+            .end_attempt(a.id, AttemptStatus::Interrupted, &why)
+            .await?;
+        self.attempt_ended(index, a, agent, AttemptStatus::Interrupted, &why);
+        Ok(AttemptEnd::Steered(to))
     }
 
     /// Spends one retry of the step's budget; `false` when none is left.

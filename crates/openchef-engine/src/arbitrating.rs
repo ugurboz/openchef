@@ -82,7 +82,7 @@ impl Run<'_> {
         {
             TurnEnd::Completed(r) => r.final_text,
             TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Ruled::Exhausted(f)),
-            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) => {
+            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                 self.notice(
                     index,
                     Some(a.id),

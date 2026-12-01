@@ -2697,3 +2697,108 @@ async fn folder_limits_team_and_untracked() {
     assert!(err.contains("too big to track"), "{err}");
     stop(&s).await;
 }
+
+/// The running implementer attempt of a task.
+async fn implementer(e: &Env, id: &TaskId) -> openchef_core::Attempt {
+    let mut found = None;
+    wait_for(async || {
+        found = e
+            .store
+            .attempts(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == openchef_core::AttemptStatus::Running);
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+/// D-046: Chef's message stops the turn and becomes the next one, spending no retry;
+/// a restart discards the attempt's work; a reassignment moves the step to the named
+/// agent; orders for anything but a running implementer are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_steers_a_running_attempt() {
+    use openchef_engine::Order;
+    let e = env().await;
+    let s = e.service();
+    let id = running_task(&e, &s).await;
+    let first = implementer(&e, &id).await;
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    s.steer(
+        &id,
+        first.id,
+        Order::Message("run the unit tests first".into()),
+    )
+    .await
+    .unwrap();
+    wait_for(async || e.claude.turns().len() == 2).await;
+    assert!(
+        e.claude.turns()[1].contains("run the unit tests first"),
+        "{}",
+        e.claude.turns()[1]
+    );
+    assert_eq!(implementer(&e, &id).await.id, first.id, "same attempt");
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    s.steer(&id, first.id, Order::Restart("going in circles".into()))
+        .await
+        .unwrap();
+    wait_for(async || e.claude.turns().len() == 3).await;
+    let second = implementer(&e, &id).await;
+    assert_ne!(second.id, first.id, "a new attempt");
+    let old = e.store.attempts(&id).await.unwrap();
+    let ended = old.iter().find(|x| x.id == first.id).unwrap();
+    assert_eq!(ended.status, openchef_core::AttemptStatus::Interrupted);
+    assert!(
+        ended
+            .outcome
+            .as_deref()
+            .unwrap_or("")
+            .contains("going in circles"),
+        "{ended:?}"
+    );
+
+    assert!(
+        s.steer(
+            &id,
+            second.id,
+            Order::Reassign {
+                agent: "ghost".into(),
+                reason: "x".into()
+            }
+        )
+        .await
+        .is_err(),
+        "unknown agent"
+    );
+    assert!(
+        s.steer(&id, first.id, Order::Restart("x".into()))
+            .await
+            .is_err(),
+        "ended attempt"
+    );
+    e.codex.push([Turn::editing("done", write_file)]);
+    s.steer(
+        &id,
+        second.id,
+        Order::Reassign {
+            agent: "gpt".into(),
+            reason: "claude is stuck".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let t = e.wait_status(&id, TaskStatus::Done).await;
+    let last = e.store.attempts(&t.id).await.unwrap();
+    assert_eq!(last.last().unwrap().agent, "gpt");
+    stop(&s).await;
+}

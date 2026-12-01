@@ -137,6 +137,24 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["request", "reason"],
         ),
         tool(
+            "message",
+            "Stop a running implementer's turn and give it a message; it continues with it.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" } }),
+            &["task", "attempt", "text"],
+        ),
+        tool(
+            "restart",
+            "Discard a running implementer's unverified work and start the step afresh.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "reason": reason }),
+            &["task", "attempt", "reason"],
+        ),
+        tool(
+            "reassign",
+            "As restart, but the next attempt goes to the named agent.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "reason": reason }),
+            &["task", "attempt", "agent", "reason"],
+        ),
+        tool(
             "cancel",
             "Cancel a task that cannot succeed or wastes quota.",
             json!({ "task": { "type": "string" }, "reason": reason }),

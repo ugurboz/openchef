@@ -64,6 +64,15 @@ pub(crate) fn stall_prompt(t: &Task, s: &Step, total: usize, why: &str) -> Strin
     )
 }
 
+/// Chef's message to the implementer (D-046).
+pub(crate) fn chef_prompt(t: &Task, s: &Step, total: usize, message: &str) -> String {
+    format!(
+        "Your supervisor, Chef, stopped the last turn with a message: {message}\n\nTake it into \
+         account and continue from the current state of the workspace.\n\n{}",
+        restate(t, s, total)
+    )
+}
+
 pub(crate) fn resume_prompt(t: &Task, s: &Step, total: usize) -> String {
     format!(
         "Your previous process ended unexpectedly. Check the current state of the workspace and continue.\n\n{}",

@@ -310,7 +310,7 @@ impl Run<'_> {
                     );
                     return Ok(None);
                 }
-                TurnEnd::Loop | TurnEnd::Stall(_) => {
+                TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                     self.notice(0, Some(a.id), "the revision stopped making progress");
                     return Ok(None);
                 }

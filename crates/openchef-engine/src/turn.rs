@@ -30,6 +30,8 @@ pub(crate) enum TurnEnd {
     Loop,
     /// OpenChef interrupted an idle or overlong turn.
     Stall(String),
+    /// Chef gave the attempt an order (D-046); the turn was not sent or was stopped.
+    Steered(crate::steer::Order),
 }
 
 impl Run<'_> {
@@ -67,6 +69,7 @@ impl Run<'_> {
             TurnEnd::Failed(f) => (TurnStatus::Failed, f.kind.as_str().to_owned()),
             TurnEnd::Loop => (TurnStatus::Interrupted, "loop".to_owned()),
             TurnEnd::Stall(why) => (TurnStatus::Interrupted, format!("stall: {why}")),
+            TurnEnd::Steered(_) => (TurnStatus::Interrupted, "steered by Chef".to_owned()),
         };
         self.store().end_turn(row.id, status, &outcome).await?;
         Ok(end)
@@ -83,6 +86,10 @@ impl Run<'_> {
         deadline: &CancellationToken,
     ) -> Result<TurnEnd, Error> {
         let lim = self.e.cfg.limits;
+        let board = std::sync::Arc::clone(&self.e.board);
+        if let Some(order) = board.take(a.id) {
+            return Ok(TurnEnd::Steered(order));
+        }
         let input = TurnInput {
             text: msg.to_owned(),
             output_schema: schema.cloned(),
@@ -121,7 +128,18 @@ impl Run<'_> {
                 session_slot.take().map(|s| s.interrupt())
             };
         loop {
+            // Registered before the board is read, so an order posted in between wakes it.
+            let posted = board.posted();
+            tokio::pin!(posted);
+            posted.as_mut().enable();
+            if stopped.is_none()
+                && let Some(order) = board.take(a.id)
+                && let Some(f) = interrupt(TurnEnd::Steered(order), &mut stopped, &mut stop_by)
+            {
+                interrupting = Some(f);
+            }
             tokio::select! {
+                () = &mut posted, if stopped.is_none() => {}
                 event = rx.recv() => {
                     let Some(event) = event else { break };
                     let mut ev = self.event(EventKind::Agent);

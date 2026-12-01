@@ -38,9 +38,10 @@ pub(crate) const SYSTEM: &str = "You are Chef, the supervisor of OpenChef, a loc
 orchestrator of AI coding agents. You read digests of the running tasks: status, step, \
 phase, elapsed time, attempts, the last tool calls, open findings, quota and pending \
 requests. Your job is to notice stalls, loops and waste early. Your OpenChef tools \
-approve or deny a pending permission request, cancel a task, edit a plan awaiting \
-approval, notify the user, and nominate your successor; use them only when clearly \
-needed and give a one-sentence reason. You cannot change permissions, rules or \
+approve or deny a pending permission request marked yours, message, restart or \
+reassign a running implementer attempt, cancel a task, edit a plan awaiting approval, \
+notify the user, and nominate your successor; use them only when clearly needed and \
+give a one-sentence reason. You cannot change permissions, rules or \
 budgets. Answer each digest in at most three short lines: what you see and what you \
 did. Be brief.";
 
@@ -900,6 +901,7 @@ pub(crate) struct Hands {
 #[serde(default)]
 struct Args {
     request: Option<i64>,
+    attempt: Option<i64>,
     task: Option<String>,
     plan: Option<String>,
     agent: Option<String>,
@@ -972,6 +974,7 @@ impl Hands {
                 Ok(format!("task {id} cancelled"))
             }
             "edit_plan" => edit_plan(&s, &me, &a).await,
+            "message" | "restart" | "reassign" => steer(&s, &me, tool, &a).await,
             "notify_user" => {
                 let text = text_of(tool, "text", a.text.as_deref())?;
                 let notify = self
@@ -1028,6 +1031,38 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
     .map_err(|e| e.to_string())?;
     s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"));
     Ok(format!("request {id} {done}"))
+}
+
+/// `message`, `restart`, `reassign`: an order to a running implementer (R7.C2b).
+async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
+    let id = task_of(tool, a)?;
+    let attempt = a
+        .attempt
+        .ok_or_else(|| format!("{tool} needs an attempt"))?;
+    let (order, note) = match tool {
+        "message" => {
+            let text = text_of(tool, "text", a.text.as_deref())?;
+            (openchef_engine::Order::Message(text.clone()), text)
+        }
+        "restart" => {
+            let why = text_of(tool, "reason", a.reason.as_deref())?;
+            (openchef_engine::Order::Restart(why.clone()), why)
+        }
+        _ => {
+            let why = text_of(tool, "reason", a.reason.as_deref())?;
+            let agent = a.agent.clone().ok_or("reassign needs an agent")?;
+            let note = format!("to {agent}: {why}");
+            (
+                openchef_engine::Order::Reassign { agent, reason: why },
+                note,
+            )
+        }
+    };
+    s.steer(&id, attempt, order)
+        .await
+        .map_err(|e| e.to_string())?;
+    s.chef_action(&id, me, tool, &format!("attempt {attempt}: {note}"));
+    Ok(format!("attempt {attempt}: {tool} sent"))
 }
 
 /// `edit_plan`: the planner's validation applies.
@@ -1617,6 +1652,38 @@ mod tests {
             unknown.refused && unknown.text.contains("unknown tool"),
             "{unknown:?}"
         );
+        let mut attempt = None;
+        for _ in 0..500 {
+            attempt =
+                d.s.get(&d.task.id)
+                    .await
+                    .unwrap()
+                    .attempts
+                    .iter()
+                    .find(|a| a.status == openchef_core::AttemptStatus::Running)
+                    .map(|a| a.id);
+            if attempt.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let attempt = attempt.unwrap();
+        let ghost = d
+            .hands
+            .act(
+                "reassign",
+                json!({"task": task, "attempt": attempt, "agent": "ghost", "reason": "stuck"}),
+            )
+            .await;
+        assert!(ghost.refused && ghost.text.contains("ghost"), "{ghost:?}");
+        let told = d
+            .hands
+            .act(
+                "message",
+                json!({"task": task, "attempt": attempt, "text": "run the tests first"}),
+            )
+            .await;
+        assert!(!told.refused, "{told:?}");
         let cancelled = d
             .hands
             .act("cancel", json!({"task": task, "reason": "loops forever"}))
@@ -1624,7 +1691,13 @@ mod tests {
         assert!(!cancelled.refused, "{cancelled:?}");
         let t = d.s.get(&d.task.id).await.unwrap().task;
         assert_eq!(t.status, openchef_core::TaskStatus::Cancelled);
-        assert_eq!(d.actions().await, ["cancel: loops forever"]);
+        assert_eq!(
+            d.actions().await,
+            [
+                format!("message: attempt {attempt}: run the tests first"),
+                "cancel: loops forever".to_owned()
+            ]
+        );
         d.close().await;
     }
 }

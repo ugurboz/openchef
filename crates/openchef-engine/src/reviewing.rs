@@ -298,7 +298,7 @@ impl Run<'_> {
         {
             TurnEnd::Completed(r) => r.final_text,
             TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Fix::Exhausted(f)),
-            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) => {
+            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                 // The fix turn did not finish: whatever is in the worktree must still
                 // pass verification before it is committed.
                 self.notice(
@@ -536,7 +536,7 @@ impl Run<'_> {
                         why
                     }));
                 }
-                TurnEnd::Loop | TurnEnd::Stall(_) => {
+                TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                     return Ok(Err(format!(
                         "{} {} stopped making progress",
                         judge.what, judge_agent.name

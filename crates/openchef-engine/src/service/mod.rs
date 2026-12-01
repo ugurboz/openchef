@@ -631,6 +631,44 @@ impl Service {
         Ok(t)
     }
 
+    /// Gives a running implementer attempt Chef's order (D-046): its turn loop takes it
+    /// at once, interrupting the turn in progress.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] unless the attempt is the task's running implementer here, or
+    /// for an unknown agent to reassign to.
+    pub async fn steer(
+        &self,
+        task: &TaskId,
+        attempt: i64,
+        order: crate::steer::Order,
+    ) -> Result<(), Error> {
+        if !self.inner.state().running.contains_key(task) {
+            return Err(Error::Invalid(format!("task {task} is not running here")));
+        }
+        let attempts = self.inner.store.attempts(task).await?;
+        let a = attempts
+            .iter()
+            .find(|a| a.id == attempt)
+            .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
+        if a.status != openchef_core::AttemptStatus::Running
+            || a.role != openchef_core::AttemptRole::Implement
+        {
+            return Err(Error::Invalid(format!(
+                "attempt {attempt} is not a running implementer ({} {})",
+                a.role, a.status
+            )));
+        }
+        if let crate::steer::Order::Reassign { agent, .. } = &order
+            && self.inner.engine.cfg.router.agent_named(agent).is_none()
+        {
+            return Err(Error::Invalid(format!("no agent named {agent}")));
+        }
+        self.inner.engine.board.post(attempt, order);
+        Ok(())
+    }
+
     /// Records what Chef did to a task and why, for its viewers and log (D-046).
     pub fn chef_action(&self, task: &TaskId, agent: &str, tool: &str, message: &str) {
         let mut ev = Event::new(task, self.inner.now(), EventKind::ChefAction);
