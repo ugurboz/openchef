@@ -30,6 +30,10 @@ pub struct Paths {
     pub socket: PathBuf,
     /// The daemon's single-instance lock.
     pub lock: PathBuf,
+    /// The user's API token, written by the daemon (D-048).
+    pub token: PathBuf,
+    /// The TUI's input history.
+    pub history: PathBuf,
 }
 
 impl Paths {
@@ -60,6 +64,9 @@ impl Paths {
             worktrees: home.join("worktrees"),
             socket: home.join("daemon.sock"),
             lock: home.join("daemon.lock"),
+            // The API client finds it beside the socket.
+            token: home.join("user.token"),
+            history: home.join("history"),
             home,
         })
     }

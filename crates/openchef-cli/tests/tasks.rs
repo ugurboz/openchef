@@ -224,7 +224,7 @@ fn start_daemon(
             .unwrap();
         rt.block_on(async move {
             let init_paths = paths.clone();
-            let init: openchef_daemon::Init = Box::new(move || {
+            let init: openchef_daemon::Init = Box::new(move |_tokens| {
                 Box::pin(async move {
                     init_paths.ensure_dirs().map_err(|e| e.to_string())?;
                     let store = Store::open(&init_paths.state)
@@ -266,6 +266,7 @@ fn start_daemon(
                         interval: Duration::from_hours(1),
                         clock: Arc::new(time::OffsetDateTime::now_utc),
                         budgets: std::collections::BTreeMap::new(),
+                        pools: Vec::new(),
                         offset: time::UtcOffset::UTC,
                     })
                     .await?;

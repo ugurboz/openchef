@@ -1172,3 +1172,28 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** no single global key approves anything (§12.2 still holds); help,
   footer hints and the README key table change; Windows parity of the PTY test is part
   of R6.6.
+## D-048 — Capability tokens on the daemon socket
+*2026-12-01 · R7.0 (#45)*
+
+- **Context:** the socket is owner-only, but agents run as the same user. Inside the
+  sandbox they can still connect (Seatbelt allows network by default; Landlock does not
+  govern connecting to pathname sockets) and, like any client, call
+  `approval/decide` on their own request. The `ask_user` MCP server runs inside the
+  sandbox and needs the socket, so denying it breaks questions. R7.1's unattended mode
+  makes self-approval fatal.
+- **Options:** (a) per-connection capability tokens: the user's token in an owner-only
+  file agents may not read, a task-bound ask-only token for `ask_user`; (b) a Seatbelt
+  rule denying the socket plus a second ask-only socket; (c) peer credentials
+  (`SO_PEERCRED` / `LOCAL_PEERPID`) and process ancestry.
+- **Challenge:** (b) is macOS-only and leaves Linux, Windows and unsandboxed agents
+  open. (c) cannot tell an agent from the user: both are the same uid, and ancestry is
+  racy and differs per OS. (a) is one mechanism everywhere; it rests on the token file
+  staying out of agents' reach, which the sandboxes and the permission evaluator
+  already enforce for OpenChef's private files.
+- **Decision:** (a). A new secret at every daemon start (agents die with the daemon, so
+  nothing outlives it); tokens are SHA-256(secret ‖ purpose) with the task in the ask
+  token, compared in constant time; `initialize` requires one; an ask-only connection
+  may call `approval/ask` for its own task and nothing else.
+- **Consequences:** an agent that runs unsandboxed with `bypassPermissions` can still
+  read the file — it can do anything the user can, and §9 documents that mode as such.
+  Old clients cannot talk to a new daemon until restarted; the error says so.

@@ -890,6 +890,14 @@ see §17). The API is versioned (`openchef.v1`) and streaming uses server notifi
 (`task/updated`, `event/appended`, `approval/requested`). The API is internal in v1; it is
 documented but not promised stable.
 
+Every connection presents a token in `initialize` (D-048): agents run as the same user,
+so the socket's permissions alone would let one settle its own requests. Each daemon
+start draws a new secret; the user's token is written to `~/.openchef/user.token`
+(owner-only, and private to agents through the sandboxes and the permission rules, §9),
+where the CLI and the TUI read it. Each task's `ask_user` server gets an ask-only token
+in `OPENCHEF_ASK_TOKEN`, which allows `approval/ask` for that task and nothing else. A
+missing or foreign token is refused (`-32004`).
+
 ---
 
 ## 13. Configuration
