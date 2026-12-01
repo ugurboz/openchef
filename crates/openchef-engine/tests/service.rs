@@ -601,6 +601,118 @@ async fn pending_one(s: &Service, id: &TaskId) -> Approval {
     got.remove(0)
 }
 
+/// A request routed to Chef, as the approver sends it.
+fn chef_request(task: &TaskId, summary: &str) -> AskRequest {
+    AskRequest {
+        chef: true,
+        ..request(task, ApprovalKind::Command, Some("Bash"), summary)
+    }
+}
+
+/// A service whose user notifications are recorded.
+fn noted(e: &Env, chef_window: Duration) -> (Service, Arc<std::sync::Mutex<Vec<String>>>) {
+    let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = {
+        let notes = Arc::clone(&notes);
+        e.service_deps(move |d| {
+            d.chef_window = Some(chef_window);
+            d.notify = Some(Arc::new(move |_: &str, body: &str| {
+                notes.lock().unwrap().push(body.to_owned());
+            }));
+        })
+    };
+    (s, notes)
+}
+
+/// D-046: Chef decides a request routed to it, recorded as Chef's; one it leaves past
+/// its window goes to the user, and Chef can no longer decide it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_decides_in_time_or_the_user_gets_it() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(1));
+    let id = running_task(&e, &s).await;
+
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    assert!(
+        p.chef && notes.lock().unwrap().is_empty(),
+        "Chef's, not the user's"
+    );
+    s.decide_as(
+        p.id,
+        ApprovalStatus::Allowed,
+        Some("Chef: tests".into()),
+        DecidedBy::Chef,
+    )
+    .await
+    .unwrap();
+    let got = asked(res).await;
+    assert_eq!(got.decided_by, Some(DecidedBy::Chef));
+
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo bench"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    let filter = ApprovalFilter {
+        task: Some(id.clone()),
+        pending: true,
+        deferred: false,
+        limit: None,
+    };
+    wait_for(async || {
+        s.approvals(filter.clone())
+            .await
+            .unwrap()
+            .first()
+            .is_some_and(|a| !a.chef)
+    })
+    .await;
+    assert_eq!(notes.lock().unwrap().len(), 1, "the user is called");
+    let late = s
+        .decide_as(p.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
+        .await;
+    assert!(matches!(late, Err(Error::Invalid(_))), "{late:?}");
+    s.decide(p.id, ApprovalStatus::Denied, None).await.unwrap();
+    assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
+}
+
+/// D-046: `/chef off` hands every request waiting for Chef to the user at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_off_hands_its_requests_to_the_user_at_once() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(3600));
+    let id = running_task(&e, &s).await;
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    assert!(p.chef);
+    s.release_chef_all();
+    wait_for(async || notes.lock().unwrap().len() == 1).await;
+    let now = s
+        .approvals(ApprovalFilter {
+            task: Some(id.clone()),
+            pending: true,
+            deferred: false,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert!(!now[0].chef, "the user's now");
+    s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
+    assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ask_and_decide() {
     let e = env().await;

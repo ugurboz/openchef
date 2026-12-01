@@ -101,6 +101,7 @@ impl Service {
         let wait = Duration::try_from(a.expires_at - inner.now()).unwrap_or(Duration::ZERO);
         let expiry = tokio::time::sleep(wait);
         let handover = tokio::time::sleep(inner.chef_window);
+        let mut gone = inner.chef_gone.subscribe();
         tokio::pin!(expiry, handover, rx);
         let mut with_chef = a.chef;
         let settle = loop {
@@ -109,13 +110,14 @@ impl Service {
                     Ok(got) => return Ok(got),
                     Err(_) => return Err(Error::Stopping), // the waiter map was dropped
                 },
+                // Chef did not decide in time, or stopped deciding: the user's now.
                 () = &mut handover, if with_chef => {
                     with_chef = false;
-                    // Chef did not decide in time: the request is the user's now.
-                    if let Some(released) = inner.store.release_chef(a.id).await? {
-                        inner.approval_event(EventKind::ApprovalRequested, &released);
-                        inner.call_user(&released);
-                    }
+                    self.hand_over(a.id).await?;
+                }
+                Ok(()) = gone.changed(), if with_chef => {
+                    with_chef = false;
+                    self.hand_over(a.id).await?;
                 }
                 () = &mut expiry => break Decision {
                     status: ApprovalStatus::Expired,
@@ -155,11 +157,14 @@ impl Service {
         self.decide_as(id, status, answer, DecidedBy::User).await
     }
 
-    /// Settles a pending request for `by` (Chef, D-046).
+    /// Settles a pending request for `by`. Chef (D-046) settles only a request still
+    /// routed to it: one handed to the user is theirs, checked under the same lock the
+    /// handover takes.
     ///
     /// # Errors
     ///
-    /// As [`Service::decide`].
+    /// As [`Service::decide`]; [`Error::Invalid`] when Chef decides a request that is
+    /// not (or no longer) its own.
     pub async fn decide_as(
         &self,
         id: i64,
@@ -172,12 +177,49 @@ impl Service {
             answer,
             decided_by: by,
         };
-        self.settle(id, d).await
+        if by != DecidedBy::Chef {
+            return self.settle(id, d).await;
+        }
+        let announcing = self.inner.announce.lock().await;
+        let a = self.inner.store.approval(id).await?;
+        if !a.chef {
+            return Err(Error::Invalid(format!(
+                "request {id} is not Chef's to decide: the user decides it"
+            )));
+        }
+        self.settle_locked(id, d, announcing).await
+    }
+
+    /// Every request now waiting for Chef goes to the user at once: Chef was turned
+    /// off or cannot work (D-046).
+    pub fn release_chef_all(&self) {
+        self.inner.chef_gone.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Hands a request Chef has not decided to the user, unless it was settled.
+    async fn hand_over(&self, id: i64) -> Result<(), Error> {
+        let _announcing = self.inner.announce.lock().await;
+        if let Some(released) = self.inner.store.release_chef(id).await? {
+            self.inner
+                .approval_event(EventKind::ApprovalRequested, &released);
+            self.inner.call_user(&released);
+        }
+        Ok(())
     }
 
     /// Writes the decision, wakes the waiter and tells the task's viewers.
     async fn settle(&self, id: i64, d: Decision) -> Result<Approval, Error> {
-        let _announcing = self.inner.announce.lock().await;
+        let announcing = self.inner.announce.lock().await;
+        self.settle_locked(id, d, announcing).await
+    }
+
+    /// [`Service::settle`] with `announce` held by the caller.
+    async fn settle_locked(
+        &self,
+        id: i64,
+        d: Decision,
+        _announcing: tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<Approval, Error> {
         let got = match self.inner.store.decide_approval(id, d).await {
             Ok(got) => got,
             Err(openchef_store::Error::Conflict { got, .. }) => {

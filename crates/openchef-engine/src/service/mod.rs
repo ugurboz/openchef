@@ -225,8 +225,13 @@ struct Inner {
     state: Mutex<State>,
     /// Orders a request's events by its lifecycle (#71): held from writing a request or
     /// decision to the store until its event is published, so `approval_requested`
-    /// always reaches viewers before the request's `approval_decided`.
+    /// always reaches viewers before the request's `approval_decided`. Handing a
+    /// request from Chef to the user takes it too, so Chef never decides one that is
+    /// the user's already (D-046).
     announce: tokio::sync::Mutex<()>,
+    /// Bumped when Chef stops deciding (`/chef off`, or it cannot work): every request
+    /// waiting for Chef goes to the user at once (D-046).
+    chef_gone: tokio::sync::watch::Sender<u64>,
 }
 
 /// How long Chef has for a request routed to it, by default (`[chef] decide_within`).
@@ -299,6 +304,7 @@ impl Service {
                 tracker: TaskTracker::new(),
                 state: Mutex::new(State::default()),
                 announce: tokio::sync::Mutex::new(()),
+                chef_gone: tokio::sync::watch::Sender::new(0),
             }),
         })
     }
@@ -767,10 +773,14 @@ impl Service {
                 a.role, a.status
             )));
         }
-        if let crate::steer::Order::Reassign { agent, .. } = &order
-            && self.inner.engine.cfg.router.agent_named(agent).is_none()
-        {
-            return Err(Error::Invalid(format!("no agent named {agent}")));
+        if let crate::steer::Order::Reassign { agent, .. } = &order {
+            let t = self.inner.store.task(task).await?;
+            self.inner
+                .engine
+                .cfg
+                .router
+                .admit_named(&t, agent)
+                .map_err(|why| Error::Invalid(format!("cannot reassign to {agent}: {why}")))?;
         }
         self.inner.engine.board.post(attempt, order);
         Ok(())
