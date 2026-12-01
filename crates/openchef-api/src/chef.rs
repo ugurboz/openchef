@@ -67,3 +67,98 @@ impl Client {
         self.call(METHOD_CHEF_SET, &ChefSetParams { on }).await
     }
 }
+
+/// Runs one of Chef's tools; the daemon checks it before it acts.
+pub const METHOD_CHEF_ACT: &str = "chef/act";
+/// The environment variable that hands Chef's MCP server its token (D-048): it allows
+/// `chef/act` and nothing else.
+pub const CHEF_TOKEN_ENV: &str = "OPENCHEF_CHEF_TOKEN";
+
+/// `chef/act`'s parameters: a tool and its arguments as the model sent them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChefActParams {
+    /// The tool's name.
+    pub tool: String,
+    /// Its arguments.
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+/// `chef/act`'s result: what Chef reads back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefActResult {
+    /// What happened, for the model.
+    pub text: String,
+    /// The call was refused or failed.
+    #[serde(default)]
+    pub refused: bool,
+}
+
+impl Client {
+    /// Runs one of Chef's tools.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn chef_act(&self, p: &ChefActParams) -> Result<ChefActResult, Error> {
+        self.call(METHOD_CHEF_ACT, p).await
+    }
+}
+
+/// Chef's tools (D-046, R7.C2), as MCP specs. Every call names its reason; the daemon
+/// records it with the action.
+#[must_use]
+pub fn chef_tools() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let reason = json!({ "type": "string", "description": "Why, in one sentence; recorded." });
+    let tool = |name: &str, description: &str, props: serde_json::Value, required: &[&str]| {
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": props,
+                "required": required,
+                "additionalProperties": false,
+            },
+        })
+    };
+    vec![
+        tool(
+            "approve",
+            "Allow a pending permission request (not a question) from the digest.",
+            json!({ "request": { "type": "integer" }, "reason": reason }),
+            &["request", "reason"],
+        ),
+        tool(
+            "deny",
+            "Deny a pending permission request; the reason goes to the agent.",
+            json!({ "request": { "type": "integer" }, "reason": reason }),
+            &["request", "reason"],
+        ),
+        tool(
+            "cancel",
+            "Cancel a task that cannot succeed or wastes quota.",
+            json!({ "task": { "type": "string" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
+            "edit_plan",
+            "Replace the plan of a task awaiting approval (JSON plan, same rules as the planner's).",
+            json!({ "task": { "type": "string" }, "plan": { "type": "string" }, "reason": reason }),
+            &["task", "plan", "reason"],
+        ),
+        tool(
+            "notify_user",
+            "Tell the user something that needs them, as a desktop notification.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
+        tool(
+            "nominate_successor",
+            "Name the agent that should take over as Chef if your quota runs out.",
+            json!({ "agent": { "type": "string" }, "reason": reason }),
+            &["agent", "reason"],
+        ),
+    ]
+}

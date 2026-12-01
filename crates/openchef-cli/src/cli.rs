@@ -189,6 +189,8 @@ pub(crate) enum QuotaCommand {
 pub(crate) enum McpCommand {
     /// Serve the `ask_user` tool on stdin/stdout for one task's agent.
     AskUser(AskUserArgs),
+    /// Serve Chef's tools on stdin/stdout for Chef's session (D-046).
+    Chef,
 }
 
 #[derive(Debug, clap::Args)]

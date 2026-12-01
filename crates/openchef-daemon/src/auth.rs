@@ -17,6 +17,8 @@ pub enum Grant {
     User,
     /// Only `approval/ask` for this task: an agent's `ask_user` server.
     Ask(String),
+    /// Only `chef/act`: Chef's tool server (D-046).
+    Chef,
 }
 
 /// This daemon's secret and the tokens derived from it.
@@ -33,6 +35,7 @@ impl std::fmt::Debug for Tokens {
 
 const USER_PREFIX: &str = "user:";
 const ASK_PREFIX: &str = "ask:";
+const CHEF_PREFIX: &str = "chef:";
 
 impl Tokens {
     /// A new secret from the operating system's randomness.
@@ -72,6 +75,12 @@ impl Tokens {
         format!("{USER_PREFIX}{}", self.mac(USER_PREFIX))
     }
 
+    /// Chef's token: its tools and nothing else.
+    #[must_use]
+    pub fn chef(&self) -> String {
+        format!("{CHEF_PREFIX}{}", self.mac(CHEF_PREFIX))
+    }
+
     /// The ask-only token of `task`.
     #[must_use]
     pub fn ask(&self, task: &str) -> String {
@@ -86,6 +95,9 @@ impl Tokens {
     pub fn grant(&self, token: &str) -> Option<Grant> {
         if token.starts_with(USER_PREFIX) {
             return same(token, &self.user()).then_some(Grant::User);
+        }
+        if token.starts_with(CHEF_PREFIX) {
+            return same(token, &self.chef()).then_some(Grant::Chef);
         }
         let rest = token.strip_prefix(ASK_PREFIX)?;
         let (task, _) = rest.rsplit_once(':')?;
@@ -143,6 +155,8 @@ mod tests {
         let t = Tokens::from_secret([7; 32]);
         assert_eq!(t.grant(&t.user()), Some(Grant::User));
         assert_eq!(t.grant(&t.ask("abc123")), Some(Grant::Ask("abc123".into())));
+        assert_eq!(t.grant(&t.chef()), Some(Grant::Chef));
+        assert_eq!(t.grant("chef:forged"), None, "a forged Chef token");
         let other = Tokens::from_secret([8; 32]);
         assert_eq!(t.grant(&other.user()), None, "another daemon's token");
         assert_eq!(t.grant(&other.ask("abc123")), None);

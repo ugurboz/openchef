@@ -274,6 +274,39 @@ mod socket {
 
     /// D-048 (#45): every connection shows a token; a task's ask-only token may ask
     /// questions for that task and do nothing else, so an agent cannot settle its own
+    /// A connection with `token` is refused before any call.
+    async fn refused_at_initialize(socket: &std::path::Path, token: Option<String>) {
+        let raw = openchef_api::transport::dial(socket, linerpc::Options::default())
+            .await
+            .unwrap();
+        let p = InitializeParams {
+            version: openchef_api::VERSION.into(),
+            client: "agent".into(),
+            token: token.clone(),
+        };
+        match raw
+            .peer
+            .call_value(METHOD_INITIALIZE, p, &CancellationToken::new())
+            .await
+        {
+            Err(linerpc::Error::Rpc { error, .. }) => {
+                assert_eq!(error.code, openchef_api::CODE_UNAUTHORIZED, "{token:?}");
+            }
+            other => panic!("{token:?} = {other:?}"),
+        }
+        raw.shutdown();
+    }
+
+    /// `method` is refused as unauthorized on this connection.
+    async fn refused(c: &Client, method: &str, params: Value) {
+        match c.call::<Value>(method, params).await {
+            Err(openchef_api::Error::Rpc(linerpc::Error::Rpc { error, .. })) => {
+                assert_eq!(error.code, openchef_api::CODE_UNAUTHORIZED, "{method}");
+            }
+            other => panic!("{method} = {other:?}"),
+        }
+    }
+
     /// requests.
     #[tokio::test(flavor = "multi_thread")]
     async fn tokens_limit_what_a_connection_may_do() {
@@ -281,10 +314,12 @@ mod socket {
         let (tx, rx) = std::sync::mpsc::channel();
         let init: openchef_daemon::Init = Box::new(move |tokens| {
             Box::pin(async move {
-                tx.send(tokens.ask("abc123")).map_err(|e| e.to_string())?;
+                tx.send((tokens.ask("abc123"), tokens.chef()))
+                    .map_err(|e| e.to_string())?;
                 let methods = [
                     openchef_api::METHOD_APPROVAL_ASK,
                     openchef_api::METHOD_APPROVAL_DECIDE,
+                    openchef_api::METHOD_CHEF_ACT,
                     "task/list",
                 ]
                 .into_iter()
@@ -314,7 +349,7 @@ mod socket {
             assert!(Instant::now() < deadline, "daemon never came up");
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        let ask = rx.recv().unwrap();
+        let (ask, chef) = rx.recv().unwrap();
         #[cfg(unix)]
         assert_owner_only(&paths.token);
 
@@ -323,26 +358,9 @@ mod socket {
             None,
             Some("user:0000".to_owned()),
             Some(ask.replace("abc123", "zzz999")),
+            Some("chef:forged".to_owned()),
         ] {
-            let raw = openchef_api::transport::dial(&paths.socket, linerpc::Options::default())
-                .await
-                .unwrap();
-            let p = InitializeParams {
-                version: openchef_api::VERSION.into(),
-                client: "agent".into(),
-                token: token.clone(),
-            };
-            match raw
-                .peer
-                .call_value(METHOD_INITIALIZE, p, &CancellationToken::new())
-                .await
-            {
-                Err(linerpc::Error::Rpc { error, .. }) => {
-                    assert_eq!(error.code, openchef_api::CODE_UNAUTHORIZED, "{token:?}");
-                }
-                other => panic!("{token:?} = {other:?}"),
-            }
-            raw.shutdown();
+            refused_at_initialize(&paths.socket, token).await;
         }
 
         // The ask-only token: its own task's questions, nothing else.
@@ -363,12 +381,23 @@ mod socket {
             ("task/list", json!({})),
             (METHOD_STATUS, Value::Null),
         ] {
-            match agent.call::<Value>(method, params).await {
-                Err(openchef_api::Error::Rpc(linerpc::Error::Rpc { error, .. })) => {
-                    assert_eq!(error.code, openchef_api::CODE_UNAUTHORIZED, "{method}");
-                }
-                other => panic!("{method} with an ask token = {other:?}"),
-            }
+            refused(&agent, method, params).await;
+        }
+        // Chef's token: its tools, nothing else — not even deciding requests directly.
+        let chef = Client::dial_with_token(&paths.socket, "chef", chef)
+            .await
+            .unwrap();
+        let acted: Value = chef
+            .call(openchef_api::METHOD_CHEF_ACT, json!({"tool": "cancel"}))
+            .await
+            .unwrap();
+        assert_eq!(acted["tool"], "cancel");
+        for method in [
+            openchef_api::METHOD_APPROVAL_DECIDE,
+            openchef_api::METHOD_APPROVAL_ASK,
+            "task/list",
+        ] {
+            refused(&chef, method, json!({"task": "abc123"})).await;
         }
         // The user may do anything.
         let decided: Value = user

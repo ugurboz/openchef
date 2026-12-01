@@ -299,6 +299,11 @@ impl Server {
 fn allowed(grant: &Grant, method: &str, params: &Value) -> Result<(), RpcError> {
     match grant {
         Grant::User => Ok(()),
+        Grant::Chef if method == openchef_api::METHOD_CHEF_ACT => Ok(()),
+        Grant::Chef => Err(rpc_error(
+            CODE_UNAUTHORIZED,
+            format!("Chef's connection may only use its tools, not call {method}"),
+        )),
         Grant::Ask(task) => {
             let asks_own = method == METHOD_APPROVAL_ASK
                 && params.get("task").and_then(Value::as_str) == Some(task.as_str());

@@ -137,10 +137,25 @@ impl Service {
         status: ApprovalStatus,
         answer: Option<String>,
     ) -> Result<Approval, Error> {
+        self.decide_as(id, status, answer, DecidedBy::User).await
+    }
+
+    /// Settles a pending request for `by` (Chef, D-046).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::decide`].
+    pub async fn decide_as(
+        &self,
+        id: i64,
+        status: ApprovalStatus,
+        answer: Option<String>,
+        by: DecidedBy,
+    ) -> Result<Approval, Error> {
         let d = Decision {
             status,
             answer,
-            decided_by: DecidedBy::User,
+            decided_by: by,
         };
         self.settle(id, d).await
     }

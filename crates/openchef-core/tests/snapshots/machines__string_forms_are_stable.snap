@@ -36,7 +36,8 @@ expression: "Value::Object(map)"
     "user",
     "timeout",
     "daemon",
-    "unattended"
+    "unattended",
+    "chef"
   ],
   "effort": [
     "low",

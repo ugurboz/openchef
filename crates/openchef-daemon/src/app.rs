@@ -105,7 +105,12 @@ async fn services(
     }
     let mut methods = service_methods(service.clone());
     methods.extend(quota_methods(quota.clone()));
-    methods.extend(crate::chef::chef_methods(chef.clone()));
+    let hands = crate::chef::Hands {
+        chef: chef.clone(),
+        service: Arc::new(std::sync::OnceLock::from(service.clone())),
+        notify: desktop_notifier(),
+    };
+    methods.extend(crate::chef::chef_methods(chef.clone(), hands));
     methods.extend(crate::settings::settings_methods(
         router,
         cfg.clone(),
@@ -156,6 +161,34 @@ async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Q
     .await
 }
 
+/// Chef over the daemon's agents (D-046); the service is connected through `cell`
+/// once it exists.
+fn start_chef(
+    cfg: &Config,
+    paths: &Paths,
+    router: &Arc<QuotaRouter>,
+    quota: &Quota,
+    runtimes: Runtimes,
+    (exe, token): (PathBuf, String),
+    cell: &Arc<std::sync::OnceLock<Service>>,
+) -> Chef {
+    Chef::start(
+        Arc::new(DaemonKitchen {
+            router: Arc::clone(router),
+            quota: quota.clone(),
+            service: Arc::clone(cell),
+            dir: paths.home.join("chef"),
+            env: std::env::vars().collect(),
+            pools: cfg.pools.clone(),
+            exe,
+            home: paths.home.clone(),
+            token,
+        }),
+        runtimes,
+        (&cfg.chef).into(),
+    )
+}
+
 fn build(
     cfg: &Config,
     paths: &Paths,
@@ -194,9 +227,10 @@ fn build(
         paths: paths.clone(),
         private: policies.private.clone(),
     };
+    let chef_token = tokens.chef();
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
-        exe,
+        exe: exe.clone(),
         home: paths.home.clone(),
         env: std::env::vars().collect(),
         pools: cfg.pools.clone(),
@@ -222,17 +256,14 @@ fn build(
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
     });
     let cell = Arc::new(std::sync::OnceLock::new());
-    let chef = Chef::start(
-        Arc::new(DaemonKitchen {
-            router: Arc::clone(&router),
-            quota: quota.clone(),
-            service: Arc::clone(&cell),
-            dir: paths.home.join("chef"),
-            env: std::env::vars().collect(),
-            pools: cfg.pools.clone(),
-        }),
+    let chef = start_chef(
+        cfg,
+        paths,
+        &router,
+        quota,
         chef_runtimes,
-        (&cfg.chef).into(),
+        (exe, chef_token),
+        &cell,
     );
     let tap = QuotaTap {
         quota: quota.clone(),

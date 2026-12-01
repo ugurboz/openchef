@@ -109,7 +109,15 @@ impl<'w> Renderer<'w> {
                 ev.agent.as_deref().unwrap_or("")
             )),
             EventKind::AuditFinished => self.audit(ev),
+            EventKind::ChefAction => self.chef(ev),
         }
+    }
+
+    /// What Chef did to the task and why (D-046).
+    fn chef(&mut self, ev: &Event) -> io::Result<()> {
+        let tool = ev.status.as_deref().unwrap_or("");
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        self.line(&format!("◉ chef {tool}: {msg}"))
     }
 
     /// The integration audit's outcome.
@@ -155,6 +163,8 @@ impl<'w> Renderer<'w> {
                 self.arbitration(ev)
             }
             EventKind::Stagnated => self.stagnated(ev),
+            // What Chef decided for the user matters even in quiet mode.
+            EventKind::ChefAction => self.chef(ev),
             EventKind::AuditFinished if ev.status.as_deref() == Some("fixing") => self.audit(ev),
             EventKind::AuditStarted
             | EventKind::AuditFinished

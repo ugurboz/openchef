@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use openchef_api::mcp::{Asker, serve};
+use openchef_api::mcp::{Asker, Tools, serve, serve_tools};
 use openchef_api::{AskParams, Client};
 use openchef_config::Paths;
 use openchef_runtime::BoxFuture;
+use openchef_runtime::linerpc::RpcError;
 use tokio_util::sync::CancellationToken;
 
 use crate::cli::AskUserArgs;
@@ -17,14 +18,20 @@ use crate::{Deps, exit};
 /// The client name the daemon sees for questions.
 const MCP_CLIENT_NAME: &str = "openchef-mcp";
 
-pub(crate) fn ask_user(deps: &Deps, paths: &Paths, args: &AskUserArgs) -> anyhow::Result<i32> {
-    let (reader, writer) = match &deps.mcp_stdio {
+type Stdio = (
+    Box<dyn std::io::Read + Send>,
+    Box<dyn std::io::Write + Send>,
+);
+
+fn stdio(deps: &Deps) -> Stdio {
+    match &deps.mcp_stdio {
         Some(stdio) => stdio(),
-        None => (
-            Box::new(std::io::stdin()) as Box<dyn std::io::Read + Send>,
-            Box::new(std::io::stdout()) as Box<dyn std::io::Write + Send>,
-        ),
-    };
+        None => (Box::new(std::io::stdin()), Box::new(std::io::stdout())),
+    }
+}
+
+pub(crate) fn ask_user(deps: &Deps, paths: &Paths, args: &AskUserArgs) -> anyhow::Result<i32> {
+    let (reader, writer) = stdio(deps);
     let asker = Arc::new(DaemonAsker {
         socket: paths.socket.clone(),
         task: args.task.clone(),
@@ -80,6 +87,65 @@ impl Asker for DaemonAsker {
                 Some(Ok(r)) => Ok(r.answer),
                 Some(Err(e)) => Err(format!("ask: {e}")),
                 None => Err("the agent stopped waiting".to_owned()),
+            }
+        })
+    }
+}
+
+/// `openchef mcp chef`: Chef's tools, each forwarded to the daemon's `chef/act` with
+/// the Chef-only token the daemon put in the environment (D-048).
+pub(crate) fn chef(deps: &Deps, paths: &Paths) -> anyhow::Result<i32> {
+    let (reader, writer) = stdio(deps);
+    let Some(token) = std::env::var(openchef_api::CHEF_TOKEN_ENV)
+        .ok()
+        .filter(|t| !t.is_empty())
+    else {
+        anyhow::bail!("only the daemon starts Chef's tool server");
+    };
+    let tools = Arc::new(ChefTools {
+        socket: paths.socket.clone(),
+        token,
+    });
+    client_runtime()?.block_on(serve_tools(
+        reader,
+        writer,
+        tools,
+        env!("CARGO_PKG_VERSION"),
+    ))?;
+    Ok(exit::OK)
+}
+
+struct ChefTools {
+    socket: PathBuf,
+    token: String,
+}
+
+impl Tools for ChefTools {
+    fn list(&self) -> Vec<serde_json::Value> {
+        openchef_api::chef_tools()
+    }
+
+    fn call(
+        &self,
+        name: String,
+        args: serde_json::Value,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<(String, bool), RpcError>> {
+        let (socket, token) = (self.socket.clone(), self.token.clone());
+        Box::pin(async move {
+            let c = Client::dial_with_token(&socket, MCP_CLIENT_NAME, token)
+                .await
+                .map_err(|e| RpcError::server(format!("reach the daemon: {e}")))?;
+            let p = openchef_api::ChefActParams { tool: name, args };
+            let acted = tokio::select! {
+                r = c.chef_act(&p) => Some(r),
+                () = cancel.cancelled() => None,
+            };
+            c.close();
+            match acted {
+                Some(Ok(r)) => Ok((r.text, r.refused)),
+                Some(Err(e)) => Ok((format!("OpenChef refused: {e}"), true)),
+                None => Err(RpcError::server("cancelled")),
             }
         })
     }

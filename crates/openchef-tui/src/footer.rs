@@ -142,6 +142,7 @@ pub fn happening(ev: &openchef_engine::Event) -> Option<String> {
             "awaiting_approval" => " plan ready for approval".to_owned(),
             _ => return None,
         },
+        EventKind::ChefAction => format!(" chef {status}: {msg}"),
         EventKind::Notice if msg.contains("failover") || msg.contains("switch") => {
             format!(" {msg}")
         }

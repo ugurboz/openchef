@@ -37,9 +37,12 @@ const TURN_LIMIT: Duration = Duration::from_secs(600);
 pub(crate) const SYSTEM: &str = "You are Chef, the supervisor of OpenChef, a local \
 orchestrator of AI coding agents. You read digests of the running tasks: status, step, \
 phase, elapsed time, attempts, the last tool calls, open findings, quota and pending \
-requests. Your job is to notice stalls, loops and waste early. You cannot change \
-permissions, rules or budgets. Answer each digest in at most three short lines: what \
-you see and what you would do. Be brief.";
+requests. Your job is to notice stalls, loops and waste early. Your OpenChef tools \
+approve or deny a pending permission request, cancel a task, edit a plan awaiting \
+approval, notify the user, and nominate your successor; use them only when clearly \
+needed and give a one-sentence reason. You cannot change permissions, rules or \
+budgets. Answer each digest in at most three short lines: what you see and what you \
+did. Be brief.";
 
 /// What Chef needs from the daemon. The daemon implements it over the service, the
 /// router and quota; tests implement it with fixed answers.
@@ -93,10 +96,13 @@ pub(crate) struct Status {
     pub(crate) note: Option<String>,
     /// What triggered the last digest.
     pub(crate) why: Vec<String>,
+    /// The agent Chef named to take over, and why (R7.C1b).
+    pub(crate) successor: Option<(String, String)>,
 }
 
 enum Command {
     Event(Box<Event>),
+    Nominate(String, String),
     Status(oneshot::Sender<Status>),
     Enable(bool, oneshot::Sender<Status>),
     Stop(oneshot::Sender<()>),
@@ -206,6 +212,12 @@ impl Chef {
         rx.await.unwrap_or_else(|_| stopped())
     }
 
+    /// Records the agent Chef nominated as its successor.
+    pub(crate) async fn nominate(&self, agent: String, reason: String) {
+        // A stopped actor has no successor to keep.
+        let _sent = self.tx.send(Command::Nominate(agent, reason)).await;
+    }
+
     /// Ends the session and the actor.
     pub(crate) async fn stop(&self) {
         let (reply, rx) = oneshot::channel();
@@ -272,7 +284,8 @@ fn triggers(ev: &Event) -> bool {
         | EventKind::ArbitrationFinished
         | EventKind::StepIntegrated
         | EventKind::AuditStarted
-        | EventKind::AuditFinished => false,
+        | EventKind::AuditFinished
+        | EventKind::ChefAction => false,
     }
 }
 
@@ -306,6 +319,9 @@ impl Actor {
                 cmd = rx.recv() => match cmd {
                     Some(Command::Event(ev)) => self.event(&ev),
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
+                    Some(Command::Nominate(agent, reason)) => {
+                        self.status.successor = Some((agent, reason));
+                    }
                     Some(Command::Enable(on, reply)) => {
                         self.settings.enabled = on;
                         self.status.enabled = on;
@@ -401,7 +417,8 @@ impl Actor {
             | EventKind::ArbitrationFinished
             | EventKind::StepIntegrated
             | EventKind::AuditStarted
-            | EventKind::AuditFinished => {}
+            | EventKind::AuditFinished
+            | EventKind::ChefAction => {}
         }
     }
 
@@ -660,20 +677,29 @@ async fn ask(session: &mut Box<dyn DynSession>, text: &str) -> Result<(String, u
     }
 }
 
-/// Chef's agent requests: Chef only reads digests, so its CLI may not run tools.
+/// The prefix of Chef's own tools as agents' CLIs name them.
+const CHEF_TOOLS: &str = "mcp__openchef__";
+
+/// Chef's CLI asks before each tool: Chef's own tools run (the daemon checks each
+/// call); nothing else does — Chef works from digests, not the file system.
 struct NoTools;
 
 impl openchef_runtime::Approver for NoTools {
     fn approve(
         &self,
-        _: openchef_runtime::ApprovalRequest,
+        req: openchef_runtime::ApprovalRequest,
         _: CancellationToken,
     ) -> BoxFuture<'static, Result<openchef_runtime::Decision, openchef_runtime::ApproverError>>
     {
-        Box::pin(async {
-            Ok(openchef_runtime::Decision::deny(
-                "Chef answers from the digest; it runs no tools",
-            ))
+        let own = req.tool.starts_with(CHEF_TOOLS);
+        Box::pin(async move {
+            Ok(if own {
+                openchef_runtime::Decision::allow()
+            } else {
+                openchef_runtime::Decision::deny(
+                    "Chef works from the digest; use your OpenChef tools",
+                )
+            })
         })
     }
 
@@ -696,6 +722,12 @@ pub(crate) struct DaemonKitchen {
     pub(crate) dir: std::path::PathBuf,
     pub(crate) env: Vec<(String, String)>,
     pub(crate) pools: BTreeMap<String, openchef_config::Pool>,
+    /// This executable, which serves Chef's tools (`openchef mcp chef`).
+    pub(crate) exe: std::path::PathBuf,
+    /// The OpenChef home, so the tool server finds this daemon's socket.
+    pub(crate) home: std::path::PathBuf,
+    /// Chef's tool-only token (D-048).
+    pub(crate) token: String,
 }
 
 impl Kitchen for DaemonKitchen {
@@ -710,7 +742,8 @@ impl Kitchen for DaemonKitchen {
             dir: self.dir.clone(),
             model: agent.model.clone(),
             effort: agent.effort,
-            mode: openchef_core::PermissionMode::Plan,
+            // Manual: every tool comes to `NoTools`, which lets only Chef's own run.
+            mode: openchef_core::PermissionMode::Manual,
             deny_rules: openchef_runtime::INVARIANT_DENY_RULES
                 .iter()
                 .map(|r| (*r).to_owned())
@@ -719,7 +752,19 @@ impl Kitchen for DaemonKitchen {
             web_access: false,
             env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
             approver: Arc::new(NoTools),
-            ask_user: None,
+            ask_user: Some(openchef_runtime::McpServer {
+                name: openchef_api::mcp::SERVER_NAME.to_owned(),
+                command: self.exe.clone(),
+                args: vec!["mcp".to_owned(), "chef".to_owned()],
+                env: vec![
+                    (
+                        openchef_config::HOME_ENV.to_owned(),
+                        self.home.to_string_lossy().into_owned(),
+                    ),
+                    (openchef_api::CHEF_TOKEN_ENV.to_owned(), self.token.clone()),
+                ],
+                tool_timeout: None,
+            }),
             log_path: Some(self.dir.join("raw.jsonl")),
             on_spawn: None,
             confine: None,
@@ -804,8 +849,167 @@ fn to_wire(s: Status) -> openchef_api::ChefWire {
     }
 }
 
-/// `chef/status` and `chef/set`.
-pub(crate) fn chef_methods(chef: Chef) -> HashMap<String, crate::Method> {
+/// The longest reason Chef may give, in characters.
+const MAX_REASON: usize = 500;
+
+/// Carries out Chef's tool calls after checking them (D-046): every call names a
+/// reason, touches one existing task or request, and is recorded on that task. No tool
+/// changes permissions, rules, Chef's authority or the debate budget.
+#[derive(Clone)]
+pub(crate) struct Hands {
+    pub(crate) chef: Chef,
+    pub(crate) service: Arc<std::sync::OnceLock<openchef_engine::service::Service>>,
+    pub(crate) notify: Option<openchef_engine::service::Notify>,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Args {
+    request: Option<i64>,
+    task: Option<String>,
+    plan: Option<String>,
+    agent: Option<String>,
+    text: Option<String>,
+    reason: Option<String>,
+}
+
+/// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
+fn text_of(tool: &str, what: &str, field: Option<&str>) -> Result<String, String> {
+    let t = field.map_or("", str::trim);
+    if t.is_empty() || t.chars().count() > MAX_REASON {
+        return Err(format!(
+            "{tool} needs a {what} of 1 to {MAX_REASON} characters"
+        ));
+    }
+    Ok(t.to_owned())
+}
+
+fn task_of(tool: &str, a: &Args) -> Result<openchef_core::TaskId, String> {
+    a.task
+        .as_deref()
+        .ok_or_else(|| format!("{tool} needs a task"))?
+        .parse()
+        .map_err(|e: openchef_core::Error| e.to_string())
+}
+
+type Service = openchef_engine::service::Service;
+
+impl Hands {
+    /// Runs one tool call; a refusal is a result Chef reads, not an error.
+    pub(crate) async fn act(
+        &self,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> openchef_api::ChefActResult {
+        match self.run(tool, args).await {
+            Ok(text) => openchef_api::ChefActResult {
+                text,
+                refused: false,
+            },
+            Err(text) => openchef_api::ChefActResult {
+                text,
+                refused: true,
+            },
+        }
+    }
+
+    async fn run(&self, tool: &str, args: serde_json::Value) -> Result<String, String> {
+        let a: Args = serde_json::from_value(args).map_err(|e| format!("{tool}: {e}"))?;
+        let s = self
+            .service
+            .get()
+            .cloned()
+            .ok_or("the daemon is still starting")?;
+        let me = self
+            .chef
+            .status()
+            .await
+            .agent
+            .map_or_else(|| "chef".to_owned(), |a| a.name);
+        match tool {
+            "approve" | "deny" => decide(&s, &me, tool, &a).await,
+            "cancel" => {
+                let (id, why) = (
+                    task_of(tool, &a)?,
+                    text_of(tool, "reason", a.reason.as_deref())?,
+                );
+                s.cancel(&id).await.map_err(|e| e.to_string())?;
+                s.chef_action(&id, &me, tool, &why);
+                Ok(format!("task {id} cancelled"))
+            }
+            "edit_plan" => edit_plan(&s, &me, &a).await,
+            "notify_user" => {
+                let text = text_of(tool, "text", a.text.as_deref())?;
+                let notify = self
+                    .notify
+                    .as_ref()
+                    .ok_or("desktop notifications are unavailable here")?;
+                notify("OpenChef — Chef", &text);
+                Ok("the user was notified".to_owned())
+            }
+            "nominate_successor" => {
+                let why = text_of(tool, "reason", a.reason.as_deref())?;
+                let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
+                self.chef.nominate(agent.clone(), why).await;
+                Ok(format!("{agent} nominated"))
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+}
+
+/// `approve` / `deny`: only a pending permission request, never a question.
+async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
+    let why = text_of(tool, "reason", a.reason.as_deref())?;
+    let id = a
+        .request
+        .ok_or_else(|| format!("{tool} needs a request id"))?;
+    let open = openchef_store::ApprovalFilter {
+        pending: true,
+        ..openchef_store::ApprovalFilter::default()
+    };
+    let pending = s.approvals(open).await.map_err(|e| e.to_string())?;
+    let req = pending
+        .iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| format!("request {id} is not pending"))?;
+    if req.kind == openchef_core::ApprovalKind::Question {
+        return Err(format!("request {id} is a question for the user"));
+    }
+    let (status, done) = if tool == "approve" {
+        (openchef_core::ApprovalStatus::Allowed, "allowed")
+    } else {
+        (openchef_core::ApprovalStatus::Denied, "denied")
+    };
+    s.decide_as(
+        id,
+        status,
+        Some(format!("Chef: {why}")),
+        openchef_core::DecidedBy::Chef,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"));
+    Ok(format!("request {id} {done}"))
+}
+
+/// `edit_plan`: the planner's validation applies.
+async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    let tool = "edit_plan";
+    let (id, why) = (
+        task_of(tool, a)?,
+        text_of(tool, "reason", a.reason.as_deref())?,
+    );
+    let text = a.plan.as_deref().ok_or("edit_plan needs a plan")?;
+    let plan = openchef_engine::plan::parse(None, text)
+        .map_err(|problems| format!("the plan is not valid: {}", problems.join("; ")))?;
+    let steps = s.edit_plan(&id, &plan).await.map_err(|e| e.to_string())?;
+    s.chef_action(&id, me, tool, &format!("{} steps: {why}", steps.len()));
+    Ok(format!("task {id}: plan replaced, {} steps", steps.len()))
+}
+
+/// `chef/status`, `chef/set` and `chef/act`.
+pub(crate) fn chef_methods(chef: Chef, hands: Hands) -> HashMap<String, crate::Method> {
     use openchef_api::{ChefSetParams, METHOD_CHEF_SET, METHOD_CHEF_STATUS};
 
     use crate::tasks::{decode_required, encode};
@@ -817,6 +1021,16 @@ pub(crate) fn chef_methods(chef: Chef) -> HashMap<String, crate::Method> {
         Arc::new(move |_conn, _params, _cancel| {
             let c = c.clone();
             Box::pin(async move { encode(&to_wire(c.status().await)) })
+        }),
+    );
+    methods.insert(
+        openchef_api::METHOD_CHEF_ACT.into(),
+        Arc::new(move |_conn, params, _cancel| {
+            let h = hands.clone();
+            Box::pin(async move {
+                let p: openchef_api::ChefActParams = decode_required(params)?;
+                encode(&h.act(&p.tool, p.args).await)
+            })
         }),
     );
     methods.insert(
@@ -843,6 +1057,8 @@ mod tests {
     use openchef_engine::{Agent, DynRuntime, Event, EventKind, Runtimes, Sink};
     use openchef_fake::{FakeRuntime, Turn};
     use openchef_runtime::{BoxFuture, SessionSpec, Usage};
+
+    use tokio_util::sync::CancellationToken;
 
     use super::{Chef, ChefTap, Kitchen, NoTools, ROTATE_AT, Recent, Settings, Status};
 
@@ -1083,5 +1299,248 @@ mod tests {
         let text = super::digest(&["stall: x".into()], &[view], &[], &[]);
         assert!(text.starts_with("Digest — stall: x\n"), "{text}");
         assert!(text.contains(t.id.as_str()) && !text.contains("a very long prompt"));
+    }
+
+    /// A service over a fake agent whose turns hang, so a task stays running.
+    async fn service(dir: &std::path::Path) -> (openchef_engine::service::Service, FakeRuntime) {
+        let store = openchef_store::Store::open(&dir.join("state.db"))
+            .await
+            .unwrap();
+        let fake = FakeRuntime::new("claude", []);
+        let mut runtimes: Runtimes = std::collections::HashMap::new();
+        runtimes.insert(
+            "claude".into(),
+            Arc::new(fake.clone()) as Arc<dyn DynRuntime>,
+        );
+        let router = Arc::new(openchef_engine::Ordered {
+            agents: vec![Agent {
+                name: "opus".into(),
+                runtime: "claude".into(),
+                model: None,
+                pool: "claude-max".into(),
+                effort: None,
+            }],
+            cooldown: None,
+        });
+        let spec_dir = dir.to_path_buf();
+        let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _| {
+            Ok(SessionSpec {
+                dir: spec_dir.clone(),
+                model: None,
+                effort: None,
+                mode: openchef_core::PermissionMode::Manual,
+                deny_rules: Vec::new(),
+                ask_rules: Vec::new(),
+                web_access: false,
+                env: Vec::new(),
+                approver: Arc::new(NoTools),
+                ask_user: None,
+                log_path: None,
+                on_spawn: None,
+                confine: None,
+            })
+        });
+        let cfg =
+            openchef_engine::Config::new(store, runtimes, router, spec_for, &dir.join("home"));
+        let s = openchef_engine::service::Service::new(openchef_engine::service::Deps {
+            engine: cfg,
+            event_dir: dir.join("events"),
+            default_permissions: None,
+            on_fail: None,
+            approval_timeout: None,
+            notify: None,
+            tap: None,
+            sandbox_check: None,
+        })
+        .unwrap();
+        s.start().await.unwrap();
+        (s, fake)
+    }
+
+    /// A running folder task, Chef's hands on its service, and helpers to raise
+    /// requests.
+    struct Desk {
+        _dir: tempfile::TempDir,
+        s: openchef_engine::service::Service,
+        task: openchef_core::Task,
+        hands: super::Hands,
+        rig: Rig,
+    }
+
+    impl Desk {
+        async fn open() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("work");
+            std::fs::create_dir_all(&folder).unwrap();
+            let (s, fake) = service(dir.path()).await;
+            fake.push([Turn {
+                hang: true,
+                ..Turn::default()
+            }]);
+            let task = s
+                .run(openchef_engine::service::RunRequest {
+                    prompt: "do it".into(),
+                    dir: folder,
+                    ..openchef_engine::service::RunRequest::default()
+                })
+                .await
+                .unwrap();
+            let rig = rig(settings(60, 60));
+            let hands = super::Hands {
+                chef: rig.chef.clone(),
+                service: Arc::new(std::sync::OnceLock::from(s.clone())),
+                notify: None,
+            };
+            Self {
+                _dir: dir,
+                s,
+                task,
+                hands,
+                rig,
+            }
+        }
+
+        /// Raises a request as an agent would; it resolves when someone decides.
+        async fn ask(
+            &self,
+            kind: openchef_core::ApprovalKind,
+        ) -> (i64, tokio::task::JoinHandle<openchef_core::Approval>) {
+            let (s, req) = (
+                self.s.clone(),
+                openchef_engine::service::AskRequest {
+                    task: self.task.id.clone(),
+                    agent: "opus".into(),
+                    kind,
+                    tool: Some("Bash".into()),
+                    summary: "cargo test".into(),
+                    options: Vec::new(),
+                    raw: None,
+                },
+            );
+            let asked =
+                tokio::spawn(async move { s.ask(req, &CancellationToken::new()).await.unwrap() });
+            let f = openchef_store::ApprovalFilter {
+                pending: true,
+                ..openchef_store::ApprovalFilter::default()
+            };
+            for _ in 0..500 {
+                if let Some(a) = self.s.approvals(f.clone()).await.unwrap().first() {
+                    return (a.id, asked);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no pending request");
+        }
+
+        /// Chef's actions recorded on the task, as `tool: message`.
+        async fn actions(&self) -> Vec<String> {
+            let (past, sub) = self.s.watch(&self.task.id, true).await.unwrap();
+            self.s.unwatch(&sub);
+            past.iter()
+                .filter(|e| e.kind == EventKind::ChefAction)
+                .map(|e| {
+                    format!(
+                        "{}: {}",
+                        e.status.clone().unwrap_or_default(),
+                        e.message.clone().unwrap_or_default()
+                    )
+                })
+                .collect()
+        }
+
+        async fn close(self) {
+            self.rig.chef.stop().await;
+            self.s.stop(Duration::from_secs(10)).await.unwrap();
+        }
+    }
+
+    /// D-046: Chef settles a permission request only with a reason, records it as
+    /// Chef's decision, and leaves questions to the user.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_approves_with_a_reason_never_questions() {
+        use openchef_core::{ApprovalKind, ApprovalStatus, DecidedBy};
+        use serde_json::json;
+        let d = Desk::open().await;
+        let (id, asked) = d.ask(ApprovalKind::Command).await;
+        let no_reason = d.hands.act("approve", json!({"request": id})).await;
+        assert!(
+            no_reason.refused && no_reason.text.contains("reason"),
+            "{no_reason:?}"
+        );
+        let done = d
+            .hands
+            .act(
+                "approve",
+                json!({"request": id, "reason": "tests are routine"}),
+            )
+            .await;
+        assert!(!done.refused, "{done:?}");
+        let got = asked.await.unwrap();
+        assert_eq!(
+            (got.status, got.decided_by),
+            (ApprovalStatus::Allowed, Some(DecidedBy::Chef))
+        );
+        assert_eq!(got.answer.as_deref(), Some("Chef: tests are routine"));
+        let again = d
+            .hands
+            .act("deny", json!({"request": id, "reason": "late"}))
+            .await;
+        assert!(
+            again.refused && again.text.contains("not pending"),
+            "{again:?}"
+        );
+
+        let (qid, question) = d.ask(ApprovalKind::Question).await;
+        let refused = d
+            .hands
+            .act("approve", json!({"request": qid, "reason": "guess"}))
+            .await;
+        assert!(
+            refused.refused && refused.text.contains("question"),
+            "{refused:?}"
+        );
+        d.s.decide(qid, ApprovalStatus::Answered, Some("postgres".into()))
+            .await
+            .unwrap();
+        question.await.unwrap();
+        assert_eq!(
+            d.actions().await,
+            [format!("approve: request {id}: tests are routine")]
+        );
+        d.close().await;
+    }
+
+    /// No tool beyond Chef's list; plans are validated; `cancel` stops the task and is
+    /// recorded with its reason.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_task_tools_are_checked() {
+        use serde_json::json;
+        let d = Desk::open().await;
+        let task = d.task.id.to_string();
+        let bad_plan = d
+            .hands
+            .act(
+                "edit_plan",
+                json!({"task": task, "plan": "{}", "reason": "x"}),
+            )
+            .await;
+        assert!(bad_plan.refused, "{bad_plan:?}");
+        let unknown = d
+            .hands
+            .act("set_mode", json!({"task": task, "reason": "faster"}))
+            .await;
+        assert!(
+            unknown.refused && unknown.text.contains("unknown tool"),
+            "{unknown:?}"
+        );
+        let cancelled = d
+            .hands
+            .act("cancel", json!({"task": task, "reason": "loops forever"}))
+            .await;
+        assert!(!cancelled.refused, "{cancelled:?}");
+        let t = d.s.get(&d.task.id).await.unwrap().task;
+        assert_eq!(t.status, openchef_core::TaskStatus::Cancelled);
+        assert_eq!(d.actions().await, ["cancel: loops forever"]);
+        d.close().await;
     }
 }

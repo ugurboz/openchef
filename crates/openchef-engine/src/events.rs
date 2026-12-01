@@ -60,6 +60,9 @@ pub enum EventKind {
     /// `status` (`clean`, `fixing`, `skipped`), `message` (the blockers sent to the fix
     /// step, or why the review was skipped): the integration audit's outcome.
     AuditFinished,
+    /// `agent` (Chef's), `status` (the tool), `message` (its target and reason): Chef
+    /// acted on the task (D-046).
+    ChefAction,
 }
 
 impl EventKind {
@@ -88,6 +91,7 @@ impl EventKind {
             Self::StepIntegrated => "step_integrated",
             Self::AuditStarted => "audit_started",
             Self::AuditFinished => "audit_finished",
+            Self::ChefAction => "chef_action",
         }
     }
 }

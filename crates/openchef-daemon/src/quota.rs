@@ -832,7 +832,8 @@ impl openchef_engine::Sink for QuotaTap {
             | EventKind::Stagnated
             | EventKind::StepIntegrated
             | EventKind::AuditStarted
-            | EventKind::AuditFinished => {}
+            | EventKind::AuditFinished
+            | EventKind::ChefAction => {}
         }
     }
 }

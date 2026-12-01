@@ -623,6 +623,15 @@ impl Service {
         Ok(t)
     }
 
+    /// Records what Chef did to a task and why, for its viewers and log (D-046).
+    pub fn chef_action(&self, task: &TaskId, agent: &str, tool: &str, message: &str) {
+        let mut ev = Event::new(task, self.inner.now(), EventKind::ChefAction);
+        ev.agent = Some(agent.to_owned());
+        ev.status = Some(tool.to_owned());
+        ev.message = Some(message.to_owned());
+        self.inner.events.publish(ev);
+    }
+
     /// Approves a pipeline's plan: its steps run (§7.5 phase 3).
     ///
     /// # Errors

@@ -77,6 +77,8 @@ string_enum! {
         Daemon => "daemon",
         /// Unattended mode's risk classes, while the user was away (D-044).
         Unattended => "unattended",
+        /// Chef, the supervising agent (D-046).
+        Chef => "chef",
     }
 }
 
