@@ -40,15 +40,53 @@ async fn wait_until(what: &str, limit: Duration, mut cond: impl AsyncFnMut() -> 
     }
 }
 
-/// Bounds one call to the daemon: a hang fails the test with the daemon's log instead
-/// of stalling it until the runner kills it without a trace.
+/// Bounds one call to the daemon: a hang fails the test with the daemon's log and its
+/// threads' stacks instead of stalling it until the runner kills it without a trace.
+/// (A dial once hung here for 20 s on macOS under stress and never again in about
+/// 48 000 starts, #103: the stacks are what a next time must show.)
 async fn bounded<T>(paths: &Paths, what: &str, f: impl std::future::Future<Output = T>) -> T {
     match tokio::time::timeout(Duration::from_secs(20), f).await {
         Ok(v) => v,
         Err(elapsed) => panic!(
-            "{what} did not answer in 20 s ({elapsed})\ndaemon log:\n{}",
-            daemon_log(paths)
+            "{what} did not answer in 20 s ({elapsed})\ndaemon log:\n{}\ndaemon threads:\n{}",
+            daemon_log(paths),
+            daemon_threads(paths)
         ),
+    }
+}
+
+/// The running daemon's thread stacks, found by the pid its lock file records:
+/// `sample` on macOS, `/proc` on Linux, the process line on Windows.
+fn daemon_threads(paths: &Paths) -> String {
+    let Some(pid) = std::fs::read_to_string(&paths.lock)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return "no pid in the lock file".to_owned();
+    };
+    #[cfg(target_os = "macos")]
+    let out = std::process::Command::new("sample")
+        .args([&pid.to_string(), "2", "-mayDie"])
+        .output();
+    #[cfg(target_os = "linux")]
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "for t in /proc/{pid}/task/*; do echo \"$t $(cat $t/comm) $(cat $t/wchan)\"; \
+             cat $t/stack 2>/dev/null; done"
+        ))
+        .output();
+    #[cfg(windows)]
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/V"])
+        .output();
+    match out {
+        Ok(o) => format!(
+            "pid {pid}\n{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => format!("pid {pid}: cannot list its threads: {e}"),
     }
 }
 
