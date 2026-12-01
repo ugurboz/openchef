@@ -834,7 +834,10 @@ async fn unattended_records_without_waiting() {
     let allowed = s
         .record(
             request(&id, ApprovalKind::Command, Some("Bash"), "cargo test"),
-            away(ApprovalStatus::Allowed, Some("routine while the user was away".into())),
+            away(
+                ApprovalStatus::Allowed,
+                Some("routine while the user was away".into()),
+            ),
         )
         .await
         .unwrap();
