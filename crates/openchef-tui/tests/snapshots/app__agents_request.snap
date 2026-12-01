@@ -6,7 +6,7 @@ expression: "screen(&app, 140, 24)"
 ›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                  │ Quota
     Moving the refund rule into the service.                                                            │ reading…
                                                                                                         │
-                                                                                                        │ Tasks  ⚠ 1 waiting · a to open
+                                                                                                        │ Tasks  ⚠ 1 waiting · /approvals
                                                                                                         │
                                                                                                         │
                                                                                                         │
@@ -19,10 +19,10 @@ expression: "screen(&app, 140, 24)"
 ┃                                                   │                                                   │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
 ┃                                                   │                                                   │   ●   ●   ●   ●   ●   ◉   ○   ○
 ┃                                                   │                                                   │ ◉ delivery › implement › last ste…
-┃ ⚠ wants: Edit(prisma/migrations/00…  a to answer  │                                                   │ 8/15 stages
-
+┃ ⚠ wants: Edit(prisma/migrations/00…  /approvals   │                                                   │ 8/15 stages
+ 1 waiting · /approvals to open
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands (i to start typing)
+ › type a request, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · ctrl+l layout
- ◉ Chef — · grid · 3 agents · ⚠ 1 waiting · a to answer
+ manual (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · esc input
+ ◉ Chef — · grid · 3 agents · ⚠ 1 waiting · /approvals
