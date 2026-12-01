@@ -65,13 +65,8 @@ pub fn daemon_options(
 }
 
 async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Services, String> {
-    let cfg = match Config::load(&paths.config) {
-        Ok(cfg) => cfg,
-        Err(e @ openchef_config::Error::NotFound { .. }) => {
-            return Err(format!("{e} (run `openchef init` first)"));
-        }
-        Err(e) => return Err(e.to_string()),
-    };
+    // A missing file's error already names `openchef init`.
+    let cfg = Config::load(&paths.config).map_err(|e| e.to_string())?;
     paths.ensure_dirs().map_err(|e| e.to_string())?;
     let store = Store::open(&paths.state).await.map_err(|e| e.to_string())?;
     let quota = match start_quota(&cfg, &store, offset).await {

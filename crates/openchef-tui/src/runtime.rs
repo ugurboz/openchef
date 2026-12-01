@@ -658,10 +658,8 @@ pub(crate) fn repo_problem(dir: &std::path::Path) -> Option<String> {
     if inside {
         return None;
     }
-    Some(format!(
-        "{} is not a git repository — cd into a project and run openchef there",
-        crate::view::short_dir(&dir.to_string_lossy())
-    ))
+    // The header already shows the directory; the line stays short enough to read.
+    Some("not a git repository — cd into a project and run openchef there".to_owned())
 }
 
 #[cfg(test)]

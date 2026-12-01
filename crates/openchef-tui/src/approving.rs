@@ -315,9 +315,7 @@ impl App {
                 }
             }
             KeyCode::Down => (reopen(scroll + 1, plan, id), Vec::new()),
-            KeyCode::Up => {
-                (reopen(scroll.saturating_sub(1), plan, id), Vec::new())
-            }
+            KeyCode::Up => (reopen(scroll.saturating_sub(1), plan, id), Vec::new()),
             _ => (reopen(scroll, plan, id), Vec::new()),
         };
         self.modal = modal;

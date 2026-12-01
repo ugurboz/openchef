@@ -111,3 +111,10 @@ user unless the task is sandboxed) and steers the other agents with full authori
 plans and tasks. Order: R7.1 risk classes → R7.C1–C4 Chef → R7.2 onwards.
 
 ## R8 Release — `cargo-dist` + Homebrew tap (Uğur), winget/Scoop + Windows signing (İbo), docs and examples (Elif), security notes and v1.0.0 (Lead)
+
+**R8.0 — Codebase hygiene audit (Lead), first in R8, before any release work.** The
+maintainer asked (2026-12-01) that the repository be checked for clutter before launch:
+unused dependencies and `pub` items, dead or duplicated helpers, modules over ~800 lines
+that should split, stray or empty files, stale task cards and docs that no longer match
+the code, and a consolidated decision log. Output: one issue per finding, fixed before
+v1.0.0.

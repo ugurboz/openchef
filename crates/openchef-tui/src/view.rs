@@ -179,7 +179,7 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
 }
 
 /// The working directory with the home directory as `~`.
-pub(crate) fn short_dir(cwd: &str) -> String {
+fn short_dir(cwd: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && cwd.starts_with(&home) => {
             format!("~{}", &cwd[home.len()..])

@@ -199,11 +199,11 @@ fn quitting_takes_ctrl_c_twice_and_never_cancels() {
     let mut app = connected();
     let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
     app.now = Some(t0);
-    assert!(app.update(ctrl('c')).is_empty());
+    assert_eq!(app.update(ctrl('c')), Vec::new());
     assert!(!app.quit, "one press only warns");
     assert_eq!(app.notice.as_deref(), Some(openchef_tui::app::QUIT_HINT));
     app.now = Some(t0 + time::Duration::seconds(1));
-    assert!(app.update(ctrl('c')).is_empty(), "leaving cancels nothing");
+    assert_eq!(app.update(ctrl('c')), Vec::new(), "leaving cancels nothing");
     assert!(app.quit);
 
     let mut app = connected();
@@ -446,7 +446,11 @@ fn history_and_completion_in_the_input_line() {
     app.update(key(KeyCode::Esc));
     assert!(app.menu().is_empty(), "esc hides the popup");
     app.update(key(KeyCode::Up));
-    assert_eq!(app.input.text(), "/model", "with it hidden, ↑ is history again");
+    assert_eq!(
+        app.input.text(),
+        "/model",
+        "with it hidden, ↑ is history again"
+    );
 }
 
 #[test]
@@ -509,7 +513,11 @@ fn requests_are_answered_in_their_box() {
         Some(openchef_tui::Modal::Approvals { index: 0, .. })
     ));
     at(&mut app, 1_800);
-    assert_eq!(app.update(key(KeyCode::Char('1'))), Vec::new(), "too soon: dropped");
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        Vec::new(),
+        "too soon: dropped"
+    );
     at(&mut app, 2_500);
     assert_eq!(
         app.update(key(KeyCode::Char('y'))),
@@ -521,7 +529,10 @@ fn requests_are_answered_in_their_box() {
     app.update(ctrl('u'));
     at(&mut app, 5_000);
     app.update(Msg::Tick);
-    assert!(app.modal.is_none(), "a dismissed request does not come back by itself");
+    assert!(
+        app.modal.is_none(),
+        "a dismissed request does not come back by itself"
+    );
     typed(&mut app, "/approvals");
     assert!(matches!(
         app.modal,
@@ -594,7 +605,12 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
     let mut app = connected();
     app.update(key(KeyCode::Enter));
     assert_eq!(typed(&mut app, "/plan"), Vec::new());
-    assert!(app.notice.as_deref().unwrap().contains("no plan is waiting"));
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("no plan is waiting")
+    );
     let mut d = detail(A);
     d.task.status = "awaiting_approval".into();
     assert_eq!(
@@ -645,7 +661,12 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
     assert!(app.notice.as_deref().unwrap().contains("/plan"));
-    assert!(app.update(Msg::Tick).iter().all(|c| !matches!(c, Cmd::GetPlan(_))), "dismissed");
+    assert!(
+        app.update(Msg::Tick)
+            .iter()
+            .all(|c| !matches!(c, Cmd::GetPlan(_))),
+        "dismissed"
+    );
     typed(&mut app, "/plan");
     app.update(Msg::Plan(Box::new(plan_result(A))));
     assert_eq!(

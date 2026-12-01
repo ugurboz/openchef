@@ -453,13 +453,7 @@ impl App {
                 cmds.extend(self.prompt_waiting());
                 cmds
             }
-            Msg::Detail(d) => {
-                self.set_detail(&d);
-                if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
-                    o.detail = Some(*d);
-                }
-                self.prompt_waiting()
-            }
+            Msg::Detail(d) => self.got_detail(*d),
             Msg::Watched {
                 id,
                 events,
@@ -574,6 +568,15 @@ impl App {
     /// Whether the centre follows task `id` (it is unfinished), so it stays watched.
     fn followed(&self, id: &str) -> bool {
         self.tasks.iter().any(|t| t.id == id && active(&t.status))
+    }
+
+    /// A task's detail: for the centre, the task pane, and a plan that may now wait.
+    fn got_detail(&mut self, d: TaskDetail) -> Vec<Cmd> {
+        self.set_detail(&d);
+        if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
+            o.detail = Some(d);
+        }
+        self.prompt_waiting()
     }
 
     /// Keeps the detail of an unfinished task for the centre.
@@ -728,9 +731,8 @@ impl App {
             return self.modal_key(k);
         }
         // Every printable key belongs to the input, whatever is focused (D-047).
-        let typed = matches!(k.code, KeyCode::Char(_))
-            && !ctrl
-            && !k.modifiers.contains(KeyModifiers::ALT);
+        let typed =
+            matches!(k.code, KeyCode::Char(_)) && !ctrl && !k.modifiers.contains(KeyModifiers::ALT);
         if self.focus != Focus::Input && typed {
             self.focus = Focus::Input;
         }
@@ -761,9 +763,7 @@ impl App {
             return Vec::new();
         }
         let armed = self.quit_armed.is_some()
-            && self
-                .since(self.quit_armed)
-                .is_none_or(|d| d <= QUIT_WINDOW);
+            && self.since(self.quit_armed).is_none_or(|d| d <= QUIT_WINDOW);
         if armed {
             self.quit = true;
         } else {
