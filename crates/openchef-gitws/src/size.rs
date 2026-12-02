@@ -1,12 +1,12 @@
 //! The size guard of shadow tracking (D-049, #105): how much a folder would put in its
-//! shadow. git lists the files and a blocking thread stats them as they come, so a
-//! huge folder stops the count as soon as a limit is passed, and a cancelled caller
-//! stops it at the next file.
+//! shadow. git lists the files, and the list stops as soon as it holds more files than
+//! the limit; a blocking thread then stats them and stops at the first byte past the
+//! limit. A cancelled caller kills git at once, and the thread stops at its next file.
 
-use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
 
 use crate::shadow::{MAX_BYTES, MAX_FILES, relative};
@@ -34,7 +34,9 @@ pub(crate) enum Size {
     Repository(PathBuf),
 }
 
-/// Counts what `wt`'s shadow would track, on a blocking thread.
+/// Counts what `wt`'s shadow would track. git runs as a child that is killed when
+/// `cancel` fires or the answer is known; the stats run on a blocking thread, so no
+/// runtime worker waits on the file system.
 ///
 /// # Errors
 ///
@@ -48,93 +50,110 @@ pub(crate) async fn measure(
     if scope == Scope::Everything {
         args.push("--cached");
     }
-    let cmd = wt.git.blocking(&wt.path, &args);
-    let folder = wt.path.clone();
-    let stop = cancel.clone();
-    let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
-    let scan = tokio::task::spawn_blocking(move || scan(cmd, &args, &folder, scope, &stop));
+    // Dropped on every early return below, which kills git (`kill_on_drop`).
+    let mut child = wt
+        .git
+        .command(&wt.path, &args)
+        .spawn()
+        .map_err(crate::git::spawn_failed)?;
+    let names = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(Error::Cancelled),
+        listed = list(&mut child, &args, &wt.path, scope) => match listed? {
+            Listed::Names(names) => names,
+            Listed::Known(size) => return Ok(size),
+        },
+    };
+    let (folder, stop) = (wt.path.clone(), cancel.clone());
+    let weighed = tokio::task::spawn_blocking(move || weigh(&names, &folder, &stop));
     tokio::select! {
         biased;
-        // The thread sees the same token at its next file and stops git itself.
+        // The thread sees the same token before its next stat and ends there.
         () = cancel.cancelled() => Err(Error::Cancelled),
-        done = scan => done.map_err(|e| Error::io("count the folder's files", std::io::Error::other(e)))?,
+        done = weighed => done.map_err(|e| Error::io("count the folder's bytes", std::io::Error::other(e)))?,
     }
 }
 
-/// Runs `cmd` (a `git ls-files -z`) and counts its output; git is stopped as soon as
-/// the answer is known.
-fn scan(
-    mut cmd: std::process::Command,
-    args: &[String],
+/// git's file list, or the answer when the list alone gives it.
+enum Listed {
+    /// Every file git listed, within [`MAX_FILES`]; git has exited successfully.
+    Names(Vec<Vec<u8>>),
+    /// Too many files, or a repository inside: git may still be running.
+    Known(Size),
+}
+
+/// Reads `child`'s NUL-separated list (a `git ls-files -z` run with `args`) until it
+/// ends or gives the answer.
+async fn list(
+    child: &mut Child,
+    args: &[&str],
     folder: &Path,
     scope: Scope,
-    stop: &CancellationToken,
-) -> Result<Size, Error> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(crate::git::spawn_failed)?;
+) -> Result<Listed, Error> {
     let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
-        // Both were asked for as pipes; this does not happen. The child is reaped below.
-        drop(child.kill());
-        drop(child.wait());
         return Err(Error::Invalid("git's output could not be read".into()));
     };
-    // Drained on its own thread: a git warning per unreadable directory must never
-    // fill the pipe and stop git while the count waits on stdout.
-    let drain = std::thread::spawn(move || {
+    // Drained on its own: a warning per unreadable directory must never fill the pipe
+    // and stop git while the list waits on stdout. It ends when git does.
+    let said = tokio::spawn(async move {
         let mut text = Vec::new();
         // What git said is only for an error message; a read failure loses only that.
-        drop(err.read_to_end(&mut text));
+        drop(err.read_to_end(&mut text).await);
         text
     });
-    let found = count(BufReader::new(out), folder, scope, stop);
-    if !matches!(found, Ok(Size::Fits)) {
-        // The answer is known (or the caller left): git has nothing more to say. It may
-        // have finished already, which is fine.
-        drop(child.kill());
+    let mut entries = BufReader::new(out).split(0);
+    let mut names = Vec::new();
+    while let Some(entry) = entries
+        .next_segment()
+        .await
+        .map_err(|e| Error::io("read git's file list", e))?
+    {
+        if let Some(size) = add(&mut names, entry, folder, scope) {
+            return Ok(Listed::Known(size));
+        }
     }
-    let status = child.wait().map_err(|e| Error::io("wait for git", e))?;
-    let stderr = drain.join().unwrap_or_default();
-    let found = found?;
-    if found == Size::Fits && !status.success() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        return Err(crate::git::failed(&args, status, &stderr));
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| Error::io("wait for git", e))?;
+    let said = said.await.unwrap_or_default();
+    if !status.success() {
+        return Err(crate::git::failed(args, status, &said));
     }
-    Ok(found)
+    Ok(Listed::Names(names))
 }
 
-/// Counts files and bytes from git's NUL-separated list until a limit is passed.
-fn count(
-    list: impl std::io::BufRead,
-    folder: &Path,
-    scope: Scope,
-    stop: &CancellationToken,
-) -> Result<Size, Error> {
-    let (mut files, mut bytes) = (0_usize, 0_u64);
-    for entry in list.split(0) {
+/// Adds one entry of git's list to `names`; the answer when the entry gives it.
+fn add(names: &mut Vec<Vec<u8>>, entry: Vec<u8>, folder: &Path, scope: Scope) -> Option<Size> {
+    if entry.is_empty() {
+        return None;
+    }
+    // git lists a repository it finds inside the work tree as a directory.
+    if entry.ends_with(b"/") {
+        return match scope {
+            Scope::Baseline => Some(Size::Repository(relative(&entry))),
+            Scope::Everything => None,
+        };
+    }
+    if names.len() >= MAX_FILES {
+        return Some(Size::TooBig(format!(
+            "{} has more than {MAX_FILES} files to track",
+            folder.display()
+        )));
+    }
+    names.push(entry);
+    None
+}
+
+/// Adds up the sizes of `names` (relative to `folder`) until the total passes
+/// [`MAX_BYTES`].
+fn weigh(names: &[Vec<u8>], folder: &Path, stop: &CancellationToken) -> Result<Size, Error> {
+    let mut bytes = 0_u64;
+    for name in names {
         if stop.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let entry = entry.map_err(|e| Error::io("read git's file list", e))?;
-        if entry.is_empty() {
-            continue;
-        }
-        // git lists a repository it finds inside the work tree as a directory.
-        if entry.ends_with(b"/") {
-            match scope {
-                Scope::Baseline => return Ok(Size::Repository(relative(&entry))),
-                Scope::Everything => continue,
-            }
-        }
-        files += 1;
-        if files > MAX_FILES {
-            return Ok(Size::TooBig(format!(
-                "{} has more than {MAX_FILES} files to track",
-                folder.display()
-            )));
-        }
-        let p = folder.join(relative(&entry));
+        let p = folder.join(relative(name));
         let len = match std::fs::symlink_metadata(&p) {
             Ok(m) => m.len(),
             // Gone since git listed it (or a tracked file deleted): nothing to store.
@@ -181,37 +200,20 @@ mod tests {
 
     use tokio_util::sync::CancellationToken;
 
-    use super::{Scope, Size, count};
+    use super::{Scope, Size, add, weigh};
 
-    fn list(names: &[&str]) -> Vec<u8> {
-        names
-            .iter()
-            .flat_map(|n| [n.as_bytes(), b"\0"].concat())
-            .collect()
-    }
-
-    /// The count stops at the first file over the limit, without reading the rest.
+    /// The list stops at the first file over the limit, before any file is looked at.
     #[test]
     fn the_count_stops_early() {
-        let dir = tempfile::tempdir().unwrap();
-        let names: Vec<String> = (0..=super::MAX_FILES + 5)
-            .map(|i| format!("f{i}"))
-            .collect();
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let bytes = list(&refs);
-        let mut reader = std::io::Cursor::new(bytes);
-        let got = count(
-            &mut reader,
-            dir.path(),
-            Scope::Everything,
-            &CancellationToken::new(),
-        );
-        assert!(matches!(got, Ok(Size::TooBig(ref why)) if why.contains("files")));
-        let read = usize::try_from(reader.position()).unwrap();
-        assert!(
-            read < reader.get_ref().len(),
-            "the rest of the list was left unread"
-        );
+        let folder = Path::new("/nowhere");
+        let mut names = Vec::new();
+        for i in 0..super::MAX_FILES {
+            let entry = format!("f{i}").into_bytes();
+            assert_eq!(add(&mut names, entry, folder, Scope::Everything), None);
+        }
+        let over = add(&mut names, b"one-more".to_vec(), folder, Scope::Everything);
+        assert!(matches!(over, Some(Size::TooBig(ref why)) if why.contains("files")));
+        assert_eq!(names.len(), super::MAX_FILES);
     }
 
     /// A cancelled count stops at the next file.
@@ -219,34 +221,33 @@ mod tests {
     fn a_cancelled_count_stops() {
         let stop = CancellationToken::new();
         stop.cancel();
-        let got = count(
-            std::io::Cursor::new(list(&["a", "b"])),
-            Path::new("/nowhere"),
-            Scope::Everything,
-            &stop,
-        );
+        let got = weigh(&[b"a".to_vec()], Path::new("/nowhere"), &stop);
         assert!(matches!(got, Err(crate::Error::Cancelled)), "{got:?}");
     }
 
     /// A repository inside ends a baseline scan, and is skipped before a step commit.
     #[test]
     fn repositories_inside_by_scope() {
+        let folder = Path::new("/nowhere");
+        let mut names = Vec::new();
+        assert_eq!(
+            add(&mut names, b"inner/".to_vec(), folder, Scope::Baseline),
+            Some(Size::Repository("inner".into()))
+        );
+        assert_eq!(
+            add(&mut names, b"inner/".to_vec(), folder, Scope::Everything),
+            None
+        );
+        assert_eq!(names, Vec::<Vec<u8>>::new(), "nothing listed");
+    }
+
+    /// The listed files' bytes add up; a file gone since counts nothing.
+    #[test]
+    fn the_weight_adds_up() {
         let dir = tempfile::tempdir().unwrap();
-        let entries = list(&["inner/", "a"]);
-        let stop = CancellationToken::new();
-        let at_baseline = count(
-            std::io::Cursor::new(&entries),
-            dir.path(),
-            Scope::Baseline,
-            &stop,
-        );
-        assert_eq!(at_baseline.unwrap(), Size::Repository("inner".into()));
-        let at_step = count(
-            std::io::Cursor::new(&entries),
-            dir.path(),
-            Scope::Everything,
-            &stop,
-        );
-        assert_eq!(at_step.unwrap(), Size::Fits);
+        std::fs::write(dir.path().join("a"), "abc").unwrap();
+        let names = [b"a".to_vec(), b"gone".to_vec()];
+        let got = weigh(&names, dir.path(), &CancellationToken::new());
+        assert_eq!(got.unwrap(), Size::Fits);
     }
 }
