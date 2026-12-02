@@ -242,7 +242,7 @@ impl Classifier {
     /// The first path `req` writes outside the workspace, as the request names it: an
     /// edit tool's path, or a path a command's redirections or known arguments write.
     /// Inside the OS sandbox such a write cannot happen, so an unattended task's request
-    /// that makes one is refused at once instead of deferred (§21.3, D-054): approving
+    /// that makes one is refused at once instead of deferred (§21.3, D-066): approving
     /// it later would run it in the same sandbox. `None` when no such write is known.
     #[must_use]
     pub fn writes_outside(&self, req: &Request) -> Option<String> {
@@ -673,7 +673,7 @@ mod tests {
         .risk
     }
 
-    /// D-054: the writes outside the workspace a sandbox refuses anyway.
+    /// D-066: the writes outside the workspace a sandbox refuses anyway.
     #[test]
     fn writes_outside_the_workspace() {
         let e = env();

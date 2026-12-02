@@ -23,7 +23,7 @@ pub(crate) const DEFERRED: &str = "This needs the user, who is away; it has been
     Continue with the remaining work and leave a clear TODO where it belongs.";
 
 /// What a sandboxed unattended task's agent is told about a write outside its
-/// workspace (§21.3, D-054), before the path it named.
+/// workspace (§21.3, D-066), before the path it named.
 pub(crate) const CONFINED: &str = "The OS sandbox only lets this task write inside its     workspace, so this write was refused; approving it later could not change that. Keep     the work inside the workspace and continue. Refused write:";
 
 /// What an unattended task's agent is told when it asks a question (D-044).
@@ -132,7 +132,7 @@ pub(crate) struct PolicyApprover {
     /// (D-044). Deny rules and invariants still decide first.
     pub(crate) unattended: Option<Arc<Classifier>>,
     /// The task runs in the OS sandbox: an unattended task's writes outside the
-    /// workspace are refused at once, not deferred (§21.3, D-054).
+    /// workspace are refused at once, not deferred (§21.3, D-066).
     pub(crate) sandboxed: bool,
     /// Which open requests Chef decides first (D-046); `None` sends all to the user.
     pub(crate) chef: Option<ChefRoute>,
@@ -296,7 +296,7 @@ impl PolicyApprover {
     /// An unattended task's request the rules leave open (D-044): routine → allowed,
     /// critical (every mode change, and whatever the user's own `ask` rule names) →
     /// deferred and refused; in the sandbox, a write outside the workspace → refused
-    /// (D-054); all recorded. When the record fails the request is refused: nothing
+    /// (D-066); all recorded. When the record fails the request is refused: nothing
     /// unrecorded runs.
     fn settle_away(
         &self,
@@ -372,7 +372,7 @@ impl PolicyApprover {
 }
 
 impl PolicyApprover {
-    /// A sandboxed unattended task's write outside its workspace (D-054): refused at
+    /// A sandboxed unattended task's write outside its workspace (D-066): refused at
     /// once as a routine denial and recorded with the task's other requests; it is not
     /// deferred, since approving it would run it in the same sandbox.
     fn refuse_confined(
@@ -881,7 +881,7 @@ mod tests {
         }
     }
 
-    /// §21.3, D-054: in the sandbox an unattended task's write outside the workspace is
+    /// §21.3, D-066: in the sandbox an unattended task's write outside the workspace is
     /// a routine denial, recorded but not deferred; the network stays critical, and
     /// without the sandbox the same write is deferred.
     #[tokio::test]
