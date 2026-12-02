@@ -85,21 +85,12 @@ impl Git {
         args: &[&str],
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, Error> {
-        let mut cmd = Command::new(&self.program);
-        cmd.arg("-C")
-            .arg(dir)
-            .args(["-c", "core.quotePath=false"])
-            .args(args)
-            .env_clear()
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        let mut cmd = self.command(dir, args);
+        cmd.stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         let mut child = cmd.spawn().map_err(spawn_failed)?;
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             pipe.write_all(input)
@@ -118,16 +109,20 @@ impl Git {
         Err(failed(args, out.status, &out.stderr))
     }
 
-    /// git in `dir` as a blocking command, with the same environment and options as
-    /// [`Git::run`], for work on a blocking thread.
-    pub(crate) fn blocking(&self, dir: &Path, args: &[&str]) -> std::process::Command {
-        let mut cmd = std::process::Command::new(&self.program);
+    /// git in `dir` with the same environment and options as [`Git::run`]: no stdin,
+    /// stdout and stderr piped, killed when dropped.
+    pub(crate) fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.program);
         cmd.arg("-C")
             .arg(dir)
             .args(["-c", "core.quotePath=false"])
             .args(args)
             .env_clear()
-            .envs(self.env.iter().map(|(k, v)| (k, v)));
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         cmd
     }
 

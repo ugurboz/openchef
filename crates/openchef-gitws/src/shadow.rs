@@ -384,9 +384,19 @@ async fn baseline(wt: &Worktree, cancel: &CancellationToken) -> Result<(), Error
 /// the executable bit, so undo can give them back.
 async fn record_modes(wt: &Worktree) -> Result<(), Error> {
     let out = wt.git.run(&wt.path, None, &["ls-files", "-z"]).await?;
+    let (folder, file) = (wt.path.clone(), wt.control.join(MODES));
+    // A stat per tracked file: on a blocking thread, not a runtime worker.
+    tokio::task::spawn_blocking(move || write_modes(&out, &folder, &file))
+        .await
+        .map_err(|e| Error::io("record the folder's file modes", std::io::Error::other(e)))?
+}
+
+/// Writes the permissions of the files in `listed` (`git ls-files -z`, relative to
+/// `folder`) to `file`.
+fn write_modes(listed: &[u8], folder: &Path, file: &Path) -> Result<(), Error> {
     let mut record = Vec::new();
-    for raw in out.split(|b| *b == 0).filter(|f| !f.is_empty()) {
-        let p = wt.path.join(relative(raw));
+    for raw in listed.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+        let p = folder.join(relative(raw));
         let Ok(meta) = std::fs::symlink_metadata(&p) else {
             continue; // gone since: nothing to give back
         };
@@ -397,8 +407,7 @@ async fn record_modes(wt: &Worktree) -> Result<(), Error> {
         record.extend_from_slice(raw);
         record.push(0);
     }
-    std::fs::write(wt.control.join(MODES), record)
-        .map_err(|e| Error::io("record the folder's file modes", e))
+    std::fs::write(file, record).map_err(|e| Error::io("record the folder's file modes", e))
 }
 
 /// A file's permissions as recorded: the mode bits on Unix.
@@ -430,6 +439,37 @@ fn set_mode(p: &Path, mode: u32) -> std::io::Result<()> {
     let mut perms = std::fs::metadata(p)?.permissions();
     perms.set_readonly(mode & 0o222 == 0);
     std::fs::set_permissions(p, perms)
+}
+
+/// Gives each file recorded at the baseline (in `file`, relative to `folder`) its
+/// permissions back where they differ. A shadow from before modes were recorded has no
+/// record and changes nothing.
+fn restore_modes(folder: &Path, file: &Path) -> Result<(), Error> {
+    let record = match std::fs::read(file) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::io("read the folder's file modes", e)),
+    };
+    for entry in record.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let Some(space) = entry.iter().position(|b| *b == b' ') else {
+            continue;
+        };
+        let (mode, raw) = (&entry[..space], &entry[space + 1..]);
+        let Some(mode) = std::str::from_utf8(mode)
+            .ok()
+            .and_then(|m| u32::from_str_radix(m, 8).ok())
+        else {
+            continue;
+        };
+        let p = folder.join(relative(raw));
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue; // not there after the restore: nothing to set
+        };
+        if meta.is_file() && mode_of(&meta) != mode {
+            set_mode(&p, mode).map_err(|e| Error::io(format!("chmod {}", p.display()), e))?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether git's `-z` path names a `.gitignore`.
@@ -559,37 +599,11 @@ impl Worktree {
         }
         self.prune(parents)?;
         if to_baseline {
-            self.restore_modes()?;
-        }
-        Ok(())
-    }
-
-    /// Gives each file recorded at the baseline its permissions back where they differ.
-    /// A shadow from before modes were recorded has no record and changes nothing.
-    fn restore_modes(&self) -> Result<(), Error> {
-        let record = match std::fs::read(self.control.join(MODES)) {
-            Ok(r) => r,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(Error::io("read the folder's file modes", e)),
-        };
-        for entry in record.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-            let Some(space) = entry.iter().position(|b| *b == b' ') else {
-                continue;
-            };
-            let (mode, raw) = (&entry[..space], &entry[space + 1..]);
-            let Some(mode) = std::str::from_utf8(mode)
-                .ok()
-                .and_then(|m| u32::from_str_radix(m, 8).ok())
-            else {
-                continue;
-            };
-            let p = self.path.join(relative(raw));
-            let Ok(meta) = std::fs::symlink_metadata(&p) else {
-                continue; // not there after the restore: nothing to set
-            };
-            if meta.is_file() && mode_of(&meta) != mode {
-                set_mode(&p, mode).map_err(|e| Error::io(format!("chmod {}", p.display()), e))?;
-            }
+            let (folder, file) = (self.path.clone(), self.control.join(MODES));
+            // A stat per recorded file: on a blocking thread, not a runtime worker.
+            tokio::task::spawn_blocking(move || restore_modes(&folder, &file))
+                .await
+                .map_err(|e| Error::io("restore file modes", std::io::Error::other(e)))??;
         }
         Ok(())
     }
