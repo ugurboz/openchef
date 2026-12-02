@@ -1364,3 +1364,31 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     its previous status and the request stays approved.
 - **Consequences:** migration 0011 adds the resume columns to `approvals`; events
   `deferred_resumed` and `deferred_finished`; `SpecFor` takes the granted request.
+
+## D-054 — Sandbox defaults: a hint, not a refusal; sandboxed writes outside are refused
+*2026-12-03 · R7.5 (#119)*
+
+- **Context:** §21.3 makes the sandbox "recommended by `openchef init`; required for
+  unattended `bypassPermissions`" and says writes outside the worktree are routine
+  denials inside it, not deferrals. Three details are open: how `pipeline
+  --unattended` without `--sandbox` recommends it, how init writes `[unattended]`, and
+  which requests count as such writes.
+- **Options:** recommendation: (a) refuse; (b) a line on stdout; (c) a line on stderr.
+  Init: (d) leave `[unattended]` out; (e) write it empty with commented examples.
+  Writes: (f) the risk class only (critical → deferred); (g) any request whose known
+  written paths (edit tools, redirections, known command arguments) leave the
+  workspace is refused in a sandboxed unattended task, before its class is looked at.
+- **Challenge:** (a) is what the architecture rejects: the sandbox is optional (G5) and
+  unavailable on some kernels. (b) breaks `--json` and scripts that read the task id
+  from the first line. (d) leaves users to find the syntax. (f) fills the deferred
+  queue with requests whose approval would run the same write in the same sandbox,
+  where it fails again. (g) refuses only what the sandbox would block; a write it
+  cannot name stays critical and deferred, so nothing is allowed that was not before.
+  Writes into the sandbox's other writable places (its temp dir, caches) are refused
+  too; agents are told to keep work in the workspace.
+- **Decision:** (c), (e), (g). The refusal is recorded `denied` by `unattended` with
+  the path, in the task's requests (not the deferred queue); mode changes and the
+  network are unchanged (deferred).
+- **Consequences:** `Classifier::writes_outside`; `PolicyApprover` knows whether the
+  task is sandboxed. The overnight e2e runs inside the real sandbox on macOS, Linux
+  (when Landlock is enforced) and Windows, with a test helper bin in the daemon crate.
