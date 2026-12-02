@@ -6,6 +6,7 @@
 
 mod approvals;
 mod events;
+mod report;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,11 @@ use openchef_core::{
 };
 use openchef_gitws::{Repo, Tracked};
 use openchef_store::{Store, TaskChange, TaskFilter};
+pub use report::{
+    Assumptions, AwayQuestion, DeferredItem, DeferredState, EXCERPT, Failover, FinalAnswer,
+    FindingLine, Granted, Merge, QuotaWait, Report, StepLine, Verification, deferred_state,
+    excerpt,
+};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -206,6 +212,9 @@ struct State {
     stopped: bool,
     /// Who waits for which approval request; a decision is sent once.
     waiting: HashMap<i64, tokio::sync::oneshot::Sender<Approval>>,
+    /// The final state (its time) each unattended task last notified the user of, so
+    /// one final state is told once (§21.4).
+    notified: HashMap<TaskId, OffsetDateTime>,
 }
 
 struct Inner {
@@ -540,6 +549,16 @@ impl Service {
             driving,
             chef,
         })
+    }
+
+    /// What the task did, for the user coming back (§21.4), from the store and the
+    /// event log only.
+    ///
+    /// # Errors
+    ///
+    /// When the task does not exist, the store fails or the log cannot be read.
+    pub async fn report(&self, id: &TaskId) -> Result<Report, Error> {
+        self.inner.report(id).await
     }
 
     /// Tasks, newest first.
@@ -925,6 +944,65 @@ impl Inner {
             .map_or_else(OffsetDateTime::now_utc, |c| c())
     }
 
+    async fn report(&self, id: &TaskId) -> Result<Report, Error> {
+        let task = self.store.task(id).await?;
+        let steps = self.store.steps(id).await?;
+        let attempts = self.store.attempts(id).await?;
+        let approvals = self
+            .store
+            .approvals(openchef_store::ApprovalFilter {
+                task: Some(id.clone()),
+                ..openchef_store::ApprovalFilter::default()
+            })
+            .await?;
+        let findings = self.store.findings(id).await?;
+        let events = self.events.history(id).map_err(Error::EventLog)?;
+        Ok(report::assemble(report::Facts {
+            task: &task,
+            steps: &steps,
+            attempts: &attempts,
+            approvals: &approvals,
+            findings: &findings,
+            events: &events,
+        }))
+    }
+
+    /// Tells the user an unattended task reached a final state (§21.4): done, failed
+    /// or needing attention, which an engine run ends in. Each state is told once.
+    async fn tell_final(&self, t: &Task) {
+        let Some(notify) = &self.notify else {
+            return;
+        };
+        let final_state = match t.status {
+            TaskStatus::Done | TaskStatus::Failed | TaskStatus::NeedsAttention => true,
+            // Cancelling is the user's own doing; the others are not final.
+            TaskStatus::Cancelled
+            | TaskStatus::Planning
+            | TaskStatus::AwaitingApproval
+            | TaskStatus::Running
+            | TaskStatus::Reviewing
+            | TaskStatus::WaitingQuota => false,
+        };
+        if !t.unattended || !final_state {
+            return;
+        }
+        let first = self.state().notified.insert(t.id.clone(), t.updated_at) != Some(t.updated_at);
+        if !first {
+            return;
+        }
+        let text = match self.report(&t.id).await {
+            Ok(r) => r.notification(),
+            // Without the counts the user still learns the task stopped.
+            Err(_) => format!(
+                "{}: {} (openchef report {})",
+                title(&t.prompt),
+                t.status.as_str().replace('_', " "),
+                t.id
+            ),
+        };
+        notify("OpenChef", &text);
+    }
+
     fn status_event(&self, id: &TaskId, status: TaskStatus, message: &str) {
         let mut ev = Event::new(id, self.now(), EventKind::TaskStatus);
         ev.status = Some(status.to_string());
@@ -1111,7 +1189,10 @@ impl Inner {
             if t.status == TaskStatus::WaitingQuota {
                 inner.schedule(&id, t.resume_at);
             } else if t.status.is_terminal() {
+                inner.tell_final(&t).await;
                 inner.events.close_task(&id);
+            } else if t.status == TaskStatus::NeedsAttention {
+                inner.tell_final(&t).await;
             } else if t.status == TaskStatus::AwaitingApproval
                 && inner.state().auto_approve.remove(&id)
             {

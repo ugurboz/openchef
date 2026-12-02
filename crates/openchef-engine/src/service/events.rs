@@ -183,6 +183,28 @@ impl EventLog {
         }
     }
 
+    /// The task's events so far, without subscribing (the report, §21.4). The line
+    /// count is taken under the task's lock, so a line being written is not read half.
+    ///
+    /// # Errors
+    ///
+    /// When the log cannot be read.
+    pub fn history(&self, task: &TaskId) -> Result<Vec<Event>, String> {
+        let path = self.path(task);
+        let log = self.log(task);
+        let up_to = {
+            let mut l = lock(&log);
+            if let Some(n) = l.lines {
+                n
+            } else {
+                let n = count_lines(&path)?;
+                l.lines = Some(n);
+                n
+            }
+        };
+        read_log(&path, up_to)
+    }
+
     /// Ends a subscription.
     pub fn unsubscribe(&self, sub: &Subscription) {
         lock(&self.log(&sub.task)).subs.retain(|s| s.id != sub.id);
