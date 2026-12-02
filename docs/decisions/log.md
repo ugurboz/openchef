@@ -1253,3 +1253,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
     questions about system and such paths; the user's ask rules, the mode's asks and
     commands no rule allows still ask. `--sandbox` is refused for a whole home or root
     folder, which the sandbox would leave writable.
+- **Amended (2026-12-02, #105):**
+  - The size guard counts on a blocking thread and stops at the first limit passed;
+    admission's count and baseline take the daemon's cancel token. It is checked again
+    before each step commit, each review round and `undo`'s copy: a folder that grew
+    past it parks the task (`needs attention`) instead of hashing the download.
+  - Undo gives back file permissions as the baseline found them (mode bits on Unix,
+    the read-only attribute on Windows), recorded beside the shadow. Owners,
+    timestamps, ACLs, alternate data streams and hard links are not restored; `undo`
+    and `status` say so, and name what the shadow never tracks (ignored files and the
+    default excludes).
+  - Every `.gitignore` is tracked, even one its own rules hide, so a change to the
+    ignore rules is a reviewed change, starts the reviewer's diff with a note, and is
+    undone (with the files it hid). Shadows started before this keep the old rule.
