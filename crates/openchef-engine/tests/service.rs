@@ -3177,7 +3177,7 @@ async fn folder_pipeline_is_reviewed_on_the_shadow_diff() {
     stop(&s).await;
 }
 
-// --- deferred approvals (R7.2, D-051) ---------------------------------------------------
+// --- deferred approvals (R7.2, D-052) ---------------------------------------------------
 
 /// As the daemon's approver for an unattended task whose requests are all critical: each
 /// is deferred and refused, except a deferred turn's approved request, which runs.

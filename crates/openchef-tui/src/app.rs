@@ -556,18 +556,7 @@ impl App {
                 events,
                 omitted,
             } => {
-                self.replay_streams(&events);
-                if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
-                    o.transcript = Transcript::default();
-                    if omitted > 0 {
-                        o.transcript
-                            .note(&format!("{omitted} earlier events not shown"));
-                    }
-                    for ev in &events {
-                        o.transcript.push(ev);
-                    }
-                    o.back = 0;
-                }
+                self.watched(&id, &events, omitted);
                 Vec::new()
             }
             Msg::Event(ev) => self.event(&ev),
@@ -621,6 +610,23 @@ impl App {
                 Vec::new()
             }
             Msg::Edited { id, result } => self.edited(&id, result),
+        }
+    }
+
+    /// A task's past events arrived: the stream replays them, and the open task's
+    /// transcript starts over from them.
+    fn watched(&mut self, id: &str, events: &[Event], omitted: usize) {
+        self.replay_streams(events);
+        if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
+            o.transcript = Transcript::default();
+            if omitted > 0 {
+                o.transcript
+                    .note(&format!("{omitted} earlier events not shown"));
+            }
+            for ev in events {
+                o.transcript.push(ev);
+            }
+            o.back = 0;
         }
     }
 
