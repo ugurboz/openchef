@@ -145,13 +145,17 @@ pub(crate) struct Granted {
 }
 
 impl Granted {
-    /// The grant of an approved permission request; a question grants nothing.
+    /// The grant of an approved permission request; a question grants nothing, nor a
+    /// request without details, whose summary would match any other such request.
     pub(crate) fn of(a: &Approval) -> Option<Self> {
-        (a.kind != ApprovalKind::Question && a.status == ApprovalStatus::Allowed).then(|| Self {
-            kind: a.kind,
-            tool: a.tool.clone(),
-            summary: a.summary.clone(),
-        })
+        (a.kind != ApprovalKind::Question
+            && a.status == ApprovalStatus::Allowed
+            && a.summary != NO_DETAILS)
+            .then(|| Self {
+                kind: a.kind,
+                tool: a.tool.clone(),
+                summary: a.summary.clone(),
+            })
     }
 
     /// Whether `req` is the approved request, as [`PolicyApprover::ask_request`] would
@@ -481,8 +485,11 @@ fn summary(req: &ApprovalRequest) -> String {
     if !req.description.is_empty() {
         return req.description.clone();
     }
-    "(no details given)".to_owned()
+    NO_DETAILS.to_owned()
 }
+
+/// The summary of a request that names no command, path, input or description.
+const NO_DETAILS: &str = "(no details given)";
 
 #[cfg(test)]
 mod tests {
@@ -501,7 +508,7 @@ mod tests {
     use time::OffsetDateTime;
     use tokio_util::sync::CancellationToken;
 
-    use super::{AWAY, ChefRoute, DEFERRED, Granted, NO_ANSWER, PolicyApprover, Queue};
+    use super::{AWAY, ChefRoute, DEFERRED, Granted, NO_ANSWER, NO_DETAILS, PolicyApprover, Queue};
     use crate::policy::tests::{test_policies, test_task};
 
     /// Answers every request with its status and answer and records what it was asked.
@@ -1029,7 +1036,7 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("{e}")),
         );
-        let push = "git push origin main";
+        let push = "curl -X POST https://example.com/release";
         assert_eq!(
             Granted::of(&approval(
                 ApprovalKind::Question,
@@ -1047,6 +1054,15 @@ mod tests {
             )),
             None,
             "only an approved request is granted"
+        );
+        assert_eq!(
+            Granted::of(&approval(
+                ApprovalKind::Command,
+                ApprovalStatus::Allowed,
+                NO_DETAILS
+            )),
+            None,
+            "a request without details grants nothing"
         );
         let grant = |summary: &str| {
             Granted::of(&approval(
@@ -1080,7 +1096,7 @@ mod tests {
                 "nothing asked"
             );
 
-            let d = decide(granted(), bash("git push origin dev")).await;
+            let d = decide(granted(), bash("curl https://example.com/other")).await;
             assert!(!d.allow, "unattended={unattended}: another command: {d:?}");
             let decided_as_usual = if unattended {
                 q.asked().is_empty()
