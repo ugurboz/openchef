@@ -1,4 +1,4 @@
-//! Windows: an `AppContainer` inside the task's Job Object (S3, D-050).
+//! Windows: an `AppContainer` inside the task's Job Object (S3, D-051).
 //!
 //! The helper (`openchef __sandbox`) runs unconfined inside the job, opens the policy's
 //! paths to the sandbox, starts the command in an `AppContainer` with its own standard

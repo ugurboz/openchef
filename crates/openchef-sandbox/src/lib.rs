@@ -1,5 +1,5 @@
 //! OpenChef's built-in OS sandbox (`docs/architecture.md` §21.3, D-028, D-032, D-036,
-//! D-050): one policy intent, enforced by the operating system's own primitives.
+//! D-051): one policy intent, enforced by the operating system's own primitives.
 //!
 //! - **macOS:** a Seatbelt profile generated per session and applied with
 //!   `sandbox-exec`. Paths reach the profile as `-D` parameters, never inside the
