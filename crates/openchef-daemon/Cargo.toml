@@ -20,6 +20,12 @@ path = "src/bin/e2e-helper.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "daemon-sandbox-helper"
+path = "src/bin/daemon-sandbox-helper.rs"
+test = false
+doc = false
+
 [dependencies]
 # The API tokens' secret and their derivation (D-048).
 getrandom.workspace = true

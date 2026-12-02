@@ -585,6 +585,10 @@ fn deferred_lists_and_rejects() {
     }]);
     let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "hang"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(
+        err.lines().any(|l| l.starts_with("hint: add --sandbox")),
+        "R7.5: one line recommends the sandbox: {err}"
+    );
     let id = task_id_from(&out);
     let deadline = Instant::now() + Duration::from_secs(10);
     while e.claude.turns().is_empty() {
