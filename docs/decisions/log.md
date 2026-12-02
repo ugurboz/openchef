@@ -1254,7 +1254,34 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     commands no rule allows still ask. `--sandbox` is refused for a whole home or root
     folder, which the sandbox would leave writable.
 
-## D-050 — Windows sandbox: AppContainer with one capability per path, in the Job Object
+## D-050 — Keep-awake: which tasks hold it, how it is counted, how helpers die
+*2026-12-02 · R7.3 (#110)*
+
+- **Context:** §21.1 keeps the machine awake "while the task is active", the card counts
+  unattended tasks up and down on status changes, and the Linux helper is
+  `systemd-inhibit … sleep infinity`. Three details are open: which statuses count, how
+  the count stays right when events are coalesced, and how the helper's own child dies
+  with the daemon.
+- **Options:** statuses: (a) only the engine-driven ones (planning, running,
+  reviewing); (b) those plus `waiting_quota`. Counting: (c) a counter moved by each
+  event; (d) recount from the store on each status event. Linux child: (e)
+  `sleep infinity`; (f) `cat` on the helper's stdin pipe.
+- **Challenge:** (a) lets a laptop sleep through a quota reset at night, so an
+  unattended task never resumes until someone wakes it, which is the case §21.1 exists
+  for. (c) drifts if a status event is dropped (the sink may not block) or repeated.
+  (e) leaves `sleep` running when the daemon is killed: the parent-death signal reaches
+  only `systemd-inhibit`.
+- **Decision:** (b): an unattended task in planning, running, reviewing or
+  waiting_quota needs the machine; awaiting_approval and needs_attention wait for the
+  user. (d): one actor owns the hold and recounts from the store; a status event that
+  finds the queue full is dropped, since the recount already queued reads the store
+  after its change. (f): `cat` exits on EOF when the daemon closes the pipe or dies.
+  A missing helper is logged once per busy period and the task runs anyway.
+- **Consequences:** a long `waiting_quota` (a weekly limit) keeps an unattended
+  machine awake until the reset; `doctor` says what still sleeps it (lid, sleep
+  button).
+
+## D-051 — Windows sandbox: AppContainer with one capability per path, in the Job Object
 *2026-12-02 · R4.7 (#112) · implements D-028, D-036 on Windows*
 
 - **Context:** `--sandbox` was refused on Windows. The §21.3 intent is the same as on
