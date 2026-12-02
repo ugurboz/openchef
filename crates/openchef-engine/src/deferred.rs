@@ -1,4 +1,4 @@
-//! A deferred turn (R7.2, D-050): the user approved a request an unattended task
+//! A deferred turn (R7.2, D-051): the user approved a request an unattended task
 //! deferred, so the agent that asked completes that part. Its session resumes (D-012)
 //! with the approved request allowed exactly; the step's verification runs again; the
 //! work is committed with the request's trailer and the task returns to the status it

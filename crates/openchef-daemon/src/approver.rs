@@ -133,7 +133,7 @@ pub(crate) struct PolicyApprover {
     pub(crate) granted: Option<Granted>,
 }
 
-/// The request the user approved for a deferred turn (R7.2, D-050): an exact-match
+/// The request the user approved for a deferred turn (R7.2, D-051): an exact-match
 /// session rule. It allows the request asked again exactly as the user saw it (kind,
 /// tool and the whole summary) where the rules would ask; deny rules and invariants
 /// still refuse it, and every other request is decided as usual.

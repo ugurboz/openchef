@@ -316,7 +316,7 @@ impl Service {
     }
 
     /// Approves a deferred request for the user (`openchef deferred approve`, R7.2,
-    /// D-050): the agent that asked completes the deferred part in a deferred turn, the
+    /// D-051): the agent that asked completes the deferred part in a deferred turn, the
     /// step is verified again and the work committed, and the task returns to its
     /// status. Only for a task that has stopped.
     ///

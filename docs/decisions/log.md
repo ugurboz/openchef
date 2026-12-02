@@ -1254,7 +1254,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     commands no rule allows still ask. `--sandbox` is refused for a whole home or root
     folder, which the sandbox would leave writable.
 
-## D-050 — Approving a deferred request: a deferred turn on a stopped task
+## D-051 — Approving a deferred request: a deferred turn on a stopped task
 *2026-12-02 · R7.2*
 
 - **Context:** D-044 defers critical requests while the user is away; §21.2 says
