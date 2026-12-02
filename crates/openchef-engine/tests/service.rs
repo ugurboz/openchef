@@ -551,8 +551,9 @@ async fn running_task(e: &Env, s: &Service) -> TaskId {
         hang: true,
         ..Turn::default()
     }]);
+    let before = e.claude.turns().len();
     let t = s.run(e.run("p")).await.unwrap();
-    wait_for(async || e.claude.turns().len() == 1).await;
+    wait_for(async || e.claude.turns().len() == before + 1).await;
     t.id
 }
 
@@ -3221,7 +3222,7 @@ impl Env {
         (s, grants)
     }
 
-    /// An unattended run whose agent asks for `git push` and is deferred; it finishes
+    /// An unattended run whose agent asks for `curl` and is deferred; it finishes
     /// the rest. Returns the task, done, and the deferred request.
     async fn deferred_task(&self, s: &Service) -> (TaskId, Approval) {
         let verify = env!("CARGO_BIN_EXE_verify-test-helper");
@@ -3272,7 +3273,7 @@ fn push_request() -> ApprovalRequest {
         },
         kind: openchef_runtime::RequestKind::Command,
         tool: "Bash".into(),
-        command: Some("git push origin main".into()),
+        command: Some("curl -X POST https://example.com/release".into()),
         paths: Vec::new(),
         description: String::new(),
         input: serde_json::Value::Null,
@@ -3321,7 +3322,7 @@ async fn deferred_approve_resumes_verifies_and_commits() {
     assert_eq!(turns.len(), 2, "one deferred turn: {turns:?}");
     assert_eq!(
         turns[1],
-        "The user approved: git push origin main. Complete the part you deferred, remove its TODO, and stop."
+        "The user approved: curl -X POST https://example.com/release. Complete the part you deferred, remove its TODO, and stop."
     );
     let calls = e.claude.calls();
     let resumed: Vec<_> = calls
@@ -3339,7 +3340,10 @@ async fn deferred_approve_resumes_verifies_and_commits() {
     );
     assert_eq!(
         *grants.lock().unwrap(),
-        [None, Some("git push origin main".to_owned())],
+        [
+            None,
+            Some("curl -X POST https://example.com/release".to_owned())
+        ],
         "only the deferred turn's session has the grant"
     );
     let head = e.head_message(&id);
@@ -3490,5 +3494,61 @@ async fn deferred_approve_is_refused_twice_and_while_active() {
         "still the user's"
     );
     let _cancelled = s.cancel(&running).await.unwrap();
+    let err = s.approve_deferred(mine.id).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("was cancelled; its deferred requests can only be rejected")),
+        "{err}"
+    );
+    stop(&s).await;
+}
+
+/// R7.2: a daemon that committed a deferred turn's work and stopped before the task
+/// went back finishes on the commit it finds: the agent does not run again.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_turn_committed_before_a_crash_is_not_run_again() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    let wt = e.store.task(&id).await.unwrap().worktree.unwrap();
+    let trailer = format!("Deferred-Approval: {}", deferred.id);
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args([
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "replayed",
+            "-m",
+            &trailer,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _approved = s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    let t = e.store.task(&id).await.unwrap();
+    assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
+    assert_eq!(e.claude.turns().len(), 1, "no turn after the commit");
+    assert!(
+        events_of(&s, &id, EventKind::DeferredResumed)
+            .await
+            .is_empty()
+    );
+    let finished = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        finished.len() == 1 && finished[0].status.as_deref() == Some("committed"),
+        "{finished:?}"
+    );
+    assert_eq!(e.store.attempts(&id).await.unwrap().len(), 1);
+    assert!(e.head_message(&id).contains(&trailer));
     stop(&s).await;
 }
