@@ -79,4 +79,10 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    /// The machine cannot be kept awake (§21.1).
+    #[error("keep-awake: {reason}")]
+    KeepAwake {
+        /// Why not.
+        reason: String,
+    },
 }

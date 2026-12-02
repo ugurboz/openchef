@@ -85,6 +85,11 @@ fn fake_env(installed: &[&'static str], logged_in: &[&'static str]) -> Env {
             cwd: None,
             mcp_stdio: None,
             sandbox: Some(std::sync::Arc::new(|| Ok("test sandbox".to_owned()))),
+            awake: Some(std::sync::Arc::new(|| openchef_procs::AwakeCheck {
+                available: true,
+                mechanism: "test keep-awake".to_owned(),
+                still_sleeps: vec!["closing the lid".to_owned()],
+            })),
         },
         paths,
         _dir: dir,

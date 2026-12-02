@@ -24,6 +24,8 @@ openchef-api.workspace = true
 openchef-config.workspace = true
 openchef-core.workspace = true
 openchef-permissions.workspace = true
+# `doctor`'s keep-awake check (§21.1).
+openchef-procs.workspace = true
 openchef-daemon.workspace = true
 openchef-engine.workspace = true
 openchef-quota.workspace = true

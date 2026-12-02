@@ -1,11 +1,12 @@
-//! `openchef doctor`: installed agent CLIs, logins, configuration and a running
-//! daemon's quota probes.
+//! `openchef doctor`: installed agent CLIs, logins, configuration, a running daemon's
+//! quota probes, the sandbox and keep-awake.
 
 use std::io::Write;
 use std::time::Duration;
 
 use openchef_api::{Client, ProbeStatus, QuotaParams};
 use openchef_config::{Config, Error as ConfigError, Login, Paths, RuntimeStatus};
+use openchef_procs::AwakeCheck;
 use serde::Serialize;
 
 use crate::commands::daemon::{CLIENT_NAME, client_runtime};
@@ -33,6 +34,9 @@ pub(crate) struct Report {
     pub(crate) config: ConfigReport,
     pub(crate) runtimes: Vec<RuntimeStatus>,
     pub(crate) sandbox: SandboxReport,
+    /// How unattended tasks keep the machine awake and what still sleeps it (§21.1);
+    /// optional, so it never makes the report unhealthy.
+    pub(crate) keep_awake: AwakeCheck,
     /// The running daemon's quota probes (§10.2); empty without a daemon.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) probes: Vec<ProbeStatus>,
@@ -98,6 +102,10 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
         config,
         runtimes,
         sandbox: sandbox(deps),
+        keep_awake: deps
+            .awake
+            .as_ref()
+            .map_or_else(openchef_procs::awake_check, |probe| probe()),
         probes: daemon.probes,
         probes_error: daemon.error,
         healthy,
@@ -260,6 +268,7 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
             r.sandbox.detail
         )?;
     }
+    render_awake(out, &r.keep_awake)?;
     if !r.healthy {
         if r.config.status == ConfigStatus::Invalid {
             writeln!(
@@ -271,6 +280,32 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
                 out,
                 "\nOpenChef cannot run yet: install and log in to at least one of claude, codex or agy."
             )?;
+        }
+    }
+    Ok(())
+}
+
+/// The keep-awake line and what still sleeps the machine during unattended tasks.
+fn render_awake(out: &mut dyn Write, a: &AwakeCheck) -> anyhow::Result<()> {
+    if a.available {
+        writeln!(
+            out,
+            "
+Keep-awake: available ({})",
+            a.mechanism
+        )?;
+    } else {
+        writeln!(
+            out,
+            "
+Keep-awake: unavailable ({}); unattended tasks run, but the machine may sleep",
+            a.mechanism
+        )?;
+    }
+    if !a.still_sleeps.is_empty() {
+        writeln!(out, "Still sleeps the machine during unattended tasks:")?;
+        for s in &a.still_sleeps {
+            writeln!(out, "  - {s}")?;
         }
     }
     Ok(())
@@ -314,10 +349,59 @@ mod tests {
                 available: true,
                 detail: "test".to_owned(),
             },
+            keep_awake: AwakeCheck {
+                available: true,
+                mechanism: "test".to_owned(),
+                still_sleeps: Vec::new(),
+            },
             probes: Vec::new(),
             probes_error: None,
             healthy: true,
         }
+    }
+
+    #[test]
+    fn doctor_shows_what_still_sleeps_the_machine() {
+        let home = tempfile::tempdir().unwrap();
+        let r = Report {
+            keep_awake: AwakeCheck {
+                available: false,
+                mechanism: "systemd-inhibit --what=idle:sleep".to_owned(),
+                still_sleeps: vec![
+                    "idle sleep: systemd-inhibit was not found on PATH".to_owned(),
+                    "closing the lid".to_owned(),
+                ],
+            },
+            ..report_in(home.path())
+        };
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains(
+                "
+Keep-awake: unavailable (systemd-inhibit --what=idle:sleep)"
+            ) && out.contains(
+                "  - idle sleep: systemd-inhibit was not found on PATH
+"
+            ) && out.contains(
+                "  - closing the lid
+"
+            ),
+            "doctor:
+{out}"
+        );
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["keep_awake"]["available"], false);
+        assert_eq!(json["keep_awake"]["still_sleeps"][1], "closing the lid");
+        assert_eq!(json["healthy"], true, "keep-awake never fails doctor");
+    }
+
+    /// The real check names a mechanism on every platform.
+    #[test]
+    fn doctor_checks_keep_awake_here() {
+        let check = openchef_procs::awake_check();
+        assert!(!check.mechanism.is_empty(), "{check:?}");
     }
 
     #[test]
