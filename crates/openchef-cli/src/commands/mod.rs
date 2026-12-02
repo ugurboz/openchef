@@ -107,8 +107,14 @@ pub(crate) fn dispatch(
         Some(Command::Doctor { json }) => doctor::run(out, deps, &paths()?, json),
         Some(Command::Init(args)) => init::run(out, deps, &paths()?, &args),
         Some(Command::Daemon { command }) => daemon::run(out, &paths()?, &command),
-        Some(Command::Run(args)) => tasks::run(out, deps, &paths()?, &args),
-        Some(Command::Pipeline(args)) => tasks::pipeline(out, deps, &paths()?, &args),
+        Some(Command::Run(args)) => {
+            tasks::recommend_sandbox(err, &args)?;
+            tasks::run(out, deps, &paths()?, &args)
+        }
+        Some(Command::Pipeline(args)) => {
+            tasks::recommend_sandbox(err, &args.run)?;
+            tasks::pipeline(out, deps, &paths()?, &args)
+        }
         Some(Command::Plan(args)) => plans::run(out, &paths()?, &args),
         Some(Command::Status(args)) => tasks::status(out, &paths()?, &args),
         Some(Command::Logs(args)) => tasks::logs(out, &paths()?, &args),
