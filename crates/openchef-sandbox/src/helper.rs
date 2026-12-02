@@ -26,8 +26,15 @@ pub(crate) fn spec(policy: &Policy, spec: Spec, helper: &Path) -> Result<Spec, E
     })
 }
 
-/// Parses `--policy <json> -- CMD…`.
+/// Parses `--policy <json> -- CMD…`, with the policy canonical.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse(args: &[OsString]) -> Result<(Policy, &[OsString]), Error> {
+    let (policy, cmd) = parse_raw(args)?;
+    Ok((policy.canonical()?, cmd))
+}
+
+/// Parses `--policy <json> -- CMD…`, with the policy as sent.
+pub(crate) fn parse_raw(args: &[OsString]) -> Result<(Policy, &[OsString]), Error> {
     let usage = || Error::Helper("usage: __sandbox --policy <json> -- CMD [ARGS]...".into());
     let [flag, json, dashes, cmd @ ..] = args else {
         return Err(usage());
@@ -38,7 +45,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<(Policy, &[OsString]), Error> {
     let json = json.to_str().ok_or_else(usage)?;
     let policy: Policy =
         serde_json::from_str(json).map_err(|e| Error::Helper(format!("policy: {e}")))?;
-    Ok((policy.canonical()?, cmd))
+    Ok((policy, cmd))
 }
 
 #[cfg(test)]

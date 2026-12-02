@@ -36,9 +36,10 @@ use self::sid::Sid;
 pub(crate) use self::sid::wide_str;
 use crate::{Error, Policy, Support};
 
-/// The `AppContainer` every sandboxed process runs in. Its SID is derived from the name;
-/// no profile is created, so the container has no profile directory of its own to
-/// write to.
+/// The `AppContainer` every sandboxed process runs in. Its SID is derived from the name.
+/// `CreateProcessW` needs the container's profile, so it exists, and its directory
+/// (`%LOCALAPPDATA%\Packages\openchef.sandbox`) is the one place outside the policy that
+/// every sandboxed process may write (D-051).
 const CONTAINER: &str = "openchef.sandbox";
 
 /// Serializes ACL changes between helpers: two read-modify-write cycles on one DACL
@@ -82,6 +83,29 @@ fn grants(policy: &Policy) -> Result<Vec<(PathBuf, Access)>, Error> {
         }
     }
     Ok(out)
+}
+
+/// Refuses a grant that a confined process could have redirected: a writable path, or a
+/// path below one, that is a junction or a symbolic link, or has one between it and the
+/// writable path. A confined process can turn an empty directory it may write into a
+/// junction; the next canonicalization would follow it and grant its target (say
+/// `~/.ssh`) to a later session. ACL propagation itself does not follow junctions.
+pub(crate) fn refuse_links(policy: &Policy) -> Result<(), Error> {
+    for granted in policy.writable.iter().chain(&policy.readable) {
+        for p in granted.ancestors() {
+            if !policy.writable.iter().any(|w| p.starts_with(w)) {
+                break;
+            }
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(Error::Policy(format!(
+                    "{} is a junction or symbolic link inside a writable path; \
+                     a sandboxed process may have made it",
+                    p.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A named mutex held while ACLs change.
@@ -199,7 +223,12 @@ pub(crate) fn preflight(policy: &Policy) -> Result<(), Error> {
     grants(policy)?;
     let paths =
         std::iter::once(policy.home.as_path()).chain(policy.private.iter().map(PathBuf::as_path));
-    refuse(&refusals(&volumes::unconfined(), paths))
+    refuse(&refusals(&unconfined_volumes()?, paths))
+}
+
+/// The volumes without ACLs; failing to list them fails closed.
+fn unconfined_volumes() -> Result<Vec<volumes::Unconfined>, Error> {
+    volumes::unconfined().map_err(|e| unavailable("list the volumes", &e))
 }
 
 /// `%SystemRoot%\System32`.
@@ -211,7 +240,7 @@ fn system32() -> PathBuf {
 /// Starts `cmd /d /c exit 7` in the `AppContainer`: the APIs exist and work here.
 pub(crate) fn check() -> Result<Support, Error> {
     let home = std::env::home_dir();
-    refuse(&refusals(&volumes::unconfined(), home.as_deref()))?;
+    refuse(&refusals(&unconfined_volumes()?, home.as_deref()))?;
     let container =
         Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))?;
     let dir = system32();
@@ -241,18 +270,23 @@ pub(crate) fn check() -> Result<Support, Error> {
 
 /// The helper: open the policy's paths, run the command confined, exit with its code.
 pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, Error> {
-    let (policy, cmd) = crate::helper::parse(args)?;
+    let (given, cmd) = crate::helper::parse_raw(args)?;
+    // `wrap` sent canonical paths: a link found now appeared since.
+    refuse_links(&given)?;
+    let policy = given.canonical()?;
     let [program, rest @ ..] = cmd else {
         return Err(Error::Helper("no command".into()));
     };
-    let caps = open(&policy)?;
-    let container =
-        Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))?;
+    // Everything that can refuse runs before an ACL changes.
     let path = std::env::var_os("PATH");
     let program = crate::cmdline::resolve(Path::new(program), path.as_deref())?;
+    let command_line = crate::cmdline::command_line(&program, rest)?;
+    let container =
+        Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))?;
+    let caps = open(&policy)?;
     let launch = spawn::Launch {
         program: &program,
-        command_line: crate::cmdline::command_line(&program, rest)?,
+        command_line,
         container: &container,
         capabilities: &caps,
         dir: None,
@@ -272,7 +306,7 @@ mod tests {
 
     use super::sid::Sid;
     use super::volumes::Unconfined;
-    use super::{Access, acl, capability, grants, refusals};
+    use super::{Access, acl, capability, grants, refusals, refuse_links};
     use crate::Policy;
 
     #[test]
@@ -343,6 +377,60 @@ mod tests {
                 (home.join("ws"), Access::Write),
                 (home.join(".cargo"), Access::Read)
             ]
+        );
+    }
+
+    /// `mklink /J link target`: a junction needs no privilege, so a confined process can
+    /// make one in any directory it may write.
+    fn junction(link: &std::path::Path, target: &std::path::Path) {
+        let out = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn junctions_inside_writable_paths_are_refused() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path().to_path_buf();
+        let ws = home.join("ws");
+        let ssh = home.join(".ssh");
+        let tools = home.join("tools");
+        for d in [&ws, &ssh, &tools] {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let policy = |writable: Vec<PathBuf>, readable: Vec<PathBuf>| Policy {
+            home: home.clone(),
+            writable,
+            readable,
+            private: Vec::new(),
+        };
+        assert!(
+            refuse_links(&policy(vec![ws.clone()], vec![ws.join("sub").join("x")])).is_ok(),
+            "control: no link"
+        );
+        junction(&ws.join("sub"), &ssh);
+        let err = |p: &Policy| refuse_links(p).is_err_and(|e| e.to_string().contains("junction"));
+        assert!(
+            err(&policy(vec![ws.join("sub")], Vec::new())),
+            "a writable link"
+        );
+        assert!(
+            err(&policy(vec![ws.clone()], vec![ws.join("sub").join("x")])),
+            "a link between a readable path and the writable one above it"
+        );
+        assert!(
+            refuse_links(&policy(vec![ws.clone()], Vec::new())).is_ok(),
+            "a link below a grant is harmless: access checks the target's own ACL"
+        );
+        let linked_tools = home.join("linked-tools");
+        junction(&linked_tools, &tools);
+        assert!(
+            refuse_links(&policy(vec![ws], vec![linked_tools])).is_ok(),
+            "a readable link outside every writable path is the user's own"
         );
     }
 
