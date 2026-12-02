@@ -1,0 +1,97 @@
+{
+  "task": "aaaaaaaaa1",
+  "title": "Add rate limiting",
+  "status": "done",
+  "unattended": true,
+  "steps": [
+    {
+      "index": 1,
+      "title": "Add the limiter",
+      "status": "verified",
+      "verify": "cargo test",
+      "verification": { "passed": true, "exitCode": 0, "runs": 2 },
+      "commit": "1111111aaaa"
+    },
+    { "index": 2, "title": "Document it", "status": "verified", "commit": "2222222bbbb" }
+  ],
+  "failovers": [
+    {
+      "step": 1,
+      "role": "implement",
+      "from": "opus",
+      "to": "gpt",
+      "outcome": "quota_exhausted",
+      "at": "2026-11-30T22:05:00Z"
+    }
+  ],
+  "quotaWaits": [
+    {
+      "from": "2026-11-30T22:40:00Z",
+      "until": "2026-12-01T01:10:00Z",
+      "reason": "every pool is exhausted"
+    }
+  ],
+  "granted": [
+    { "id": 2, "agent": "gpt", "tool": "Bash", "summary": "cargo test", "by": "unattended" },
+    { "id": 3, "agent": "gpt", "tool": "Bash", "summary": "npm run lint", "by": "chef" }
+  ],
+  "deferred": [
+    {
+      "id": 5,
+      "agent": "gpt",
+      "tool": "Bash",
+      "summary": "git push origin main",
+      "state": "open",
+      "note": "critical while the user was away: network"
+    },
+    {
+      "id": 6,
+      "agent": "gpt",
+      "tool": "Bash",
+      "summary": "curl https://example.com",
+      "state": "rejected",
+      "note": "critical while the user was away: network\nRejected by the user: not tonight"
+    },
+    { "id": 7, "agent": "gpt", "tool": "Bash", "summary": "npm install left-pad", "state": "approved" }
+  ],
+  "assumptions": {
+    "questions": [{ "id": 1, "agent": "gpt", "step": 1, "question": "Per IP or per token?" }],
+    "finalAnswers": [
+      { "step": 1, "agent": "gpt", "excerpt": "I assumed limits are per IP.\nTests pass." }
+    ]
+  },
+  "findings": [
+    {
+      "phase": "review",
+      "step": 1,
+      "id": "F1",
+      "severity": "blocker",
+      "status": "fixed",
+      "claim": "F1 is wrong",
+      "file": "src/limit.rs",
+      "line": 12
+    },
+    {
+      "phase": "review",
+      "step": 1,
+      "id": "F2",
+      "severity": "major",
+      "status": "disputed",
+      "claim": "F2 is wrong",
+      "file": "src/limit.rs",
+      "line": 12,
+      "note": "the test covers it"
+    },
+    {
+      "phase": "audit",
+      "step": 0,
+      "id": "A1",
+      "severity": "major",
+      "status": "open",
+      "claim": "A1 is wrong",
+      "file": "src/limit.rs",
+      "line": 12
+    }
+  ],
+  "merge": { "kind": "branch", "branch": "openchef/aaaaaaaaa1", "command": "openchef merge aaaaaaaaa1" }
+}
