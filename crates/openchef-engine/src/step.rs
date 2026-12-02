@@ -890,7 +890,13 @@ impl Run<'_> {
         // this attempt (a crash after the reset) find the patch it saved.
         let wt = self.worktree()?;
         let (abs, rel) = patch_path(wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
-        let saved = wt.capture_patch(&abs).await? || abs.exists();
+        // The patch stages every change, so a folder grown past the size guard would be
+        // hashed into its shadow and copied into the patch: none is saved (#105).
+        let saved = if self.folder_outgrown().await?.is_some() {
+            abs.exists()
+        } else {
+            wt.capture_patch(&abs).await? || abs.exists()
+        };
         // In the user's own folder (D-049) the next agent continues in place: a reset
         // would also revert what the user changed there since the last verified state.
         if !wt.in_place() {
