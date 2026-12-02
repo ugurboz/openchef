@@ -105,6 +105,11 @@ where
                         }
                         continue;
                     }
+                    if let Cmd::FolderKind(dir) = c {
+                        // git runs in its own task: a key press never waits for it (#105).
+                        spawn_folder_kind(dir, sender_for_observer.clone());
+                        continue;
+                    }
                     if let Cmd::Remember(line) = c {
                         if let Some(path) = &app.history_file
                             && let Err(why) = crate::history::append(path, &line)
@@ -145,6 +150,16 @@ where
     // The actor ends at once on `stop`; a panic in it changes nothing for the user now.
     drop(actor.await);
     result.map(|()| app)
+}
+
+/// Finds out what kind of folder `dir` is in a task of its own and sends the answer
+/// back as a message.
+fn spawn_folder_kind(dir: String, back: mpsc::Sender<Msg>) {
+    drop(tokio::spawn(async move {
+        let kind = crate::folders::kind(std::path::Path::new(&dir)).await;
+        // A closed channel means the TUI is leaving; the answer is no longer needed.
+        drop(back.send(Msg::FolderKind { dir, kind }).await);
+    }));
 }
 
 /// Owns the daemon connection: dials (with backoff), runs calls one at a time and
@@ -359,8 +374,9 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         // The session runs the editor itself; this never reaches the actor.
         // The session runs the status line command itself; this never reaches the actor.
         Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
-        // The session writes the history file itself; this never reaches the actor.
-        Cmd::Remember(_) => Msg::Tick,
+        // The session writes the history file and asks git for a folder's kind itself;
+        // these never reach the actor.
+        Cmd::Remember(_) | Cmd::FolderKind(_) => Msg::Tick,
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),
@@ -624,7 +640,6 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             cwd: cwd
                 .as_ref()
                 .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
-            cwd_kind: cwd.as_deref().map(crate::folders::kind),
             roots: start.roots.clone(),
             history_file: start.home.as_ref().map(|h| h.join("history")),
             layout: start.tui.layout,
@@ -641,6 +656,10 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
                 Ok(entries) => app.input.load_history(entries),
                 Err(why) => app.notice = Some(why),
             }
+        }
+        if !app.cwd.is_empty() {
+            // Shown when git answers; the first frame does not wait for it.
+            spawn_folder_kind(app.cwd.clone(), sender.clone());
         }
         if let Some(text) = prefill {
             // `openchef "<request>"`: the request waits in the input line for Enter.

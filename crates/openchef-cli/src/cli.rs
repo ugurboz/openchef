@@ -90,8 +90,11 @@ pub(crate) enum Command {
     /// Put a folder back as it was before a task.
     ///
     /// For tasks run in a folder that is not a git repository: files the task changed
-    /// are restored and files it added removed. Refuses while the task runs, or when
-    /// the folder changed since the task.
+    /// are restored, with the permissions they had, and files it added removed. Files
+    /// .gitignore ignores and OpenChef's default excludes (dependencies, caches, build
+    /// output) are not tracked, so they are left as they are. Owners,
+    /// timestamps, Windows ACLs, alternate data streams and hard links are not restored.
+    /// Refuses while the task runs, or when the folder changed since the task.
     Undo(TaskArgs),
     /// Show what a task did: steps, failovers, approvals, deferred items, assumptions.
     ///

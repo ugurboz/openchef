@@ -475,6 +475,37 @@ fn help_popup() {
     insta::assert_snapshot!(screen(&app, 100, 24));
 }
 
+/// `/help` on a 24-row terminal has more lines than fit: the arrows and page keys
+/// scroll to its last lines, any other key closes it; on a tall terminal any key does.
+#[test]
+fn a_long_popup_scrolls() {
+    let mut app = connected();
+    typed(&mut app, "/help");
+    let lines = app.popup.as_ref().unwrap().lines.len();
+    let first = screen(&app, 100, 24);
+    assert!(!first.contains("ctrl+c twice to leave"), "{first}");
+    app.update(key(KeyCode::End));
+    let last = screen(&app, 100, 24);
+    assert!(last.contains("ctrl+c twice to leave"), "{last}");
+    assert!(last.contains("/quit"), "{last}");
+    assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
+    app.update(key(KeyCode::PageUp));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 0);
+    assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 1);
+    app.update(key(KeyCode::Char('x')));
+    assert!(app.popup.is_none(), "another key closes it");
+
+    app.update(Msg::Resize(60));
+    typed(&mut app, "/help");
+    let tall = screen(&app, 100, 60);
+    assert!(tall.contains("any key closes"), "{tall}");
+    app.update(key(KeyCode::Down));
+    assert!(app.popup.is_none(), "a box that fits closes on any key");
+}
+
 fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_core::Approval {
     serde_json::from_value(json!({
         "id": id, "task": A, "agent": "opus", "kind": kind, "status": "pending",
@@ -1317,18 +1348,50 @@ fn a_named_project_is_offered_and_cd_moves() {
     typed(&mut app, "fix login in sahabook");
     let there = openchef_tui::folders::canonical(&root.path().join("sahabook")).unwrap();
     let there = there.to_string_lossy().into_owned();
+    let cmds = app.update(key(KeyCode::Enter));
     assert_eq!(
-        dir_of(&app.update(key(KeyCode::Enter))),
-        there,
-        "enter moves"
+        cmds.first(),
+        Some(&Cmd::FolderKind(there.clone())),
+        "the kind is asked for off the input loop"
     );
+    assert_eq!(dir_of(&cmds[1..]), there, "enter moves");
     assert_eq!(app.cwd, there, "and later tasks follow");
 
-    typed(&mut app, &format!("/cd {here_dir}"));
+    let cmds = typed(&mut app, &format!("/cd {here_dir}"));
+    let moved = openchef_tui::folders::canonical(here.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(app.cwd, moved);
+    assert_eq!(cmds, [Cmd::FolderKind(moved.clone())]);
+}
+
+/// #105: `/cd` never runs git on a key press: the kind is asked for with a command,
+/// and an answer for a folder the user has left since is dropped.
+#[test]
+fn cd_asks_for_the_folder_kind() {
+    let here = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let mut app = connected();
+    app.cwd = here.path().to_string_lossy().into_owned();
+    app.cwd_kind = Some("git repository".into());
+    let cmds = typed(&mut app, &format!("/cd {}", there.path().display()));
+    let [Cmd::FolderKind(dir)] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(*dir, app.cwd);
+    assert_eq!(app.cwd_kind, None, "the old folder's kind is gone");
+    app.update(Msg::FolderKind {
+        dir: here.path().to_string_lossy().into_owned(),
+        kind: "git repository".into(),
+    });
+    assert_eq!(app.cwd_kind, None, "a stale answer is dropped");
+    app.update(Msg::FolderKind {
+        dir: dir.clone(),
+        kind: "folder — changes tracked by OpenChef".into(),
+    });
     assert_eq!(
-        app.cwd,
-        openchef_tui::folders::canonical(here.path())
-            .unwrap()
-            .to_string_lossy()
+        app.cwd_kind.as_deref(),
+        Some("folder — changes tracked by OpenChef")
     );
 }
