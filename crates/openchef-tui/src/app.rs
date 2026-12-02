@@ -706,8 +706,10 @@ impl App {
             };
         };
         let added = o.transcript.push(ev);
-        if o.back > 0 {
-            o.back += added; // keep what the user scrolled to in place
+        // Keep what the user scrolled to in place; the report counts its own lines, so
+        // events arriving under it do not move it.
+        if o.back > 0 && o.report.is_none() {
+            o.back += added;
         }
         if matches!(
             ev.kind,
