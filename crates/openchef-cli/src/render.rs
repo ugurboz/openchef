@@ -110,6 +110,29 @@ impl<'w> Renderer<'w> {
             )),
             EventKind::AuditFinished => self.audit(ev),
             EventKind::ChefAction => self.chef(ev),
+            EventKind::DeferredResumed | EventKind::DeferredFinished => self.deferred(ev),
+        }
+    }
+
+    /// A deferred request's turn (R7.2): starting, and how it ended.
+    fn deferred(&mut self, ev: &Event) -> io::Result<()> {
+        let (id, summary) = ev
+            .approval
+            .as_ref()
+            .map_or((0, ""), |a| (a.id, a.summary.as_str()));
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        let status = ev.status.as_deref().unwrap_or("");
+        if ev.kind == EventKind::DeferredResumed {
+            return self.line(&format!(
+                "▸ Deferred request {id}: {} ({}, {status} session)",
+                sanitize(summary),
+                ev.agent.as_deref().unwrap_or("")
+            ));
+        }
+        match status {
+            "committed" => self.line(&format!("  ✓ deferred request {id} done ({msg})")),
+            "cancelled" => self.line(&format!("  ✖ deferred request {id} cancelled")),
+            _ => self.line(&format!("  ✗ deferred request {id} failed: {msg}")),
         }
     }
 
@@ -165,9 +188,12 @@ impl<'w> Renderer<'w> {
             EventKind::Stagnated => self.stagnated(ev),
             // What Chef decided for the user matters even in quiet mode.
             EventKind::ChefAction => self.chef(ev),
+            // The outcome of what the user approved matters even in quiet mode.
+            EventKind::DeferredFinished => self.deferred(ev),
             EventKind::AuditFinished if ev.status.as_deref() == Some("fixing") => self.audit(ev),
             EventKind::AuditStarted
             | EventKind::AuditFinished
+            | EventKind::DeferredResumed
             | EventKind::StepIntegrated
             | EventKind::ReviewStarted
             | EventKind::ReviewFinished

@@ -240,18 +240,7 @@ impl Run<'_> {
                 .await?;
             return Ok((None, TurnKind::Prompt, fresh));
         };
-        let agent = self
-            .e
-            .cfg
-            .router
-            .agent_named(&a.agent)
-            .unwrap_or_else(|| Agent {
-                name: a.agent.clone(),
-                runtime: a.runtime.clone(),
-                model: (!a.model.is_empty()).then(|| a.model.clone()),
-                pool: a.pool.clone(),
-                effort: None,
-            });
+        let agent = self.agent_of(&a);
         let seq = u32::try_from(self.store().sessions(a.id).await?.len())
             .unwrap_or(u32::MAX)
             .saturating_add(1);
@@ -338,7 +327,7 @@ impl Run<'_> {
 
     /// Parks the task: `waiting_quota` when a pool resets at a known time,
     /// `needs_attention` otherwise.
-    async fn no_agent(
+    pub(crate) async fn no_agent(
         &mut self,
         no: NoAgent,
         earliest_reset: Option<OffsetDateTime>,
@@ -695,7 +684,13 @@ impl Run<'_> {
     }
 
     /// Closes the crashed session and continues its conversation in a new process.
-    async fn resume(&self, a: &Attempt, agent: &Agent, old: Live, seq: u32) -> Result<Live, Error> {
+    pub(crate) async fn resume(
+        &self,
+        a: &Attempt,
+        agent: &Agent,
+        old: Live,
+        seq: u32,
+    ) -> Result<Live, Error> {
         let reference = old.session.session_ref().clone();
         let from = old.row;
         if let Err(e) = self.close_session(old).await {
@@ -711,7 +706,13 @@ impl Run<'_> {
             .await
     }
 
-    async fn backoff(&self, step: u32, a: &Attempt, f: &Failure, n: u32) -> Result<(), Error> {
+    pub(crate) async fn backoff(
+        &self,
+        step: u32,
+        a: &Attempt,
+        f: &Failure,
+        n: u32,
+    ) -> Result<(), Error> {
         let mut wait = Duration::from_secs(30).saturating_mul(1 << (n - 1).min(10));
         if let Some(reset) = f.resets_at {
             let until = reset - self.e.now();

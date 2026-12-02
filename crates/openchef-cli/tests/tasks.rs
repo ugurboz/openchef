@@ -29,11 +29,16 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 /// Sends every request and question to the daemon's approval queue, like the
-/// daemon's own approver does for whatever its evaluator cannot decide.
+/// daemon's own approver does for whatever its evaluator cannot decide. As the
+/// daemon's approver, it defers an unattended task's requests (all critical here) and
+/// allows a deferred turn's approved request without asking (R7.2).
 struct Queued {
     service: Arc<OnceLock<Service>>,
     task: TaskId,
     agent: String,
+    unattended: bool,
+    /// The approved request's tool and summary, during a deferred turn.
+    granted: Option<(Option<String>, String)>,
 }
 
 impl Queued {
@@ -74,6 +79,25 @@ impl Approver for Queued {
     ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
         let mut ask = self.request(req.kind.into(), req.command.unwrap_or_default());
         ask.tool = Some(req.tool);
+        if self.granted.as_ref() == Some(&(ask.tool.clone(), ask.summary.clone())) {
+            return Box::pin(async { Ok(Decision::allow()) });
+        }
+        if self.unattended {
+            let service = self.service.get().cloned();
+            return Box::pin(async move {
+                let service = service.ok_or_else(|| ApproverError("no service yet".into()))?;
+                let d = openchef_core::Decision {
+                    status: ApprovalStatus::Deferred,
+                    answer: Some("critical while the user was away: network".into()),
+                    decided_by: openchef_core::DecidedBy::Unattended,
+                };
+                service
+                    .record(ask, d)
+                    .await
+                    .map_err(|e| ApproverError(e.to_string()))?;
+                Ok(Decision::deny("deferred"))
+            });
+        }
         let asked = self.ask(ask, cancel);
         Box::pin(async move {
             let a = asked.await?;
@@ -240,13 +264,20 @@ fn start_daemon(
                     let late: Arc<OnceLock<Service>> = Arc::new(OnceLock::new());
                     let spec_for: openchef_engine::SpecFor = {
                         let late = Arc::clone(&late);
-                        Arc::new(move |t: &Task, a: &Agent, _: openchef_core::AttemptRole| {
-                            Ok(spec(Arc::new(Queued {
-                                service: Arc::clone(&late),
-                                task: t.id.clone(),
-                                agent: a.name.clone(),
-                            })))
-                        })
+                        Arc::new(
+                            move |t: &Task,
+                                  a: &Agent,
+                                  _: openchef_core::AttemptRole,
+                                  granted: Option<&Approval>| {
+                                Ok(spec(Arc::new(Queued {
+                                    service: Arc::clone(&late),
+                                    task: t.id.clone(),
+                                    agent: a.name.clone(),
+                                    unattended: t.unattended,
+                                    granted: granted.map(|g| (g.tool.clone(), g.summary.clone())),
+                                })))
+                            },
+                        )
                     };
                     let mut cfg =
                         Config::new(store.clone(), runtimes, router, spec_for, &init_paths.home);
@@ -624,6 +655,101 @@ fn deferred_lists_and_rejects() {
     assert!(out.contains("nothing was deferred"), "{out}");
     let (code, _, _) = e.cli(&["cancel", &id]);
     assert_eq!(code, exit::OK);
+}
+
+/// R7.2 acceptance: a request deferred while the user was away is approved afterwards.
+/// The agent's session resumes, runs exactly that command without asking, the step is
+/// verified again and the work lands in a new commit with the request's trailer; the
+/// task is done again. A second approval is refused.
+#[test]
+fn deferred_approve_finishes_the_work() {
+    let e = CliEnv::new();
+    e.claude.push([
+        Turn {
+            approve: Some(command("git push origin main")),
+            edit: Some(Box::new(write_out)),
+            ..Turn::default()
+        },
+        Turn {
+            approve: Some(command("git push origin main")),
+            edit: Some(Box::new(|d: &Path| {
+                std::fs::write(d.join("pushed.txt"), "yes\n").map_err(|e| e.to_string())
+            })),
+            ..Turn::default()
+        },
+    ]);
+    let (code, out, err) = e.cli(&["run", "-q", "--unattended", "publish it"]);
+    assert_eq!(code, exit::OK, "{err}\n{out}");
+    let id = task_id_from(&out);
+    let (code, table, err) = e.cli(&["deferred", "--json"]);
+    let deferred: Vec<Approval> = serde_json::from_str(&table).unwrap();
+    assert!(
+        code == exit::OK && deferred.len() == 1 && deferred[0].summary == "git push origin main",
+        "deferred: {err}\n{table}"
+    );
+    let n = deferred[0].id.to_string();
+
+    let (code, out, err) = e.cli(&["deferred", "approve", &n]);
+    assert!(
+        code == exit::OK && out.contains(&format!("request {n} approved")) && out.contains(&id),
+        "approve: {err}\n{out}"
+    );
+    let (code, _, err) = e.cli(&["deferred", "approve", &n]);
+    assert!(
+        code != exit::OK && err.contains("allowed"),
+        "second approve: {err}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let logs = loop {
+        let (_, logs, _) = e.cli(&["logs", &id]);
+        if logs.contains(&format!("deferred request {n} done")) {
+            break logs;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the deferred turn never finished:\n{logs}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        logs.contains(&format!(
+            "▸ Deferred request {n}: git push origin main (opus, resumed session)"
+        )),
+        "logs:\n{logs}"
+    );
+    let (code, detail, _) = e.cli(&["status", &id]);
+    assert!(code == exit::OK && detail.contains("done"), "{detail}");
+
+    let d = e.claude.decisions();
+    assert!(
+        d.len() == 2 && !d[0].allow && d[1].allow,
+        "deferred, then allowed without asking: {d:?}"
+    );
+    let calls = e.claude.calls();
+    let resumed = calls
+        .iter()
+        .find(|c| c.kind == openchef_fake::CallKind::Resume)
+        .expect("the session was resumed");
+    assert_eq!(resumed.session, calls[0].session, "the session that asked");
+    let turns = e.claude.turns();
+    assert!(
+        turns.len() == 2
+            && turns[1].starts_with(
+                "The user approved: git push origin main. Complete the part you deferred"
+            ),
+        "{turns:?}"
+    );
+    let (code, _, err) = e.cli(&["merge", &id]);
+    assert_eq!(code, exit::OK, "{err}");
+    let log = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["log", "-1", "--format=%B"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    assert!(log.contains(&format!("Deferred-Approval: {n}")), "{log}");
+    assert!(e.repo.join("pushed.txt").exists() && e.repo.join("out.txt").exists());
 }
 
 #[test]

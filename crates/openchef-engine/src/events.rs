@@ -63,6 +63,13 @@ pub enum EventKind {
     /// `agent` (Chef's), `status` (the tool), `message` (its target and reason): Chef
     /// acted on the task (D-046).
     ChefAction,
+    /// `step`, `attempt`, `agent`, `status` (`resumed` or `fresh`: the session the
+    /// turn runs in), `approval`: a deferred request the user approved is being
+    /// completed (R7.2).
+    DeferredResumed,
+    /// `step`, `attempt`, `agent`, `status` (`committed`, `failed`, `cancelled`),
+    /// `message` (the commit or why), `approval`: the deferred turn's outcome (R7.2).
+    DeferredFinished,
 }
 
 impl EventKind {
@@ -92,6 +99,8 @@ impl EventKind {
             Self::AuditStarted => "audit_started",
             Self::AuditFinished => "audit_finished",
             Self::ChefAction => "chef_action",
+            Self::DeferredResumed => "deferred_resumed",
+            Self::DeferredFinished => "deferred_finished",
         }
     }
 }

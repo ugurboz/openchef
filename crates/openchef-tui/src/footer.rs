@@ -119,6 +119,13 @@ pub fn status_line(app: &App) -> Line<'static> {
     Line::from(spans)
 }
 
+/// ` #<id>` of the deferred request an event is about (R7.2), or nothing.
+fn deferred_id(ev: &openchef_engine::Event) -> String {
+    ev.approval
+        .as_ref()
+        .map_or_else(String::new, |a| format!(" #{}", a.id))
+}
+
 /// A notable event as one line for the event line and `ctrl+e`: integration, failover,
 /// stagnation, quota waits, requests, task endings. Agent output is not notable.
 #[must_use]
@@ -143,6 +150,10 @@ pub fn happening(ev: &openchef_engine::Event) -> Option<String> {
             _ => return None,
         },
         EventKind::ChefAction => format!(" chef {status}: {msg}"),
+        EventKind::DeferredResumed => format!(" finishing deferred request{}", deferred_id(ev)),
+        EventKind::DeferredFinished => {
+            format!(" deferred request{} {status}: {msg}", deferred_id(ev))
+        }
         EventKind::Notice if msg.contains("failover") || msg.contains("switch") => {
             format!(" {msg}")
         }

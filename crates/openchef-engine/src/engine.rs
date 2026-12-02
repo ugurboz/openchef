@@ -65,9 +65,18 @@ impl Default for Limits {
 /// Returns the session settings for an agent working on a task in a role: permission
 /// mode and rules, env, approver, `ask_user`. Every role but `implement` reads only and
 /// gets `plan` mode (§7.5). The engine sets dir, model, effort, log path and `on_spawn`
-/// itself.
+/// itself. A deferred turn's session also gets the request the user approved (R7.2):
+/// the approver allows exactly that request without asking, and decides every other
+/// one as usual.
 pub type SpecFor = Arc<
-    dyn Fn(&Task, &Agent, openchef_core::AttemptRole) -> Result<SessionSpec, String> + Send + Sync,
+    dyn Fn(
+            &Task,
+            &Agent,
+            openchef_core::AttemptRole,
+            Option<&openchef_core::Approval>,
+        ) -> Result<SessionSpec, String>
+        + Send
+        + Sync,
 >;
 
 /// A sandboxed task's verification sandbox and the environment it adds.
@@ -263,14 +272,19 @@ impl Engine {
     /// Drives a task until it leaves the active states. `Ok` when it reached done,
     /// `waiting_quota` or `needs_attention`, or someone else moved it; [`Error::Shutdown`]
     /// when `shutdown` fired, leaving it for recovery; other errors after parking the
-    /// task in `needs_attention` (or when even that failed).
+    /// task in `needs_attention` (or when even that failed). A task with a deferred turn
+    /// queued (R7.2) runs that turn instead of its steps.
     ///
     /// # Errors
     ///
     /// See above.
     pub async fn run(&self, id: &TaskId, shutdown: &CancellationToken) -> Result<(), Error> {
         let mut r = Run::load(self, id, shutdown).await?;
-        let err = match r.drive().await {
+        let driven = match self.cfg.store.queued_resume(id).await? {
+            Some(resume) => r.deferred(resume).await,
+            None => r.drive().await,
+        };
+        let err = match driven {
             Ok(()) => return Ok(()),
             Err(e) if e.stopped() => return Ok(()),
             Err(e) => e,
@@ -317,6 +331,9 @@ pub(crate) struct Run<'e> {
     pub(crate) budget_noted: std::sync::atomic::AtomicBool,
     /// Set when this run is a `team` worker on one step (D-041).
     pub(crate) worker: Option<Worker>,
+    /// The request the user approved, during a deferred turn (R7.2): its sessions may
+    /// run exactly that without asking.
+    pub(crate) grant: Option<openchef_core::Approval>,
 }
 
 /// Why a run stopped short of finishing: the task's next state.
@@ -362,6 +379,7 @@ impl<'e> Run<'e> {
             wt: None,
             budget_noted: std::sync::atomic::AtomicBool::new(false),
             worker: None,
+            grant: None,
         })
     }
 
@@ -384,6 +402,7 @@ impl<'e> Run<'e> {
             wt: Some(wt),
             budget_noted: std::sync::atomic::AtomicBool::new(false),
             worker: Some(worker),
+            grant: None,
         }
     }
 
@@ -467,7 +486,7 @@ impl<'e> Run<'e> {
 
     /// Creates (or, after a crash, finds) the task's worktree. The paths are recorded
     /// before the worktree exists, so a crash in between leaves something to clean.
-    async fn workspace(&mut self) -> Result<(), Error> {
+    pub(crate) async fn workspace(&mut self) -> Result<(), Error> {
         if self.task.workspace != Workspace::Git {
             return self.folder_workspace().await;
         }
