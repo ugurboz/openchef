@@ -798,6 +798,9 @@ impl Run<'_> {
             pool: agent.pool.clone(),
             subject: self.steps[i].title.clone(),
         };
+        if let Some(why) = self.outgrown(index).await? {
+            return self.give_up(i, a, None, &why).await;
+        }
         let sha = self
             .worktree()?
             .commit_step(self.base_commit(), &step)
@@ -837,6 +840,37 @@ impl Run<'_> {
         ev.message = Some(sha);
         self.publish(ev);
         Ok(AttemptEnd::Verified)
+    }
+
+    /// Why step `index` cannot be committed in a folder task's folder that grew past the
+    /// size guard since its baseline (#105), or `None`. A replay that finds the step's
+    /// commit already made needs no check.
+    pub(crate) async fn outgrown(&self, index: u32) -> Result<Option<String>, Error> {
+        let wt = self.worktree()?;
+        if !wt.in_place()
+            || wt
+                .find_step_commit(self.base_commit(), self.task.id.as_str(), index)
+                .await?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        Ok(self.folder_outgrown().await?.map(|why| {
+            format!(
+                "step {index} was not committed: {why} now; remove what it does not need or add it to .gitignore, then `openchef retry {}`",
+                self.task.id
+            )
+        }))
+    }
+
+    /// Why a folder task's folder has grown past the size guard since its baseline, or
+    /// `None` (always for a task worktree). A stopping daemon stops the count (#105).
+    pub(crate) async fn folder_outgrown(&self) -> Result<Option<String>, Error> {
+        match self.worktree()?.outgrown(self.shutdown).await {
+            Ok(why) => Ok(why),
+            Err(openchef_gitws::Error::Cancelled) => Err(Error::Shutdown),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Saves the attempt's partial work as a patch, resets the workspace to the last
