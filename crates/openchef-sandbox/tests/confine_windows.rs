@@ -220,18 +220,22 @@ fn windows_enforces_the_policy() {
         assert!(!target.exists(), "{}", target.display());
     }
 
-    let ok = confined(
-        &f,
-        "echo x> out.txt && echo y> %SBX_TMP%\\t && type readme.txt && type %SBX_TOOLS%\\tool.txt \
-         && type %SystemRoot%\\System32\\drivers\\etc\\hosts > nul",
-    );
-    succeeds(&ok, "worktree and temp writes, toolchain and system reads");
+    // One run per permission, so a failure names the one that is missing.
+    succeeds(&confined(&f, "echo x> out.txt"), "a worktree write");
+    succeeds(&confined(&f, r"echo y> %SBX_TMP%\t"), "a temp write");
+    assert!(f.ws.join("out.txt").exists() && f.tmp.join("t").exists());
+    let ok = confined(&f, "type readme.txt");
+    succeeds(&ok, "a worktree read");
     assert!(
         text(&ok.stdout).contains("in the worktree"),
         "stdout reaches the caller"
     );
+    let ok = confined(&f, r"type %SBX_TOOLS%\tool.txt");
+    succeeds(&ok, "a toolchain read");
     assert!(text(&ok.stdout).contains("a toolchain file"));
-    assert!(f.ws.join("out.txt").exists() && f.tmp.join("t").exists());
+    let ok = confined(&f, r"type %SystemRoot%\System32\drivers\etc\hosts");
+    succeeds(&ok, "a system read");
+    succeeds(&confined(&f, "echo x> nul"), "a write to the null device");
 
     // Files the confined process created are its own to change and delete.
     let ok = confined(
@@ -282,19 +286,26 @@ fn children_are_confined_too() {
         "a grandchild read the secret"
     );
 
-    // The controls: the same children may work in the worktree.
-    let ok = confined(
-        &f,
-        "%SBX_CMD% /d /c echo c^> child.txt & start /b /wait %SBX_CMD% /d /c type readme.txt & exit 0",
+    // The controls: the same children start and may work in the worktree.
+    let out = confined(&f, "%SBX_CMD% /d /c exit 5");
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "a child starts\nstdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
     );
-    succeeds(&ok, "the children's controls");
-    assert!(
-        f.ws.join("child.txt").exists(),
-        "a child may write the worktree"
+    succeeds(
+        &confined(&f, "%SBX_CMD% /d /c echo c^> child.txt"),
+        "a child writes the worktree",
     );
+    assert!(f.ws.join("child.txt").exists());
+    let ok = confined(&f, "start /b /wait %SBX_CMD% /d /c type readme.txt");
+    succeeds(&ok, "a second child reads the worktree");
     assert!(
         text(&ok.stdout).contains("in the worktree"),
-        "a grandchild may read it"
+        "{}",
+        text(&ok.stdout)
     );
     release(&policy(&f)).unwrap();
 }
