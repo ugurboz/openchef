@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 use super::args::{Launch, ask_user_tool, build_args, mcp_config_json, mode_and_tools};
 use super::protocol::{
     CanUseTool, ControlResponse, Envelope, ResultMessage, STRUCTURED_OUTPUT_TOOL, blocks,
-    control_request, error_response, permission_response, quota_signal, signature, text_delta,
-    tool_result_text, user_message,
+    context_of, control_request, error_response, permission_response, quota_signal, signature,
+    text_delta, tool_result_text, user_message,
 };
 use super::{ClaudeOptions, NAME};
 use crate::rawlog::{Dir, RawLog};
@@ -106,6 +106,8 @@ pub(crate) struct TurnState {
     tools: HashSet<String>,
     skip: HashSet<String>,
     done: CancellationToken,
+    /// The context at the turn's last model call (`context_of`).
+    context: Option<u64>,
 }
 
 pub(crate) struct Actor {
@@ -662,6 +664,7 @@ impl Actor {
             tools: HashSet::new(),
             skip: HashSet::new(),
             done: done.clone(),
+            context: None,
         };
         if let Some(q) = &self.quota {
             state.tx.emit(EventBody::Quota(q.clone())); // the latest known signal opens the turn
@@ -918,6 +921,9 @@ impl Actor {
         let Some(t) = self.active(generation) else {
             return;
         };
+        if let Some(n) = context_of(message) {
+            t.context = Some(n);
+        }
         for b in blocks(message) {
             if b.kind != "tool_use" || b.id.is_empty() {
                 continue;
@@ -984,7 +990,10 @@ impl Actor {
             );
         }
         let stop = self.turn.as_ref().and_then(|t| t.stop);
-        let body = r.outcome(stop, self.quota.as_ref());
+        let mut body = r.outcome(stop, self.quota.as_ref());
+        if let EventBody::TurnCompleted(done) = &mut body {
+            done.context_tokens = self.turn.as_ref().and_then(|t| t.context);
+        }
         self.end_turn(body);
     }
 
@@ -1018,6 +1027,7 @@ impl Actor {
             tools: HashSet::new(),
             skip: HashSet::new(),
             done: CancellationToken::new(),
+            context: None,
         });
         rx
     }

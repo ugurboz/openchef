@@ -158,6 +158,7 @@ async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Va
         summary: p.question,
         options: p.options,
         raw: None,
+        chef: false,
     };
     if away(s, &req).await.map_err(|e| rpc_err(&e))? {
         return answer_away(s, req).await;

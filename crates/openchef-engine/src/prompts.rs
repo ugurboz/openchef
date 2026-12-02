@@ -64,6 +64,21 @@ pub(crate) fn stall_prompt(t: &Task, s: &Step, total: usize, why: &str) -> Strin
     )
 }
 
+/// Chef's message to the implementer (D-046).
+pub(crate) fn chef_prompt(t: &Task, s: &Step, total: usize, message: &str) -> String {
+    format!(
+        "Your supervisor, Chef, stopped the last turn with a message: {message}\n\nTake it into \
+         account and continue from the current state of the workspace.\n\n{}",
+        restate(t, s, total)
+    )
+}
+
+/// Chef's message added to the turn about to be sent (D-046): the pending prompt, a
+/// retry's test output for example, keeps its place.
+pub(crate) fn chef_note(msg: &str, message: &str) -> String {
+    format!("{msg}\n\nYour supervisor, Chef, adds: {message}")
+}
+
 pub(crate) fn resume_prompt(t: &Task, s: &Step, total: usize) -> String {
     format!(
         "Your previous process ended unexpectedly. Check the current state of the workspace and continue.\n\n{}",

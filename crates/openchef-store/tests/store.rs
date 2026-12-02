@@ -428,6 +428,7 @@ async fn unattended_migration_keeps_approvals() {
                 options: Vec::new(),
                 request: None,
                 expires_at: None,
+                chef: false,
             },
             openchef_core::Decision {
                 status: openchef_core::ApprovalStatus::Deferred,

@@ -177,7 +177,7 @@ impl Run<'_> {
                     self.planning_failed(a, live.take(), &why).await?;
                     return Ok(Planned::Parked);
                 }
-                TurnEnd::Loop | TurnEnd::Stall(_) => {
+                TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                     let why = format!("planner {} stopped making progress", agent.name);
                     self.planning_failed(a, live.take(), &why).await?;
                     return Ok(Planned::Parked);

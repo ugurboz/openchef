@@ -157,6 +157,8 @@ pub enum Command {
     Plan,
     /// `/cd <path>`: the folder new tasks run in.
     Cd(String),
+    /// `/chef`: Chef's state; `/chef on|off` turns it on or off (D-046).
+    Chef(Option<bool>),
 }
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
@@ -188,6 +190,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
+    (
+        "/chef",
+        "[on|off]",
+        "Chef, the supervising agent: its state, or on/off",
+    ),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
@@ -269,6 +276,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "retry" => Ok(Command::Retry),
         "merge" => Ok(Command::Merge),
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
+        "chef" if arg.is_empty() => Ok(Command::Chef(None)),
+        "chef" => one_of(arg, &["on", "off"], "/chef").map(|a| Command::Chef(Some(a == "on"))),
         "quit" | "exit" => Ok(Command::Quit),
         other => Err(format!("unknown command /{other}; /help lists them")),
     }

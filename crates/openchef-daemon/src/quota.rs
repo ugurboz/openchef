@@ -847,7 +847,8 @@ impl openchef_engine::Sink for QuotaTap {
             | EventKind::Stagnated
             | EventKind::StepIntegrated
             | EventKind::AuditStarted
-            | EventKind::AuditFinished => {}
+            | EventKind::AuditFinished
+            | EventKind::ChefAction => {}
         }
     }
 }
@@ -1372,6 +1373,7 @@ mod tests {
             models: openchef_config::Models::default(),
             unattended: openchef_config::Unattended::default(),
             workspace: openchef_config::Workspace::default(),
+            chef: openchef_config::Chef::default(),
         };
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let names = |cfg: &Config| -> Vec<(String, String)> {

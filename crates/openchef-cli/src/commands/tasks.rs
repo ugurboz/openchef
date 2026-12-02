@@ -398,6 +398,18 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         write_attempts(out, d, 0, |role| role == audit)?;
         write_findings(out, &audited)?;
     }
+    if !d.chef.is_empty() {
+        writeln!(out, "chef")?;
+        for c in &d.chef {
+            writeln!(
+                out,
+                "  ◉ {} {}: {}",
+                c.agent,
+                c.tool,
+                first_line(&c.message, 100)
+            )?;
+        }
+    }
     Ok(())
 }
 

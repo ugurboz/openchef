@@ -54,6 +54,9 @@ pub(crate) struct QuotaRouter {
     /// The user's `/model` pins (`[models]`); `settings/set` replaces them. A small leaf
     /// value, cloned out and never held across `.await` (D-030).
     models: Mutex<openchef_config::Models>,
+    /// The pool Chef works on now, whose last `[chef] reserve` workers may not use
+    /// (D-046). A small leaf value, never held across `.await` (D-030).
+    chef_pool: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for QuotaRouter {
@@ -79,7 +82,31 @@ impl QuotaRouter {
             counters: Mutex::new(Counters::new()),
             review_counters: Mutex::new(Counters::new()),
             models: Mutex::new(cfg.models.clone()),
+            chef_pool: Mutex::new(None),
         }
+    }
+
+    /// Records the pool Chef works on, so workers leave its reserve alone (D-046).
+    pub(crate) fn set_chef_pool(&self, pool: Option<String>) {
+        *self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = pool;
+    }
+
+    /// How much room Chef's `pool` has left: its health and the tightest window's free
+    /// share (1 when nothing is known).
+    pub(crate) fn room(&self, pool: &str) -> (Health, f64) {
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let state = view.state(pool, now);
+        let (health, _) = view.health(pool, now);
+        let free = if state.windows.is_empty() {
+            1.0
+        } else {
+            headroom(&state, now).0
+        };
+        (health, free)
     }
 
     /// The pins in force.
@@ -115,6 +142,49 @@ impl QuotaRouter {
         models
             .pin(column, openchef_config::Target::Runtime(runtime))
             .cloned()
+    }
+
+    /// Chef's agent now (D-046): the strongest admitted agent its `/model` pin allows
+    /// (frontier first, in configured order), at the pinned effort or `medium`.
+    ///
+    /// # Errors
+    ///
+    /// [`NoAgent`] when no agent may work now.
+    pub(crate) fn chef(&self) -> Result<Agent, NoAgent> {
+        let models = self.models();
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let mut refused = Vec::new();
+        let mut best: Option<(openchef_core::Tier, Agent, Option<openchef_config::Pin>)> = None;
+        for a in &self.agents {
+            let pin = self
+                .column(a, &models)
+                .and_then(|c| models.pin(c, openchef_config::Target::Chef))
+                .cloned();
+            if pin
+                .as_ref()
+                .and_then(|p| p.model.as_deref())
+                .is_some_and(|m| a.model.as_deref() != Some(m))
+            {
+                continue;
+            }
+            let (c, r) = self.candidate(a, &view, now, &[], true);
+            refused.extend(r);
+            if c.excluded || best.as_ref().is_some_and(|(t, _, _)| *t >= c.tier) {
+                continue;
+            }
+            best = Some((c.tier, a.clone(), pin));
+        }
+        let Some((_, a, pin)) = best else {
+            return Err(no_agent("no agent can be Chef now".into(), &refused, true));
+        };
+        Ok(Agent {
+            effort: Some(
+                pin.and_then(|p| p.effort)
+                    .unwrap_or(openchef_core::Effort::Medium),
+            ),
+            ..a
+        })
     }
 
     /// What every cell of the matrix resolves to now, without quota: for a runtime the
@@ -193,17 +263,30 @@ impl QuotaRouter {
             .is_some_and(|m| a.model.as_deref() != Some(m.as_str()))
     }
 
+    /// `for_chef`: Chef's own pick, which may use the reserve kept for it.
     fn candidate(
         &self,
         a: &Agent,
         view: &View,
         now: OffsetDateTime,
         exclude: &[String],
+        for_chef: bool,
     ) -> (Candidate, Option<Refusal>) {
         let state = view.state(&a.pool, now);
         let (health, reset) = view.health(&a.pool, now);
+        let reserved = !for_chef
+            && !state.windows.is_empty()
+            && self
+                .chef_pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_deref()
+                == Some(a.pool.as_str())
+            && headroom(&state, now).0 <= self.cfg.chef.reserve;
         let refusal = if exclude.contains(&a.pool) {
             Some("ran out on this step".to_owned())
+        } else if reserved {
+            Some("reserved for Chef".to_owned())
         } else {
             match admit(health, &state, view.estimate(&a.pool)) {
                 Admission::Admitted => None,
@@ -309,7 +392,7 @@ impl Router for QuotaRouter {
             if task.agent_pin.is_none() && self.pinned_away(a, &models) {
                 continue;
             }
-            let (c, r) = self.candidate(a, &view, now, exclude);
+            let (c, r) = self.candidate(a, &view, now, exclude, false);
             cands.push(c);
             refused.extend(r);
         }
@@ -366,6 +449,20 @@ impl Router for QuotaRouter {
         self.agents.iter().find(|a| a.name == name).cloned()
     }
 
+    fn admit_named(&self, task: &Task, name: &str) -> Result<Agent, String> {
+        if let Some(pin) = task.agent_pin.as_deref().filter(|p| *p != name) {
+            return Err(format!("task {} is pinned to {pin}", task.id));
+        }
+        let a = self
+            .agent_named(name)
+            .ok_or_else(|| format!("no agent named {name}"))?;
+        let (_, refused) = self.candidate(&a, &self.quota.view(), self.quota.now(), &[], false);
+        match refused {
+            Some(r) => Err(r.reason),
+            None => Ok(a),
+        }
+    }
+
     fn pressure(&self, pool: &str) -> Option<String> {
         let profile = self.cfg.pools.get(pool)?.effort_profile;
         if profile != openchef_config::EffortProfile::Auto {
@@ -387,7 +484,7 @@ impl Router for QuotaRouter {
                 && !avoid.pools.contains(&a.pool)
                 && !self.pinned_away(a, &models)
         }) {
-            let (c, r) = self.candidate(a, &view, now, &[]);
+            let (c, r) = self.candidate(a, &view, now, &[], false);
             cands.push(c);
             refused.extend(r);
         }
@@ -556,6 +653,7 @@ mod tests {
             models: openchef_config::Models::default(),
             unattended: openchef_config::Unattended::default(),
             workspace: openchef_config::Workspace::default(),
+            chef: openchef_config::Chef::default(),
         }
     }
 
@@ -762,6 +860,57 @@ mod tests {
 
     /// R6.7d: a model pin narrows a runtime to that model, an effort pin overrides §7.4,
     /// a task's explicit agent pin wins, and importance's tier floor still binds.
+    /// D-046: Chef is the strongest admitted agent (frontier before standard), at
+    /// `medium` unless its `/model` cell pins a model or effort.
+    #[test]
+    fn chef_is_the_strongest_admitted_agent() {
+        use openchef_config::{Column, Pin, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "sonnet".to_owned(),
+            AgentConfig {
+                model: Some("sonnet".into()),
+                tier: Tier::Standard,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        cfg.agents.get_mut("gpt").unwrap().model = Some("gpt-5".into());
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.10, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            chef.name, "opus",
+            "the first frontier agent in configured order"
+        );
+        assert_eq!(chef.effort, Some(openchef_core::Effort::Medium));
+        q.set("claude-max", 1.0, H4);
+        let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(chef.name, "gpt", "an exhausted pool is skipped");
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.10, H4);
+        let mut models = openchef_config::Models::default();
+        for col in [Column::Economy, Column::Balanced, Column::Quality] {
+            models.pins.insert(
+                (col, Target::Chef),
+                Pin {
+                    model: Some("sonnet".into()),
+                    effort: Some(openchef_core::Effort::Low),
+                },
+            );
+        }
+        r.set_models(models);
+        let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            (chef.name.as_str(), chef.effort),
+            ("sonnet", Some(openchef_core::Effort::Low)),
+            "the pin wins"
+        );
+        q.set("claude-max", 1.0, H4);
+        assert!(r.chef().is_err(), "the pinned model's pool is exhausted");
+    }
+
     #[test]
     fn model_matrix_pins() {
         use openchef_config::{Column, Pin, Target};
@@ -831,6 +980,68 @@ mod tests {
         models.profile = Some(EffortProfile::Economy);
         r.set_models(models);
         assert_eq!(pick(Importance::Normal).name, "sonnet");
+    }
+
+    /// R7.C1b: with Chef's pool at the reserve, a worker step goes to another pool (or
+    /// waits when pinned there), while Chef's own pick is still admitted; without a
+    /// Chef pool, or above the reserve, nothing is reserved.
+    #[test]
+    fn chef_reserve_keeps_workers_off_chefs_pool() {
+        let q = Arc::new(FakeQuota::default());
+        let mut cfg = config(Strategy::Ordered);
+        cfg.chef.reserve = 0.25;
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let chef = r.chef().unwrap();
+        let other = if chef.pool == "claude-max" {
+            ("chatgpt", "gpt")
+        } else {
+            ("claude-max", "opus")
+        };
+        q.set(&chef.pool, 0.8, H4);
+        q.set(other.0, 0.1, H4);
+        let worker = |pin: Option<&str>| route(&r, Importance::Normal, pin, &[]);
+        assert_eq!(
+            worker(Some(&chef.name)).unwrap().name,
+            chef.name,
+            "no Chef pool: nothing reserved"
+        );
+
+        r.set_chef_pool(Some(chef.pool.clone()));
+        let err = worker(Some(&chef.name)).unwrap_err();
+        assert!(err.reason.contains("reserved for Chef"), "{err:?}");
+        assert_eq!(worker(None).unwrap().name, other.1, "routed elsewhere");
+        assert_eq!(
+            r.chef().unwrap().name,
+            chef.name,
+            "Chef's own pick admitted"
+        );
+        let (health, free) = r.room(&chef.pool);
+        assert_eq!(health, openchef_quota::Health::Yellow);
+        assert!((free - 0.2).abs() < 1e-9, "{free}");
+
+        q.set(&chef.pool, 0.5, H4);
+        assert_eq!(
+            worker(Some(&chef.name)).unwrap().name,
+            chef.name,
+            "above the reserve"
+        );
+        q.set(&chef.pool, 0.8, H4);
+        let task = crate::policy::tests::test_task(
+            std::path::Path::new("/w"),
+            openchef_core::PermissionMode::Manual,
+        );
+        let moved = r.admit_named(&task, &chef.name).unwrap_err();
+        assert!(
+            moved.contains("reserved for Chef"),
+            "a reassignment keeps off the reserve too: {moved}"
+        );
+        assert_eq!(r.admit_named(&task, other.1).unwrap().name, other.1);
+        r.set_chef_pool(None);
+        assert_eq!(
+            worker(Some(&chef.name)).unwrap().name,
+            chef.name,
+            "Chef off: reserve released"
+        );
     }
 
     #[test]

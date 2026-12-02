@@ -212,6 +212,8 @@ impl Error {
 #[derive(Debug, Clone)]
 pub struct Engine {
     pub(crate) cfg: Arc<Config>,
+    /// Chef's orders to running attempts (D-046).
+    pub(crate) board: Arc<crate::steer::Board>,
 }
 
 impl Engine {
@@ -229,7 +231,10 @@ impl Engine {
                 "worktree and session roots must be absolute".into(),
             ));
         }
-        Ok(Self { cfg: Arc::new(cfg) })
+        Ok(Self {
+            cfg: Arc::new(cfg),
+            board: Arc::default(),
+        })
     }
 
     pub(crate) fn now(&self) -> OffsetDateTime {

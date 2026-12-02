@@ -71,6 +71,7 @@ fn session_deps(dir: &Path, queue: LateQueue) -> SessionDeps {
         queue,
         classes: openchef_permissions::Classes::default(),
         tokens: crate::auth::Tokens::from_secret([7; 32]),
+        chef_ready: Arc::default(),
     }
 }
 
@@ -105,6 +106,7 @@ fn service(dir: &Path, store: &Store, claude: &FakeRuntime) -> Service {
         notify: None,
         tap: None,
         sandbox_check: None,
+        chef_window: None,
     })
     .unwrap_or_else(|e| panic!("{e}"));
     queue.set(s.clone());

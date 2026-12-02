@@ -100,6 +100,8 @@ impl Run<'_> {
         live: &mut Option<Live>,
         progress: &mut Progress,
     ) -> Result<AttemptEnd, Error> {
+        // Implementing is over: Chef's orders would be lost in review and fix turns.
+        let _held = self.e.board.hold(a.id);
         // Review belongs to the pipeline (§7.5); a single-step `run` stays the fast path,
         // and the audit's fix step is itself the audit's one fix round (D-042).
         if self.task.kind != openchef_core::Kind::Pipeline || self.is_audit_fix(i).await? {
@@ -298,7 +300,7 @@ impl Run<'_> {
         {
             TurnEnd::Completed(r) => r.final_text,
             TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Fix::Exhausted(f)),
-            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) => {
+            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                 // The fix turn did not finish: whatever is in the worktree must still
                 // pass verification before it is committed.
                 self.notice(
@@ -536,7 +538,7 @@ impl Run<'_> {
                         why
                     }));
                 }
-                TurnEnd::Loop | TurnEnd::Stall(_) => {
+                TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                     return Ok(Err(format!(
                         "{} {} stopped making progress",
                         judge.what, judge_agent.name

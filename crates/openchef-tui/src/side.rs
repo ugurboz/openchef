@@ -64,10 +64,12 @@ fn bar(used: f64) -> Vec<Span<'static>> {
     ]
 }
 
-/// Lines of one pool: one per window, the pool name on the first.
+/// Lines of one pool: one per window, the pool name on the first; `◉` marks the pool
+/// Chef works on (D-046).
 #[must_use]
-pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>) -> Vec<Line<'static>> {
+pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>, chef: bool) -> Vec<Line<'static>> {
     let name: String = p.state.pool.chars().take(7).collect();
+    let mark = if chef { "◉" } else { " " };
     // Only cost estimates (L3) behind the numbers: they are approximate.
     let estimated =
         !p.state.sources.is_empty() && p.state.sources.iter().all(|s| *s == Source::Estimate);
@@ -78,7 +80,7 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>) -> Vec<Line<'stat
             "no data yet".to_owned()
         };
         return vec![Line::from(vec![
-            Span::raw(format!(" {name:<7} ")),
+            Span::raw(format!("{mark}{name:<7} ")),
             Span::styled(what, Style::new().fg(DIM)),
         ])];
     }
@@ -87,7 +89,11 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>) -> Vec<Line<'stat
         .iter()
         .enumerate()
         .map(|(i, w)| {
-            let who = if i == 0 { name.as_str() } else { "" };
+            let (who, mark) = if i == 0 {
+                (name.as_str(), mark)
+            } else {
+                ("", " ")
+            };
             let value = format!("{:.0}%", w.utilization * 100.0);
             let percent = if estimated {
                 format!(" {:>4}", format!("~{value}"))
@@ -95,7 +101,7 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>) -> Vec<Line<'stat
                 format!(" {value:>4}")
             };
             let mut spans = vec![
-                Span::raw(format!(" {who:<7} ")),
+                Span::raw(format!("{mark}{who:<7} ")),
                 Span::styled(
                     format!("{:<3}", window_label(&w.name)),
                     Style::new().fg(DIM),

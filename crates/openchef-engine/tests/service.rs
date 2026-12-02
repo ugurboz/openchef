@@ -173,6 +173,7 @@ impl Env {
             default_permissions: None,
             on_fail: None,
             approval_timeout: None,
+            chef_window: None,
             notify: None,
             tap: None,
             sandbox_check: None,
@@ -564,6 +565,7 @@ fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str)
         summary: summary.into(),
         options: Vec::new(),
         raw: None,
+        chef: false,
     }
 }
 
@@ -597,6 +599,119 @@ async fn pending_one(s: &Service, id: &TaskId) -> Approval {
     })
     .await;
     got.remove(0)
+}
+
+/// A request routed to Chef, as the approver sends it.
+fn chef_request(task: &TaskId, summary: &str) -> AskRequest {
+    AskRequest {
+        chef: true,
+        ..request(task, ApprovalKind::Command, Some("Bash"), summary)
+    }
+}
+
+/// A service whose user notifications are recorded.
+fn noted(e: &Env, chef_window: Duration) -> (Service, Arc<std::sync::Mutex<Vec<String>>>) {
+    let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = {
+        let notes = Arc::clone(&notes);
+        e.service_deps(move |d| {
+            d.chef_window = Some(chef_window);
+            d.notify = Some(Arc::new(move |_: &str, body: &str| {
+                notes.lock().unwrap().push(body.to_owned());
+            }));
+        })
+    };
+    (s, notes)
+}
+
+/// D-046: Chef decides a request routed to it, recorded as Chef's; one it leaves past
+/// its window goes to the user, and Chef can no longer decide it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_decides_in_time_or_the_user_gets_it() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(1));
+    let id = running_task(&e, &s).await;
+
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    assert!(
+        p.chef && notes.lock().unwrap().is_empty(),
+        "Chef's, not the user's"
+    );
+    s.decide_as(
+        p.id,
+        ApprovalStatus::Allowed,
+        Some("Chef: tests".into()),
+        DecidedBy::Chef,
+    )
+    .await
+    .unwrap();
+    let got = asked(res).await;
+    assert_eq!(got.decided_by, Some(DecidedBy::Chef));
+
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo bench"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    let filter = ApprovalFilter {
+        task: Some(id.clone()),
+        pending: true,
+        deferred: false,
+        limit: None,
+    };
+    wait_for(async || {
+        s.approvals(filter.clone())
+            .await
+            .unwrap()
+            .first()
+            .is_some_and(|a| !a.chef)
+    })
+    .await;
+    // The handover writes the store, then calls the user.
+    wait_for(async || notes.lock().unwrap().len() == 1).await;
+    let late = s
+        .decide_as(p.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
+        .await;
+    assert!(matches!(late, Err(Error::Invalid(_))), "{late:?}");
+    s.decide(p.id, ApprovalStatus::Denied, None).await.unwrap();
+    assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
+}
+
+/// D-046: `/chef off` hands every request waiting for Chef to the user at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_off_hands_its_requests_to_the_user_at_once() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(3600));
+    let id = running_task(&e, &s).await;
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    assert!(p.chef);
+    s.release_chef_all();
+    wait_for(async || notes.lock().unwrap().len() == 1).await;
+    let now = s
+        .approvals(ApprovalFilter {
+            task: Some(id.clone()),
+            pending: true,
+            deferred: false,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert!(!now[0].chef, "the user's now");
+    s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
+    assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2706,6 +2821,116 @@ async fn folder_limits_team_and_untracked() {
     assert!(dir.join("out.txt").exists(), "works in place");
     let err = s.undo(&t.id).await.unwrap_err().to_string();
     assert!(err.contains("too big to track"), "{err}");
+    stop(&s).await;
+}
+
+/// The running implementer attempt of a task.
+async fn implementer(e: &Env, id: &TaskId) -> openchef_core::Attempt {
+    let mut found = None;
+    wait_for(async || {
+        found = e
+            .store
+            .attempts(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == openchef_core::AttemptStatus::Running);
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+/// D-046: Chef's message stops the turn and becomes the next one, spending no retry;
+/// a restart discards the attempt's work; a reassignment moves the step to the named
+/// agent; orders for anything but a running implementer are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_steers_a_running_attempt() {
+    use openchef_engine::Order;
+    let e = env().await;
+    let s = e.service();
+    let id = running_task(&e, &s).await;
+    let first = implementer(&e, &id).await;
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    s.steer(
+        &id,
+        first.id,
+        Order::Message("run the unit tests first".into()),
+    )
+    .await
+    .unwrap();
+    wait_for(async || e.claude.turns().len() == 2).await;
+    assert!(
+        e.claude.turns()[1].contains("run the unit tests first"),
+        "{}",
+        e.claude.turns()[1]
+    );
+    assert_eq!(implementer(&e, &id).await.id, first.id, "same attempt");
+    let d = s.get(&id).await.unwrap();
+    assert_eq!(d.steps[0].retries, 0, "Chef's message spends no retry");
+    let stray = std::path::Path::new(d.task.worktree.as_deref().unwrap()).join("stray.txt");
+    std::fs::write(&stray, "half-done\n").unwrap();
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    s.steer(&id, first.id, Order::Restart("going in circles".into()))
+        .await
+        .unwrap();
+    wait_for(async || e.claude.turns().len() == 3).await;
+    assert!(!stray.exists(), "a restart discards the unverified work");
+    let second = implementer(&e, &id).await;
+    assert_ne!(second.id, first.id, "a new attempt");
+    let old = e.store.attempts(&id).await.unwrap();
+    let ended = old.iter().find(|x| x.id == first.id).unwrap();
+    assert_eq!(ended.status, openchef_core::AttemptStatus::Interrupted);
+    assert!(
+        ended
+            .outcome
+            .as_deref()
+            .unwrap_or("")
+            .contains("going in circles"),
+        "{ended:?}"
+    );
+
+    assert!(
+        s.steer(
+            &id,
+            second.id,
+            Order::Reassign {
+                agent: "ghost".into(),
+                reason: "x".into()
+            }
+        )
+        .await
+        .is_err(),
+        "unknown agent"
+    );
+    assert!(
+        s.steer(&id, first.id, Order::Restart("x".into()))
+            .await
+            .is_err(),
+        "ended attempt"
+    );
+    e.codex.push([Turn::editing("done", write_file)]);
+    s.steer(
+        &id,
+        second.id,
+        Order::Reassign {
+            agent: "gpt".into(),
+            reason: "claude is stuck".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let t = e.wait_status(&id, TaskStatus::Done).await;
+    let last = e.store.attempts(&t.id).await.unwrap();
+    assert_eq!(last.last().unwrap().agent, "gpt");
     stop(&s).await;
 }
 

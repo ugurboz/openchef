@@ -82,6 +82,9 @@ pub struct Deps {
     pub on_fail: Option<OnFail>,
     /// How long a request waits for the user; `None` is `APPROVAL_TIMEOUT` (§9.2).
     pub approval_timeout: Option<Duration>,
+    /// How long Chef has for a request routed to it before the user gets it (D-046);
+    /// `None` is [`CHEF_WINDOW`].
+    pub chef_window: Option<Duration>,
     /// Tells the user a request waits while nobody watches its task.
     pub notify: Option<Notify>,
     /// Sees every engine event before the event log (quota tracking).
@@ -188,6 +191,8 @@ pub struct Detail {
     pub debate_turns: (u32, u32),
     /// An engine run is in progress in this daemon.
     pub driving: bool,
+    /// What Chef did to the task and why (D-046).
+    pub chef: Vec<openchef_store::ChefActionRow>,
 }
 
 #[derive(Default)]
@@ -211,6 +216,7 @@ struct Inner {
     sandbox_check: Option<SandboxCheck>,
     default_permissions: Option<DefaultPermissions>,
     approval_timeout: Duration,
+    chef_window: Duration,
     notify: Option<Notify>,
     /// Fires when the service stops.
     life: CancellationToken,
@@ -219,9 +225,17 @@ struct Inner {
     state: Mutex<State>,
     /// Orders a request's events by its lifecycle (#71): held from writing a request or
     /// decision to the store until its event is published, so `approval_requested`
-    /// always reaches viewers before the request's `approval_decided`.
+    /// always reaches viewers before the request's `approval_decided`. Handing a
+    /// request from Chef to the user takes it too, so Chef never decides one that is
+    /// the user's already (D-046).
     announce: tokio::sync::Mutex<()>,
+    /// Bumped when Chef stops deciding (`/chef off`, or it cannot work): every request
+    /// waiting for Chef goes to the user at once (D-046).
+    chef_gone: tokio::sync::watch::Sender<u64>,
 }
+
+/// How long Chef has for a request routed to it, by default (`[chef] decide_within`).
+pub const CHEF_WINDOW: Duration = Duration::from_secs(60);
 
 /// Runs tasks. Cheap to clone; methods are safe for concurrent use.
 #[derive(Clone)]
@@ -283,12 +297,14 @@ impl Service {
                 approval_timeout: deps
                     .approval_timeout
                     .unwrap_or(openchef_core::APPROVAL_TIMEOUT),
+                chef_window: deps.chef_window.unwrap_or(CHEF_WINDOW),
                 notify: deps.notify,
                 sandbox_check: deps.sandbox_check,
                 life: CancellationToken::new(),
                 tracker: TaskTracker::new(),
                 state: Mutex::new(State::default()),
                 announce: tokio::sync::Mutex::new(()),
+                chef_gone: tokio::sync::watch::Sender::new(0),
             }),
         })
     }
@@ -514,6 +530,7 @@ impl Service {
         let spent = self.inner.store.debate_turns(id).await?;
         let budget = self.inner.engine.cfg.debate.budget(steps.len());
         let driving = self.inner.state().running.contains_key(id);
+        let chef = self.inner.store.chef_actions(id).await?;
         Ok(Detail {
             task,
             steps,
@@ -521,6 +538,7 @@ impl Service {
             findings,
             debate_turns: (spent, budget),
             driving,
+            chef,
         })
     }
 
@@ -724,6 +742,80 @@ impl Service {
             saved,
             recover,
         })
+    }
+
+    /// Gives a running implementer attempt Chef's order (D-046): its turn loop takes it
+    /// at once, interrupting the turn in progress.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] unless the attempt is the task's running implementer here, or
+    /// for an unknown agent to reassign to.
+    pub async fn steer(
+        &self,
+        task: &TaskId,
+        attempt: i64,
+        order: crate::steer::Order,
+    ) -> Result<(), Error> {
+        if !self.inner.state().running.contains_key(task) {
+            return Err(Error::Invalid(format!("task {task} is not running here")));
+        }
+        let attempts = self.inner.store.attempts(task).await?;
+        let a = attempts
+            .iter()
+            .find(|a| a.id == attempt)
+            .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
+        if a.status != openchef_core::AttemptStatus::Running
+            || a.role != openchef_core::AttemptRole::Implement
+        {
+            return Err(Error::Invalid(format!(
+                "attempt {attempt} is not a running implementer ({} {})",
+                a.role, a.status
+            )));
+        }
+        if let crate::steer::Order::Reassign { agent, .. } = &order {
+            let t = self.inner.store.task(task).await?;
+            self.inner
+                .engine
+                .cfg
+                .router
+                .admit_named(&t, agent)
+                .map_err(|why| Error::Invalid(format!("cannot reassign to {agent}: {why}")))?;
+        }
+        if !self.inner.engine.board.post(attempt, order) {
+            return Err(Error::Invalid(format!(
+                "attempt {attempt} has finished implementing (its step is in review)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Records what Chef did to a task and why, for `status`, the report and the
+    /// task's viewers (D-046). The event goes out even when the record fails.
+    ///
+    /// # Errors
+    ///
+    /// When the record could not be stored.
+    pub async fn chef_action(
+        &self,
+        task: &TaskId,
+        agent: &str,
+        tool: &str,
+        message: &str,
+    ) -> Result<(), Error> {
+        let at = self.inner.now();
+        let mut ev = Event::new(task, at, EventKind::ChefAction);
+        ev.agent = Some(agent.to_owned());
+        ev.status = Some(tool.to_owned());
+        ev.message = Some(message.to_owned());
+        self.inner.events.publish(ev);
+        let row = openchef_store::ChefActionRow {
+            at,
+            agent: agent.to_owned(),
+            tool: tool.to_owned(),
+            message: message.to_owned(),
+        };
+        Ok(self.inner.store.record_chef_action(task, row).await?)
     }
 
     /// Approves a pipeline's plan: its steps run (§7.5 phase 3).

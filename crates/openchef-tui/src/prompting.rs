@@ -169,6 +169,14 @@ impl App {
             format!("{what} for new tasks: {}", v.unwrap_or("default"))
         };
         match c {
+            Command::Chef(None) => {
+                self.chef_popup = true;
+                return vec![Cmd::Chef(None)];
+            }
+            Command::Chef(Some(on)) => {
+                self.notice = Some(format!("chef {}", if on { "on" } else { "off" }));
+                return vec![Cmd::Chef(Some(on))];
+            }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
                     Ok(dir) => self.move_to(&dir),
@@ -271,6 +279,33 @@ fn help_popup() -> Popup {
 }
 
 /// `/quota` as lines: each pool's health and, when exhausted, its reset.
+/// Chef's state, agent, last note and what triggered it (D-046).
+pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
+    let agent = match (&c.agent, &c.model, &c.effort) {
+        (Some(a), Some(m), Some(e)) => format!("{a} ({m}, {e})"),
+        (Some(a), _, _) => a.clone(),
+        (None, _, _) => "none yet".to_owned(),
+    };
+    let mut lines = vec![
+        format!("state     {}", c.state),
+        format!("agent     {agent}"),
+        format!("turns     {} ({} rotations)", c.turns, c.rotations),
+    ];
+    if let Some(note) = &c.note {
+        lines.push(String::new());
+        lines.extend(note.lines().map(str::to_owned));
+    }
+    if !c.why.is_empty() {
+        lines.push(String::new());
+        lines.push("asked because:".to_owned());
+        lines.extend(c.why.iter().map(|w| format!("  {w}")));
+    }
+    Popup {
+        title: "chef".into(),
+        lines,
+    }
+}
+
 pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
     let mut lines: Vec<String> = q
         .pools

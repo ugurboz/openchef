@@ -7,6 +7,7 @@ mod app;
 mod approvals;
 mod approver;
 pub mod auth;
+mod chef;
 mod env;
 mod lock;
 mod notify;

@@ -36,6 +36,32 @@ struct RawConfig {
     unattended: RawUnattended,
     #[serde(default, skip_serializing_if = "RawWorkspace::is_empty")]
     workspace: RawWorkspace,
+    #[serde(default, skip_serializing_if = "RawChef::is_empty")]
+    chef: RawChef,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawChef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heartbeat: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stall_after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decide_within: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserve: Option<f64>,
+}
+
+impl RawChef {
+    const fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+            && self.heartbeat.is_none()
+            && self.stall_after.is_none()
+            && self.decide_within.is_none()
+            && self.reserve.is_none()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -303,6 +329,16 @@ const ROOT: Schema = Schema::Keys(&[
     ("models", MODELS),
     ("unattended", UNATTENDED),
     ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
+    (
+        "chef",
+        Schema::Keys(&[
+            ("enabled", Schema::Leaf),
+            ("heartbeat", Schema::Leaf),
+            ("stall_after", Schema::Leaf),
+            ("decide_within", Schema::Leaf),
+            ("reserve", Schema::Leaf),
+        ]),
+    ),
 ]);
 
 pub(crate) fn parse(text: &str) -> Result<Config, Error> {
@@ -421,6 +457,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
         .map_or_else(crate::model::Workspace::default, |roots| {
             crate::model::Workspace { roots }
         });
+    let chef = validate_chef(&raw.chef, &mut p);
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -432,6 +469,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             models,
             unattended,
             workspace,
+            chef,
         })
     } else {
         Err(p.0)
@@ -819,6 +857,44 @@ fn count(key: &str, value: Option<i64>, p: &mut Problems) -> Option<u32> {
     n
 }
 
+fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
+    let mut chef = crate::model::Chef::default();
+    if let Some(on) = raw.enabled {
+        chef.enabled = on;
+    }
+    for (key, value, field) in [
+        ("chef.heartbeat", raw.heartbeat, &mut chef.heartbeat),
+        ("chef.stall_after", raw.stall_after, &mut chef.stall_after),
+        (
+            "chef.decide_within",
+            raw.decide_within,
+            &mut chef.decide_within,
+        ),
+    ] {
+        match count(key, value, p) {
+            Some(0) => p.add(format!("{key}: must be positive (seconds)")),
+            Some(n) => *field = n,
+            None => {}
+        }
+    }
+    let timeout = openchef_core::APPROVAL_TIMEOUT.as_secs();
+    if u64::from(chef.decide_within) >= timeout {
+        // Past the approval timeout a request Chef leaves would expire, never reaching
+        // the user.
+        p.add(format!(
+            "chef.decide_within: must be shorter than the approval timeout ({timeout} s)"
+        ));
+    }
+    if let Some(r) = raw.reserve {
+        if (0.0..0.5).contains(&r) {
+            chef.reserve = r;
+        } else {
+            p.add("chef.reserve: must be a share from 0 to below 0.5");
+        }
+    }
+    chef
+}
+
 fn validate_debate(raw: &RawDebate, p: &mut Problems) -> Debate {
     let mut debate = Debate::default();
     if let Some(max) = count("debate.max_turns_per_task", raw.max_turns_per_task, p) {
@@ -936,6 +1012,17 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         unattended: RawUnattended {
             routine: config.unattended.routine.clone(),
             critical: config.unattended.critical.clone(),
+        },
+        chef: {
+            let (c, d) = (&config.chef, crate::model::Chef::default());
+            RawChef {
+                enabled: (c.enabled != d.enabled).then_some(c.enabled),
+                heartbeat: (c.heartbeat != d.heartbeat).then_some(i64::from(c.heartbeat)),
+                stall_after: (c.stall_after != d.stall_after).then_some(i64::from(c.stall_after)),
+                decide_within: (c.decide_within != d.decide_within)
+                    .then_some(i64::from(c.decide_within)),
+                reserve: ((c.reserve - d.reserve).abs() > f64::EPSILON).then_some(c.reserve),
+            }
         },
         workspace: RawWorkspace {
             roots: (config.workspace != crate::model::Workspace::default())

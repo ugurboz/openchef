@@ -118,6 +118,11 @@ pub(crate) enum Command {
     /// seconds). Probes read the CLIs' stored logins and call undocumented provider
     /// endpoints; `openchef quota probes off` stops them.
     Quota(QuotaArgs),
+    /// Chef, the agent that supervises the others.
+    ///
+    /// Shows Chef's state, agent and last note; `on` and `off` turn it on or off until
+    /// the daemon restarts (`[chef] enabled` in config.toml keeps it).
+    Chef(ChefArgs),
     /// MCP servers OpenChef gives its agents (started by the agents' CLIs).
     #[command(hide = true)]
     Mcp {
@@ -184,6 +189,8 @@ pub(crate) enum QuotaCommand {
 pub(crate) enum McpCommand {
     /// Serve the `ask_user` tool on stdin/stdout for one task's agent.
     AskUser(AskUserArgs),
+    /// Serve Chef's tools on stdin/stdout for Chef's session (D-046).
+    Chef,
 }
 
 #[derive(Debug, clap::Args)]
@@ -398,6 +405,16 @@ pub(crate) struct AnswerArgs {
     #[arg(required = true, num_args = 1.., value_name = "TEXT")]
     pub(crate) text: Vec<String>,
     /// Print the request as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ChefArgs {
+    /// `on` or `off`; nothing shows the state.
+    #[arg(value_enum)]
+    pub(crate) state: Option<OnOff>,
+    /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }

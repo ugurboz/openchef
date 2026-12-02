@@ -127,6 +127,40 @@ pub(crate) struct PolicyApprover {
     /// Set for an unattended task: what OpenChef may settle while the user is away
     /// (D-044). Deny rules and invariants still decide first.
     pub(crate) unattended: Option<Arc<Classifier>>,
+    /// Which open requests Chef decides first (D-046); `None` sends all to the user.
+    pub(crate) chef: Option<ChefRoute>,
+}
+
+/// Routes requests the rules leave open to Chef (D-046): routine ones, or every one of
+/// a sandboxed task (the sandbox bounds it); critical requests on the host and mode
+/// changes stay the user's. Nothing goes to Chef while it is off or cannot work.
+#[derive(Clone)]
+pub(crate) struct ChefRoute {
+    /// The task's risk classes.
+    pub(crate) classes: Arc<Classifier>,
+    /// The task runs in the OS sandbox.
+    pub(crate) sandboxed: bool,
+    /// Chef is on and has an agent.
+    pub(crate) ready: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ChefRoute {
+    /// Whether Chef decides `req`, which the rules left `open` under the session's
+    /// `policy`. The user keeps what their own `ask` rule names and any command naming
+    /// a path their deny rules refuse (deny rules bind Chef, D-046), also in a sandbox.
+    fn takes(&self, req: &ApprovalRequest, open: &Open, policy: &Evaluator) -> bool {
+        if req.kind == RequestKind::ModeChange
+            || open.rule.is_some()
+            || !self.ready.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return false;
+        }
+        let request = permission_request(req);
+        if self.classes.refused_path(&request, policy).is_some() {
+            return false;
+        }
+        self.sandboxed || self.classes.classify_with(&request, policy).risk == Risk::Routine
+    }
 }
 
 impl std::fmt::Debug for PolicyApprover {
@@ -173,7 +207,7 @@ impl PolicyApprover {
         }
     }
 
-    fn ask_request(&self, req: &ApprovalRequest, reason: &str) -> AskRequest {
+    fn ask_request(&self, req: &ApprovalRequest, reason: &str, chef: bool) -> AskRequest {
         // Serializing plain data cannot fail; without the audit copy the user still
         // sees the summary they decide on.
         let raw = serde_json::to_string(&Audit {
@@ -189,6 +223,7 @@ impl PolicyApprover {
             summary: summary(req),
             options: Vec::new(),
             raw,
+            chef,
         }
     }
 }
@@ -226,7 +261,7 @@ impl PolicyApprover {
             format!("{}; asked because {reason}", class.reason)
         };
         let recorded = self.queue.record(
-            self.ask_request(request, &why),
+            self.ask_request(request, &why, false),
             openchef_core::Decision {
                 status,
                 answer: Some(format!("{} while the user was away: {why}", class.risk)),
@@ -306,9 +341,14 @@ impl Approver for PolicyApprover {
         if let Some(classes) = &self.unattended {
             return self.settle_away(classes, &request, &open);
         }
-        let asked = self
-            .queue
-            .ask(self.ask_request(&request, &open.reason), cancel.clone());
+        let chef = self
+            .chef
+            .as_ref()
+            .is_some_and(|c| c.takes(&request, &open, &self.eval));
+        let asked = self.queue.ask(
+            self.ask_request(&request, &open.reason, chef),
+            cancel.clone(),
+        );
         Box::pin(async move {
             match asked.await {
                 Ok(got) => Ok(decision(&got)),
@@ -330,6 +370,7 @@ impl Approver for PolicyApprover {
             summary: question.text,
             options: question.options,
             raw: None,
+            chef: false,
         };
         if self.unattended.is_some() {
             // Answered at once and recorded; a failed record never blocks the agent.
@@ -425,7 +466,7 @@ mod tests {
     use time::OffsetDateTime;
     use tokio_util::sync::CancellationToken;
 
-    use super::{AWAY, DEFERRED, NO_ANSWER, PolicyApprover, Queue};
+    use super::{AWAY, ChefRoute, DEFERRED, NO_ANSWER, PolicyApprover, Queue};
     use crate::policy::tests::{test_policies, test_task};
 
     /// Answers every request with its status and answer and records what it was asked.
@@ -481,6 +522,7 @@ mod tests {
                     created_at: OffsetDateTime::UNIX_EPOCH,
                     expires_at: OffsetDateTime::UNIX_EPOCH,
                     decided_at: None,
+                    chef: req.chef,
                 }),
             };
             self.asked
@@ -511,6 +553,7 @@ mod tests {
                     created_at: OffsetDateTime::UNIX_EPOCH,
                     expires_at: OffsetDateTime::UNIX_EPOCH,
                     decided_at: Some(OffsetDateTime::UNIX_EPOCH),
+                    chef: false,
                 }),
             };
             self.recorded
@@ -553,6 +596,7 @@ mod tests {
             task: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
             agent: agent.into(),
             unattended: None,
+            chef: None,
         }
     }
 
@@ -784,6 +828,76 @@ mod tests {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(d.allow && q.asked().len() == 1 && q.recorded().is_empty());
+    }
+
+    /// D-046: open requests go to Chef first when they are routine, or when the task
+    /// is sandboxed; critical ones on the host, mode changes, and everything while Chef
+    /// is not ready go to the user.
+    #[tokio::test]
+    async fn routine_requests_go_to_chef_first() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(
+            dir.path(),
+            "[permissions]\nask = [\"Bash(make:*)\"]\ndeny = [\"Read(./.env)\"]\n",
+        );
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let classes = Arc::new(
+            Classifier::new(
+                openchef_permissions::Classes::default(),
+                &ws,
+                &dir.path().join("home"),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let routed = |r: ApprovalRequest, sandboxed: bool| {
+            let q = FakeQueue::with(ApprovalStatus::Allowed, None);
+            let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+            a.chef = Some(ChefRoute {
+                classes: Arc::clone(&classes),
+                sandboxed,
+                ready: Arc::clone(&ready),
+            });
+            async move {
+                let d = a
+                    .approve(r, CancellationToken::new())
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"));
+                q.asked()
+                    .first()
+                    .map_or_else(|| panic!("decided without asking: {d:?}"), |a| a.chef)
+            }
+        };
+        let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
+        let mode = || req(RequestKind::ModeChange, "", None, &[]);
+        assert!(routed(bash("cargo test"), false).await, "routine → Chef");
+        assert!(
+            !routed(bash("curl https://example.com"), false).await,
+            "critical on the host → user"
+        );
+        assert!(
+            routed(bash("curl https://example.com"), true).await,
+            "sandboxed → Chef"
+        );
+        assert!(!routed(mode(), true).await, "a mode change → user");
+        assert!(
+            !routed(bash("cat .env"), true).await,
+            "a path the deny rules refuse → user, even sandboxed"
+        );
+        assert!(
+            !routed(bash("make release"), true).await,
+            "the user's own ask rule → user, even sandboxed"
+        );
+        ready.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            !routed(bash("cargo test"), false).await,
+            "Chef not ready → user"
+        );
     }
 
     /// D-044: while the user is away, a request their own `ask` rule names is deferred

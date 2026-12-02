@@ -251,6 +251,7 @@ async fn wait_turn(
                         denials: 0,
                         models: Vec::new(),
                         duration: Duration::ZERO,
+                        context_tokens: None,
                     });
                 }
             }
@@ -302,6 +303,7 @@ async fn services(paths: Paths, runtime: ProcRuntime) -> Result<Services, String
         default_permissions: None,
         on_fail: None,
         approval_timeout: None,
+        chef_window: None,
         notify: None,
         tap: None,
         sandbox_check: None,

@@ -190,6 +190,33 @@ fn quota_popup_only_when_asked() {
     assert!(app.popup.is_some() && !app.quota_popup);
 }
 
+/// D-046: `/chef` shows Chef's state when the daemon answers; Chef's pool is marked
+/// in the quota column.
+#[test]
+fn chef_popup_and_pool_mark() {
+    let mut app = column_app(&["running"]);
+    let chef: openchef_api::ChefWire = serde_json::from_value(json!({
+        "enabled": true, "state": "idle", "agent": "opus", "model": "claude-opus",
+        "effort": "medium", "pool": "claude", "turns": 4, "rotations": 0,
+        "note": "task aaaaaaaaa1 loops on cargo test", "why": ["heartbeat"]
+    }))
+    .unwrap();
+    app.update(Msg::Chef(Box::new(chef.clone())));
+    assert!(app.popup.is_none(), "the periodic refresh opens no box");
+    app.chef_popup = true;
+    app.update(Msg::Chef(Box::new(chef)));
+    let popup = app.popup.clone().unwrap();
+    assert_eq!(popup.title, "chef");
+    assert!(
+        popup
+            .lines
+            .contains(&"agent     opus (claude-opus, medium)".to_owned())
+    );
+    let screen = screen(&app, 140, 34);
+    assert!(screen.contains("◉claude"), "{screen}");
+    assert!(!screen.contains("◉codex"), "{screen}");
+}
+
 #[test]
 fn stage_tree_at_rest_and_done() {
     let empty = detail("pipeline", "planning", &[], &json!([]));

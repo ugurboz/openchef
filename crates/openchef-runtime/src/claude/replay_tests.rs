@@ -363,3 +363,19 @@ async fn replay_streamed_text_is_not_the_final_text() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The context after a turn is its last model call's prompt; the result's usage adds
+/// up every call of the turn and overstates it once tools ran.
+#[tokio::test]
+async fn replay_context_is_the_last_calls_prompt() {
+    let rp = replay("mode-manual.jsonl").await;
+    let Some(EventBody::TurnCompleted(r)) = rp.turns[0].last().map(|e| &e.body) else {
+        panic!("{:?}", rp.turns[0].last());
+    };
+    assert_eq!(r.context_tokens, Some(2 + 17_022 + 159));
+    assert_eq!(
+        r.usage.input_tokens + r.usage.cache_read_tokens + r.usage.cache_write_tokens,
+        6 + 42_728 + 8_115,
+        "the summed usage of four calls"
+    );
+}

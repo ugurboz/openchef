@@ -25,6 +25,7 @@ mod router;
 mod runtimes;
 pub mod service;
 mod session;
+mod steer;
 mod step;
 mod team;
 mod turn;
@@ -36,3 +37,4 @@ pub use engine::{
 pub use events::{Discard, Event, EventKind, Sink};
 pub use router::{Agent, Avoid, Cooldown, NoAgent, Ordered, Router};
 pub use runtimes::{DynRuntime, DynSession, Runtimes};
+pub use steer::Order;

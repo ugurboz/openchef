@@ -171,6 +171,10 @@ impl Transcript {
                 Style::new().fg(Color::Magenta),
             ),
             EventKind::AuditFinished => self.debate("integration audit", status, msg),
+            EventKind::ChefAction => self.text(
+                &format!("  ◉ chef {status}: {}", first_line(msg, 160)),
+                Style::new().fg(Color::Cyan),
+            ),
         }
     }
 

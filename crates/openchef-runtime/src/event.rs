@@ -150,6 +150,11 @@ pub struct TurnResult {
     pub models: Vec<String>,
     /// Wall time of the turn.
     pub duration: Duration,
+    /// The context the session holds after the turn: the prompt of its last model
+    /// call, where the CLI reports calls one by one. [`TurnResult::usage`] adds up
+    /// every call of the turn, so it overstates the context once tools ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
 }
 
 /// Why a turn did not complete (§6.1).

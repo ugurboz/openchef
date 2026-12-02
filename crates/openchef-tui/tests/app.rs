@@ -61,7 +61,12 @@ fn connected() -> App {
     let mut app = App::default();
     assert_eq!(
         app.update(Msg::Connected),
-        [Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Quota]
+        [
+            Cmd::RefreshTasks,
+            Cmd::RefreshApprovals,
+            Cmd::Quota,
+            Cmd::Chef(None)
+        ]
     );
     assert_eq!(
         app.update(Msg::Tasks(vec![
@@ -183,6 +188,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
             Cmd::Quota,
+            Cmd::Chef(None),
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
         ]
@@ -485,6 +491,25 @@ fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
         verdict,
         text: text.map(str::to_owned),
     })
+}
+
+/// D-046: a request Chef decides first does not open a box; once Chef hands it over
+/// (no longer Chef's), it does.
+#[test]
+fn chef_requests_do_not_open_a_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let mut chefs = request(7, "command", "cargo test", &[]);
+    chefs.chef = true;
+    app.update(Msg::Approvals(vec![chefs.clone()]));
+    app.now = Some(t0 + time::Duration::seconds(5));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "Chef's to decide first");
+    chefs.chef = false;
+    app.update(Msg::Approvals(vec![chefs]));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_some(), "handed to the user");
 }
 
 /// R6.3 + D-047: a waiting request opens its box by itself only on an empty input left

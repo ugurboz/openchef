@@ -61,6 +61,7 @@ impl Queued {
             summary,
             options: Vec::new(),
             raw: None,
+            chef: false,
         }
     }
 }
@@ -253,6 +254,7 @@ fn start_daemon(
                         default_permissions: None,
                         on_fail: None,
                         approval_timeout: None,
+                        chef_window: None,
                         notify: None,
                         tap: None,
                         sandbox_check: None,
@@ -580,6 +582,7 @@ fn deferred_lists_and_rejects() {
                     options: Vec::new(),
                     request: None,
                     expires_at: None,
+                    chef: false,
                 },
                 openchef_core::Decision {
                     status: ApprovalStatus::Deferred,

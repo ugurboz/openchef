@@ -865,6 +865,7 @@ impl Actor {
             denials: t.denials,
             models: self.model.iter().cloned().collect(),
             duration: t.started.elapsed(),
+            context_tokens: None,
         };
         self.end_turn(EventBody::TurnCompleted(result));
     }
