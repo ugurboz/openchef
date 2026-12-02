@@ -1018,7 +1018,13 @@ impl Inner {
             })
             .await?;
         let findings = self.store.findings(id).await?;
-        let events = self.events.history(id).map_err(Error::EventLog)?;
+        // Reading a long log is file work: off the async workers, keeping only the
+        // events the report reads.
+        let (log, task_id) = (Arc::clone(&self.events), id.clone());
+        let events = tokio::task::spawn_blocking(move || log.history(&task_id, report::wanted))
+            .await
+            .map_err(|e| Error::EventLog(format!("read the event log: {e}")))?
+            .map_err(Error::EventLog)?;
         Ok(report::assemble(report::Facts {
             task: &task,
             steps: &steps,

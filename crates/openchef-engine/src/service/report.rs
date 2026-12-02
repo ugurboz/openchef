@@ -281,15 +281,58 @@ pub(crate) struct Facts<'a> {
     pub events: &'a [Event],
 }
 
+/// The events a report reads: task statuses (quota waits), verifications and
+/// completed turns (final answers). The rest of a log, mostly agent output, is skipped.
+pub(crate) fn wanted(e: &Event) -> bool {
+    match e.kind {
+        EventKind::TaskStatus | EventKind::VerifyFinished => true,
+        EventKind::Agent => match e.runtime.as_ref().map(|r| &r.body) {
+            Some(EventBody::TurnCompleted(_)) => true,
+            Some(
+                EventBody::Text(_)
+                | EventBody::ToolCall(_)
+                | EventBody::ToolResult(_)
+                | EventBody::Quota(_)
+                | EventBody::TurnFailed(_),
+            )
+            | None => false,
+        },
+        EventKind::StepStarted
+        | EventKind::AttemptStarted
+        | EventKind::VerifyStarted
+        | EventKind::AttemptEnded
+        | EventKind::StepFinished
+        | EventKind::Notice
+        | EventKind::ApprovalRequested
+        | EventKind::ApprovalDecided
+        | EventKind::ReviewStarted
+        | EventKind::ReviewFinished
+        | EventKind::CouncilStarted
+        | EventKind::CouncilFinished
+        | EventKind::ArbitrationStarted
+        | EventKind::ArbitrationFinished
+        | EventKind::Stagnated
+        | EventKind::StepIntegrated
+        | EventKind::AuditStarted
+        | EventKind::AuditFinished
+        | EventKind::ChefAction => false,
+    }
+}
+
 /// Builds the report.
 pub(crate) fn assemble(f: Facts<'_>) -> Report {
+    let verifications = verifications(f.events);
     Report {
         task: f.task.id.clone(),
         title: super::title(&f.task.prompt),
         status: f.task.status,
         reason: f.task.reason.clone(),
         unattended: f.task.unattended,
-        steps: f.steps.iter().map(|s| step_line(s, f.events)).collect(),
+        steps: f
+            .steps
+            .iter()
+            .map(|s| step_line(s, verifications.get(&s.index)))
+            .collect(),
         failovers: failovers(f.attempts),
         quota_waits: quota_waits(f.events),
         granted: f.approvals.iter().filter_map(granted).collect(),
@@ -300,24 +343,39 @@ pub(crate) fn assemble(f: Facts<'_>) -> Report {
     }
 }
 
-fn step_line(s: &Step, events: &[Event]) -> StepLine {
-    let runs: Vec<&crate::verify::Outcome> = events
+/// Each step's last verification and how many times it ran, in one pass over the log.
+fn verifications(events: &[Event]) -> HashMap<u32, Verification> {
+    let mut out: HashMap<u32, Verification> = HashMap::new();
+    for e in events
         .iter()
-        .filter(|e| e.kind == EventKind::VerifyFinished && e.step == Some(s.index))
-        .filter_map(|e| e.verify.as_ref())
-        .collect();
-    let verification = runs.last().map(|o| Verification {
-        passed: o.passed,
-        exit_code: o.exit_code,
-        timed_out: o.timed_out,
-        runs: u32::try_from(runs.len()).unwrap_or(u32::MAX),
-    });
+        .filter(|e| e.kind == EventKind::VerifyFinished)
+    {
+        let (Some(step), Some(o)) = (e.step, e.verify.as_ref()) else {
+            continue;
+        };
+        let v = out.entry(step).or_insert(Verification {
+            passed: false,
+            exit_code: None,
+            timed_out: false,
+            runs: 0,
+        });
+        *v = Verification {
+            passed: o.passed,
+            exit_code: o.exit_code,
+            timed_out: o.timed_out,
+            runs: v.runs.saturating_add(1),
+        };
+    }
+    out
+}
+
+fn step_line(s: &Step, verification: Option<&Verification>) -> StepLine {
     StepLine {
         index: s.index,
         title: s.title.clone(),
         status: s.status,
         verify: s.verify.clone(),
-        verification,
+        verification: verification.cloned(),
         commit: s.verified_commit.clone(),
     }
 }

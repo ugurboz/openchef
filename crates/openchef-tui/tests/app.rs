@@ -833,6 +833,13 @@ fn report_view() {
     app.update(Msg::Report(Box::new(report)));
     assert_eq!(app.focus, Focus::Task, "the arrows scroll it");
     insta::assert_snapshot!(screen(&app, 120, 26));
+    let back = app.opened.as_ref().unwrap().back;
+    app.update(Msg::Event(Box::new(notice(A, "live"))));
+    assert_eq!(
+        app.opened.as_ref().unwrap().back,
+        back,
+        "a live event does not move the report"
+    );
     assert_eq!(typed(&mut app, "/report"), Vec::new());
     assert!(
         app.opened.as_ref().unwrap().report.is_none(),
