@@ -3538,10 +3538,10 @@ async fn deferred_turn_committed_before_a_crash_is_not_run_again() {
     let t = e.store.task(&id).await.unwrap();
     assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
     assert_eq!(e.claude.turns().len(), 1, "no turn after the commit");
-    assert!(
-        events_of(&s, &id, EventKind::DeferredResumed)
-            .await
-            .is_empty()
+    assert_eq!(
+        events_of(&s, &id, EventKind::DeferredResumed).await.len(),
+        0,
+        "no session opened"
     );
     let finished = events_of(&s, &id, EventKind::DeferredFinished).await;
     assert!(
