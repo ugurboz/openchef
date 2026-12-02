@@ -4,7 +4,7 @@ assertion_line: 475
 expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
-         ┌ help — any key closes ─────────────────────────────────────────────────────────┐
+         ┌ help — ↑↓ pgup pgdn scroll · other keys close ─────────────────────────────────┐
  no agent│ Type a request and press Enter to start a pipeline.                            │
  type a r│                                                                                │
          │ /run <prompt>                start a single-step task (no plan)                │
@@ -20,7 +20,7 @@ expression: "screen(&app, 100, 24)"
          │ /approvals                   the requests waiting for you                      │
          │ /plan                        the plan waiting for approval                     │
          │ /cd <path>                   the folder new tasks run in                       │
-         └────────────────────────────────────────────────────────────────────────────────┘
+         └ 1–15 of 25 ────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands
