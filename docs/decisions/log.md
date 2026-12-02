@@ -1281,7 +1281,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   machine awake until the reset; `doctor` says what still sleeps it (lid, sleep
   button).
 
-## D-051 — Approving a deferred request: a deferred turn on a stopped task
+## D-052 — Approving a deferred request: a deferred turn on a stopped task
 *2026-12-02 · R7.2*
 
 - **Context:** D-044 defers critical requests while the user is away; §21.2 says

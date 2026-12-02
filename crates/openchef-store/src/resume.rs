@@ -1,4 +1,4 @@
-//! Approving a deferred request (R7.2, D-051): the approval queues a deferred turn on a
+//! Approving a deferred request (R7.2, D-052): the approval queues a deferred turn on a
 //! task that has stopped, and the task runs again until that turn's work is committed
 //! or the user cancels it. The two moves this needs outside the task state machine,
 //! out of a final status and back to it, happen only here.
@@ -142,7 +142,7 @@ impl Store {
                  resume = 'queued', resume_from = ?3, resume_reason = ?4 WHERE id = ?5 AND status = 'deferred'",
                 params![answer, now, task.status.as_str(), task.reason.as_deref(), id],
             )?;
-            // The one way out of a final status (D-051): the deferred turn runs.
+            // The one way out of a final status (D-052): the deferred turn runs.
             if !exec_one(
                 tx,
                 "UPDATE tasks SET status = 'running', reason = NULL, resume_at = NULL, updated_at = ?1 \
@@ -210,7 +210,7 @@ impl Store {
                     "task {task} is {current}; a deferred turn ends from a status that is not final"
                 )));
             }
-            // The other way out of the state machine (D-051): back where it was.
+            // The other way out of the state machine (D-052): back where it was.
             if !exec_one(
                 tx,
                 "UPDATE tasks SET status = ?1, reason = ?2, resume_at = NULL, updated_at = ?3 \

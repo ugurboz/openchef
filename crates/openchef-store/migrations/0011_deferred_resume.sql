@@ -1,4 +1,4 @@
--- Approving a deferred request (R7.2, D-051) queues a deferred turn on its task: the
+-- Approving a deferred request (R7.2, D-052) queues a deferred turn on its task: the
 -- agent that asked completes the deferred part, the step is verified again and the
 -- work is committed. `resume` follows that turn: `queued` until its work is committed
 -- (`finished`) or the user cancels it (`cancelled`). `resume_from` and `resume_reason`

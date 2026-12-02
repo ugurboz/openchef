@@ -78,7 +78,7 @@ impl Worktree {
         self.commit_all(&message).await
     }
 
-    /// Commits the work of a deferred turn the user approved (R7.2, D-051) after the
+    /// Commits the work of a deferred turn the user approved (R7.2, D-052) after the
     /// step's verification passed again: [`Worktree::commit_step`]'s commit with the
     /// trailer [`TRAILER_DEFERRED`] naming the approved request. Idempotent on that
     /// trailer since `base`, so a replay after a crash finds the commit it made.
