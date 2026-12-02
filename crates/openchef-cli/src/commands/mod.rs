@@ -8,6 +8,7 @@ pub(crate) mod init;
 pub(crate) mod mcp;
 pub(crate) mod plans;
 pub(crate) mod quota;
+pub(crate) mod report;
 pub(crate) mod tasks;
 pub(crate) mod version;
 
@@ -152,6 +153,7 @@ pub(crate) fn dispatch(
         Some(Command::Retry(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Retry),
         Some(Command::Merge(args)) => tasks::merge(out, &paths()?, &args),
         Some(Command::Undo(args)) => tasks::undo(out, &paths()?, &args),
+        Some(Command::Report(args)) => report::run(out, &paths()?, &args),
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
         Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
         Some(Command::Mcp {
