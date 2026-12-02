@@ -1,0 +1,360 @@
+//! Windows: an `AppContainer` inside the task's Job Object (S3, D-050).
+//!
+//! The helper (`openchef __sandbox`) runs unconfined inside the job, opens the policy's
+//! paths to the sandbox, starts the command in an `AppContainer` with its own standard
+//! handles, waits, and exits with the command's exit code. Everything the command
+//! starts inherits the `AppContainer` token and stays in the job.
+//!
+//! An `AppContainer` process reaches a file only when the file's DACL also grants the
+//! container, one of its capabilities or `ALL APPLICATION PACKAGES`. The user's home
+//! grants none of them, so it is closed by default; system and toolchain locations
+//! grant `ALL APPLICATION PACKAGES` read and execute. Each path of the policy gets its
+//! own capability SID (derived from the access and the path) and an ACE for it, so a
+//! process opens exactly its own policy's paths, and an ACE left on disk opens nothing
+//! to anyone else. ACEs are kept between runs: propagating one through a large tree is
+//! slow (S3 D.12 item 6). [`release`] removes them.
+
+mod acl;
+mod sid;
+mod spawn;
+mod volumes;
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
+use windows_sys::Win32::Security::{
+    WinCapabilityInternetClientSid, WinCapabilityPrivateNetworkClientServerSid,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, INFINITE, ReleaseMutex, WaitForSingleObject,
+};
+
+use self::acl::Access;
+use self::sid::Sid;
+#[cfg(test)]
+pub(crate) use self::sid::wide_str;
+use crate::{Error, Policy, Support};
+
+/// The `AppContainer` every sandboxed process runs in. Its SID is derived from the name;
+/// no profile is created, so the container has no profile directory of its own to
+/// write to.
+const CONTAINER: &str = "openchef.sandbox";
+
+/// Serializes ACL changes between helpers: two read-modify-write cycles on one DACL
+/// would lose an ACE.
+const ACL_LOCK: &str = r"Local\openchef.sandbox.acl";
+
+fn unavailable(what: &str, e: &std::io::Error) -> Error {
+    Error::Unavailable(format!("{what}: {e}"))
+}
+
+/// The capability that opens `path` with `access`. Paths are lowercased: NTFS names are
+/// case-insensitive.
+fn capability(access: Access, path: &Path) -> Result<Sid, Error> {
+    let kind = match access {
+        Access::Read => "read",
+        Access::Write => "write",
+    };
+    let name = format!(
+        "openchef.sandbox.{kind}:{}",
+        path.to_string_lossy().to_lowercase()
+    );
+    Sid::capability(&name).map_err(|e| unavailable("capability SID", &e))
+}
+
+/// The paths a policy opens, with their access. Refuses a grant that contains a
+/// private path: an inherited ACE would open it.
+fn grants(policy: &Policy) -> Result<Vec<(PathBuf, Access)>, Error> {
+    let out: Vec<(PathBuf, Access)> = policy
+        .writable
+        .iter()
+        .map(|p| (p.clone(), Access::Write))
+        .chain(policy.readable.iter().map(|p| (p.clone(), Access::Read)))
+        .collect();
+    for (granted, _) in &out {
+        if let Some(p) = policy.private.iter().find(|p| p.starts_with(granted)) {
+            return Err(Error::Policy(format!(
+                "{} would expose the private path {}",
+                granted.display(),
+                p.display()
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// A named mutex held while ACLs change.
+struct Lock(HANDLE);
+
+impl Lock {
+    fn take() -> Result<Self, Error> {
+        let name: Vec<u16> = ACL_LOCK.encode_utf16().chain([0]).collect();
+        // SAFETY: the name is NUL-terminated; default security, not initially owned.
+        let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if h.is_null() {
+            return Err(unavailable("ACL lock", &std::io::Error::last_os_error()));
+        }
+        let lock = Self(h);
+        // SAFETY: a valid mutex handle. An abandoned mutex (a helper killed while
+        // granting) is acquired too; the grants it was making are idempotent.
+        if unsafe { WaitForSingleObject(lock.0, INFINITE) } == WAIT_FAILED {
+            return Err(unavailable("ACL lock", &std::io::Error::last_os_error()));
+        }
+        Ok(lock)
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // SAFETY: this thread owns the mutex (acquired in `take`); the handle is closed
+        // once.
+        unsafe {
+            let _released = ReleaseMutex(self.0);
+            let _closed = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Opens every existing path of `policy` to its capability and returns the
+/// capabilities the confined process needs: its paths' and the network's.
+fn open(policy: &Policy) -> Result<Vec<Sid>, Error> {
+    let grants = grants(policy)?;
+    let mut caps = vec![
+        Sid::well_known(WinCapabilityInternetClientSid).map_err(|e| unavailable("SID", &e))?,
+        Sid::well_known(WinCapabilityPrivateNetworkClientServerSid)
+            .map_err(|e| unavailable("SID", &e))?,
+    ];
+    let _lock = Lock::take()?;
+    for (path, access) in grants {
+        // Landlock skips missing paths too: an ACE needs an object to live on.
+        if !path.exists() {
+            continue;
+        }
+        let cap = capability(access, &path)?;
+        acl::grant(&path, &cap, access)
+            .map_err(|e| Error::Unavailable(format!("grant {}: {e}", path.display())))?;
+        caps.push(cap);
+    }
+    Ok(caps)
+}
+
+/// Removes the ACEs the sandbox added for `policy`'s paths.
+pub(crate) fn release(policy: &Policy) -> Result<(), Error> {
+    let grants = grants(policy)?;
+    let _lock = Lock::take()?;
+    for (path, access) in grants {
+        if !path.exists() {
+            continue;
+        }
+        let cap = capability(access, &path)?;
+        acl::revoke(&path, &cap)
+            .map_err(|e| Error::Unavailable(format!("revoke {}: {e}", path.display())))?;
+    }
+    Ok(())
+}
+
+/// The reasons this machine cannot confine a process to `home`'s policy: `volumes`
+/// without ACLs, or `paths` (the home directory, private files) open to every
+/// `AppContainer`.
+fn refusals<'a>(
+    volumes: &[volumes::Unconfined],
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Vec<String> {
+    let mut out: Vec<String> = volumes
+        .iter()
+        .map(|v| {
+            format!(
+                "{} ({}) has no ACLs, so a sandboxed process could read and write it; \
+                 remove its drive letter (Disk Management) or eject it",
+                v.mount, v.fs
+            )
+        })
+        .collect();
+    for p in paths {
+        match acl::open_to_app_containers(p) {
+            Ok(false) => {}
+            Ok(true) => out.push(format!(
+                "{} grants ALL APPLICATION PACKAGES read access",
+                p.display()
+            )),
+            // A path that does not exist yet cannot be read either.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => out.push(format!("{}: {e}", p.display())),
+        }
+    }
+    out
+}
+
+fn refuse(reasons: &[String]) -> Result<(), Error> {
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Unavailable(reasons.join("; ")))
+    }
+}
+
+/// What `wrap` checks before it hands out a confined spec.
+pub(crate) fn preflight(policy: &Policy) -> Result<(), Error> {
+    grants(policy)?;
+    let paths =
+        std::iter::once(policy.home.as_path()).chain(policy.private.iter().map(PathBuf::as_path));
+    refuse(&refusals(&volumes::unconfined(), paths))
+}
+
+/// `%SystemRoot%\System32`.
+fn system32() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+    PathBuf::from(root).join("System32")
+}
+
+/// Starts `cmd /d /c exit 7` in the `AppContainer`: the APIs exist and work here.
+pub(crate) fn check() -> Result<Support, Error> {
+    let home = std::env::home_dir();
+    refuse(&refusals(&volumes::unconfined(), home.as_deref()))?;
+    let container =
+        Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))?;
+    let dir = system32();
+    let cmd = dir.join("cmd.exe");
+    let args: Vec<OsString> = ["/d", "/c", "exit 7"].map(OsString::from).to_vec();
+    let launch = spawn::Launch {
+        program: &cmd,
+        command_line: crate::cmdline::command_line(&cmd, &args)?,
+        container: &container,
+        capabilities: &[],
+        dir: Some(&dir),
+        stdio: false,
+    };
+    match spawn::run(&launch) {
+        Ok(7) => Ok(Support {
+            mechanism: "appcontainer",
+            detail: "AppContainer in the task's Job Object; agy cannot run sandboxed \
+                     (its login is in Credential Manager)"
+                .to_owned(),
+        }),
+        Ok(code) => Err(Error::Unavailable(format!(
+            "a test command in an AppContainer exited with {code}, not 7"
+        ))),
+        Err(e) => Err(unavailable("cannot start a process in an AppContainer", &e)),
+    }
+}
+
+/// The helper: open the policy's paths, run the command confined, exit with its code.
+pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, Error> {
+    let (policy, cmd) = crate::helper::parse(args)?;
+    let [program, rest @ ..] = cmd else {
+        return Err(Error::Helper("no command".into()));
+    };
+    let caps = open(&policy)?;
+    let container =
+        Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))?;
+    let path = std::env::var_os("PATH");
+    let program = crate::cmdline::resolve(Path::new(program), path.as_deref())?;
+    let launch = spawn::Launch {
+        program: &program,
+        command_line: crate::cmdline::command_line(&program, rest)?,
+        container: &container,
+        capabilities: &caps,
+        dir: None,
+        stdio: true,
+    };
+    let code = spawn::run(&launch)
+        .map_err(|e| Error::Unavailable(format!("start {} confined: {e}", program.display())))?;
+    // The exit code is the command's, bit for bit (NTSTATUS codes included).
+    std::process::exit(i32::from_ne_bytes(code.to_ne_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use windows_sys::Win32::Security::WinBuiltinAnyPackageSid;
+
+    use super::sid::Sid;
+    use super::volumes::Unconfined;
+    use super::{Access, acl, capability, grants, refusals};
+    use crate::Policy;
+
+    #[test]
+    fn volumes_without_acls_are_refused() {
+        let fat = Unconfined {
+            mount: r"E:\".to_owned(),
+            fs: "FAT32".to_owned(),
+        };
+        let reasons = refusals(&[fat], []);
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].contains(r"E:\ (FAT32)") && reasons[0].contains("drive letter"),
+            "names the volume and how to remove it: {}",
+            reasons[0]
+        );
+    }
+
+    #[test]
+    fn a_home_open_to_every_app_container_is_refused() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path().join("home");
+        let secret = home.join("secret.txt");
+        std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&secret, "s").unwrap_or_else(|e| panic!("{e}"));
+        let missing = home.join("missing");
+        assert_eq!(
+            refusals(&[], [home.as_path(), secret.as_path(), missing.as_path()]),
+            Vec::<String>::new(),
+            "a profile directory is closed to AppContainers"
+        );
+        let any = Sid::well_known(WinBuiltinAnyPackageSid).unwrap_or_else(|e| panic!("{e}"));
+        acl::grant(&home, &any, Access::Read).unwrap_or_else(|e| panic!("{e}"));
+        let reasons = refusals(&[], [home.as_path(), secret.as_path()]);
+        assert_eq!(
+            reasons.len(),
+            2,
+            "the home and, inherited, its file: {reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .all(|r| r.contains("ALL APPLICATION PACKAGES"))
+        );
+    }
+
+    #[test]
+    fn private_paths_are_never_granted() {
+        let home = PathBuf::from(r"C:\h");
+        let p = Policy {
+            home: home.clone(),
+            writable: vec![home.clone()],
+            readable: Vec::new(),
+            private: vec![home.join(".openchef").join("state.db")],
+        };
+        assert!(
+            grants(&p).is_err(),
+            "granting the home would expose the state"
+        );
+        let ok = Policy {
+            writable: vec![home.join("ws")],
+            readable: vec![home.join(".cargo")],
+            ..p
+        };
+        let g = grants(&ok).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            g,
+            [
+                (home.join("ws"), Access::Write),
+                (home.join(".cargo"), Access::Read)
+            ]
+        );
+    }
+
+    #[test]
+    fn one_capability_per_path_and_access() {
+        let cap = |a, p: &str| capability(a, &PathBuf::from(p)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            cap(Access::Write, r"C:\W"),
+            cap(Access::Write, r"c:\w"),
+            "case-insensitive"
+        );
+        assert_ne!(cap(Access::Write, r"C:\w"), cap(Access::Read, r"C:\w"));
+        assert_ne!(cap(Access::Write, r"C:\w"), cap(Access::Write, r"C:\w2"));
+    }
+}

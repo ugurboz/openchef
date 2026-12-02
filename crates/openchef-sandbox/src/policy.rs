@@ -83,6 +83,19 @@ impl Policy {
             // Claude Code reads its login from the Keychain through securityd.
             out.push(home.join("Library/Keychains"));
         }
+        if cfg!(windows) {
+            // Per-user installs on Windows (S3 D.12): npm's global packages (Codex),
+            // Python from python.org, scoop.
+            out.extend(
+                [
+                    "AppData/Roaming/npm",
+                    "AppData/Local/Programs/Python",
+                    "scoop",
+                ]
+                .iter()
+                .map(|rel| home.join(rel)),
+            );
+        }
         out
     }
 }
@@ -110,24 +123,50 @@ pub enum AgentCli {
 }
 
 /// The paths an agent CLI writes for its sessions and logins (S1 §4): without them
-/// `--resume` cannot find a session. `uid` names Claude's per-user temp directory.
+/// `--resume` cannot find a session. `uid` names Claude's per-user temp directory on
+/// Unix; on Windows Claude uses the session's private `TEMP`.
 #[must_use]
 pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> Vec<PathBuf> {
     match cli {
         AgentCli::Claude => {
-            let tmp = if cfg!(target_os = "macos") {
-                "/private/tmp"
-            } else {
-                "/tmp"
-            };
-            vec![
-                home.join(".claude"),
-                home.join(".claude.json"),
-                PathBuf::from(tmp).join(format!("claude-{uid}")),
-            ]
+            let mut out = vec![home.join(".claude"), home.join(".claude.json")];
+            if !cfg!(windows) {
+                let tmp = if cfg!(target_os = "macos") {
+                    "/private/tmp"
+                } else {
+                    "/tmp"
+                };
+                out.push(PathBuf::from(tmp).join(format!("claude-{uid}")));
+            }
+            out
         }
-        AgentCli::Codex => vec![home.join(".codex")],
+        AgentCli::Codex => {
+            let mut out = vec![home.join(".codex")];
+            if cfg!(windows) {
+                // Codex gives its login file a DACL of its own, which the directory's
+                // inherited ACE does not reach (S3 D.12), so it gets an ACE itself.
+                out.push(home.join(".codex").join("auth.json"));
+            }
+            out
+        }
         AgentCli::Agy => vec![home.join(".gemini")],
+    }
+}
+
+/// Variables an agent CLI needs to find its state inside the sandbox. On Windows the
+/// profile known-folder lookup fails in an `AppContainer`, so Codex is told where its
+/// home is (S3 D.12 item 7); elsewhere nothing is needed.
+#[must_use]
+pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
+    match cli {
+        AgentCli::Codex if cfg!(windows) => vec![
+            (
+                "CODEX_HOME".to_owned(),
+                home.join(".codex").to_string_lossy().into_owned(),
+            ),
+            ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+        ],
+        AgentCli::Claude | AgentCli::Codex | AgentCli::Agy => Vec::new(),
     }
 }
 
@@ -135,7 +174,7 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> Vec<PathBuf> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{AgentCli, Policy, agent_state};
+    use super::{AgentCli, Policy, agent_env, agent_state};
 
     #[test]
     fn canonical_resolves_and_refuses_relative() {
@@ -178,13 +217,38 @@ mod tests {
     fn agent_state_paths() {
         let home = Path::new("/h");
         assert!(agent_state(AgentCli::Claude, home, 501).contains(&home.join(".claude.json")));
-        assert!(
+        // Claude's Unix temp directory; on Windows it uses the private TEMP.
+        assert_eq!(
             agent_state(AgentCli::Claude, home, 501)
                 .iter()
-                .any(|p| p.ends_with("claude-501"))
+                .any(|p| p.ends_with("claude-501")),
+            !cfg!(windows)
         );
-        assert_eq!(agent_state(AgentCli::Codex, home, 0), [home.join(".codex")]);
+        assert_eq!(
+            agent_state(AgentCli::Codex, home, 0)[0],
+            home.join(".codex")
+        );
+        assert_eq!(
+            agent_state(AgentCli::Codex, home, 0).contains(&home.join(".codex/auth.json")),
+            cfg!(windows)
+        );
         assert_eq!(agent_state(AgentCli::Agy, home, 0), [home.join(".gemini")]);
         assert!(Policy::toolchains(home).contains(&home.join(".rustup")));
+        assert_eq!(
+            Policy::toolchains(home).contains(&home.join("AppData/Roaming/npm")),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn agent_env_tells_codex_its_home_on_windows() {
+        let home = Path::new("/h");
+        let env = agent_env(AgentCli::Codex, home);
+        let codex = home.join(".codex").to_string_lossy().into_owned();
+        assert_eq!(
+            env.contains(&("CODEX_HOME".to_owned(), codex)),
+            cfg!(windows)
+        );
+        assert_eq!(agent_env(AgentCli::Claude, home).len(), 0);
     }
 }
