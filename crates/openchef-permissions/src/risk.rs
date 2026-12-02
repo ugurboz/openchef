@@ -239,6 +239,34 @@ impl Classifier {
         })
     }
 
+    /// The first path `req` writes outside the workspace, as the request names it: an
+    /// edit tool's path, or a path a command's redirections or known arguments write.
+    /// Inside the OS sandbox such a write cannot happen, so an unattended task's request
+    /// that makes one is refused at once instead of deferred (§21.3, D-054): approving
+    /// it later would run it in the same sandbox. `None` when no such write is known.
+    #[must_use]
+    pub fn writes_outside(&self, req: &Request) -> Option<String> {
+        if is_edit(&req.tool) {
+            return req
+                .paths
+                .iter()
+                .find(|p| !self.inside_path(&self.abs(&p.to_string_lossy())))
+                .map(|p| p.display().to_string());
+        }
+        if req.tool != "Bash" {
+            return None;
+        }
+        let cmds = split(req.command.as_deref().unwrap_or("")).ok()?;
+        cmds.iter().find_map(|s| {
+            let named = builtin(s).unwrap_or_default();
+            s.writes
+                .iter()
+                .chain(&named.writes)
+                .find(|p| !self.inside_path(&self.abs(p)))
+                .cloned()
+        })
+    }
+
     /// The first of `paths` that `policy` denies for `access`, and why.
     fn denied(&self, paths: &[String], access: Access, policy: &Evaluator) -> Option<String> {
         paths.iter().find_map(|p| {
@@ -643,6 +671,49 @@ mod tests {
             ..Request::default()
         })
         .risk
+    }
+
+    /// D-054: the writes outside the workspace a sandbox refuses anyway.
+    #[test]
+    fn writes_outside_the_workspace() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let edit = |p: PathBuf| Request {
+            tool: "Write".into(),
+            paths: vec![p],
+            ..Request::default()
+        };
+        let sh = |cmd: &str| Request {
+            tool: "Bash".into(),
+            command: Some(cmd.into()),
+            ..Request::default()
+        };
+        let outside = e.home.join("notes.txt");
+        assert_eq!(
+            c.writes_outside(&edit(outside.clone())),
+            Some(outside.display().to_string())
+        );
+        assert_eq!(c.writes_outside(&edit(e.ws.join("src/a.rs"))), None);
+        assert_eq!(
+            c.writes_outside(&sh("cargo test > ~/out.txt")),
+            Some("~/out.txt".to_owned())
+        );
+        assert_eq!(
+            c.writes_outside(&sh("cp src/a.rs ../elsewhere.rs")),
+            Some("../elsewhere.rs".to_owned())
+        );
+        for routine in ["cargo test > out.txt", "cat ~/.zshrc", "curl https://x.y"] {
+            assert_eq!(c.writes_outside(&sh(routine)), None, "{routine}");
+        }
+        assert_eq!(
+            c.writes_outside(&Request {
+                tool: "Read".into(),
+                paths: vec![outside],
+                ..Request::default()
+            }),
+            None,
+            "reads are not writes"
+        );
     }
 
     #[test]

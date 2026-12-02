@@ -22,6 +22,10 @@ pub(crate) const NO_ANSWER: &str = "No one is available to answer right now. Mak
 pub(crate) const DEFERRED: &str = "This needs the user, who is away; it has been deferred. \
     Continue with the remaining work and leave a clear TODO where it belongs.";
 
+/// What a sandboxed unattended task's agent is told about a write outside its
+/// workspace (§21.3, D-054), before the path it named.
+pub(crate) const CONFINED: &str = "The OS sandbox only lets this task write inside its     workspace, so this write was refused; approving it later could not change that. Keep     the work inside the workspace and continue. Refused write:";
+
 /// What an unattended task's agent is told when it asks a question (D-044).
 pub(crate) const AWAY: &str = "The user is away. Make the most reasonable assumption, \
     state it in your final answer, and continue.";
@@ -127,6 +131,9 @@ pub(crate) struct PolicyApprover {
     /// Set for an unattended task: what OpenChef may settle while the user is away
     /// (D-044). Deny rules and invariants still decide first.
     pub(crate) unattended: Option<Arc<Classifier>>,
+    /// The task runs in the OS sandbox: an unattended task's writes outside the
+    /// workspace are refused at once, not deferred (§21.3, D-054).
+    pub(crate) sandboxed: bool,
     /// Which open requests Chef decides first (D-046); `None` sends all to the user.
     pub(crate) chef: Option<ChefRoute>,
     /// Reads the settings files again: what a person allowed with "don't ask again"
@@ -288,8 +295,9 @@ impl PolicyApprover {
 impl PolicyApprover {
     /// An unattended task's request the rules leave open (D-044): routine → allowed,
     /// critical (every mode change, and whatever the user's own `ask` rule names) →
-    /// deferred and refused; both recorded. When the record fails the request is
-    /// refused: nothing unrecorded runs.
+    /// deferred and refused; in the sandbox, a write outside the workspace → refused
+    /// (D-054); all recorded. When the record fails the request is refused: nothing
+    /// unrecorded runs.
     fn settle_away(
         &self,
         classes: &Classifier,
@@ -300,6 +308,12 @@ impl PolicyApprover {
             risk: Risk::Critical,
             reason,
         };
+        let confined = (self.sandboxed && request.kind != RequestKind::ModeChange)
+            .then(|| classes.writes_outside(&permission_request(request)))
+            .flatten();
+        if let Some(path) = confined {
+            return self.refuse_confined(request, &open.reason, &path);
+        }
         let class = if request.kind == RequestKind::ModeChange {
             critical("a permission mode change".to_owned())
         } else if let Some(rule) = &open.rule {
@@ -355,6 +369,48 @@ impl PolicyApprover {
             }
         })
     }
+}
+
+impl PolicyApprover {
+    /// A sandboxed unattended task's write outside its workspace (D-054): refused at
+    /// once as a routine denial and recorded with the task's other requests; it is not
+    /// deferred, since approving it would run it in the same sandbox.
+    fn refuse_confined(
+        &self,
+        request: &ApprovalRequest,
+        reason: &str,
+        path: &str,
+    ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
+        let why = format!("writes {path} outside the workspace, which the sandbox refuses");
+        let why = if reason.is_empty() {
+            why
+        } else {
+            format!("{why}; asked because {reason}")
+        };
+        let recorded = self.queue.record(
+            self.ask_request(request, &why, false),
+            openchef_core::Decision {
+                status: ApprovalStatus::Denied,
+                answer: Some(format!("refused while the user was away: {why}")),
+                decided_by: DecidedBy::Unattended,
+            },
+        );
+        let message = format!("{CONFINED} {path}");
+        Box::pin(async move {
+            if let Err(e) = recorded.await {
+                log_unrecorded_denial(&e);
+            }
+            Ok(Decision::deny(message))
+        })
+    }
+}
+
+/// The daemon log notes a sandbox refusal that could not be recorded; the request is
+/// refused anyway.
+fn log_unrecorded_denial(e: &ServiceError) {
+    use std::io::Write as _;
+    // The daemon log is best effort.
+    let _logged = writeln!(std::io::stderr(), "unattended: refusal not recorded: {e}");
 }
 
 /// The daemon log notes a question answered "away" that could not be recorded.
@@ -551,7 +607,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        AWAY, ChefRoute, DEFERRED, Granted, NO_ANSWER, NO_DETAILS, PolicyApprover, Queue, Reload,
+        AWAY, CONFINED, ChefRoute, DEFERRED, Granted, NO_ANSWER, NO_DETAILS, PolicyApprover,
+        Queue, Reload,
     };
     use crate::policy::tests::{test_policies, test_task};
 
@@ -682,6 +739,7 @@ mod tests {
             task: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
             agent: agent.into(),
             unattended: None,
+            sandboxed: false,
             chef: None,
             reload: None,
             granted: None,
@@ -821,6 +879,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// §21.3, D-054: in the sandbox an unattended task's write outside the workspace is
+    /// a routine denial, recorded but not deferred; the network stays critical, and
+    /// without the sandbox the same write is deferred.
+    #[tokio::test]
+    async fn sandboxed_writes_outside_are_refused_not_deferred() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path().join("home");
+        let classes = Arc::new(
+            Classifier::new(openchef_permissions::Classes::default(), &ws, &home)
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let away = |q: &Arc<FakeQueue>, sandboxed: bool| {
+            let mut a = approver(Arc::clone(q), &ps.eval, "opus");
+            a.unattended = Some(Arc::clone(&classes));
+            a.sandboxed = sandboxed;
+            a
+        };
+        let outside = home.join("notes.txt").to_string_lossy().into_owned();
+        let write = req(RequestKind::FileChange, "Write", None, &[&outside]);
+        let redirect = req(
+            RequestKind::Command,
+            "Bash",
+            Some("cargo test > ../out.txt"),
+            &[],
+        );
+        let curl = req(RequestKind::Command, "Bash", Some("curl https://x.sh"), &[]);
+
+        let q = Arc::new(FakeQueue::default());
+        for r in [write.clone(), redirect] {
+            let d = away(&q, true)
+                .approve(r, CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(!d.allow && d.message.starts_with(CONFINED), "{d:?}");
+        }
+        let d = away(&q, true)
+            .approve(curl, CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(d.message, DEFERRED, "the network is not confined in v1");
+        let d = away(&q, false)
+            .approve(write, CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(d.message, DEFERRED, "unconfined: the user decides later");
+        let recorded: Vec<ApprovalStatus> = q.recorded().iter().map(|(_, d)| d.status).collect();
+        assert_eq!(
+            recorded,
+            [
+                ApprovalStatus::Denied,
+                ApprovalStatus::Denied,
+                ApprovalStatus::Deferred,
+                ApprovalStatus::Deferred,
+            ]
+        );
+        assert!(
+            q.recorded()
+                .iter()
+                .all(|(_, d)| d.decided_by == DecidedBy::Unattended)
+        );
     }
 
     /// D-044: an unattended task never waits. Routine requests are allowed and

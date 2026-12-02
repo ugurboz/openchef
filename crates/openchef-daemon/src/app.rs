@@ -435,6 +435,7 @@ impl SessionDeps {
                 task: t.id.clone(),
                 agent: a.name.clone(),
                 unattended: self.away(t, role)?,
+                sandboxed: t.backend == Backend::Sandbox,
                 chef: Some(ChefRoute {
                     classes: self.classifier(t)?,
                     sandboxed: t.backend == Backend::Sandbox,
