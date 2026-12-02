@@ -7,6 +7,13 @@ expression: report
     "status": "missing"
   },
   "healthy": true,
+  "keep_awake": {
+    "available": true,
+    "mechanism": "test keep-awake",
+    "still_sleeps": [
+      "closing the lid"
+    ]
+  },
   "paths": "<paths>",
   "runtimes": [
     {

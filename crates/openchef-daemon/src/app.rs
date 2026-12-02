@@ -21,6 +21,7 @@ use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
 use crate::approver::{ChefRoute, Granted, LateQueue, PolicyApprover};
+use crate::awake::{KeepAwake, store_count, system_hold};
 use crate::chef::{Chef, ChefTap, DaemonKitchen, Tee};
 use crate::env::session_env;
 use crate::notify::desktop_notifier;
@@ -81,13 +82,16 @@ async fn services(
         Ok(q) => q,
         Err(e) => return Err(close_after(store, e).await),
     };
-    let (service, router, chef) = match build(&cfg, &paths, &version, &store, &quota, tokens) {
-        Ok(s) => s,
-        Err(e) => {
-            quota.stop().await;
-            return Err(close_after(store, e).await);
-        }
-    };
+    // Holds the machine awake while an unattended task is active (§21.1).
+    let awake = KeepAwake::start(store_count(store.clone()), system_hold());
+    let (service, router, chef) =
+        match build(&cfg, &paths, &version, &store, &quota, tokens, &awake) {
+            Ok(s) => s,
+            Err(e) => {
+                quota.stop().await;
+                return Err(close_after(store, e).await);
+            }
+        };
     match service.start().await {
         Ok(0) => {}
         Ok(killed) => {
@@ -103,6 +107,8 @@ async fn services(
             return Err(close_after(store, e.to_string()).await);
         }
     }
+    // Recovered tasks resume without a status change.
+    awake.recount().await;
     let mut methods = service_methods(service.clone());
     methods.extend(quota_methods(quota.clone()));
     let hands = crate::chef::Hands {
@@ -128,6 +134,7 @@ async fn services(
                     .await
                     .map_err(|e| e.to_string())?;
                 chef.stop().await;
+                awake.stop().await;
                 // After the engine: its last events may still carry quota records.
                 quota.stop().await;
                 store.close().await.map_err(|e| e.to_string())
@@ -216,6 +223,7 @@ fn build(
     store: &Store,
     quota: &Quota,
     tokens: crate::auth::Tokens,
+    awake: &KeepAwake,
 ) -> Result<(Service, Arc<QuotaRouter>, Chef), String> {
     let runtimes = runtimes(version);
     let chef_runtimes = runtimes.clone();
@@ -303,6 +311,7 @@ fn build(
         tap: Some(Arc::new(Tee(vec![
             Arc::new(tap),
             Arc::new(ChefTap(chef.clone())),
+            Arc::new(awake.tap()),
         ]))),
         sandbox_check: Some(Arc::new(|| {
             openchef_sandbox::check()
