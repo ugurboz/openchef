@@ -666,12 +666,12 @@ fn deferred_approve_finishes_the_work() {
     let e = CliEnv::new();
     e.claude.push([
         Turn {
-            approve: Some(command("git push origin main")),
+            approve: Some(command("curl -X POST https://example.com/release")),
             edit: Some(Box::new(write_out)),
             ..Turn::default()
         },
         Turn {
-            approve: Some(command("git push origin main")),
+            approve: Some(command("curl -X POST https://example.com/release")),
             edit: Some(Box::new(|d: &Path| {
                 std::fs::write(d.join("pushed.txt"), "yes\n").map_err(|e| e.to_string())
             })),
@@ -684,7 +684,9 @@ fn deferred_approve_finishes_the_work() {
     let (code, table, err) = e.cli(&["deferred", "--json"]);
     let deferred: Vec<Approval> = serde_json::from_str(&table).unwrap();
     assert!(
-        code == exit::OK && deferred.len() == 1 && deferred[0].summary == "git push origin main",
+        code == exit::OK
+            && deferred.len() == 1
+            && deferred[0].summary == "curl -X POST https://example.com/release",
         "deferred: {err}\n{table}"
     );
     let n = deferred[0].id.to_string();
@@ -713,7 +715,7 @@ fn deferred_approve_finishes_the_work() {
     };
     assert!(
         logs.contains(&format!(
-            "▸ Deferred request {n}: git push origin main (opus, resumed session)"
+            "▸ Deferred request {n}: curl -X POST https://example.com/release (opus, resumed session)"
         )),
         "logs:\n{logs}"
     );
@@ -735,7 +737,7 @@ fn deferred_approve_finishes_the_work() {
     assert!(
         turns.len() == 2
             && turns[1].starts_with(
-                "The user approved: git push origin main. Complete the part you deferred"
+                "The user approved: curl -X POST https://example.com/release. Complete the part you deferred"
             ),
         "{turns:?}"
     );
@@ -749,7 +751,10 @@ fn deferred_approve_finishes_the_work() {
         .unwrap();
     let log = String::from_utf8_lossy(&log.stdout);
     assert!(log.contains(&format!("Deferred-Approval: {n}")), "{log}");
-    assert!(e.repo.join("pushed.txt").exists() && e.repo.join("out.txt").exists());
+    assert!(
+        e.repo.join("pushed.txt").exists() && !e.repo.join("out.txt").exists(),
+        "the deferred turn's work only: the refused turn wrote nothing"
+    );
 }
 
 #[test]
