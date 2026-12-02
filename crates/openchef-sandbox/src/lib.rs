@@ -69,7 +69,11 @@ pub enum Error {
 /// volume without ACLs, a home directory open to every `AppContainer`). It never returns
 /// an unconfined spec.
 pub fn wrap(policy: &Policy, spec: Spec, helper: &Path) -> Result<Spec, Error> {
-    platform_wrap(&policy.canonical()?, spec, helper)
+    let canonical = policy.canonical()?;
+    // Before canonicalization hides it: a junction a sandboxed process made (D-051).
+    #[cfg(windows)]
+    appcontainer::refuse_links(policy)?;
+    platform_wrap(&canonical, spec, helper)
 }
 
 /// macOS needs no helper: `sandbox-exec` applies the profile.

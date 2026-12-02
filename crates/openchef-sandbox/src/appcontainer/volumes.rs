@@ -2,9 +2,10 @@
 //! every process read and write it, `AppContainer`s included (S3 D.12 item 2).
 
 use std::ffi::OsString;
+use std::io;
 use std::os::windows::ffi::OsStringExt as _;
 
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetVolumeInformationW,
     GetVolumePathNamesForVolumeNameW,
@@ -75,13 +76,14 @@ fn info(volume: &[u16]) -> Option<(String, u32)> {
     (ok != 0).then(|| (String::from_utf16_lossy(until_nul(&fs)), flags))
 }
 
-/// Every mounted, writable volume without ACLs.
-pub(crate) fn unconfined() -> Vec<Unconfined> {
+/// Every mounted, writable volume without ACLs. An enumeration that fails is an error,
+/// never an empty list: the caller fails closed.
+pub(crate) fn unconfined() -> io::Result<Vec<Unconfined>> {
     let mut name = [0u16; 64];
     // SAFETY: `name` is writable for 64 u16s, the size passed.
     let handle = unsafe { FindFirstVolumeW(name.as_mut_ptr(), 64) };
     if handle == INVALID_HANDLE_VALUE {
-        return Vec::new();
+        return Err(io::Error::last_os_error());
     }
     let find = Find(handle);
     let mut out = Vec::new();
@@ -99,10 +101,14 @@ pub(crate) fn unconfined() -> Vec<Unconfined> {
         }
         // SAFETY: `find` holds a valid handle; `name` is writable for 64 u16s.
         if unsafe { FindNextVolumeW(find.0, name.as_mut_ptr(), 64) } == 0 {
-            break;
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
+                break;
+            }
+            return Err(e);
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -112,7 +118,7 @@ mod tests {
     /// Every volume listed is really mounted somewhere; GitHub's runners have none.
     #[test]
     fn unconfined_volumes_have_mount_points() {
-        for v in unconfined() {
+        for v in unconfined().unwrap_or_else(|e| panic!("{e}")) {
             assert!(v.mount.ends_with('\\'), "{v:?}");
             assert!(
                 !v.fs.is_empty() && v.fs != "NTFS" && v.fs != "ReFS",

@@ -5,7 +5,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_READ, HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, REVOKE_ACCESS, SE_FILE_OBJECT,
     SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
@@ -201,7 +201,9 @@ pub(crate) fn revoke(path: &Path, sid: &Sid) -> io::Result<()> {
 /// `ALL APPLICATION PACKAGES` with read access, or no DACL at all.
 pub(crate) fn open_to_app_containers(path: &Path) -> io::Result<bool> {
     let any = Sid::well_known(WinBuiltinAnyPackageSid)?;
-    let read = FILE_LIST_DIRECTORY; // FILE_READ_DATA for files: the same bit
+    // FILE_READ_DATA for files is the same bit; an ACE may also hold the generic rights
+    // that map to it.
+    let read = FILE_LIST_DIRECTORY | GENERIC_READ | GENERIC_ALL;
     Ok(Dacl::of(path)?
         .allowed()
         .into_iter()
