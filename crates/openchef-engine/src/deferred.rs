@@ -60,6 +60,15 @@ impl Run<'_> {
                 )
                 .await?;
         }
+        // A previous daemon committed the turn's work and stopped before the task went
+        // back: finish there, without running the agent again.
+        if let Some(sha) = self
+            .worktree()?
+            .find_deferred_commit(self.base_commit(), r.approval.id)
+            .await?
+        {
+            return self.deferred_done(&r, None, &sha).await;
+        }
         let asked = r
             .attempt
             .and_then(|id| attempts.iter().find(|a| a.id == id));
@@ -388,7 +397,18 @@ impl Run<'_> {
             AttemptStatus::Succeeded,
             "deferred work committed",
         );
-        self.deferred_finished(r, Some(a), "committed", &sha);
+        self.deferred_done(r, Some(a), &sha).await?;
+        Ok(DeferredEnd::Over)
+    }
+
+    /// The turn's work is committed in `sha`: the task returns where it was.
+    async fn deferred_done(
+        &mut self,
+        r: &Resume,
+        a: Option<&Attempt>,
+        sha: &str,
+    ) -> Result<(), Error> {
+        self.deferred_finished(r, a, "committed", sha);
         self.task = self
             .store()
             .end_resume(&self.task.id, self.task.status, ResumeEnd::Finished)
@@ -398,10 +418,10 @@ impl Run<'_> {
         ev.message = Some(format!(
             "request {} done in {}",
             r.approval.id,
-            crate::prompts::short(&sha)
+            crate::prompts::short(sha)
         ));
         self.publish(ev);
-        Ok(DeferredEnd::Over)
+        Ok(())
     }
 
     /// The deferred turn failed: the attempt fails and the task needs attention, with
