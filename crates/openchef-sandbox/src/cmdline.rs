@@ -108,21 +108,34 @@ fn find(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     if program.components().count() > 1 || program.is_absolute() {
         candidates(program).into_iter().find(|p| p.is_file())
     } else {
+        // A relative entry (`.`, or the empty one in `a;;b`) would search the working
+        // directory, which the confined command can write.
         path.map(std::env::split_paths)
             .into_iter()
             .flatten()
+            .filter(|dir| dir.is_absolute())
             .flat_map(|dir| candidates(&dir.join(program)))
             .find(|p| p.is_file())
     }
 }
 
+/// Whether `program` names a batch file as `CreateProcessW` sees it: Win32 path
+/// normalization drops trailing dots and spaces, so `x.bat.` and `x.cmd ` run as batch
+/// files too (the check `std` makes since CVE-2024-24576).
+fn is_batch(program: &Path) -> bool {
+    let Some(name) = program.file_name() else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    Path::new(name.trim_end_matches(['.', ' ']))
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
+}
+
 /// Refuses a `.bat` or `.cmd` program: `CreateProcessW` would run it through `cmd.exe`,
 /// which re-parses the arguments with other rules and no escaping.
 fn refuse_batch(program: &Path) -> Result<(), Error> {
-    let batch = program
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"));
-    if batch {
+    if is_batch(program) {
         return Err(Error::Unavailable(format!(
             "{}: batch files cannot run sandboxed (cmd.exe would re-parse their \
              arguments unescaped); start cmd.exe /d /c with the script instead",
@@ -147,10 +160,10 @@ fn candidates(p: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::path::Path;
 
-    use super::{check_program, command_line, resolve};
+    use super::{check_program, command_line, is_batch, resolve};
 
     fn line(args: &[&str]) -> String {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -239,6 +252,49 @@ mod tests {
         );
     }
 
+    /// Win32 drops trailing dots and spaces, so each of these runs a batch file.
+    #[test]
+    fn batch_files_are_recognized_as_windows_opens_them() {
+        for p in [
+            r"C:\d\x.bat",
+            r"C:\d\x.CMD",
+            r"C:\d\x.bat.",
+            r"C:\d\x.bat. .",
+            r"C:\d\x.cmd ",
+            "x.Bat",
+        ] {
+            assert!(is_batch(Path::new(p)), "{p}");
+        }
+        for p in [
+            r"C:\d\x.exe",
+            r"C:\d\bat",
+            r"C:\d\xbat",
+            r"C:\d.bat\x.exe",
+            r"C:\d\x.batch",
+            "",
+        ] {
+            assert!(!is_batch(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_relative_path_entry_is_not_searched() {
+        // Unit tests run in the crate's directory, which holds `Cargo.toml`.
+        assert!(Path::new("Cargo.toml").is_file(), "control");
+        let cwd = std::env::current_dir().unwrap_or_else(|e| panic!("{e}"));
+        let absolute = cwd.into_os_string();
+        assert!(
+            resolve(Path::new("Cargo.toml"), Some(&absolute)).is_ok(),
+            "control"
+        );
+        for relative in [".", ";", r".\"] {
+            assert!(
+                resolve(Path::new("Cargo.toml"), Some(OsStr::new(relative))).is_err(),
+                "PATH {relative:?} must not search the working directory"
+            );
+        }
+    }
+
     #[test]
     fn wrap_refuses_batch_programs() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -257,6 +313,10 @@ mod tests {
             "relative to the helper's dir"
         );
         assert!(batch(r"C:\missing\run.BAT", None), "by its extension alone");
+        assert!(
+            batch(r"C:\missing\run.bat.", None),
+            "Win32 drops a trailing dot"
+        );
         assert!(!batch("tool", None));
         assert!(!batch("shim", None), "not found: the helper reports it");
     }
