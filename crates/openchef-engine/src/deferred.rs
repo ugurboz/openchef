@@ -1,0 +1,487 @@
+//! A deferred turn (R7.2, D-050): the user approved a request an unattended task
+//! deferred, so the agent that asked completes that part. Its session resumes (D-012)
+//! with the approved request allowed exactly; the step's verification runs again; the
+//! work is committed with the request's trailer and the task returns to the status it
+//! had. A failed verification or agent parks the task in `needs_attention` with the
+//! turn still queued, so `openchef retry` runs it again; quota and failover work as on
+//! any step.
+
+use openchef_core::{Attempt, AttemptRole, AttemptStatus, TurnKind};
+use openchef_gitws::StepCommit;
+use openchef_runtime::{Failure, FailureKind, SessionRef};
+use openchef_store::{NewAttempt, Resume, ResumeEnd};
+use time::OffsetDateTime;
+
+use crate::engine::{Error, Run};
+use crate::events::EventKind;
+use crate::prompts::{chef_prompt, deferred_fresh_prompt, deferred_prompt};
+use crate::router::Agent;
+use crate::session::Live;
+use crate::steer::Order;
+use crate::turn::TurnEnd;
+
+/// How one agent's deferred turn ended.
+enum DeferredEnd {
+    /// Committed, or the task was parked: the run is over.
+    Over,
+    /// The agent's pool ran out of quota: route to another one.
+    Failover {
+        pool: String,
+        resets_at: Option<OffsetDateTime>,
+    },
+}
+
+/// A session a deferred turn continues: the native reference and its store row.
+type Source = (SessionRef, i64);
+
+impl Run<'_> {
+    /// Runs the deferred turn of `r` until its work is committed or the task is parked.
+    pub(crate) async fn deferred(&mut self, r: Resume) -> Result<(), Error> {
+        if self.steps.is_empty() {
+            return Err(Error::Config(format!(
+                "task {} has no step to finish request {} in",
+                self.task.id, r.approval.id
+            )));
+        }
+        self.workspace().await?;
+        let attempts = self.store().attempts(&self.task.id).await?;
+        // A deferred turn a previous daemon left running ends here; its conversation
+        // continues below.
+        for a in attempts
+            .iter()
+            .filter(|a| a.status == AttemptStatus::Running)
+        {
+            drop(self.settle(a).await?);
+            self.store()
+                .end_attempt(
+                    a.id,
+                    AttemptStatus::Interrupted,
+                    "daemon restart during a deferred turn",
+                )
+                .await?;
+        }
+        let asked = r
+            .attempt
+            .and_then(|id| attempts.iter().find(|a| a.id == id));
+        let i = asked
+            .and_then(|a| self.steps.iter().position(|s| s.index == a.step_index))
+            .unwrap_or(self.steps.len() - 1);
+        let named = asked
+            .map(|a| self.agent_of(a))
+            .or_else(|| self.e.cfg.router.agent_named(&r.approval.agent));
+        let mut agent = match named {
+            Some(a) => a,
+            None => match self.e.cfg.router.route(&self.task, &self.steps[i], &[]) {
+                Ok(a) => a,
+                Err(no) => return self.no_agent(no, None).await,
+            },
+        };
+        let mut source = match asked {
+            Some(a) => self.resumable(&agent, a, &attempts).await?,
+            None => None,
+        };
+        self.grant = Some(r.approval.clone());
+        let (mut exclude, mut earliest): (Vec<String>, Option<OffsetDateTime>) = (Vec::new(), None);
+        loop {
+            match self.deferred_attempt(&r, i, &agent, source.take()).await? {
+                DeferredEnd::Over => return Ok(()),
+                DeferredEnd::Failover { pool, resets_at } => {
+                    exclude.push(pool);
+                    if let Some(at) = resets_at {
+                        earliest = Some(earliest.map_or(at, |e| e.min(at)));
+                    }
+                    agent = match self
+                        .e
+                        .cfg
+                        .router
+                        .route(&self.task, &self.steps[i], &exclude)
+                    {
+                        Ok(a) => a,
+                        Err(no) => return self.no_agent(no, earliest).await,
+                    };
+                }
+            }
+        }
+    }
+
+    /// The configured agent of an attempt, or one rebuilt from its record.
+    pub(crate) fn agent_of(&self, a: &Attempt) -> Agent {
+        self.e
+            .cfg
+            .router
+            .agent_named(&a.agent)
+            .unwrap_or_else(|| Agent {
+                name: a.agent.clone(),
+                runtime: a.runtime.clone(),
+                model: (!a.model.is_empty()).then(|| a.model.clone()),
+                pool: a.pool.clone(),
+                effort: None,
+            })
+    }
+
+    /// The newest conversation of `agent` on the asking attempt's step, from the
+    /// asking attempt on: the session that asked, or an earlier deferred turn's. Only
+    /// an implementer's conversation continues; a reviewer's request gets a fresh one.
+    async fn resumable(
+        &self,
+        agent: &Agent,
+        asked: &Attempt,
+        attempts: &[Attempt],
+    ) -> Result<Option<Source>, Error> {
+        let candidates = attempts.iter().rev().filter(|a| {
+            a.id >= asked.id
+                && a.step_index == asked.step_index
+                && a.agent == agent.name
+                && a.runtime == agent.runtime
+                && a.role == AttemptRole::Implement
+        });
+        for a in candidates {
+            let sessions = self.store().sessions(a.id).await?;
+            if let Some((s, native)) = sessions
+                .into_iter()
+                .rev()
+                .find_map(|s| s.native_id.clone().map(|n| (s, n)))
+            {
+                let reference = SessionRef {
+                    runtime: s.runtime.clone(),
+                    id: native,
+                };
+                return Ok(Some((reference, s.id)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One agent's deferred turn: an attempt on the step, the session (resumed when
+    /// possible, else fresh), the turn, verification and the commit.
+    async fn deferred_attempt(
+        &mut self,
+        r: &Resume,
+        i: usize,
+        agent: &Agent,
+        source: Option<Source>,
+    ) -> Result<DeferredEnd, Error> {
+        let index = self.steps[i].index;
+        let a = self
+            .store()
+            .start_attempt(NewAttempt {
+                task_id: self.task.id.clone(),
+                step_index: index,
+                role: AttemptRole::Implement,
+                agent: agent.name.clone(),
+                runtime: agent.runtime.clone(),
+                model: agent.model.clone().unwrap_or_default(),
+                pool: agent.pool.clone(),
+            })
+            .await?;
+        let mut ev = self.event(EventKind::AttemptStarted);
+        ev.step = Some(index);
+        ev.attempt = Some(a.id);
+        ev.agent = Some(agent.name.clone());
+        self.publish(ev);
+        let (live, resumed, seq) = match self.deferred_session(&a, agent, source).await {
+            Ok(opened) => opened,
+            Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+            Err(e) => {
+                let reason = format!("agent {} could not start: {e}", agent.name);
+                return self.deferred_failed(r, &a, None, &reason).await;
+            }
+        };
+        let mut ev = self.event(EventKind::DeferredResumed);
+        ev.step = Some(index);
+        ev.attempt = Some(a.id);
+        ev.agent = Some(agent.name.clone());
+        ev.status = Some(if resumed { "resumed" } else { "fresh" }.to_owned());
+        ev.approval = Some(r.approval.clone());
+        self.publish(ev);
+        let msg = if resumed {
+            deferred_prompt(&r.approval.summary)
+        } else {
+            deferred_fresh_prompt(
+                &self.task,
+                &self.steps[i],
+                self.total(),
+                &r.approval.summary,
+            )
+        };
+        let mut live = Some(live);
+        let result = self
+            .deferred_turns(r, i, &a, agent, msg, seq, &mut live)
+            .await;
+        self.close_quietly(live, index, a.id).await;
+        result
+    }
+
+    /// Opens the deferred turn's session: `source` resumed, or a fresh one when there
+    /// is none or it cannot resume. Returns the session, whether it resumed, and its
+    /// sequence number in the attempt.
+    async fn deferred_session(
+        &self,
+        a: &Attempt,
+        agent: &Agent,
+        source: Option<Source>,
+    ) -> Result<(Live, bool, u32), Error> {
+        if let Some((reference, from)) = source {
+            match self
+                .open_session(a, agent, Some(reference), Some(from), 1)
+                .await
+            {
+                Ok(live) => return Ok((live, true, 1)),
+                Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                Err(e) => self.notice(
+                    a.step_index,
+                    Some(a.id),
+                    format!("the session that asked could not resume ({e}); starting a fresh one"),
+                ),
+            }
+            return Ok((self.open_session(a, agent, None, None, 2).await?, false, 2));
+        }
+        Ok((self.open_session(a, agent, None, None, 1).await?, false, 1))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the turn loop of one deferred attempt, as attempt_turns"
+    )]
+    async fn deferred_turns(
+        &mut self,
+        resume: &Resume,
+        i: usize,
+        attempt: &Attempt,
+        agent: &Agent,
+        msg: String,
+        mut seq: u32,
+        live: &mut Option<Live>,
+    ) -> Result<DeferredEnd, Error> {
+        let lim = self.e.cfg.limits;
+        let index = self.steps[i].index;
+        let (mut kind, mut msg) = (TurnKind::Prompt, msg);
+        let (mut rate_limits, mut resumed) = (0_u32, false);
+        loop {
+            let Some(session) = live.as_mut() else {
+                return Err(Error::Session("the attempt has no session".into()));
+            };
+            let failure = match self
+                .run_turn(session, attempt, agent, kind, &msg, None)
+                .await?
+            {
+                TurnEnd::Completed(_) => {
+                    return self
+                        .deferred_verified(resume, i, attempt, agent, live)
+                        .await;
+                }
+                TurnEnd::Loop => {
+                    format!("the same tool call was repeated {} times", lim.loop_repeats)
+                }
+                TurnEnd::Stall(why) => why,
+                TurnEnd::Steered(Order::Message(text)) => {
+                    (kind, msg) = (
+                        TurnKind::Nudge,
+                        chef_prompt(&self.task, &self.steps[i], self.total(), &text),
+                    );
+                    continue;
+                }
+                TurnEnd::Steered(Order::Restart(reason) | Order::Reassign { reason, .. }) => {
+                    format!("Chef stopped it: {reason}")
+                }
+                TurnEnd::Failed(f) => match f.kind {
+                    FailureKind::RateLimited if rate_limits < lim.rate_limit_retries => {
+                        rate_limits += 1;
+                        self.backoff(index, attempt, &f, rate_limits).await?;
+                        continue;
+                    }
+                    FailureKind::RateLimited | FailureKind::QuotaExhausted => {
+                        return self
+                            .deferred_exhausted(attempt, live.take(), agent, &f)
+                            .await;
+                    }
+                    FailureKind::Crashed
+                    | FailureKind::Protocol
+                    | FailureKind::Interrupted
+                    | FailureKind::Timeout
+                        if !resumed =>
+                    {
+                        resumed = true;
+                        seq += 1;
+                        let Some(old) = live.take() else {
+                            return Err(Error::Session("the attempt has no session".into()));
+                        };
+                        match self.resume(attempt, agent, old, seq).await {
+                            Ok(reopened) => {
+                                *live = Some(reopened);
+                                (kind, msg) = (
+                                    TurnKind::Recovery,
+                                    deferred_prompt(&resume.approval.summary),
+                                );
+                                continue;
+                            }
+                            Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                            Err(e) => format!("agent {} could not resume: {e}", agent.name),
+                        }
+                    }
+                    FailureKind::Crashed
+                    | FailureKind::Protocol
+                    | FailureKind::Interrupted
+                    | FailureKind::Timeout
+                    | FailureKind::Auth
+                    | FailureKind::ContextOverflow
+                    | FailureKind::Unknown => format!(
+                        "agent {} failed ({}): {}",
+                        agent.name,
+                        f.kind.as_str(),
+                        f.message
+                    ),
+                },
+            };
+            return self
+                .deferred_failed(resume, attempt, live.take(), &failure)
+                .await;
+        }
+    }
+
+    /// The turn completed: verification again, then the commit and the task back
+    /// where it was; a failure parks the task with the output.
+    async fn deferred_verified(
+        &mut self,
+        r: &Resume,
+        i: usize,
+        a: &Attempt,
+        agent: &Agent,
+        live: &mut Option<Live>,
+    ) -> Result<DeferredEnd, Error> {
+        let index = self.steps[i].index;
+        if let Some(o) = self.verify(i).await?
+            && !o.passed
+        {
+            let reason = format!(
+                "request {}: verification {} after the deferred turn\nOutput of {}:\n{}",
+                r.approval.id,
+                o.summary(),
+                self.steps[i].verify.as_deref().unwrap_or(""),
+                o.output.trim_end_matches('\n')
+            );
+            return self.deferred_failed(r, a, live.take(), &reason).await;
+        }
+        self.close_quietly(live.take(), index, a.id).await;
+        self.ensure_active().await?;
+        let commit = StepCommit {
+            task: self.task.id.to_string(),
+            step: index,
+            agent: agent.name.clone(),
+            pool: agent.pool.clone(),
+            subject: format!(
+                "{} (deferred request {})",
+                self.steps[i].title, r.approval.id
+            ),
+        };
+        let sha = self
+            .worktree()?
+            .commit_deferred(self.base_commit(), &commit, r.approval.id)
+            .await?;
+        self.store()
+            .end_attempt(a.id, AttemptStatus::Succeeded, "deferred work committed")
+            .await?;
+        self.attempt_ended(
+            index,
+            a,
+            agent,
+            AttemptStatus::Succeeded,
+            "deferred work committed",
+        );
+        self.deferred_finished(r, Some(a), "committed", &sha);
+        self.task = self
+            .store()
+            .end_resume(&self.task.id, self.task.status, ResumeEnd::Finished)
+            .await?;
+        let mut ev = self.event(EventKind::TaskStatus);
+        ev.status = Some(self.task.status.to_string());
+        ev.message = Some(format!(
+            "request {} done in {}",
+            r.approval.id,
+            crate::prompts::short(&sha)
+        ));
+        self.publish(ev);
+        Ok(DeferredEnd::Over)
+    }
+
+    /// The deferred turn failed: the attempt fails and the task needs attention, with
+    /// the turn still queued for `openchef retry`.
+    async fn deferred_failed(
+        &mut self,
+        r: &Resume,
+        a: &Attempt,
+        live: Option<Live>,
+        reason: &str,
+    ) -> Result<DeferredEnd, Error> {
+        let index = a.step_index;
+        self.close_quietly(live, index, a.id).await;
+        self.store()
+            .end_attempt(a.id, AttemptStatus::Failed, reason)
+            .await?;
+        let mut ev = self.event(EventKind::AttemptEnded);
+        ev.step = Some(index);
+        ev.attempt = Some(a.id);
+        ev.agent = Some(a.agent.clone());
+        ev.status = Some(AttemptStatus::Failed.to_string());
+        ev.message = Some(reason.to_owned());
+        self.publish(ev);
+        self.e.board.clear(a.id);
+        self.deferred_finished(r, Some(a), "failed", reason);
+        self.park(
+            openchef_core::TaskStatus::NeedsAttention,
+            &format!("deferred {reason}"),
+            None,
+        )
+        .await?;
+        Ok(DeferredEnd::Over)
+    }
+
+    /// The pool ran out of quota: the attempt fails over and another agent continues in
+    /// the same workspace with a fresh session (§7.2). The partial work stays in place
+    /// for it: the step's own work is committed already.
+    async fn deferred_exhausted(
+        &mut self,
+        a: &Attempt,
+        live: Option<Live>,
+        agent: &Agent,
+        f: &Failure,
+    ) -> Result<DeferredEnd, Error> {
+        self.close_quietly(live, a.step_index, a.id).await;
+        self.store()
+            .end_attempt(a.id, AttemptStatus::FailedOver, f.kind.as_str())
+            .await?;
+        if let Some(cb) = &self.e.cfg.pool_exhausted {
+            cb(&agent.pool, f.resets_at);
+        }
+        self.attempt_ended(
+            a.step_index,
+            a,
+            agent,
+            AttemptStatus::FailedOver,
+            &f.message,
+        );
+        self.notice(
+            a.step_index,
+            None,
+            format!(
+                "{} ran out of quota on pool {}; failing over",
+                agent.name, agent.pool
+            ),
+        );
+        Ok(DeferredEnd::Failover {
+            pool: agent.pool.clone(),
+            resets_at: f.resets_at,
+        })
+    }
+
+    fn deferred_finished(&self, r: &Resume, a: Option<&Attempt>, status: &str, message: &str) {
+        let mut ev = self.event(EventKind::DeferredFinished);
+        ev.step = a.map(|a| a.step_index);
+        ev.attempt = a.map(|a| a.id);
+        ev.agent = a.map(|a| a.agent.clone());
+        ev.status = Some(status.to_owned());
+        ev.message = Some(message.to_owned());
+        ev.approval = Some(r.approval.clone());
+        self.publish(ev);
+    }
+}

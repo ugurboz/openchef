@@ -129,6 +129,38 @@ pub(crate) struct PolicyApprover {
     pub(crate) unattended: Option<Arc<Classifier>>,
     /// Which open requests Chef decides first (D-046); `None` sends all to the user.
     pub(crate) chef: Option<ChefRoute>,
+    /// A deferred turn's approved request (R7.2), allowed without asking.
+    pub(crate) granted: Option<Granted>,
+}
+
+/// The request the user approved for a deferred turn (R7.2, D-050): an exact-match
+/// session rule. It allows the request asked again exactly as the user saw it (kind,
+/// tool and the whole summary) where the rules would ask; deny rules and invariants
+/// still refuse it, and every other request is decided as usual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Granted {
+    kind: ApprovalKind,
+    tool: Option<String>,
+    summary: String,
+}
+
+impl Granted {
+    /// The grant of an approved permission request; a question grants nothing.
+    pub(crate) fn of(a: &Approval) -> Option<Self> {
+        (a.kind != ApprovalKind::Question && a.status == ApprovalStatus::Allowed).then(|| Self {
+            kind: a.kind,
+            tool: a.tool.clone(),
+            summary: a.summary.clone(),
+        })
+    }
+
+    /// Whether `req` is the approved request, as [`PolicyApprover::ask_request`] would
+    /// queue it.
+    fn matches(&self, req: &ApprovalRequest) -> bool {
+        ApprovalKind::from(req.kind) == self.kind
+            && Some(req.tool.as_str()).filter(|t| !t.is_empty()) == self.tool.as_deref()
+            && summary(req) == self.summary
+    }
 }
 
 /// Routes requests the rules leave open to Chef (D-046): routine ones, or every one of
@@ -338,6 +370,9 @@ impl Approver for PolicyApprover {
             Ok(d) => return Box::pin(async move { Ok(d) }),
             Err(open) => open,
         };
+        if self.granted.as_ref().is_some_and(|g| g.matches(&request)) {
+            return Box::pin(async move { Ok(Decision::allow()) });
+        }
         if let Some(classes) = &self.unattended {
             return self.settle_away(classes, &request, &open);
         }
@@ -466,7 +501,7 @@ mod tests {
     use time::OffsetDateTime;
     use tokio_util::sync::CancellationToken;
 
-    use super::{AWAY, ChefRoute, DEFERRED, NO_ANSWER, PolicyApprover, Queue};
+    use super::{AWAY, ChefRoute, DEFERRED, Granted, NO_ANSWER, PolicyApprover, Queue};
     use crate::policy::tests::{test_policies, test_task};
 
     /// Answers every request with its status and answer and records what it was asked.
@@ -597,6 +632,7 @@ mod tests {
             agent: agent.into(),
             unattended: None,
             chef: None,
+            granted: None,
         }
     }
 
@@ -950,6 +986,123 @@ mod tests {
             "{answers:?}"
         );
         assert!(answers[1].contains("Read(./.env)"), "{answers:?}");
+    }
+
+    /// An approval as the store returns it.
+    fn approval(kind: ApprovalKind, status: ApprovalStatus, summary: &str) -> Approval {
+        Approval {
+            id: 7,
+            task_id: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
+            agent: "opus".into(),
+            kind,
+            status,
+            tool: (kind != ApprovalKind::Question).then(|| "Bash".to_owned()),
+            summary: summary.into(),
+            options: Vec::new(),
+            answer: None,
+            decided_by: Some(DecidedBy::User),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            expires_at: OffsetDateTime::UNIX_EPOCH,
+            decided_at: None,
+            chef: false,
+        }
+    }
+
+    /// R7.2: a deferred turn's session runs exactly the request the user approved
+    /// without asking; every other request is decided as usual (deferred while the user
+    /// is away, asked otherwise), and a deny rule still refuses.
+    #[tokio::test]
+    async fn granted_request_runs_without_asking() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "[permissions]\ndeny = [\"Bash(rm:*)\"]\n");
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let classes = Arc::new(
+            Classifier::new(
+                openchef_permissions::Classes::default(),
+                &ws,
+                &dir.path().join("home"),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let push = "git push origin main";
+        assert_eq!(
+            Granted::of(&approval(
+                ApprovalKind::Question,
+                ApprovalStatus::Answered,
+                push
+            )),
+            None,
+            "a question grants nothing"
+        );
+        assert_eq!(
+            Granted::of(&approval(
+                ApprovalKind::Command,
+                ApprovalStatus::Deferred,
+                push
+            )),
+            None,
+            "only an approved request is granted"
+        );
+        let grant = |summary: &str| {
+            Granted::of(&approval(
+                ApprovalKind::Command,
+                ApprovalStatus::Allowed,
+                summary,
+            ))
+        };
+        let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
+        let decide = |a: PolicyApprover, r: ApprovalRequest| async move {
+            a.approve(r, CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+
+        for unattended in [false, true] {
+            let q = FakeQueue::with(ApprovalStatus::Denied, None);
+            let granted = || {
+                let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+                a.granted = grant(push);
+                a.unattended = unattended.then(|| Arc::clone(&classes));
+                a
+            };
+            let d = decide(granted(), bash(push)).await;
+            assert!(
+                d.allow,
+                "unattended={unattended}: the approved command: {d:?}"
+            );
+            assert!(
+                q.asked().is_empty() && q.recorded().is_empty(),
+                "nothing asked"
+            );
+
+            let d = decide(granted(), bash("git push origin dev")).await;
+            assert!(!d.allow, "unattended={unattended}: another command: {d:?}");
+            let decided_as_usual = if unattended {
+                q.asked().is_empty()
+                    && q.recorded().len() == 1
+                    && q.recorded()[0].1.status == ApprovalStatus::Deferred
+            } else {
+                q.asked().len() == 1 && q.recorded().is_empty()
+            };
+            assert!(
+                decided_as_usual,
+                "unattended={unattended}: decided as usual"
+            );
+        }
+
+        let q = Arc::new(FakeQueue::default());
+        let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+        a.granted = grant("rm notes.txt");
+        let d = decide(a, bash("rm notes.txt")).await;
+        assert!(
+            !d.allow && d.message.contains("refused"),
+            "a deny rule wins: {d:?}"
+        );
     }
 
     #[test]

@@ -78,7 +78,7 @@ impl Run<'_> {
                 agent.name, agent.runtime
             ))
         })?;
-        let mut spec = (self.e.cfg.spec_for)(&self.task, agent, a.role)
+        let mut spec = (self.e.cfg.spec_for)(&self.task, agent, a.role, self.grant.as_ref())
             .map_err(|e| Error::Session(format!("session settings for {}: {e}", agent.name)))?;
         let log_dir = self
             .e
