@@ -585,7 +585,9 @@ impl Service {
     }
 
     /// Moves a task to cancelled and stops its engine run. The store transition comes
-    /// first, so nothing the engine does afterwards is authorized (D-018).
+    /// first, so nothing the engine does afterwards is authorized (D-018). A task
+    /// finishing a deferred request (R7.2) only stops that: it returns to the status it
+    /// had before.
     ///
     /// # Errors
     ///
@@ -595,6 +597,19 @@ impl Service {
             let t = self.inner.store.task(id).await?;
             if t.status.is_terminal() {
                 return Err(Error::Invalid(format!("task {id} is already {}", t.status)));
+            }
+            if let Some(r) = self.inner.store.queued_resume(id).await? {
+                match self.cancel_deferred(&t, &r).await {
+                    Err(Error::Store(e)) if e.is_conflict() => continue, // the engine moved it
+                    // The turn ended first; cancelling now would cancel the whole task.
+                    Err(Error::Store(e)) if e.is_not_found() => {
+                        return Err(Error::Invalid(format!(
+                            "deferred request {} of task {id} has finished already",
+                            r.approval.id
+                        )));
+                    }
+                    got => return got,
+                }
             }
             let change = TaskChange {
                 reason: Some("cancelled by the user".into()),
@@ -627,6 +642,34 @@ impl Service {
             }
             return Ok(got);
         }
+    }
+
+    /// Stops a task's deferred turn: the task returns to its status before the turn,
+    /// the request stays approved, and its turn is not run again.
+    async fn cancel_deferred(&self, t: &Task, r: &openchef_store::Resume) -> Result<Task, Error> {
+        let got = self
+            .inner
+            .store
+            .end_resume(&t.id, t.status, openchef_store::ResumeEnd::Cancelled)
+            .await?;
+        let driving = {
+            let mut st = self.inner.state();
+            if let Some((_, timer)) = st.timers.remove(&t.id) {
+                timer.cancel();
+            }
+            st.running.get(&t.id).inspect(|t| t.cancel()).is_some()
+        };
+        let why = format!("deferred request {} cancelled by the user", r.approval.id);
+        let mut ev = Event::new(&t.id, self.inner.now(), EventKind::DeferredFinished);
+        ev.status = Some("cancelled".to_owned());
+        ev.message = Some(why.clone());
+        ev.approval = Some(r.approval.clone());
+        self.inner.events.publish(ev);
+        self.inner.status_event(&t.id, got.status, &why);
+        if !driving && got.status.is_terminal() {
+            self.inner.events.close_task(&t.id);
+        }
+        Ok(got)
     }
 
     /// Restarts a task that needs attention or waits for quota (`openchef retry`).

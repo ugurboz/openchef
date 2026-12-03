@@ -1295,3 +1295,37 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a long `waiting_quota` (a weekly limit) keeps an unattended
   machine awake until the reset; `doctor` says what still sleeps it (lid, sleep
   button).
+
+## D-052 — Approving a deferred request: a deferred turn on a stopped task
+*2026-12-02 · R7.2*
+
+- **Context:** D-044 defers critical requests while the user is away; §21.2 says
+  approving one later resumes the step's session and re-verifies. The task has stopped
+  by then (`done`, `needs_attention`, `failed`), and those statuses do not lead back to
+  `running` in the task state machine.
+- **Options:** (a) start a new task for the deferred part; (b) reopen the original
+  task for one **deferred turn** and return it to where it was; (c) let the user run
+  the command by hand.
+- **Challenge:** (a) loses the session that asked and puts the commit on another
+  branch. (c) skips verification and the commit trailer. (b) keeps the conversation,
+  the worktree and the branch; its cost is a way out of the final statuses, which
+  must stay narrow.
+- **Decision:** (b).
+  - `approve_deferred` (store) is the one way out of a final status: the request is
+    `allowed` by `user`, the task's status and reason are kept on the request
+    (`resume_from`, `resume_reason`, `resume = queued`) and the task moves to
+    `running`. One deferred turn per task; approving while the task is active is
+    refused ("approve after the task stops").
+  - The engine runs a task's queued deferred turn instead of its steps: an implementer
+    attempt on the asking step (allowed although that step has ended), the asking
+    session resumed (else a fresh one with the step prompt), the approved request
+    allowed by an exact-match session rule (kind, tool, whole summary; evaluator deny
+    rules still decide first), then the step's verification. Success commits with
+    `Deferred-Approval: <id>` and `end_resume` returns the task to its status and
+    reason (done still needs every step verified). Failure parks the task in
+    `needs_attention` with the output and the turn still queued, so `openchef retry`
+    runs it again. Quota and failover apply as on any step.
+  - `openchef cancel` during a deferred turn only stops that turn: the task returns to
+    its previous status and the request stays approved.
+- **Consequences:** migration 0011 adds the resume columns to `approvals`; events
+  `deferred_resumed` and `deferred_finished`; `SpecFor` takes the granted request.

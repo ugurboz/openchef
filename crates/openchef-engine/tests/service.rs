@@ -140,7 +140,7 @@ impl Env {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor =
-            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole| {
+            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _| {
                 Ok(SessionSpec {
                     dir: PathBuf::new(),
                     model: None,
@@ -551,8 +551,9 @@ async fn running_task(e: &Env, s: &Service) -> TaskId {
         hang: true,
         ..Turn::default()
     }]);
+    let before = e.claude.turns().len();
     let t = s.run(e.run("p")).await.unwrap();
-    wait_for(async || e.claude.turns().len() == 1).await;
+    wait_for(async || e.claude.turns().len() == before + 1).await;
     t.id
 }
 
@@ -3174,5 +3175,438 @@ async fn folder_pipeline_is_reviewed_on_the_shadow_diff() {
     );
     assert!(dir.join("out.txt").exists());
     assert!(!dir.join(".git").exists() && !dir.join(".openchef").exists());
+    stop(&s).await;
+}
+
+// --- deferred approvals (R7.2, D-052) ---------------------------------------------------
+
+/// As the daemon's approver for an unattended task whose requests are all critical: each
+/// is deferred and refused, except a deferred turn's approved request, which runs.
+struct Deferring {
+    service: Arc<std::sync::OnceLock<Service>>,
+    task: TaskId,
+    agent: String,
+    granted: Option<String>,
+}
+
+impl Approver for Deferring {
+    fn approve(
+        &self,
+        req: ApprovalRequest,
+        _: CancellationToken,
+    ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
+        let summary = req.command.clone().unwrap_or_default();
+        if self.granted.as_deref() == Some(summary.as_str()) {
+            return Box::pin(async { Ok(Decision::allow()) });
+        }
+        let ask = AskRequest {
+            task: self.task.clone(),
+            agent: self.agent.clone(),
+            kind: req.kind.into(),
+            tool: Some(req.tool),
+            summary,
+            options: Vec::new(),
+            raw: None,
+            chef: false,
+        };
+        let service = self.service.get().cloned();
+        Box::pin(async move {
+            let service = service.ok_or_else(|| ApproverError("no service yet".into()))?;
+            service
+                .record(
+                    ask,
+                    away(ApprovalStatus::Deferred, Some("critical: network".into())),
+                )
+                .await
+                .map_err(|e| ApproverError(e.to_string()))?;
+            Ok(Decision::deny("deferred"))
+        })
+    }
+
+    fn answer(
+        &self,
+        _: Question,
+        _: CancellationToken,
+    ) -> BoxFuture<'static, Result<String, ApproverError>> {
+        Box::pin(async { Ok(String::new()) })
+    }
+}
+
+/// What the deferring sessions were given as their approved request, in order.
+type Grants = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+
+impl Env {
+    /// A service whose sessions defer every request; the step verifies with the helper
+    /// in `absent:broken.txt` mode, so a turn writing `broken.txt` fails verification.
+    fn deferring(&self) -> (Service, Grants) {
+        let late: Arc<std::sync::OnceLock<Service>> = Arc::default();
+        let grants: Grants = Arc::default();
+        let s = self.service_deps(|d| {
+            let (late, grants) = (Arc::clone(&late), Arc::clone(&grants));
+            d.engine.spec_for = Arc::new(
+                move |t: &Task,
+                      a: &Agent,
+                      _: openchef_core::AttemptRole,
+                      granted: Option<&Approval>| {
+                    let granted = granted.map(|g| g.summary.clone());
+                    grants.lock().unwrap().push(granted.clone());
+                    Ok(SessionSpec {
+                        dir: PathBuf::new(),
+                        model: None,
+                        effort: None,
+                        mode: PermissionMode::Manual,
+                        deny_rules: Vec::new(),
+                        ask_rules: Vec::new(),
+                        web_access: false,
+                        env: Vec::new(),
+                        approver: Arc::new(Deferring {
+                            service: Arc::clone(&late),
+                            task: t.id.clone(),
+                            agent: a.name.clone(),
+                            granted,
+                        }),
+                        ask_user: None,
+                        log_path: None,
+                        on_spawn: None,
+                        confine: None,
+                    })
+                },
+            );
+            d.engine
+                .verify_env
+                .push(("OPENCHEF_VERIFY_HELPER".into(), "absent:broken.txt".into()));
+        });
+        let _first = late.set(s.clone());
+        (s, grants)
+    }
+
+    /// An unattended run whose agent asks for `curl` and is deferred; it finishes
+    /// the rest. Returns the task, done, and the deferred request.
+    async fn deferred_task(&self, s: &Service) -> (TaskId, Approval) {
+        let verify = env!("CARGO_BIN_EXE_verify-test-helper");
+        assert!(!verify.contains([' ', '"']), "helper path needs quoting");
+        self.claude.push([Turn {
+            approve: Some(push_request()),
+            edit: Some(Box::new(write_file)),
+            ..Turn::default()
+        }]);
+        let req = RunRequest {
+            verify: Some(verify.to_owned()),
+            unattended: true,
+            ..self.run("publish")
+        };
+        let t = s.run(req).await.unwrap();
+        self.wait_status(&t.id, TaskStatus::Done).await;
+        wait_for(async || !s.get(&t.id).await.unwrap().driving).await;
+        let deferred = s
+            .approvals(ApprovalFilter {
+                task: Some(t.id.clone()),
+                pending: false,
+                deferred: true,
+                limit: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(deferred.len(), 1, "{deferred:?}");
+        (t.id, deferred[0].clone())
+    }
+
+    /// The task branch's newest commit message.
+    fn head_message(&self, id: &TaskId) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["log", "-1", "--format=%B", &format!("openchef/{id}")])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+fn push_request() -> ApprovalRequest {
+    ApprovalRequest {
+        session: openchef_runtime::SessionRef {
+            runtime: "claude".into(),
+            id: String::new(),
+        },
+        kind: openchef_runtime::RequestKind::Command,
+        tool: "Bash".into(),
+        command: Some("curl -X POST https://example.com/release".into()),
+        paths: Vec::new(),
+        description: String::new(),
+        input: serde_json::Value::Null,
+        raw: serde_json::Value::Null,
+    }
+}
+
+/// The deferred turn: the approved command runs, another one is deferred again.
+fn deferred_turn(edit: openchef_fake::Edit) -> Turn {
+    Turn {
+        approve: Some(push_request()),
+        edit: Some(edit),
+        ..Turn::default()
+    }
+}
+
+fn write_pushed(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("pushed.txt"), "yes\n").map_err(|e| e.to_string())
+}
+
+/// R7.2: approving a done task's deferred request runs one turn in the session that
+/// asked, with exactly that request allowed; the step verifies again, the work is
+/// committed with the request's trailer and the task is done again.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_approve_resumes_verifies_and_commits() {
+    let e = env().await;
+    let (s, grants) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    let before = e.head_message(&id);
+    e.claude.push([deferred_turn(Box::new(write_pushed))]);
+    let approved = s.approve_deferred(deferred.id).await.unwrap();
+    assert!(
+        approved.status == ApprovalStatus::Allowed
+            && approved.decided_by == Some(DecidedBy::User)
+            && approved.answer.as_deref() == Some("critical: network\nApproved by the user."),
+        "{approved:?}"
+    );
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    let t = e.store.task(&id).await.unwrap();
+    assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
+
+    let turns = e.claude.turns();
+    assert_eq!(turns.len(), 2, "one deferred turn: {turns:?}");
+    assert_eq!(
+        turns[1],
+        "The user approved: curl -X POST https://example.com/release. Complete the part you deferred, remove its TODO, and stop."
+    );
+    let calls = e.claude.calls();
+    let resumed: Vec<_> = calls
+        .iter()
+        .filter(|c| c.kind == openchef_fake::CallKind::Resume)
+        .collect();
+    assert!(
+        resumed.len() == 1 && resumed[0].session == calls[0].session,
+        "the session that asked resumes: {calls:?}"
+    );
+    let d = e.claude.decisions();
+    assert!(
+        d.len() == 2 && !d[0].allow && d[1].allow,
+        "deferred, then allowed without asking: {d:?}"
+    );
+    assert_eq!(
+        *grants.lock().unwrap(),
+        [
+            None,
+            Some("curl -X POST https://example.com/release".to_owned())
+        ],
+        "only the deferred turn's session has the grant"
+    );
+    let head = e.head_message(&id);
+    assert!(
+        head != before && head.contains(&format!("Deferred-Approval: {}", deferred.id)),
+        "{head}"
+    );
+    assert!(t.worktree.unwrap().join("pushed.txt").exists());
+
+    let finished = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        finished.len() == 1 && finished[0].status.as_deref() == Some("committed"),
+        "{finished:?}"
+    );
+    let resumed = events_of(&s, &id, EventKind::DeferredResumed).await;
+    assert!(
+        resumed.len() == 1
+            && resumed[0].status.as_deref() == Some("resumed")
+            && resumed[0].approval.as_ref().map(|a| a.id) == Some(deferred.id),
+        "{resumed:?}"
+    );
+    let attempts = e.store.attempts(&id).await.unwrap();
+    assert!(
+        attempts.len() == 2
+            && attempts
+                .iter()
+                .all(|a| a.status == openchef_core::AttemptStatus::Succeeded),
+        "{attempts:?}"
+    );
+    stop(&s).await;
+}
+
+/// R7.2: a deferred turn whose verification fails parks the task with the output; the
+/// turn stays queued, so `retry` runs it again, and the task is done once it passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_failing_verification_parks_the_task() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    e.claude.push([deferred_turn(Box::new(|d: &Path| {
+        std::fs::write(d.join("broken.txt"), "x\n").map_err(|e| e.to_string())
+    }))]);
+    let _approved = s.approve_deferred(deferred.id).await.unwrap();
+    let t = e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(
+        reason.contains(&format!("request {}", deferred.id))
+            && reason.contains("verification failed")
+            && reason.contains("unexpected broken.txt"),
+        "{reason}"
+    );
+    assert!(
+        e.store.queued_resume(&id).await.unwrap().is_some(),
+        "the turn stays queued"
+    );
+    assert!(
+        !e.head_message(&id).contains("Deferred-Approval"),
+        "nothing committed"
+    );
+    let failed = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        failed.len() == 1 && failed[0].status.as_deref() == Some("failed"),
+        "{failed:?}"
+    );
+
+    wait_for(async || !s.get(&id).await.unwrap().driving).await;
+    e.claude.push([Turn::editing("fixed", |d: &Path| {
+        std::fs::remove_file(d.join("broken.txt")).map_err(|e| e.to_string())
+    })]);
+    let _retried = s.retry(&id).await.unwrap();
+    wait_for(async || e.store.queued_resume(&id).await.unwrap().is_none()).await;
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert!(
+        e.head_message(&id)
+            .contains(&format!("Deferred-Approval: {}", deferred.id))
+    );
+    stop(&s).await;
+}
+
+/// R7.2: a request is approved once, and only after its task has stopped; a task
+/// finishing one deferred request refuses another until it is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_approve_is_refused_twice_and_while_active() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let _approved = s.approve_deferred(deferred.id).await.unwrap();
+    assert!(
+        matches!(
+            s.approve_deferred(deferred.id).await,
+            Err(Error::Settled {
+                status: ApprovalStatus::Allowed,
+                ..
+            })
+        ),
+        "approving twice"
+    );
+    wait_for(async || e.claude.turns().len() == 2).await;
+    let other = s
+        .record(
+            request(&id, ApprovalKind::Command, Some("Bash"), "curl https://x"),
+            away(ApprovalStatus::Deferred, Some("critical: network".into())),
+        )
+        .await
+        .unwrap();
+    let err = s.approve_deferred(other.id).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("approve after the task stops")),
+        "{err}"
+    );
+    assert!(
+        matches!(s.approve_deferred(9999).await, Err(Error::Store(e)) if e.is_not_found()),
+        "an unknown request"
+    );
+
+    // Cancelling the deferred turn only stops it: the task is done again.
+    let back = s.cancel(&id).await.unwrap();
+    assert_eq!(back.status, TaskStatus::Done);
+    wait_for(async || !s.get(&id).await.unwrap().driving).await;
+    assert!(e.store.queued_resume(&id).await.unwrap().is_none());
+    let cancelled = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        cancelled.len() == 1 && cancelled[0].status.as_deref() == Some("cancelled"),
+        "{cancelled:?}"
+    );
+
+    // An active task refuses approval of its own deferred requests.
+    let running = running_task(&e, &s).await;
+    let mine = s
+        .record(
+            request(&running, ApprovalKind::Command, Some("Bash"), "git push"),
+            away(ApprovalStatus::Deferred, None),
+        )
+        .await
+        .unwrap();
+    let err = s.approve_deferred(mine.id).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("is running; approve after the task stops")),
+        "{err}"
+    );
+    assert_eq!(
+        e.store.approval(mine.id).await.unwrap().status,
+        ApprovalStatus::Deferred,
+        "still the user's"
+    );
+    let _cancelled = s.cancel(&running).await.unwrap();
+    let err = s.approve_deferred(mine.id).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("was cancelled; its deferred requests can only be rejected")),
+        "{err}"
+    );
+    stop(&s).await;
+}
+
+/// R7.2: a daemon that committed a deferred turn's work and stopped before the task
+/// went back finishes on the commit it finds: the agent does not run again.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_turn_committed_before_a_crash_is_not_run_again() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    let wt = e.store.task(&id).await.unwrap().worktree.unwrap();
+    let trailer = format!("Deferred-Approval: {}", deferred.id);
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args([
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "replayed",
+            "-m",
+            &trailer,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _approved = s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    let t = e.store.task(&id).await.unwrap();
+    assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
+    assert_eq!(e.claude.turns().len(), 1, "no turn after the commit");
+    assert_eq!(
+        events_of(&s, &id, EventKind::DeferredResumed).await.len(),
+        0,
+        "no session opened"
+    );
+    let finished = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        finished.len() == 1 && finished[0].status.as_deref() == Some("committed"),
+        "{finished:?}"
+    );
+    assert_eq!(e.store.attempts(&id).await.unwrap().len(), 1);
+    assert!(e.head_message(&id).contains(&trailer));
     stop(&s).await;
 }
