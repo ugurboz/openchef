@@ -580,32 +580,46 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     use crate::app::Modal;
     let (title, lines) = match m {
-        Modal::Approvals { index, answer } => {
+        Modal::Approvals {
+            index,
+            answer,
+            choice,
+        } => {
             let Some(a) = app.approvals.get(*index) else {
                 return;
             };
-            let question = a.kind == openchef_core::ApprovalKind::Question;
-            let keys = if question {
-                "1-9 choose · type an answer · enter send"
-            } else {
-                "1 allow · 2 deny"
-            };
-            let mut lines = crate::approving::request_lines(a);
-            if question {
-                lines.push(format!("› {}", answer.text()));
-            }
-            (
+            let lines = crate::approving::request_lines(a, *choice, answer.text());
+            let title = if app.approvals.len() > 1 {
                 format!(
-                    "request {} of {} — {keys} · tab next · esc later",
+                    "request {} of {} · tab next",
                     index + 1,
                     app.approvals.len()
-                ),
-                // Wrapped, never cut: the user must see all of what they allow.
-                wrapped(&lines, inner_width(area))
-                    .into_iter()
-                    .map(Line::raw)
-                    .collect::<Vec<_>>(),
-            )
+                )
+            } else {
+                format!("request {}", a.id)
+            };
+            // Wrapped, never cut: the user must see all of what they allow. Every row of
+            // the chosen option stays highlighted.
+            let width = inner_width(area);
+            let styled = lines
+                .iter()
+                .flat_map(|l| {
+                    let chosen = l.starts_with('❯');
+                    wrapped(std::slice::from_ref(l), width)
+                        .into_iter()
+                        .map(move |row| {
+                            if chosen {
+                                Line::styled(
+                                    row,
+                                    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+                                )
+                            } else {
+                                Line::raw(row)
+                            }
+                        })
+                })
+                .collect::<Vec<_>>();
+            (title, styled)
         }
         Modal::Model {
             settings,

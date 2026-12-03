@@ -683,8 +683,13 @@ One evaluator in the daemon decides every request from every runtime:
    OpenChef's own secrets; no history-rewriting git (§8.2).
 2. `deny` rules → deny.
 3. `ask` rules → ask.
-4. `allow` rules and mode defaults → allow.
-5. Otherwise → ask (or deny in `dontAsk`).
+4. `allow` rules and mode defaults → allow. A bare `Bash` rule allows every command,
+   run-time ones included, as in Claude Code.
+5. Commands that only read and print (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`,
+   `find` without actions, `sed -n …p`, `pwd`, `echo`, read-only `git`) → allow in
+   every mode that runs commands, `plan` included, when every file they name may be
+   read (D-056). Claude Code never asks about those either.
+6. Otherwise → ask (or deny in `dontAsk`).
 
 **Shell commands are parsed, not pattern-matched.** A command is parsed with a real POSIX
 shell parser (`brush-parser`, pure Rust; chosen by spike S4, §17) into simple commands;
@@ -702,6 +707,19 @@ dedicated thread with an 8 MiB stack (D-031). A bare redirection (`> file`) is a
 Questions (`ask_user`) and approvals go to one queue, shown in the TUI, answerable from
 the CLI (`openchef approve|deny|answer <id>`), with an OS notification when no TUI is
 attached. Unanswered requests time out after 15 min as **deny**.
+
+**Answering is Claude Code's prompt (D-056).** The TUI box shows what the agent wants,
+"Do you want to proceed?" and numbered answers picked with ↑↓ and enter or a digit:
+`1. Yes`, `2. Yes, and don't ask again for <npm test commands> in this project`,
+`3. No, and tell <agent> what to do differently (esc)`, `4. Yes, and never ask again`.
+"Don't ask again" adds the request's rules (worked out by the daemon when it asked:
+`Bash(npm test:*)`, `Edit`, `Read(//dir/**)`, `WebFetch(domain:host)`) to the project's
+`.openchef/settings.local.toml`, which the daemon lists in `.git/info/exclude`. "Never
+ask again" allows every tool (`Bash`, `Read`, `Edit`, `WebFetch`, `WebSearch`,
+`mcp__*`) in the user's `~/.openchef/settings.toml`; `openchef init` offers the same
+choice. Deny rules, the user's ask rules and the invariants still decide first. A
+running session reads the settings files again before it asks, so an answer applies
+to its next request.
 
 ### 9.3 Mapping to runtimes
 
