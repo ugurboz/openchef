@@ -1,4 +1,4 @@
-//! Keys as the TUI wants them, whatever the terminal sends (R6.6, D-055): one key per
+//! Keys as the TUI wants them, whatever the terminal sends (R6.6, D-058): one key per
 //! press, AltGr characters as typed, and a paste as one message that never submits.
 //! Pure: the input thread runs it on what crossterm reads, the tests on recorded keys.
 

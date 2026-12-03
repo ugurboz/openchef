@@ -1,4 +1,4 @@
-//! The glyph sets (R6.6, D-055): the views draw R6.7's Unicode glyphs; in a console
+//! The glyph sets (R6.6, D-058): the views draw R6.7's Unicode glyphs; in a console
 //! whose font lacks them (conhost's Consolas) the drawn screen swaps each one for a
 //! glyph Consolas has, one cell wide, so no state shows as a box or overlaps its
 //! neighbour, and states stay distinct without colour.

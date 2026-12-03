@@ -1,4 +1,4 @@
-//! The Windows console as the TUI needs it (R6.6, D-055): whether standard input is a
+//! The Windows console as the TUI needs it (R6.6, D-058): whether standard input is a
 //! console at all, and text a console program wrote in the console's code page. On
 //! other systems standard input is taken as a terminal and output as UTF-8.
 
