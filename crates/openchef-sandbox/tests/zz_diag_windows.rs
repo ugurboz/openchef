@@ -124,25 +124,91 @@ fn zz_runner_diagnosis() {
     for s in scripts {
         report += &show(&format!("after NUL: {s}"), &run(s));
     }
-    // cmd.exe's IsDriveLocked calls GetVolumeInformationW on the volume root before it
-    // runs a program: is the closed root of C: the cause?
-    let icacls =
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\icacls.exe");
-    let acl = |args: &[&str]| Command::new(&icacls).args(args).output().unwrap();
-    report += &show("root acl", &acl(&[r"C:\"]));
-    report += &show(
-        "confined volume info",
-        &run(r"C:\Windows\System32\fsutil.exe fsinfo volumeinfo C:"),
-    );
-    report += &show("grant root", &acl(&[r"C:\", "/grant", "*S-1-15-2-1:(RA)"]));
-    for s in scripts {
-        report += &show(&format!("after root: {s}"), &run(s));
+    // Which call sets "Access is denied" in the confined cmd.exe: a debugger (not
+    // confined, with symbols) follows the helper and its children.
+    let cdb = PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe");
+    report += &format!("\n### cdb exists: {}", cdb.exists());
+    if cdb.exists() {
+        let dbg_dir = tempfile::tempdir().unwrap();
+        let script = dbg_dir.path().join("trace.txt");
+        std::fs::write(
+            &script,
+            format!(
+                ".sympath srv*{}*https://msdl.microsoft.com/download/symbols\n\
+                 sxe -c \"bp ntdll!RtlSetLastWin32Error \\\".if (@rcx==5) {{.echo DENIED; |.; kb 14; gc}} .else {{gc}}\\\"; bp KERNELBASE!GetVolumeInformationW \\\".echo VOLINFO; |.; du @rcx; gc\\\"; gc\" cpr\n\
+                 sxi ld\n\
+                 sxi ibp\n\
+                 sxi epr\n\
+                 g\n",
+                dbg_dir.path().join("sym").display()
+            ),
+        )
+        .unwrap();
+        let mut child = Command::new(&cdb)
+            .arg("-o")
+            .arg("-cf")
+            .arg(&script)
+            .arg(HELPER)
+            .args([HELPER_COMMAND, "--policy", &json, "--"])
+            .arg(&cmd)
+            .args(["/d", "/s", "/c", r"C:\Windows\System32\whoami.exe"])
+            .current_dir(&ws)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Every stop that is not a breakpoint of the script goes on.
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(
+            &mut stdin,
+            "g
+"
+            .repeat(400)
+            .as_bytes(),
+        )
+        .unwrap();
+        drop(stdin);
+        let mut stdout = child.stdout.take().unwrap();
+        let out = std::thread::spawn(move || {
+            let mut text = String::new();
+            drop(std::io::Read::read_to_string(&mut stdout, &mut text));
+            text
+        });
+        for _ in 0..480 {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        drop(child.kill());
+        drop(child.wait());
+        let text = out.join().unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let keep: Vec<&str> = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| {
+                l.contains("VOLINFO")
+                    || l.contains("IsDriveLocked")
+                    || (1..=2).any(|d| {
+                        i.checked_sub(d)
+                            .is_some_and(|j| lines[j].contains("VOLINFO"))
+                    })
+            })
+            .map(|(_, l)| *l)
+            .collect();
+        report += &format!(
+            "\n### debugger ({} lines)\n{}",
+            text.lines().count(),
+            keep.join("\n")
+        );
+        let tail: Vec<&str> = text.lines().rev().take(25).collect();
+        report += &format!(
+            "\n### debugger tail\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
     }
-    report += &show("remove root", &acl(&[r"C:\", "/remove:g", "*S-1-15-2-1"]));
-    report += &show(
-        "after removal: child",
-        &run(r"C:\Windows\System32\cmd.exe /d /c exit 5"),
-    );
     release(&policy).unwrap();
     panic!("diagnosis report:{report}");
 }
