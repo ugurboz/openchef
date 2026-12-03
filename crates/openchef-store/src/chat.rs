@@ -270,4 +270,49 @@ impl Store {
         })
         .await
     }
+
+    /// Message `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for an unknown id, store failures.
+    pub async fn message(&self, id: i64) -> Result<MessageRow, Error> {
+        self.read(move |c| {
+            let raw = c
+                .query_row(
+                    &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
+                    [id],
+                    message_row,
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound(format!("message {id}")))?;
+            message_of(raw)
+        })
+        .await
+    }
+
+    /// Chef's latest message about `task`: where it presented the task's plan or
+    /// result (R7.O2, D-061).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn presented(&self, task: &str) -> Result<Option<MessageRow>, Error> {
+        let task = task.to_owned();
+        self.read(move |c| {
+            let raw = c
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE role = 'chef' AND \
+                         EXISTS (SELECT 1 FROM json_each(messages.tasks) WHERE value = ?1) \
+                         ORDER BY id DESC LIMIT 1"
+                    ),
+                    [task],
+                    message_row,
+                )
+                .optional()?;
+            raw.map(message_of).transpose()
+        })
+        .await
+    }
 }

@@ -114,20 +114,8 @@ impl Client {
 #[must_use]
 pub fn chef_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
-    let reason = json!({ "type": "string", "description": "Why, in one sentence; recorded." });
-    let tool = |name: &str, description: &str, props: serde_json::Value, required: &[&str]| {
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": props,
-                "required": required,
-                "additionalProperties": false,
-            },
-        })
-    };
-    vec![
+    let reason = reason();
+    let mut tools = vec![
         tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
@@ -177,6 +165,43 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["text"],
         ),
         tool(
+            "nominate_successor",
+            "Name the agent that should take over as Chef if your quota runs out.",
+            json!({ "agent": { "type": "string" }, "reason": reason }),
+            &["agent", "reason"],
+        ),
+    ];
+    tools.extend(office_tools());
+    tools
+}
+
+/// A tool's MCP spec.
+fn tool(
+    name: &str,
+    description: &str,
+    props: serde_json::Value,
+    required: &[&str],
+) -> serde_json::Value {
+    let mut schema = serde_json::json!({
+        "type": "object",
+        "required": required,
+        "additionalProperties": false,
+    });
+    schema["properties"] = props;
+    serde_json::json!({ "name": name, "description": description, "inputSchema": schema })
+}
+
+/// Every call names its reason; the daemon records it with the action.
+fn reason() -> serde_json::Value {
+    serde_json::json!({ "type": "string", "description": "Why, in one sentence; recorded." })
+}
+
+/// The office's tools (R7.O2): the conversation and the work it asks for.
+fn office_tools() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let reason = reason();
+    vec![
+        tool(
             "say",
             "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it.",
             json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" } }),
@@ -198,15 +223,21 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "task_status",
-            "A task's steps, attempts, verification and review findings (no diffs).",
+            "A task's steps, attempts, verification, review findings and changed files with line counts (no diffs).",
             json!({ "task": { "type": "string" } }),
             &["task"],
         ),
         tool(
-            "nominate_successor",
-            "Name the agent that should take over as Chef if your quota runs out.",
-            json!({ "agent": { "type": "string" }, "reason": reason }),
-            &["agent", "reason"],
+            "approve_plan",
+            "Approve a plan awaiting approval. consent: the id of the user's message that agreed, said after you presented the plan with say(about: task); not needed when auto_start is on.",
+            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
+            "merge_task",
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. A conflict starts a task that resolves it.",
+            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["task", "reason"],
         ),
     ]
 }

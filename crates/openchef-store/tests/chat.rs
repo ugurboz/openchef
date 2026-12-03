@@ -102,3 +102,37 @@ async fn an_unknown_conversation_is_not_found() {
     ));
     s.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_task_is_presented_by_chefs_latest_message_about_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let c = s
+        .create_conversation(Path::new("/p/a"), "plan")
+        .await
+        .unwrap();
+    assert_eq!(s.presented("t-1").await.unwrap(), None);
+    s.add_message(c.id, Role::Chef, "first plan", vec!["t-1".into()])
+        .await
+        .unwrap();
+    // A user message naming the task is not a presentation.
+    s.add_message(c.id, Role::User, "ok", vec!["t-1".into()])
+        .await
+        .unwrap();
+    let second = s
+        .add_message(
+            c.id,
+            Role::Chef,
+            "revised plan",
+            vec!["t-2".into(), "t-1".into()],
+        )
+        .await
+        .unwrap();
+    s.add_message(c.id, Role::Chef, "other task", vec!["t-10".into()])
+        .await
+        .unwrap();
+    assert_eq!(s.presented("t-1").await.unwrap(), Some(second.clone()));
+    assert_eq!(s.message(second.id).await.unwrap(), second);
+    assert!(matches!(s.message(999).await, Err(Error::NotFound(_))));
+    s.close().await.unwrap();
+}

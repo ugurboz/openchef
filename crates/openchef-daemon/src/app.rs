@@ -119,6 +119,8 @@ async fn services(
     let chat = crate::chat::Chat::new(service.clone());
     let hands = crate::chef::Hands {
         chat: Some(chat.clone()),
+        auto_start: cfg.chef.auto_start,
+        merge: cfg.chef.merge,
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
