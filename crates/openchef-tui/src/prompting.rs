@@ -121,21 +121,34 @@ impl App {
     }
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
-        if let Command::Pipeline(prompt) | Command::Run(prompt) = &c
-            && let Some(dir) =
-                crate::folders::named(prompt, std::path::Path::new(&self.cwd), &self.roots)
-        {
-            self.offer = Some(crate::app::Offer {
-                dir: dir.to_string_lossy().into_owned(),
+        if let Command::Pipeline(prompt) | Command::Run(prompt) = &c {
+            let text = prompt.clone();
+            return vec![Cmd::FindProject {
                 request: c,
-            });
-            return Vec::new();
+                text,
+                cwd: self.cwd.clone(),
+            }];
         }
         self.start(c)
     }
 
-    /// `enter` runs the offered request in the folder it named, `esc` here; other keys
-    /// leave the question open (D-049).
+    /// The daemon's answer to [`Cmd::FindProject`]: offer the projects the request
+    /// named, or run it where the TUI is (D-053).
+    pub(crate) fn projects_found(&mut self, request: Command, dirs: Vec<String>) -> Vec<Cmd> {
+        if dirs.is_empty() {
+            return self.start(request);
+        }
+        self.offer = Some(crate::app::Offer {
+            dirs,
+            at: 0,
+            request,
+        });
+        Vec::new()
+    }
+
+    /// `enter` runs the offered request in the folder it named, `tab` shows the next
+    /// project it may mean, `esc` runs it here; other keys leave the question open
+    /// (D-049, D-053).
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "crossterm's KeyCode: only enter and esc answer"
@@ -146,9 +159,19 @@ impl App {
         };
         match k {
             KeyCode::Enter => {
-                let mut cmds = self.move_to(std::path::Path::new(&offer.dir));
+                let mut cmds = offer
+                    .dirs
+                    .get(offer.at)
+                    .map_or_else(Vec::new, |dir| self.move_to(std::path::Path::new(dir)));
                 cmds.extend(self.start(offer.request));
                 cmds
+            }
+            KeyCode::Tab => {
+                self.offer = Some(crate::app::Offer {
+                    at: (offer.at + 1) % offer.dirs.len().max(1),
+                    ..offer
+                });
+                Vec::new()
             }
             KeyCode::Esc => self.start(offer.request),
             _ => {

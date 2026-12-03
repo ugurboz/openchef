@@ -692,9 +692,15 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
     if let Some(o) = &app.offer {
+        let dir = o.dirs.get(o.at).map_or("", String::as_str);
+        let more = if o.dirs.len() > 1 {
+            format!(" · tab other ({}/{})", o.at + 1, o.dirs.len())
+        } else {
+            String::new()
+        };
         f.render_widget(
             Paragraph::new(Line::styled(
-                format!(" work in {}? enter yes · esc stay", short_dir(&o.dir)),
+                format!(" work in {}? enter yes{more} · esc stay", short_dir(dir)),
                 Style::new().fg(Color::Yellow),
             )),
             area,
