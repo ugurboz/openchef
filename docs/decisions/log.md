@@ -1393,3 +1393,29 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   rules beside it are a configuration error; the daemon log and `doctor` warn.
 - **Consequences:** the README's unattended section (R8) documents it with the
   responsibility notice.
+
+## D-059 — The office's conversations: stored per project, one message stream, the user first
+*2026-12-03 · lead decision (R7.O1; design in `docs/plan/2026-12-03-chef-office-design.md`)*
+
+- **Context:** R7.O makes the TUI's input a conversation with Chef. The daemon must keep
+  conversations per project folder (Claude Code's `/resume`, `--continue`), stream new
+  messages to viewers and make a user message Chef's first concern.
+- **Options:** (a) messages as task events in `events.jsonl`; (b) `conversations` and
+  `messages` tables, a `chat/watch` that returns the history then streams; (c) a
+  daemon-wide notification every connection receives.
+- **Challenge:** (a) a conversation outlives and spans tasks; it has no task to hang
+  on. (c) sends every project's chat to every client and leaves the replay/live gap
+  to the client.
+- **Decision:** (b). A conversation's folder is the project as tasks record it (a
+  repository's root, else the folder resolved), so a message from `src/` lands in the
+  repository's conversation. `chat/watch` subscribes before it reads, then forwards
+  only messages newer than the last one it returned: no gap, no duplicate. One
+  notification, `chat/message`, carries both sides; `role` (`user` or `chef`) tells
+  them apart instead of two event kinds. `chat/list` orders by the last message's id,
+  not its time, since two messages can share a clock tick. The user's message is
+  stored first, then handed to Chef; Chef's next turn starts with every message said
+  since its last turn, before the digest, and no heartbeat starts while one waits. A
+  turn under way is not interrupted: Chef answers right after it.
+- **Consequences:** Chef answers with `say` from R7.O2, which records through
+  `Service::chef_said` and the same stream. The TUI (R7.O4) and `openchef chat`
+  (R7.O6) build on `chat/*`.
