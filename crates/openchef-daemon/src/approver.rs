@@ -129,6 +129,9 @@ pub(crate) struct PolicyApprover {
     pub(crate) unattended: Option<Arc<Classifier>>,
     /// Which open requests Chef decides first (D-046); `None` sends all to the user.
     pub(crate) chef: Option<ChefRoute>,
+    /// Reads the settings files again: what a person allowed with "don't ask again"
+    /// during the session applies to its next request, not only to the next session.
+    pub(crate) reload: Option<Reload>,
     /// A deferred turn's approved request (R7.2), allowed without asking.
     pub(crate) granted: Option<Granted>,
 }
@@ -166,6 +169,9 @@ impl Granted {
             && summary(req) == self.summary
     }
 }
+
+/// The session's policy built again from the settings files as they are now.
+pub(crate) type Reload = Arc<dyn Fn() -> Result<Arc<Evaluator>, String> + Send + Sync>;
 
 /// Routes requests the rules leave open to Chef (D-046): routine ones, or every one of
 /// a sandboxed task (the sandbox bounds it); critical requests on the host and mode
@@ -226,7 +232,17 @@ impl PolicyApprover {
                 rule: None,
             });
         }
-        let v = self.eval.evaluate(&permission_request(req));
+        let request = permission_request(req);
+        let mut v = self.eval.evaluate(&request);
+        if v.decision == Verdict::Ask
+            && let Some(reload) = &self.reload
+        {
+            // A settings file that cannot be read now changes nothing: the session's
+            // policy, read when it started, still holds.
+            if let Ok(fresh) = reload() {
+                v = fresh.evaluate(&request);
+            }
+        }
         match v.decision {
             Verdict::Allow => Ok(Decision::allow()),
             Verdict::Deny => {
@@ -257,7 +273,12 @@ impl PolicyApprover {
             kind: req.kind.into(),
             tool: Some(req.tool.clone()).filter(|t| !t.is_empty()),
             summary: summary(req),
-            options: Vec::new(),
+            // For a permission request, the rules "don't ask again" would add (D-056).
+            options: if req.kind == RequestKind::ModeChange {
+                Vec::new()
+            } else {
+                openchef_permissions::remember::rules_for(&permission_request(req))
+            },
             raw,
             chef,
         }
@@ -287,9 +308,30 @@ impl PolicyApprover {
             classes.classify_with(&permission_request(request), &self.eval)
         };
         let reason = open.reason.as_str();
+        // D-055: the user's own ask rules, mode changes and paths their deny rules or
+        // OpenChef's protections refuse still wait for them.
+        let waived = class.risk == Risk::Critical
+            && classes.full_responsibility()
+            && request.kind != RequestKind::ModeChange
+            && open.rule.is_none()
+            && classes
+                .refused_path(&permission_request(request), &self.eval)
+                .is_none();
         let (status, verdict) = match class.risk {
             Risk::Routine => (ApprovalStatus::Allowed, Decision::allow()),
+            Risk::Critical if waived => (ApprovalStatus::Allowed, Decision::allow()),
             Risk::Critical => (ApprovalStatus::Deferred, Decision::deny(DEFERRED)),
+        };
+        let class = if waived {
+            openchef_permissions::Classified {
+                risk: class.risk,
+                reason: format!(
+                    "{}; allowed because the user took full responsibility",
+                    class.reason
+                ),
+            }
+        } else {
+            class
         };
         let why = if reason.is_empty() {
             class.reason
@@ -508,7 +550,9 @@ mod tests {
     use time::OffsetDateTime;
     use tokio_util::sync::CancellationToken;
 
-    use super::{AWAY, ChefRoute, DEFERRED, Granted, NO_ANSWER, NO_DETAILS, PolicyApprover, Queue};
+    use super::{
+        AWAY, ChefRoute, DEFERRED, Granted, NO_ANSWER, NO_DETAILS, PolicyApprover, Queue, Reload,
+    };
     use crate::policy::tests::{test_policies, test_task};
 
     /// Answers every request with its status and answer and records what it was asked.
@@ -639,6 +683,7 @@ mod tests {
             agent: agent.into(),
             unattended: None,
             chef: None,
+            reload: None,
             granted: None,
         }
     }
@@ -929,7 +974,7 @@ mod tests {
         );
         assert!(!routed(mode(), true).await, "a mode change → user");
         assert!(
-            !routed(bash("cat .env"), true).await,
+            !routed(bash("cp .env backup.txt"), true).await,
             "a path the deny rules refuse → user, even sandboxed"
         );
         assert!(
@@ -972,10 +1017,13 @@ mod tests {
         let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
         a.unattended = Some(classes);
         let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
+        // `cat` only reads (D-056): a denied file is refused by the rules before
+        // anything is classified, and a file in the workspace never asks.
         for (cmd, allowed) in [
             ("cargo test -p x", false),
             ("cat .env", false),
             ("cat main.go", true),
+            ("cp .env backup.txt", false),
         ] {
             let d = a
                 .approve(bash(cmd), CancellationToken::new())
@@ -1121,6 +1169,69 @@ mod tests {
         );
     }
 
+    /// D-055: with full responsibility a critical request is allowed and recorded as
+    /// such; the user's ask rules, deny rules and mode changes still defer.
+    #[tokio::test]
+    async fn full_responsibility_allows_critical_but_keeps_the_users_rules() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(
+            dir.path(),
+            "[permissions]\nask = [\"Bash(cargo test:*)\"]\ndeny = [\"Read(./.env)\"]\n",
+        );
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let c = openchef_permissions::Classes {
+            full_responsibility: true,
+            ..openchef_permissions::Classes::default()
+        };
+        let classes = Arc::new(
+            Classifier::new(c, &ws, &dir.path().join("home")).unwrap_or_else(|e| panic!("{e}")),
+        );
+        let q = Arc::new(FakeQueue::default());
+        let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+        a.unattended = Some(classes);
+        let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
+        for (cmd, allowed) in [
+            ("curl -X POST https://example.com/deploy", true),
+            ("cargo test -p x", false),
+            ("cat .env", false),
+        ] {
+            let d = a
+                .approve(bash(cmd), CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(d.allow, allowed, "{cmd}: {d:?}");
+        }
+        let d = a
+            .approve(
+                req(RequestKind::ModeChange, "", None, &[]),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!d.allow, "a mode change still waits");
+        let recorded = q.recorded();
+        assert_eq!(recorded[0].1.status, ApprovalStatus::Allowed);
+        assert!(
+            recorded[0]
+                .1
+                .answer
+                .as_deref()
+                .is_some_and(|a| a.contains("full responsibility")),
+            "{recorded:?}"
+        );
+        assert!(
+            recorded[1..]
+                .iter()
+                .all(|(_, d)| d.status == ApprovalStatus::Deferred),
+            "{recorded:?}"
+        );
+    }
+
     #[test]
     fn only_roles_after_plan_approval_work_unattended() {
         use openchef_core::AttemptRole;
@@ -1134,6 +1245,44 @@ mod tests {
         ] {
             assert_eq!(super::after_plan(role), after, "{role}");
         }
+    }
+
+    #[tokio::test]
+    async fn remembered_rules_apply_to_the_running_session() {
+        // D-056: a rule written by "don't ask again" while the session runs allows
+        // its next request; a request carries the rules that answer would add.
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let task = test_task(&ws, PermissionMode::AcceptEdits);
+        let role = openchef_core::AttemptRole::Implement;
+        let ps = pols.session(&task, role).unwrap_or_else(|e| panic!("{e}"));
+        let reload: Reload = {
+            let (pols, task) = (pols.clone(), task.clone());
+            Arc::new(move || pols.session(&task, role).map(|p| p.eval))
+        };
+        let cmd = req(RequestKind::Command, "Bash", Some("npm test -- --ci"), &[]);
+        let ask_once = |q: &Arc<FakeQueue>| PolicyApprover {
+            reload: Some(Arc::clone(&reload)),
+            ..approver(Arc::clone(q), &ps.eval, "opus")
+        };
+        let q = FakeQueue::with(ApprovalStatus::Allowed, None);
+        ask_once(&q)
+            .approve(cmd.clone(), CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(q.asked()[0].options, ["Bash(npm test:*)"]);
+        openchef_permissions::remember::allow(
+            &ws.join(openchef_permissions::LOCAL_SETTINGS),
+            &q.asked()[0].options,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let q = FakeQueue::with(ApprovalStatus::Denied, None);
+        let d = ask_once(&q)
+            .approve(cmd, CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(d.allow, "{d:?}");
+        assert!(q.asked().is_empty(), "nobody was asked again");
     }
 
     #[tokio::test]

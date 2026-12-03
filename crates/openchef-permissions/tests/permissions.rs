@@ -169,7 +169,12 @@ fn split_commands() {
 fn bypass_corpus() {
     let e = evaluator(policy(
         PermissionMode::Manual,
-        &["Bash(go test:*)", "Bash(pytest:*)", "Bash(ls)"],
+        &[
+            "Bash(go test:*)",
+            "Bash(pytest:*)",
+            "Bash(ls)",
+            "Bash(npm test)",
+        ],
         &[],
         &["Bash(curl:*)", "Bash(rm:*)", "Read(./.env)"],
     ));
@@ -227,7 +232,7 @@ fn bypass_corpus() {
         assert_eq!(v.decision, Decision::Allow, "{cmd:?}: {}", v.reason);
     }
     assert_eq!(
-        e.evaluate(&bash("ls -la")).decision,
+        e.evaluate(&bash("npm test --watch")).decision,
         Decision::Ask,
         "an exact rule matched a longer command"
     );
@@ -255,7 +260,7 @@ fn bash_wildcard_and_prefix() {
     ] {
         assert_eq!(e.evaluate(&bash(c)).decision, Decision::Allow, "{c:?}");
     }
-    for c in ["npm install", "npm run", "git diffx", "git status"] {
+    for c in ["npm install", "npm run", "git diffx", "git fetch"] {
         assert_eq!(e.evaluate(&bash(c)).decision, Decision::Ask, "{c:?}");
     }
 }
@@ -426,7 +431,11 @@ fn load_settings() {
     assert_eq!((p.allow.len(), p.ask.len(), p.deny.len()), (1, 1, 1));
 
     let none = load(Some(&dir.path().join("missing.toml")), None).unwrap();
-    assert_eq!(none.mode, PermissionMode::Manual);
+    assert_eq!(
+        none.mode,
+        PermissionMode::AcceptEdits,
+        "D-057: the default mode"
+    );
 
     write(
         &repo.join(LOCAL_SETTINGS),
@@ -684,5 +693,86 @@ fn verbatim_workspace_paths() {
     ];
     for (req, want) in cases {
         assert_eq!(e.evaluate(&req).decision, want, "{req:?}");
+    }
+}
+
+#[test]
+fn read_only_commands_never_ask() {
+    // D-056: like Claude Code, commands that only read and print run without asking,
+    // in every mode that can run commands, plan included.
+    for mode in [
+        PermissionMode::Manual,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Plan,
+    ] {
+        let e = evaluator(policy(mode, &[], &[], &[]));
+        for c in [
+            "ls -la",
+            "cat README.md",
+            "head -n 20 src/main.rs",
+            "rg -ni 'deneme' . --glob '!.git/**'",
+            "grep -rn foo src",
+            "find . -name '*.rs'",
+            "sed -n '1,240p' shop.py",
+            "git status",
+            "git log --oneline -5",
+            "pwd && rg --files -g 'AGENTS.md' -g 'README*'",
+            // Codex wraps every command in a login shell.
+            "/bin/zsh -lc \"ls -la && cat README.md && rg -ni 'deneme' . --glob '\"'!'\"\\\\.git/**'\"",
+        ] {
+            let v = e.evaluate(&bash(c));
+            assert_eq!(v.decision, Decision::Allow, "{mode} {c:?}: {}", v.reason);
+        }
+    }
+}
+
+#[test]
+fn read_only_commands_still_ask_or_deny_by_path_and_rule() {
+    let e = evaluator(policy(
+        PermissionMode::Manual,
+        &[],
+        &["Bash(git log:*)"],
+        &["Read(./.env)"],
+    ));
+    for (c, want) in [
+        // Outside the workspace a read still asks.
+        ("cat /etc/hosts", Decision::Ask),
+        // OpenChef's own files and denied paths stay refused.
+        (
+            &*format!("cat {}/.openchef/state.db", home()),
+            Decision::Deny,
+        ),
+        ("cat .env", Decision::Deny),
+        // The user's ask rule wins over the read-only pass.
+        ("git log -1", Decision::Ask),
+        // Anything that writes or runs another program is not read-only.
+        ("sed -i s/a/b/ x.txt", Decision::Ask),
+        ("find . -delete", Decision::Ask),
+        ("find . -exec rm {} ;", Decision::Ask),
+        ("cat a > b", Decision::Ask),
+        ("ls && touch x", Decision::Ask),
+        ("git fetch origin", Decision::Ask),
+        ("cat $FILE", Decision::Ask),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+}
+
+#[test]
+fn bare_bash_rule_allows_every_command() {
+    // D-056: a bare `Bash` allow rule allows any command, run-time ones too, as in
+    // Claude Code; deny rules and invariants still win.
+    let e = evaluator(policy(
+        PermissionMode::Manual,
+        &["Bash"],
+        &[],
+        &["Bash(rm:*)"],
+    ));
+    for c in ["npm install", "cat $FILE", "make deploy"] {
+        assert_eq!(e.evaluate(&bash(c)).decision, Decision::Allow, "{c:?}");
+    }
+    for c in ["rm -rf $DIR", "git push --force", "git reset --hard"] {
+        assert_eq!(e.evaluate(&bash(c)).decision, Decision::Deny, "{c:?}");
     }
 }

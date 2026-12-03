@@ -31,7 +31,9 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            mode: PermissionMode::Manual,
+            // A task works in its own worktree or a shadow-tracked folder, so file edits
+            // are undoable and need no question by default (D-057).
+            mode: PermissionMode::AcceptEdits,
             allow: Vec::new(),
             ask: Vec::new(),
             deny: Vec::new(),
@@ -61,7 +63,7 @@ struct Permissions {
 
 /// Merges the user settings file and the repository's project and local files, in
 /// that order: rules accumulate and the most specific file's `defaultMode` wins.
-/// Missing files are skipped; with none the mode is manual.
+/// Missing files are skipped; with none the mode is acceptEdits.
 ///
 /// # Errors
 ///

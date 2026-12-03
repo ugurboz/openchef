@@ -110,6 +110,11 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
+    // "Never ask again" writes the user's settings file (D-056).
+    methods.extend(crate::approvals::approval_methods_with(
+        service.clone(),
+        Some(paths.settings.clone()),
+    ));
     methods.extend(quota_methods(quota.clone()));
     let hands = crate::chef::Hands {
         chef: chef.clone(),
@@ -220,6 +225,27 @@ fn start_chef(
     )
 }
 
+/// The unattended risk classes, checked once at start: a bad rule must not surface
+/// only when a task is away. The daemon log warns while the user has taken full
+/// responsibility (D-055).
+fn unattended_classes(
+    u: &openchef_config::Unattended,
+) -> Result<openchef_permissions::Classes, String> {
+    let mut classes = openchef_permissions::Classes::parse(&u.routine, &u.critical)
+        .map_err(|e| format!("config [unattended]: {e}"))?;
+    classes.full_responsibility = u.full_responsibility;
+    if classes.full_responsibility {
+        use std::io::Write as _;
+        // The daemon log is best effort; `doctor` says it too.
+        let _logged = writeln!(
+            std::io::stderr(),
+            "{}",
+            openchef_config::FULL_RESPONSIBILITY_WARNING
+        );
+    }
+    Ok(classes)
+}
+
 fn build(
     cfg: &Config,
     paths: &Paths,
@@ -234,10 +260,7 @@ fn build(
 
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
     let policies = Policies::new(paths)?;
-    // Checked once at start: a bad rule must not surface only when a task is away.
-    let classes =
-        openchef_permissions::Classes::parse(&cfg.unattended.routine, &cfg.unattended.critical)
-            .map_err(|e| format!("config [unattended]: {e}"))?;
+    let classes = unattended_classes(&cfg.unattended)?;
     let queue = LateQueue::default();
     let exe =
         std::env::current_exe().map_err(|e| format!("locate the openchef executable: {e}"))?;
@@ -393,6 +416,7 @@ impl SessionDeps {
                     sandboxed: t.backend == Backend::Sandbox,
                     ready: Arc::clone(&self.chef_ready),
                 }),
+                reload: Some(self.reload(t, role)),
                 granted: granted.and_then(Granted::of),
             }),
             ask_user: Some(self.ask_user(t, a)),
@@ -400,6 +424,13 @@ impl SessionDeps {
             on_spawn: None,
             confine,
         })
+    }
+
+    /// Builds the session's policy again from the settings files (D-056).
+    fn reload(&self, t: &Task, role: AttemptRole) -> crate::approver::Reload {
+        let policies = self.policies.clone();
+        let task = t.clone();
+        Arc::new(move || policies.session(&task, role).map(|p| p.eval))
     }
 
     /// An unattended task's classifier over its worktree (D-044), for the roles that

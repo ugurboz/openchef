@@ -44,6 +44,9 @@ pub(crate) struct Report {
     /// version); absent when no daemon runs. Like `probes`, it never affects `healthy`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) probes_error: Option<String>,
+    /// `[unattended] i_take_full_responsibility` is on (D-055); shown only then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) full_responsibility: bool,
     pub(crate) healthy: bool,
 }
 
@@ -75,7 +78,11 @@ fn sandbox(deps: &Deps) -> SandboxReport {
 }
 
 pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
-    let config = match Config::load(&paths.config) {
+    let loaded = Config::load(&paths.config);
+    let full_responsibility = loaded
+        .as_ref()
+        .is_ok_and(|c| c.unattended.full_responsibility);
+    let config = match loaded {
         Ok(_) => ConfigReport {
             status: ConfigStatus::Valid,
             problems: Vec::new(),
@@ -108,6 +115,7 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
             .map_or_else(openchef_procs::awake_check, |probe| probe()),
         probes: daemon.probes,
         probes_error: daemon.error,
+        full_responsibility,
         healthy,
     }
 }
@@ -269,6 +277,9 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         )?;
     }
     render_awake(out, &r.keep_awake)?;
+    if r.full_responsibility {
+        writeln!(out, "\n{}", openchef_config::FULL_RESPONSIBILITY_WARNING)?;
+    }
     if !r.healthy {
         if r.config.status == ConfigStatus::Invalid {
             writeln!(
@@ -356,8 +367,32 @@ mod tests {
             },
             probes: Vec::new(),
             probes_error: None,
+            full_responsibility: false,
             healthy: true,
         }
+    }
+
+    /// D-055: `doctor` warns while the user has taken full responsibility, and says
+    /// nothing otherwise.
+    #[test]
+    fn doctor_warns_about_full_responsibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = report_in(dir.path());
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        assert!(
+            !String::from_utf8(out)
+                .unwrap()
+                .contains("full_responsibility")
+        );
+        r.full_responsibility = true;
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains(openchef_config::FULL_RESPONSIBILITY_WARNING)
+        );
     }
 
     #[test]

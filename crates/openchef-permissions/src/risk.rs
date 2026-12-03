@@ -73,6 +73,10 @@ pub struct Classes {
     pub routine: Vec<Rule>,
     /// Requests always deferred; they win over `routine`.
     pub critical: Vec<Rule>,
+    /// The user took full responsibility (D-055): an unattended task's critical
+    /// requests are allowed instead of deferred. Classification itself is unchanged,
+    /// so Chef and the report still see what is critical.
+    pub full_responsibility: bool,
 }
 
 impl Classes {
@@ -91,6 +95,7 @@ impl Classes {
         Ok(Self {
             routine: parse(routine)?,
             critical: parse(critical)?,
+            full_responsibility: false,
         })
     }
 }
@@ -188,6 +193,12 @@ impl Classifier {
             workspace: workspace.to_path_buf(),
             home: home.to_path_buf(),
         })
+    }
+
+    /// Whether the user took full responsibility for unattended work (D-055).
+    #[must_use]
+    pub const fn full_responsibility(&self) -> bool {
+        self.classes.full_responsibility
     }
 
     /// Classifies one request on its own, without a session's policy.
@@ -427,6 +438,33 @@ impl Access {
             Self::Write => "Write",
         }
     }
+}
+
+/// Programs that only read and print once their arguments parse: no option they accept
+/// writes a file or runs another program (D-056).
+const READ_ONLY: &[&str] = &[
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "find", "sed", "git",
+];
+
+/// The files a simple command reads when all it does is read and print (D-056), as in
+/// Claude Code, which never asks about those; `None` for anything else. The caller
+/// still checks every returned path, so reading outside the workspace still asks.
+pub(crate) fn read_only(s: &Simple) -> Option<Vec<String>> {
+    let program = s.args.first()?;
+    if !READ_ONLY.contains(&program.as_str()) || s.dynamic || !s.writes.is_empty() {
+        return None;
+    }
+    let named = builtin(s).ok()?;
+    if !named.writes.is_empty() {
+        return None;
+    }
+    Some(
+        named
+            .reads
+            .into_iter()
+            .chain(s.reads.iter().cloned())
+            .collect(),
+    )
 }
 
 /// The paths a known simple command reads and writes; `Err` says why it is not routine.

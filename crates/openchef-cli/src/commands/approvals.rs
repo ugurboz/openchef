@@ -177,7 +177,14 @@ pub(crate) fn decide(
     let text = (!words.is_empty()).then(|| words.join(" "));
     client_runtime()?.block_on(async {
         let c = dial(paths).await?;
-        let result = c.decide(&DecideParams { id, verdict, text }).await;
+        let result = c
+            .decide(&DecideParams {
+                id,
+                verdict,
+                text,
+                remember: None,
+            })
+            .await;
         c.close();
         let a = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
         report(out, json, &a, &format!("request {} {}", a.id, a.status))?;
