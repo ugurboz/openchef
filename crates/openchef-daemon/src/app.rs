@@ -116,13 +116,23 @@ async fn services(
         Some(paths.settings.clone()),
     ));
     methods.extend(quota_methods(quota.clone()));
+    let chat = crate::chat::Chat::new(service.clone());
     let hands = crate::chef::Hands {
+        chat: Some(chat.clone()),
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
         agents: cfg.agents.keys().cloned().collect(),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    let on_said: crate::chat::OnSaid = {
+        let chef = chef.clone();
+        Arc::new(move |said| {
+            let chef = chef.clone();
+            Box::pin(async move { chef.said(said).await })
+        })
+    };
+    methods.extend(crate::chat::chat_methods(chat, on_said));
     methods.extend(crate::projects::project_methods(
         service.clone(),
         &cfg.workspace.roots,

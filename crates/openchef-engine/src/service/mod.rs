@@ -5,6 +5,7 @@
 //! sockets or terminals.
 
 mod approvals;
+mod chat;
 mod events;
 mod report;
 

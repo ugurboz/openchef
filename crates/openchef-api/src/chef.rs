@@ -177,6 +177,32 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["text"],
         ),
         tool(
+            "say",
+            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it.",
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" } }),
+            &["conversation", "text"],
+        ),
+        tool(
+            "start_task",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI/model you chose; the router may refuse it. importance: low|normal|high|critical. mode: isolated|team.",
+            json!({
+                "conversation": { "type": "integer" },
+                "prompt": { "type": "string" },
+                "kind": { "type": "string", "enum": ["run", "pipeline"] },
+                "agent": { "type": "string" },
+                "importance": { "type": "string" },
+                "mode": { "type": "string" },
+                "reason": reason,
+            }),
+            &["conversation", "prompt", "kind", "reason"],
+        ),
+        tool(
+            "task_status",
+            "A task's steps, attempts, verification and review findings (no diffs).",
+            json!({ "task": { "type": "string" } }),
+            &["task"],
+        ),
+        tool(
             "nominate_successor",
             "Name the agent that should take over as Chef if your quota runs out.",
             json!({ "agent": { "type": "string" }, "reason": reason }),
