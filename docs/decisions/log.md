@@ -1414,7 +1414,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
 - **Decision:** (b), (d), (f). `Glyphs { Unicode, Console }` swaps each glyph Consolas
   lacks after the screen is drawn; `auto` is Unicode on unix, in Windows Terminal
   (`WT_SESSION`) and VS Code, and the console set elsewhere on Windows. Windows pastes
-  become one `Msg::Paste`; unix asks for bracketed paste. A paste is one line in the
+  become one `Msg::Paste`; unix asks for bracketed paste. A console writes a paste
+  line by line (a pasted LF arrives as `ctrl+enter`), so a burst of characters ending a
+  line waits 30 ms for the rest before it is judged. A paste is one line in the
   input or a question's answer and never submits or picks a choice. Keys pass one
   normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). A standard
   input that is not a console is refused before raw mode; a console without VT draws

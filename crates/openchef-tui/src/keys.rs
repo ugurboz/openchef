@@ -119,6 +119,39 @@ pub const PASTE_MIN: usize = 8;
 /// A burst this soon after a paste continues it (a paste the reader split in two).
 pub const PASTE_TAIL: Duration = Duration::from_millis(100);
 
+/// How long the reader waits for the rest of a burst that ends a line. A console
+/// writes a paste in pieces, one per line (`ConPTY` sends each LF's `ctrl` as keys of
+/// its own), so a short first line would otherwise look typed and submit.
+pub const PASTE_GAP: Duration = Duration::from_millis(30);
+
+/// Whether a burst may be the first piece of a paste: characters and then a line
+/// break, which a person cannot type in one read. The reader then waits
+/// [`PASTE_GAP`] for the rest before the burst is judged.
+#[must_use]
+#[allow(
+    clippy::wildcard_enum_match_arm,
+    reason = "crossterm's KeyCode: any other key means the burst was typed"
+)]
+pub fn may_continue(keys: &[KeyEvent]) -> bool {
+    let mut seen_char = false;
+    let mut ends_line = false;
+    for k in keys {
+        match k.code {
+            KeyCode::Modifier(_) => {}
+            KeyCode::Enter => ends_line = seen_char,
+            KeyCode::Char('j') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                ends_line = seen_char;
+            }
+            KeyCode::Char(_) => {
+                seen_char = true;
+                ends_line = false;
+            }
+            _ => return false,
+        }
+    }
+    ends_line
+}
+
 /// Groups the keys that were waiting together (a burst) into messages: a paste becomes
 /// one [`Msg::Paste`], anything else stays keys. A person types one key at a time; a
 /// terminal that cannot mark a paste (Windows) delivers it as one burst.
@@ -166,6 +199,10 @@ fn pasted(keys: &[KeyEvent], tail: bool) -> Option<String> {
     let mut enter_then_char = false;
     let mut after_cr = false;
     for k in keys {
+        // The console reports the `ctrl` of each pasted LF as a key of its own.
+        if matches!(k.code, KeyCode::Modifier(_)) {
+            continue;
+        }
         if cr(k) || lf(k) {
             if !(after_cr && lf(k)) {
                 text.push('\n');
@@ -211,9 +248,9 @@ pub fn one_line(text: &str) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
 
-    use super::{Normaliser, PASTE_TAIL, Paster, Platform, one_line};
+    use super::{Normaliser, PASTE_TAIL, Paster, Platform, may_continue, one_line};
     use crate::app::Msg;
 
     fn press(code: KeyCode, m: KeyModifiers) -> KeyEvent {
@@ -340,6 +377,7 @@ mod tests {
         let now = Instant::now();
         let ctrl = KeyModifiers::CONTROL;
         let mut keys = typed("first line\n");
+        keys.push(press(KeyCode::Modifier(ModifierKeyCode::LeftControl), ctrl));
         keys.push(press(KeyCode::Char('j'), ctrl));
         keys.extend(typed("second"));
         keys.push(press(KeyCode::Enter, ctrl));
@@ -355,6 +393,26 @@ mod tests {
             alone.into_iter().map(Msg::Key).collect::<Vec<_>>(),
             "a typed ctrl+j stays a key"
         );
+    }
+
+    /// A console's first piece of a pasted short line waits for the rest; typed keys
+    /// and a lone `enter` do not.
+    #[test]
+    fn a_line_and_its_break_may_continue() {
+        assert!(may_continue(&typed("/layout\n")));
+        let mut lf = typed("ls");
+        lf.push(press(
+            KeyCode::Modifier(ModifierKeyCode::LeftControl),
+            KeyModifiers::CONTROL,
+        ));
+        lf.push(press(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(may_continue(&lf));
+        assert!(!may_continue(&typed("\n")), "a lone enter is typed");
+        assert!(!may_continue(&typed("ls")), "no line break yet");
+        assert!(!may_continue(&typed("ls\nx")), "the line goes on");
+        let mut arrow = typed("ls\n");
+        arrow.push(press(KeyCode::Up, KeyModifiers::NONE));
+        assert!(!may_continue(&arrow));
     }
 
     #[test]

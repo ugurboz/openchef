@@ -492,7 +492,12 @@ fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
             }
             _ => {}
         }
-        if !crossterm::event::poll(Duration::ZERO).ok()? {
+        if crossterm::event::poll(Duration::ZERO).ok()? {
+            continue;
+        }
+        // A console writes a paste line by line: wait briefly for the next piece.
+        let piece = Platform::current() == Platform::Windows && crate::keys::may_continue(&burst);
+        if !piece || !crossterm::event::poll(crate::keys::PASTE_GAP).ok()? {
             break;
         }
     }
