@@ -11,7 +11,7 @@ expression: "screen(&app, 120, 24)"
                                     ╭─┴─╮   ╭─┴─╮                                   │ type a request below to start one
                                     ◉   ○   ○   ○                                   │
                                                                                     │
-                             large folder — not tracked                             │
+                 home folder — name a project to work in it, or /cd                 │
                                                                                     │
                What should we build? Type it below; OpenChef plans it.              │
                                                                                     │

@@ -56,6 +56,13 @@ pub enum Msg {
     },
     /// A daemon call failed; the message is for the user.
     Failed(String),
+    /// The projects a request named (D-053), best first; empty runs it where it is.
+    Projects {
+        /// The request.
+        request: crate::input::Command,
+        /// The projects' folders.
+        dirs: Vec<String>,
+    },
     /// A task was started from the input line.
     Started(Box<TaskWire>),
     /// A task action finished; what to tell the user.
@@ -82,8 +89,10 @@ pub enum Msg {
 /// A request that named another folder: `enter` runs it there, `esc` here (D-049).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
-    /// The folder the request named.
-    pub dir: String,
+    /// The folders the request named, best first.
+    pub dirs: Vec<String>,
+    /// The one `enter` moves to.
+    pub at: usize,
     /// The request, as parsed.
     pub request: crate::input::Command,
 }
@@ -150,6 +159,15 @@ pub enum Cmd {
     StatusLine(String),
     /// Keep a submitted line in the history file (handled by the session).
     Remember(String),
+    /// Look for the projects a request names before running it (D-053).
+    FindProject {
+        /// The request.
+        request: crate::input::Command,
+        /// Its text.
+        text: String,
+        /// The folder it would run in.
+        cwd: String,
+    },
 }
 
 /// Which pane keys go to.
@@ -292,8 +310,6 @@ pub struct App {
     pub options: Options,
     /// The directory new tasks run on (the TUI's working directory, or `/cd`).
     pub cwd: String,
-    /// Where projects a request names are looked for (`[workspace] roots`).
-    pub roots: Vec<std::path::PathBuf>,
     /// A request waiting for the user to say where it runs (D-049).
     pub offer: Option<Offer>,
     /// A box over the panes.
@@ -391,7 +407,6 @@ impl Default for App {
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
-            roots: Vec::new(),
             offer: None,
             popup: None,
             approvals: Vec::new(),
@@ -518,6 +533,7 @@ impl App {
                 self.notice = Some(why);
                 Vec::new()
             }
+            Msg::Projects { request, dirs } => self.projects_found(request, dirs),
             Msg::Started(t) => {
                 let mut cmds = self.open_id(&t.id);
                 self.focus = Focus::Input; // keep typing, as Claude Code

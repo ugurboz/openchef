@@ -294,6 +294,15 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
+        Cmd::FindProject { request, text, cwd } => {
+            let params = openchef_api::FindProjectParams { text, cwd };
+            // Without an answer the request still runs where the user is.
+            let dirs = client.find_projects(&params).await.map_or_else(
+                |_| Vec::new(),
+                |r| r.projects.into_iter().map(|p| p.path).collect(),
+            );
+            Msg::Projects { request, dirs }
+        }
         Cmd::GetSettings => match client.settings().await {
             Ok(s) => Msg::Settings(Box::new(s)),
             Err(e) => failed(&e),
@@ -589,8 +598,6 @@ pub struct Start {
     pub tui: openchef_config::Tui,
     /// The folder new tasks run in (`--dir`); `None` is the current directory.
     pub dir: Option<std::path::PathBuf>,
-    /// `[workspace] roots`, expanded: where projects a request names are found.
-    pub roots: Vec<std::path::PathBuf>,
     /// The permission mode new tasks get by default (settings `defaultMode`).
     pub permissions: String,
     /// The OpenChef home, for the input history; `None` keeps it in memory.
@@ -621,7 +628,6 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
                 .as_ref()
                 .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
             cwd_kind: cwd.as_deref().map(crate::folders::kind),
-            roots: start.roots.clone(),
             history_file: start.home.as_ref().map(|h| h.join("history")),
             layout: start.tui.layout,
             statusline: start.tui.statusline,
