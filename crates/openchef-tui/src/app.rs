@@ -221,8 +221,10 @@ pub enum Modal {
     Approvals {
         /// The request shown.
         index: usize,
-        /// A question's typed answer.
+        /// A question's typed answer, or what a denied agent is told to do instead.
         answer: input::Line,
+        /// The highlighted choice of a permission request (↑↓), as in Claude Code.
+        choice: usize,
     },
     /// `/model`: the matrix, once read; the selected row and column.
     Model {
@@ -1044,6 +1046,13 @@ impl App {
     /// when it is not still running.
     fn tick(&mut self) -> Vec<Cmd> {
         self.ticks += 1;
+        // The exit hint leaves with its window: a press after it only warns again (#151).
+        if self.since(self.quit_armed).is_some_and(|d| d > QUIT_WINDOW) {
+            self.quit_armed = None;
+            if self.notice.as_deref() == Some(QUIT_HINT) {
+                self.notice = None;
+            }
+        }
         let mut cmds = self.refresh();
         let observed = self.quota.as_ref().is_some_and(|q| !q.pools.is_empty());
         let every = if observed {

@@ -440,6 +440,33 @@ impl Access {
     }
 }
 
+/// Programs that only read and print once their arguments parse: no option they accept
+/// writes a file or runs another program (D-056).
+const READ_ONLY: &[&str] = &[
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "find", "sed", "git",
+];
+
+/// The files a simple command reads when all it does is read and print (D-056), as in
+/// Claude Code, which never asks about those; `None` for anything else. The caller
+/// still checks every returned path, so reading outside the workspace still asks.
+pub(crate) fn read_only(s: &Simple) -> Option<Vec<String>> {
+    let program = s.args.first()?;
+    if !READ_ONLY.contains(&program.as_str()) || s.dynamic || !s.writes.is_empty() {
+        return None;
+    }
+    let named = builtin(s).ok()?;
+    if !named.writes.is_empty() {
+        return None;
+    }
+    Some(
+        named
+            .reads
+            .into_iter()
+            .chain(s.reads.iter().cloned())
+            .collect(),
+    )
+}
+
 /// The paths a known simple command reads and writes; `Err` says why it is not routine.
 fn builtin(s: &Simple) -> Result<args::Parsed, String> {
     let Some((program, rest)) = s.args.split_first() else {

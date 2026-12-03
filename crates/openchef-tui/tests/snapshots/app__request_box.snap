@@ -5,15 +5,15 @@ expression: "screen(&app, 100, 20)"
  ◉ OpenChef                                                                     ● 1 task · 0 agents
                                                                 │ Quota
  no agent is running                                            │ reading…
- type a┌ request 1 of 1 — 1-9 choose · type an answer · enter send · tab next · esc later ──┐
-       │ question · task aaaaaaaaa1 · agent opus                                            │vals
-       │                                                                                    │ing
-       │ Which database?                                                                    │shed
-       │                                                                                    │
-       │   1. sqlite                                                                        │
-       │   2. postgres                                                                      │
-       │ › m                                                                                │
-       └────────────────────────────────────────────────────────────────────────────────────┘
+ type a request below, or open┌ request 8 ──────────────────────────┐
+                              │ Question · opus · task aaaaaaaaa1   │ks  ⚠ 1 waiting · /approvals
+                              │                                     │aaaaaaaa1 add rate limiting
+                              │   Which database?                   │bbbbbbbb2 older but finished
+                              │                                     │
+                              │   1. sqlite                         │
+                              │   2. postgres                       │
+                              │ › m                                 │
+                              └─────────────────────────────────────┘
                                                                 │
                                                                 │
 
