@@ -1280,3 +1280,31 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a long `waiting_quota` (a weekly limit) keeps an unattended
   machine awake until the reset; `doctor` says what still sleeps it (lid, sleep
   button).
+
+## D-056 — Approvals answer like Claude Code: read-only commands pass, "don't ask again"
+*2026-12-03 · maintainer request*
+
+- **Context:** a real run asked the maintainer about every `ls`, `cat` and `rg` Codex
+  ran, the box took only `1` allow and `2` deny, and nothing could be remembered. The
+  maintainer asked for Claude Code's behaviour exactly: people should not have to
+  unlearn their habits.
+- **Options:** read-only commands: (a) keep asking and leave it to Chef; (b) allow
+  them in the evaluator when every file they name may be read. Remembering: (c) per
+  session in memory; (d) as allow rules in the settings files Claude Code would write.
+  Who picks the rules: (e) the client; (f) the daemon, when it asks.
+- **Challenge:** (a) costs a Chef turn per `ls` and still shows the user requests
+  Claude Code never shows. (c) is lost on restart and invisible to the user. (e) would
+  let any client with the user's token allow anything by naming a rule.
+- **Decision:** (b), with a closed list of programs and the risk tables' argument
+  specs, so an option that writes or runs another program falls back to asking; a
+  line that only reads is a read, in `plan` mode too. (d): "this project" writes the
+  project's `settings.local.toml` (kept out of `git status`), "never ask again"
+  writes every tool into the user's settings, and `init` offers that choice. (f): the
+  rules travel with the request in its `options`; `approval/decide` takes only
+  `remember: project|everything`. Esc on a permission request is "No", as in Claude
+  Code; typing a letter still steps the box aside (D-047). A bare `Bash` rule allows
+  run-time commands too, as in Claude Code.
+- **Consequences:** sessions reload the settings before asking, so an answer applies
+  at once. `cat .env` with a `Read(./.env)` deny rule is now refused outright rather
+  than asked. Rewriting a settings file keeps the user's comments (`toml_edit`, already
+  in the dependency tree).
