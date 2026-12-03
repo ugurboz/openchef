@@ -312,9 +312,9 @@ fn version() {
 #[test]
 fn pending_and_unknown_commands() {
     let env = fake_env(&[], &[]);
-    let (code, _, err) = run_with(&env, &["report"]);
+    let (code, _, err) = run_with(&env, &["attach"]);
     assert_eq!(code, exit::USAGE);
-    assert!(err.contains("not implemented yet (R7)"), "{err}");
+    assert!(err.contains("not implemented yet (R3)"), "{err}");
     let (code, _, err) = run_with(&env, &["frobnicate"]);
     assert_eq!(code, exit::USAGE);
     assert!(err.contains("unknown command"), "{err}");
