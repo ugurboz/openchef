@@ -303,8 +303,10 @@ fn zz_paste_probe() {
         t.send(text);
         std::thread::sleep(Duration::from_secs(2));
         let s = t.contents();
-        let rows: Vec<&str> = s.lines().rev().take(6).collect();
-        report += &format!("\n### {name}\n{}", rows.join("\n"));
+        t.send("Z");
+        std::thread::sleep(Duration::from_secs(1));
+        let z = t.contents();
+        report += &format!("\n### {name}\n{s}\n### {name} then Z\n{z}");
         t.send("\x15");
         std::thread::sleep(Duration::from_millis(500));
     }
