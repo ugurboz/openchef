@@ -108,7 +108,7 @@ openchef merge <görev>              # biten görevi kendi dalına al
 openchef pipeline --unattended --sandbox "config yükleyiciyi taşı"   # gece boyunca
 openchef deferred                   # sen yokken seni bekleyenler
 openchef report <görev>             # bir görevin yaptıkları
-openchef projects sahabook          # bir projeyi adıyla bul
+openchef projects myapp             # bir projeyi adıyla bul
 ```
 
 <p align="center">

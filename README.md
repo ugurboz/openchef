@@ -110,7 +110,7 @@ openchef merge <task>               # bring a finished task into your branch
 openchef pipeline --unattended --sandbox "migrate the config loader"   # overnight
 openchef deferred                   # what waited for you while you were away
 openchef report <task>              # what a task did
-openchef projects sahabook          # find a project by name
+openchef projects myapp             # find a project by name
 ```
 
 <p align="center">
