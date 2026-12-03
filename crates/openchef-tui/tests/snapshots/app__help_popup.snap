@@ -20,7 +20,7 @@ expression: "screen(&app, 100, 24)"
          │ /approvals                   the requests waiting for you                      │
          │ /plan                        the plan waiting for approval                     │
          │ /cd <path>                   the folder new tasks run in                       │
-         └ 1–15 of 25 ────────────────────────────────────────────────────────────────────┘
+         └ 1–15 of 26 ────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands
