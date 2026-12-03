@@ -42,8 +42,8 @@ use crate::{Error, Policy, Support};
 /// every sandboxed process may write (D-051).
 const CONTAINER: &str = "openchef.sandbox";
 
-/// Serializes ACL changes between helpers: two read-modify-write cycles on one DACL
-/// would lose an ACE.
+/// Serializes ACL changes and profile creation between helpers: two read-modify-write
+/// cycles on one DACL would lose an ACE.
 const ACL_LOCK: &str = r"Local\openchef.sandbox.acl";
 
 fn unavailable(what: &str, e: &std::io::Error) -> Error {
@@ -138,6 +138,15 @@ impl Drop for Lock {
             let _closed = CloseHandle(self.0);
         }
     }
+}
+
+/// The container's SID, its profile created first if missing. Helpers started together
+/// create it one at a time: `CreateAppContainerProfile` racing itself fails with
+/// `E_UNEXPECTED` or `ERROR_BAD_ENVIRONMENT`, and a process started while another
+/// helper is still registering the profile fails with "file not found".
+fn container() -> Result<Sid, Error> {
+    let _lock = Lock::take()?;
+    Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))
 }
 
 /// Opens every existing path of `policy` to its capability and returns the
@@ -241,8 +250,7 @@ fn system32() -> PathBuf {
 pub(crate) fn check() -> Result<Support, Error> {
     let home = std::env::home_dir();
     refuse(&refusals(&unconfined_volumes()?, home.as_deref()))?;
-    let container =
-        Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))?;
+    let container = container()?;
     let dir = system32();
     let cmd = dir.join("cmd.exe");
     let args: Vec<OsString> = ["/d", "/c", "exit 7"].map(OsString::from).to_vec();
@@ -281,8 +289,7 @@ pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, 
     let path = std::env::var_os("PATH");
     let program = crate::cmdline::resolve(Path::new(program), path.as_deref())?;
     let command_line = crate::cmdline::command_line(&program, rest)?;
-    let container =
-        Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))?;
+    let container = container()?;
     let caps = open(&policy)?;
     let launch = spawn::Launch {
         program: &program,
