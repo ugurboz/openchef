@@ -311,7 +311,7 @@ fn start_daemon(
                     *quota_slot.lock().unwrap() = Some(quota.clone());
                     let stopping = service.clone();
                     let mut methods = service_methods(service);
-                    methods.extend(quota_methods(quota.clone()));
+                    methods.extend(quota_methods(quota.clone(), Arc::new(|_| None)));
                     Ok(Services {
                         methods,
                         on_stop: Some(Box::new(move || {

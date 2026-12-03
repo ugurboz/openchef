@@ -110,7 +110,11 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
-    methods.extend(quota_methods(quota.clone()));
+    let reserve_of = Arc::clone(&router);
+    methods.extend(quota_methods(
+        quota.clone(),
+        Arc::new(move |pool| reserve_of.chef_reserve(pool)),
+    ));
     let hands = crate::chef::Hands {
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
