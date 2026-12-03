@@ -145,7 +145,7 @@ fn zz_runner_diagnosis() {
         )
         .unwrap();
         let mut child = Command::new(&cdb)
-            .args(["-o", "-g"])
+            .arg("-o")
             .arg("-cf")
             .arg(&script)
             .arg(HELPER)
