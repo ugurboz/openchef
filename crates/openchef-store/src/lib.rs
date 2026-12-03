@@ -26,4 +26,4 @@ pub use error::Error;
 pub use findings::FindingRow;
 pub use migrate::Migration;
 pub use quota::{ObservationRow, Spend};
-pub use tasks::{StepChange, TaskChange, TaskFilter};
+pub use tasks::{FolderRow, StepChange, TaskChange, TaskFilter};

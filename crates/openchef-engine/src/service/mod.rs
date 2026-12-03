@@ -551,6 +551,15 @@ impl Service {
         Ok(self.inner.store.tasks(filter).await?)
     }
 
+    /// The folders tasks ran in, most recently used first (D-053).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn folders(&self, limit: u32) -> Result<Vec<openchef_store::FolderRow>, Error> {
+        Ok(self.inner.store.folders(limit).await?)
+    }
+
     /// Moves a task to cancelled and stops its engine run. The store transition comes
     /// first, so nothing the engine does afterwards is authorized (D-018).
     ///
