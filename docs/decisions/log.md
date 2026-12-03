@@ -1308,11 +1308,18 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   exits with its code. The helper quotes the command line with `std`'s rules and looks
   the program up itself. Fail closed: a writable mounted volume without ACLs, a home or
   private path that grants `ALL APPLICATION PACKAGES` read, a grant containing a private
-  path, a `.bat`/`.cmd` program, and agy sessions (login in Credential Manager). Codex
+  path, a `.bat`/`.cmd` program (also with trailing dots or spaces, which Win32 drops),
+  a grant that is or sits below a junction or symbolic link inside a writable path (a
+  confined process can turn an empty directory it may write into a junction, and the
+  next canonicalization would grant its target; checked by `wrap` and again by the
+  helper), and agy sessions (login in Credential Manager). Codex
   gets `CODEX_HOME` and `HOME`, and its `auth.json` an ACE of its own.
 - **Consequences:** ACEs stay on disk until `release(policy)` removes them; each opens
   its path only to a process whose policy names it. The container's profile is created
-  on first use (`CreateProcessW` needs it). Not handled, as the card lists: the network
+  on first use (`CreateProcessW` needs it); its directory
+  (`%LOCALAPPDATA%\Packages\openchef.sandbox`) is writable by every sandboxed process,
+  the one write outside the policy, shared between tasks. Not handled, as the card
+  lists: the network
   (open in v1; loopback servers of other processes are unreachable), volumes mounted
   after a process started, toolchains outside the home whose ACL lacks
   `ALL APPLICATION PACKAGES` (an administrator grants them once), MSVC, Git Bash and
