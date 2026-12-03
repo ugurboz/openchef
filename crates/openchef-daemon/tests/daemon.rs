@@ -466,4 +466,145 @@ mod socket {
             .expect("detached daemon did not stop");
         c.close();
     }
+
+    /// A service over a fake agent that never runs: the chat methods need only the store.
+    async fn chat_service(home: &std::path::Path) -> openchef_engine::service::Service {
+        use openchef_engine::service::{Deps, Service};
+        use openchef_engine::{Agent, Config, DynRuntime, Ordered, Runtimes};
+        let store = openchef_store::Store::open(&home.join("state.db"))
+            .await
+            .unwrap();
+        let mut runtimes: Runtimes = HashMap::new();
+        runtimes.insert(
+            "claude".into(),
+            Arc::new(openchef_fake::FakeRuntime::new("claude", [])) as Arc<dyn DynRuntime>,
+        );
+        let router = Arc::new(Ordered {
+            agents: vec![Agent {
+                name: "opus".into(),
+                runtime: "claude".into(),
+                model: None,
+                pool: "claude-max".into(),
+                effort: None,
+            }],
+            cooldown: None,
+        });
+        let spec_for: openchef_engine::SpecFor =
+            Arc::new(|_, _, _, _| Err("no tasks in this test".to_owned()));
+        let engine = Config::new(store, runtimes, router, spec_for, home);
+        Service::new(Deps {
+            engine,
+            event_dir: home.join("sessions"),
+            default_permissions: None,
+            on_fail: None,
+            approval_timeout: None,
+            chef_window: None,
+            notify: None,
+            tap: None,
+            sandbox_check: None,
+        })
+        .unwrap()
+    }
+
+    /// R7.O1: `chat/send` records the message, hands it to Chef and shows it to the
+    /// conversation's watchers only; `chat/watch` returns what was said before it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chat_send_list_get_and_watch() {
+        use openchef_api::{ChatGetParams, ChatListParams, ChatSendParams, NOTIFY_CHAT_MESSAGE};
+        let (paths, dir) = short_home();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let service = chat_service(dir.path()).await;
+        let (said_tx, mut said_rx) = tokio::sync::mpsc::unbounded_channel();
+        let on_said: openchef_daemon::OnSaid = Arc::new(move |said| {
+            let tx = said_tx.clone();
+            Box::pin(async move { tx.send(said).unwrap() })
+        });
+        let methods = openchef_daemon::chat_methods(service, on_said);
+        let r = start(methods, None, Some(paths)).await;
+        let send = |conversation: Option<i64>, text: &str| ChatSendParams {
+            dir: project.display().to_string(),
+            conversation,
+            text: text.into(),
+        };
+
+        let user = Client::dial(&r.paths.socket, "test").await.unwrap();
+        let first = user
+            .chat_send(&send(None, "add a dark mode"))
+            .await
+            .unwrap();
+        let conv = first.conversation.id;
+        assert_eq!(first.message.role, "user");
+        let to_chef = said_rx.recv().await.unwrap();
+        assert_eq!(
+            (to_chef.conversation, to_chef.text.as_str()),
+            (conv, "add a dark mode")
+        );
+        let other = user.chat_send(&send(None, "another topic")).await.unwrap();
+        assert_ne!(other.conversation.id, conv);
+
+        let mut viewer = Client::dial(&r.paths.socket, "test").await.unwrap();
+        let seen = viewer
+            .chat_watch(&ChatGetParams {
+                id: conv,
+                limit: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(seen.messages.len(), 1, "what was said before the watch");
+        user.chat_send(&send(Some(other.conversation.id), "not for the viewer"))
+            .await
+            .unwrap();
+        user.chat_send(&send(Some(conv), "dark by default"))
+            .await
+            .unwrap();
+        let n = tokio::time::timeout(Duration::from_secs(5), viewer.notification())
+            .await
+            .expect("no message")
+            .unwrap();
+        assert_eq!(n.method, NOTIFY_CHAT_MESSAGE);
+        assert_eq!(n.params["text"], "dark by default", "only its conversation");
+
+        let list = user
+            .chat_list(&ChatListParams {
+                dir: project.display().to_string(),
+                limit: None,
+            })
+            .await
+            .unwrap();
+        let ids: Vec<i64> = list.conversations.iter().map(|c| c.id).collect();
+        assert_eq!(
+            ids,
+            vec![conv, other.conversation.id],
+            "last spoken in first"
+        );
+        let got = user
+            .chat_get(&ChatGetParams {
+                id: conv,
+                limit: Some(1),
+            })
+            .await
+            .unwrap();
+        assert_eq!(got.messages.len(), 1);
+        assert_eq!(got.messages[0].text, "dark by default");
+
+        viewer.chat_unwatch(conv).await.unwrap();
+        user.chat_send(&send(Some(conv), "after the unwatch"))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1500), viewer.notification())
+                .await
+                .is_err(),
+            "no message after the unwatch"
+        );
+        assert!(
+            user.chat_send(&send(None, "   ")).await.is_err(),
+            "an empty message is refused"
+        );
+        user.close();
+        viewer.close();
+        r.shutdown.cancel();
+        r.done.await.unwrap().unwrap();
+    }
 }

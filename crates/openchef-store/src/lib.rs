@@ -8,6 +8,7 @@
 mod approvals;
 mod attempts;
 mod audit;
+mod chat;
 mod chef;
 mod db;
 mod debate;
@@ -21,6 +22,7 @@ mod tasks;
 
 pub use approvals::{ApprovalFilter, NewApproval};
 pub use attempts::{NewAttempt, NewSession};
+pub use chat::{ConversationRow, MessageRow, Role};
 pub use chef::ChefActionRow;
 pub use db::{Clock, OpenOptions, Store};
 pub use error::Error;
