@@ -28,6 +28,7 @@ struct Term {
     console: PseudoConsole,
     input: std::fs::File,
     screen: Arc<Mutex<vt100::Parser>>,
+    raw: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Term {
@@ -64,6 +65,8 @@ impl Term {
             0,
         )));
         let sink = Arc::clone(&screen);
+        let raw = Arc::new(Mutex::new(Vec::new()));
+        let raw_sink = Arc::clone(&raw);
         drop(std::thread::spawn(move || {
             let mut buf = [0_u8; 4096];
             // Ends when the console closes its output (EOF or a broken pipe).
@@ -71,6 +74,7 @@ impl Term {
                 if n == 0 {
                     break;
                 }
+                raw_sink.lock().unwrap().extend_from_slice(&buf[..n]);
                 sink.lock().unwrap().process(&buf[..n]);
             }
         }));
@@ -78,6 +82,7 @@ impl Term {
             console,
             input,
             screen,
+            raw,
         }
     }
 
@@ -308,12 +313,17 @@ fn zz_paste_probe() {
     );
     t.wait_for("type a request, or / for commands");
     t.wait_for("folder — changes tracked by OpenChef");
+    let mark = t.raw.lock().unwrap().len();
     t.send("first line second line");
     std::thread::sleep(Duration::from_secs(2));
+    let bytes = t.raw.lock().unwrap()[mark..].to_vec();
+    let sent = String::from_utf8_lossy(&bytes).escape_debug().to_string();
     let pasted = t.contents();
     t.send("Z");
     std::thread::sleep(Duration::from_secs(1));
     let z = t.contents();
     let read = std::fs::read_to_string(&trace).unwrap_or_default();
-    panic!("paste probe:\n### read\n{read}\n### pasted\n{pasted}\n### then Z\n{z}");
+    panic!(
+        "paste probe:\n### read\n{read}\n### bytes\n{sent}\n### pasted\n{pasted}\n### then Z\n{z}"
+    );
 }
