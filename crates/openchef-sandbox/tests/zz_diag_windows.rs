@@ -124,73 +124,28 @@ fn zz_runner_diagnosis() {
     for s in scripts {
         report += &show(&format!("after NUL: {s}"), &run(s));
     }
-    let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let posh = |script: &str| {
-        Command::new(&ps)
-            .args(["-NoProfile", "-Command", script])
+    // Does the confined cmd.exe fail only when it has no console to share?
+    let flagged = |script: &str, flags: u32| {
+        use std::os::windows::process::CommandExt as _;
+        Command::new(HELPER)
+            .args([HELPER_COMMAND, "--policy", &json, "--"])
+            .arg(&cmd)
+            .args(["/d", "/s", "/c", script])
+            .current_dir(&ws)
+            .stdin(Stdio::piped())
+            .creation_flags(flags)
             .output()
             .unwrap()
     };
-    // Process Monitor records which call of the confined cmd.exe is denied.
-    let pm_dir = tempfile::tempdir().unwrap();
-    let pm = pm_dir.path().join("pm.exe");
-    let pml = pm_dir.path().join("trace.pml");
-    let csv = pm_dir.path().join("trace.csv");
-    report += &show(
-        "download procmon",
-        &posh(&format!(
-            "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest https://live.sysinternals.com/Procmon64.exe -OutFile '{}' -UseBasicParsing; 'ok'",
-            pm.display()
-        )),
-    );
-    let mut capture = Command::new(&pm)
-        .args(["/AcceptEula", "/Quiet", "/Minimized", "/BackingFile"])
-        .arg(&pml)
-        .spawn()
-        .unwrap();
-    report += &show(
-        "wait for idle",
-        &Command::new(&pm)
-            .args(["/AcceptEula", "/WaitForIdle"])
-            .output()
-            .unwrap(),
-    );
-    report += &show(
-        "traced child",
-        &run(r"C:\Windows\System32\cmd.exe /d /c exit 5"),
-    );
-    report += &show(
-        "terminate",
-        &Command::new(&pm)
-            .args(["/AcceptEula", "/Terminate"])
-            .output()
-            .unwrap(),
-    );
-    for _ in 0..60 {
-        if capture.try_wait().unwrap().is_some() {
-            break;
+    for (name, flags) in [
+        ("detached", 0x0000_0008),
+        ("new console", 0x0000_0010),
+        ("no window", 0x0800_0000),
+    ] {
+        for s in scripts {
+            report += &show(&format!("{name}: {s}"), &flagged(s, flags));
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    drop(capture.kill());
-    report += &show(
-        "convert",
-        &Command::new(&pm)
-            .args(["/AcceptEula", "/Quiet", "/OpenLog"])
-            .arg(&pml)
-            .arg("/SaveAs")
-            .arg(&csv)
-            .output()
-            .unwrap(),
-    );
-    report += &show(
-        "denied or process calls",
-        &posh(&format!(
-            "$r = Import-Csv '{}'; \"rows: $($r.Count)\"; $r | Where-Object {{ ($_.'Process Name' -in 'cmd.exe','sandbox-test-helper.exe','whoami.exe') -and ($_.Result -match 'DENIED|PRIVILEGE|BAD_IMPERSONATION|NOT_SUPPORTED' -or $_.Operation -match 'Process') }} | Select-Object -First 60 | ForEach-Object {{ \"$($_.'Process Name') $($_.PID) | $($_.Operation) | $($_.Path) | $($_.Result) | $($_.Detail)\" }}",
-            csv.display()
-        )),
-    );
     release(&policy).unwrap();
     panic!("diagnosis report:{report}");
 }
