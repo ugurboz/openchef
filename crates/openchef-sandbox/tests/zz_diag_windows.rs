@@ -121,8 +121,60 @@ fn zz_runner_diagnosis() {
     }
     report += &format!("\n### open NUL: {}", open_null_to_app_containers());
     for s in scripts {
-        report += &show(&format!("after: {s}"), &run(s));
+        report += &show(&format!("after NUL: {s}"), &run(s));
     }
+    let reg = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\reg.exe");
+    let safer = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer";
+    let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let acl = Command::new(&ps)
+        .args([
+            "-NoProfile",
+            "-Command",
+            r"(Get-Acl 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Safer\codeidentifiers').Sddl; (Get-Acl 'HKLM:\SOFTWARE\Policies\Microsoft\Windows').Sddl",
+        ])
+        .output()
+        .unwrap();
+    report += &show("safer acl", &acl);
+    report += &show(
+        "confined read of safer",
+        &run(
+            r"C:\Windows\System32\reg.exe query HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer /s",
+        ),
+    );
+    report += &show(
+        "export safer",
+        &Command::new(&reg)
+            .args([
+                "export",
+                safer,
+                &ws.join("safer.reg").to_string_lossy(),
+                "/y",
+            ])
+            .output()
+            .unwrap(),
+    );
+    report += &show(
+        "delete safer",
+        &Command::new(&reg)
+            .args(["delete", safer, "/f"])
+            .output()
+            .unwrap(),
+    );
+    for s in scripts {
+        report += &show(&format!("after SRP: {s}"), &run(s));
+    }
+    report += &show(
+        "restore safer",
+        &Command::new(&reg)
+            .args(["import", &ws.join("safer.reg").to_string_lossy()])
+            .output()
+            .unwrap(),
+    );
+    report += &show(
+        "after restore: child",
+        &run(r"C:\Windows\System32\cmd.exe /d /c exit 5"),
+    );
     release(&policy).unwrap();
     panic!("diagnosis report:{report}");
 }
