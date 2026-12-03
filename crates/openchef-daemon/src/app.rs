@@ -231,9 +231,19 @@ fn build(
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
     let policies = Policies::new(paths)?;
     // Checked once at start: a bad rule must not surface only when a task is away.
-    let classes =
+    let mut classes =
         openchef_permissions::Classes::parse(&cfg.unattended.routine, &cfg.unattended.critical)
             .map_err(|e| format!("config [unattended]: {e}"))?;
+    classes.full_responsibility = cfg.unattended.full_responsibility;
+    if classes.full_responsibility {
+        use std::io::Write as _;
+        // The daemon log is best effort; `doctor` says it too.
+        let _logged = writeln!(
+            std::io::stderr(),
+            "{}",
+            openchef_config::FULL_RESPONSIBILITY_WARNING
+        );
+    }
     let queue = LateQueue::default();
     let exe =
         std::env::current_exe().map_err(|e| format!("locate the openchef executable: {e}"))?;
