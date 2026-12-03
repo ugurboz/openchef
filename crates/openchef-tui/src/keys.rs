@@ -120,6 +120,29 @@ impl Normaliser {
     }
 }
 
+/// Whether `k` is the paste shortcut a console passed on instead of pasting: conhost
+/// in raw mode sends `ctrl+v` as a key. Windows Terminal and VS Code paste it
+/// themselves and never send it.
+#[must_use]
+pub fn is_paste_shortcut(k: &KeyEvent) -> bool {
+    k.kind != KeyEventKind::Release
+        && k.modifiers - KeyModifiers::SHIFT == KeyModifiers::CONTROL
+        && matches!(k.code, KeyCode::Char('v' | 'V'))
+}
+
+/// `msgs` with each paste shortcut replaced by a paste of `clipboard`'s text; with no
+/// text the shortcut does nothing.
+pub fn paste_shortcuts(msgs: Vec<Msg>, mut clipboard: impl FnMut() -> Option<String>) -> Vec<Msg> {
+    msgs.into_iter()
+        .filter_map(|m| {
+            if matches!(&m, Msg::Key(k) if is_paste_shortcut(k)) {
+                return clipboard().filter(|t| !t.is_empty()).map(Msg::Paste);
+            }
+            Some(m)
+        })
+        .collect()
+}
+
 /// A burst with at least this many printable characters is a paste.
 pub const PASTE_MIN: usize = 8;
 
@@ -257,7 +280,9 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
 
-    use super::{Normaliser, PASTE_TAIL, Paster, Platform, may_continue, one_line};
+    use super::{
+        Normaliser, PASTE_TAIL, Paster, Platform, may_continue, one_line, paste_shortcuts,
+    };
     use crate::app::Msg;
 
     fn press(code: KeyCode, m: KeyModifiers) -> KeyEvent {
@@ -314,6 +339,28 @@ mod tests {
         assert!(
             n.key(release(KeyCode::Char('§'), KeyModifiers::NONE))
                 .is_some()
+        );
+    }
+
+    /// conhost in raw mode sends `ctrl+v` as a key: it pastes the clipboard; an empty
+    /// clipboard does nothing, and other keys pass.
+    #[test]
+    fn a_console_ctrl_v_pastes_the_clipboard() {
+        let v = press(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        let a = press(KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(
+            paste_shortcuts(vec![Msg::Key(a), Msg::Key(v)], || Some("bir\r\niki".into())),
+            [Msg::Key(a), Msg::Paste("bir\r\niki".into())]
+        );
+        assert_eq!(paste_shortcuts(vec![Msg::Key(v)], || None), []);
+        assert_eq!(
+            paste_shortcuts(vec![Msg::Key(v)], || Some(String::new())),
+            []
+        );
+        let up = release(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(
+            paste_shortcuts(vec![Msg::Key(up)], || Some("x".into())),
+            [Msg::Key(up)]
         );
     }
 

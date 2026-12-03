@@ -509,7 +509,10 @@ fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
 /// a paste becomes one; on unix a paste arrives bracketed and keys stay keys.
 fn keys_to_msgs(paster: &mut Paster, keys: Vec<crossterm::event::KeyEvent>) -> Vec<Msg> {
     match Platform::current() {
-        Platform::Windows => paster.burst(keys, Instant::now()),
+        Platform::Windows => crate::keys::paste_shortcuts(
+            paster.burst(keys, Instant::now()),
+            openchef_procs::console::clipboard_text,
+        ),
         Platform::Unix => keys.into_iter().map(Msg::Key).collect(),
     }
 }
