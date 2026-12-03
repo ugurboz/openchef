@@ -1468,7 +1468,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   line by line (a pasted LF arrives as `ctrl+enter`), so a burst of characters ending a
   line waits 30 ms for the rest before it is judged. A paste is one line in the
   input or a question's answer and never submits or picks a choice. Keys pass one
-  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). A standard
+  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). On Windows
+  every `ctrl+alt` character is typed, letters too: conhost pastes a Turkish `i` as
+  `ctrl+alt+i`. A lone release of a letter or digit is the console's own shortcut
+  (`ctrl+v`), not an Alt code. A standard
   input that is not a console is refused before raw mode; a console without VT draws
   without colours and with the console glyphs and says so. `ctrl+break` and closing the
   window end the session like `/quit`. Every `ctrl` key has a slash command.
