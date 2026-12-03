@@ -283,3 +283,29 @@ fn a_pasted_burst_and_a_resize() {
         "nothing was submitted"
     );
 }
+
+/// TEMPORARY (#144): what the input shows after pastes with each line ending.
+#[test]
+fn zz_paste_probe() {
+    let home = configured_home();
+    let _daemon = Daemon(home.path().to_owned());
+    let cwd = tempfile::tempdir().unwrap();
+    let mut t = Term::spawn(home.path(), cwd.path());
+    t.wait_for("type a request, or / for commands");
+    let mut report = String::new();
+    for (name, text) in [
+        ("no newline", "first line second line"),
+        ("cr", "alpha one\rbeta two\r"),
+        ("crlf", "gamma one\r\ndelta two\r\n"),
+        ("lf", "eps one\nzeta two\n"),
+    ] {
+        t.send(text);
+        std::thread::sleep(Duration::from_secs(2));
+        let s = t.contents();
+        let rows: Vec<&str> = s.lines().rev().take(6).collect();
+        report += &format!("\n### {name}\n{}", rows.join("\n"));
+        t.send("\x15");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("paste probe:{report}");
+}
