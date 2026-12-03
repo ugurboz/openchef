@@ -4,13 +4,26 @@
 //! nothing into the folder, and never throws work in it away except on the user's
 //! `undo`, which removes only what the task added. The shadow keeps the user's own git
 //! configuration out, so a restore gives back the bytes the baseline recorded.
+//!
+//! What a restore to the baseline gives back (#105): the contents of every tracked
+//! file, the files the task deleted, the folder's own empty directories, and each
+//! tracked file's permissions as the baseline found them (the mode bits on Unix, the
+//! read-only attribute on Windows). It does not give back: files the folder's
+//! `.gitignore` or [`DEFAULT_EXCLUDES`] leave out (they are never tracked, so a change
+//! to them is neither reviewed nor undone); owners, timestamps, extended attributes,
+//! Windows ACLs and alternate data streams; and hard links (a restored file is a new
+//! file). A `.gitignore` is always tracked, even one that ignores itself, so a change to
+//! the ignore rules is always a reviewed change and undone with the rest.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::commit::FALLBACK_IDENTITY;
 use crate::git::Git;
+use crate::size::{Scope, Size};
 use crate::{Error, Worktree};
 
 /// Never tracked: other repositories, dependencies, caches and build output.
@@ -46,6 +59,15 @@ const READY_UNTRACKED: &str = "untracked\n";
 /// In the control directory: the folder's empty directories at the baseline, which git
 /// cannot record, so a restore keeps them (NUL-separated, relative, `/`-separated).
 const EMPTY_DIRS: &str = "empty-dirs";
+/// In the control directory: each tracked file's permissions at the baseline, which git
+/// keeps only as the executable bit (`<octal mode> <relative path>`, NUL-terminated).
+const MODES: &str = "modes";
+/// The file whose rules decide what a shadow ignores; always tracked (#105).
+const IGNORE_FILE: &[u8] = b".gitignore";
+/// In the control directory: present when the shadow tracks every `.gitignore` from
+/// its baseline on. A shadow started before (#105) lacks it and never stages one, so a
+/// self-ignoring `.gitignore` its baseline left out is not taken for the task's.
+const PINS: &str = "pins-ignore-files";
 /// In the control directory: an empty directory, used as `git init`'s template, as the
 /// hooks directory, as the files of no global excludes or attributes, and as the work
 /// tree of a shadow that tracks nothing.
@@ -130,20 +152,23 @@ pub fn is_root(folder: &Path, home: Option<&Path>) -> bool {
 
 /// Starts tracking `folder` with a shadow git directory at `git_dir` on `branch`, with a
 /// baseline commit of everything trackable. Idempotent for recovery: a finished shadow
-/// is reopened as it is. `home` is the user's home directory, never tracked whole.
+/// is reopened as it is. `home` is the user's home directory, never tracked whole. The
+/// size guard counts on a blocking thread and stops at the first limit passed; `cancel`
+/// stops the count and the baseline, leaving no shadow behind.
 ///
 /// # Errors
 ///
 /// [`Error::Invalid`] for relative paths and for a folder holding another git
-/// repository; git and file system failures.
+/// repository; [`Error::Cancelled`]; git and file system failures.
 pub async fn track_folder(
     folder: &Path,
     git_dir: &Path,
     branch: &str,
     home: Option<&Path>,
+    cancel: &CancellationToken,
 ) -> Result<Tracked, Error> {
     let base = crate::git::git_env(std::env::vars_os());
-    track_with(&base, folder, git_dir, branch, home).await
+    track_with(&base, folder, git_dir, branch, home, cancel).await
 }
 
 /// The shadow at `git_dir` if it was started and finished, without starting one (for
@@ -186,6 +211,7 @@ pub(crate) async fn track_with(
     git_dir: &Path,
     branch: &str,
     home: Option<&Path>,
+    cancel: &CancellationToken,
 ) -> Result<Tracked, Error> {
     if !folder.is_absolute() || !git_dir.is_absolute() {
         return Err(Error::Invalid(
@@ -197,7 +223,8 @@ pub(crate) async fn track_with(
     }
     // Nothing, or a start cut short: begin again from scratch.
     remove_shadow(git_dir);
-    let outcome = start(base, folder, git_dir, branch, is_root(folder, home)).await;
+    let root = is_root(folder, home);
+    let outcome = start(base, folder, git_dir, branch, root, cancel).await;
     if outcome.is_err() {
         remove_shadow(git_dir);
     }
@@ -221,11 +248,14 @@ async fn start(
     git_dir: &Path,
     branch: &str,
     root: bool,
+    cancel: &CancellationToken,
 ) -> Result<Tracked, Error> {
     let control = control_dir(git_dir);
     let empty = control.join(EMPTY);
     std::fs::create_dir_all(&empty)
         .map_err(|e| Error::io(format!("create {}", empty.display()), e))?;
+    std::fs::write(control.join(PINS), "")
+        .map_err(|e| Error::io("mark the shadow as tracking ignore files", e))?;
     let wt = worktree(base, folder, git_dir, branch, true);
     init(&wt, git_dir, branch).await?;
     let reason = if root {
@@ -234,7 +264,7 @@ async fn start(
             folder.display()
         ))
     } else {
-        too_big(&wt).await?
+        too_big(&wt, cancel).await?
     };
     let (tracked, wt) = match &reason {
         None => (Tracked::Shadow(wt.clone()), wt),
@@ -249,9 +279,10 @@ async fn start(
             )
         }
     };
-    baseline(&wt).await?;
+    baseline(&wt, cancel).await?;
     if reason.is_none() {
         record_empty_dirs(&wt).await?;
+        record_modes(&wt).await?;
     }
     let mark = if reason.is_none() {
         READY_TRACKED
@@ -299,55 +330,25 @@ async fn init(wt: &Worktree, git_dir: &Path, branch: &str) -> Result<(), Error> 
 }
 
 /// `Some(reason)` when the folder has too much to track. A git repository inside the
-/// folder is refused: its files would be invisible to review and undo.
-async fn too_big(wt: &Worktree) -> Result<Option<String>, Error> {
-    let out = wt
-        .git
-        .run(
-            &wt.path,
-            None,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        )
-        .await?;
-    let entries: Vec<&[u8]> = out.split(|b| *b == 0).filter(|f| !f.is_empty()).collect();
-    // git lists a repository it finds inside the work tree as a directory.
-    if let Some(repo) = entries.iter().find(|e| e.ends_with(b"/")) {
-        return Err(Error::Invalid(format!(
-            "{} holds the git repository {}; run the task inside that repository, or              in a folder without one",
+/// folder is refused: its files would be invisible to review and undo. The count stops
+/// at the first limit passed, so a repository past it in a folder too big to track
+/// anyway is not looked for.
+async fn too_big(wt: &Worktree, cancel: &CancellationToken) -> Result<Option<String>, Error> {
+    match crate::size::measure(wt, Scope::Baseline, cancel).await? {
+        Size::Fits => Ok(None),
+        Size::TooBig(why) => Ok(Some(format!("{why}; work there is not tracked"))),
+        Size::Repository(repo) => Err(Error::Invalid(format!(
+            "{} holds the git repository {}; run the task inside that repository, or in a folder without one",
             wt.path.display(),
-            relative(repo).display()
-        )));
+            repo.display()
+        ))),
     }
-    if entries.len() > MAX_FILES {
-        return Ok(Some(format!(
-            "{} has more than {MAX_FILES} files to track; work there is not tracked",
-            wt.path.display()
-        )));
-    }
-    let mut bytes: u64 = 0;
-    for e in &entries {
-        let p = wt.path.join(relative(e));
-        let len = match std::fs::symlink_metadata(&p) {
-            Ok(m) => m.len(),
-            // Gone since git listed it: nothing to track.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(err) => return Err(Error::io(format!("stat {}", p.display()), err)),
-        };
-        bytes = bytes.saturating_add(len);
-        if bytes > MAX_BYTES {
-            return Ok(Some(format!(
-                "{} holds more than 1 GiB to track; work there is not tracked",
-                wt.path.display()
-            )));
-        }
-    }
-    Ok(None)
 }
 
 /// A path git printed with `-z` (relative, `/`-separated, unquoted), as the file system
 /// names it: raw bytes on Unix, where names need not be UTF-8; UTF-8 on Windows, which
 /// is what git prints there.
-fn relative(raw: &[u8]) -> PathBuf {
+pub(crate) fn relative(raw: &[u8]) -> PathBuf {
     let raw = raw.strip_suffix(b"/").unwrap_or(raw);
     #[cfg(unix)]
     {
@@ -360,9 +361,13 @@ fn relative(raw: &[u8]) -> PathBuf {
     }
 }
 
-/// Commits everything trackable as the state before the task.
-async fn baseline(wt: &Worktree) -> Result<(), Error> {
-    wt.git.run(&wt.path, None, &["add", "--all"]).await?;
+/// Commits everything trackable as the state before the task; `cancel` stops git (up to
+/// 1 GiB to hash).
+async fn baseline(wt: &Worktree, cancel: &CancellationToken) -> Result<(), Error> {
+    wt.pin_ignore_files().await?;
+    wt.git
+        .run_until(&wt.path, None, &["add", "--all"], cancel)
+        .await?;
     let mut args: Vec<&str> = FALLBACK_IDENTITY.to_vec();
     args.extend([
         "commit",
@@ -371,8 +376,108 @@ async fn baseline(wt: &Worktree) -> Result<(), Error> {
         "--allow-empty",
         "--message=OpenChef: the folder before the task",
     ]);
-    wt.git.run(&wt.path, None, &args).await?;
+    wt.git.run_until(&wt.path, None, &args, cancel).await?;
     Ok(())
+}
+
+/// Records each tracked file's permissions after the baseline, which git keeps only as
+/// the executable bit, so undo can give them back.
+async fn record_modes(wt: &Worktree) -> Result<(), Error> {
+    let out = wt.git.run(&wt.path, None, &["ls-files", "-z"]).await?;
+    let (folder, file) = (wt.path.clone(), wt.control.join(MODES));
+    // A stat per tracked file: on a blocking thread, not a runtime worker.
+    tokio::task::spawn_blocking(move || write_modes(&out, &folder, &file))
+        .await
+        .map_err(|e| Error::io("record the folder's file modes", std::io::Error::other(e)))?
+}
+
+/// Writes the permissions of the files in `listed` (`git ls-files -z`, relative to
+/// `folder`) to `file`.
+fn write_modes(listed: &[u8], folder: &Path, file: &Path) -> Result<(), Error> {
+    let mut record = Vec::new();
+    for raw in listed.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+        let p = folder.join(relative(raw));
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue; // gone since: nothing to give back
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        record.extend_from_slice(format!("{:o} ", mode_of(&meta)).as_bytes());
+        record.extend_from_slice(raw);
+        record.push(0);
+    }
+    std::fs::write(file, record).map_err(|e| Error::io("record the folder's file modes", e))
+}
+
+/// A file's permissions as recorded: the mode bits on Unix.
+#[cfg(unix)]
+fn mode_of(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    meta.permissions().mode() & 0o7777
+}
+
+/// A file's permissions as recorded: the read-only attribute on Windows, spelled as a
+/// mode (`444` read-only, `666` writable).
+#[cfg(not(unix))]
+fn mode_of(meta: &std::fs::Metadata) -> u32 {
+    if meta.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(p: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_mode(p: &Path, mode: u32) -> std::io::Result<()> {
+    let mut perms = std::fs::metadata(p)?.permissions();
+    perms.set_readonly(mode & 0o222 == 0);
+    std::fs::set_permissions(p, perms)
+}
+
+/// Gives each file recorded at the baseline (in `file`, relative to `folder`) its
+/// permissions back where they differ. A shadow from before modes were recorded has no
+/// record and changes nothing.
+fn restore_modes(folder: &Path, file: &Path) -> Result<(), Error> {
+    let record = match std::fs::read(file) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::io("read the folder's file modes", e)),
+    };
+    for entry in record.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let Some(space) = entry.iter().position(|b| *b == b' ') else {
+            continue;
+        };
+        let (mode, raw) = (&entry[..space], &entry[space + 1..]);
+        let Some(mode) = std::str::from_utf8(mode)
+            .ok()
+            .and_then(|m| u32::from_str_radix(m, 8).ok())
+        else {
+            continue;
+        };
+        let p = folder.join(relative(raw));
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue; // not there after the restore: nothing to set
+        };
+        if meta.is_file() && mode_of(&meta) != mode {
+            set_mode(&p, mode).map_err(|e| Error::io(format!("chmod {}", p.display()), e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether git's `-z` path names a `.gitignore`.
+fn is_ignore_file(raw: &[u8]) -> bool {
+    raw == IGNORE_FILE
+        || raw
+            .strip_suffix(IGNORE_FILE)
+            .is_some_and(|dir| dir.ends_with(b"/"))
 }
 
 /// Records the folder's empty directories after the baseline: everything else git now
@@ -397,15 +502,70 @@ async fn record_empty_dirs(wt: &Worktree) -> Result<(), Error> {
 }
 
 impl Worktree {
+    /// For a shadow: stages every `.gitignore` the folder's own rules hide (one that
+    /// ignores itself, or a new directory's that ignores all of it), so a change to the
+    /// ignore rules always shows in `changed`, diffs and commits, and a restore removes
+    /// a new one before it looks for the files that one hid (#105). A `.gitignore` in a
+    /// directory that is ignored as a whole changes nothing git sees and is left alone,
+    /// as git does not look into such a directory. Nothing to do in a task worktree.
+    pub(crate) async fn pin_ignore_files(&self) -> Result<(), Error> {
+        if !self.in_place || !self.control.join(PINS).exists() {
+            return Ok(());
+        }
+        let out = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                    "-z",
+                ],
+            )
+            .await?;
+        let mut spec: Vec<u8> = Vec::new();
+        for raw in out.split(|b| *b == 0).filter(|e| is_ignore_file(e)) {
+            spec.extend_from_slice(raw);
+            spec.push(0);
+        }
+        if spec.is_empty() {
+            return Ok(());
+        }
+        self.git
+            .run(
+                &self.path,
+                Some(&spec),
+                &[
+                    "add",
+                    "--force",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Restores a shadow-tracked folder to `commit`: tracked files are put back, and
     /// the files the task added are removed, with the directories that only held them.
     /// Excluded and ignored files, and the folder's own empty directories, are left
-    /// alone. A shadow that tracks nothing changes nothing.
+    /// alone; a `.gitignore` the task added goes first, so the files it hid count as
+    /// added. Restoring the baseline also gives back each tracked file's permissions as
+    /// the baseline recorded them (see the module documentation for what is not given
+    /// back). A shadow that tracks nothing changes nothing.
     ///
     /// # Errors
     ///
     /// When git or the file system fails.
     pub async fn restore(&self, commit: &str) -> Result<(), Error> {
+        let to_baseline = self.root_commit().await? == commit;
+        // Staged, a new `.gitignore` is removed by the reset like any tracked file the
+        // commit does not have.
+        self.pin_ignore_files().await?;
         self.git
             .run(&self.path, None, &["reset", "--quiet", "--hard", commit])
             .await?;
@@ -437,7 +597,15 @@ impl Worktree {
                 dir = d.parent();
             }
         }
-        self.prune(parents)
+        self.prune(parents)?;
+        if to_baseline {
+            let (folder, file) = (self.path.clone(), self.control.join(MODES));
+            // A stat per recorded file: on a blocking thread, not a runtime worker.
+            tokio::task::spawn_blocking(move || restore_modes(&folder, &file))
+                .await
+                .map_err(|e| Error::io("restore file modes", std::io::Error::other(e)))??;
+        }
+        Ok(())
     }
 
     /// Removes the directories in `dirs` (relative) that are now empty and were not
@@ -472,6 +640,7 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn snapshot(&self, message: &str, refname: &str) -> Result<String, Error> {
+        self.pin_ignore_files().await?;
         self.git.run(&self.path, None, &["add", "--all"]).await?;
         let message = format!("--message={message}");
         let mut args: Vec<&str> = FALLBACK_IDENTITY.to_vec();
@@ -511,8 +680,28 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{Tracked, opened, track_with};
+    use tokio_util::sync::CancellationToken;
+
+    use super::{Tracked, opened};
     use crate::StepCommit;
+
+    async fn track_with(
+        base: &[(OsString, OsString)],
+        folder: &Path,
+        git_dir: &Path,
+        branch: &str,
+        home: Option<&Path>,
+    ) -> Result<Tracked, crate::Error> {
+        super::track_with(
+            base,
+            folder,
+            git_dir,
+            branch,
+            home,
+            &CancellationToken::new(),
+        )
+        .await
+    }
 
     fn env(home: &Path) -> Vec<(OsString, OsString)> {
         let mut env = crate::git::git_env(std::env::vars_os());
@@ -848,5 +1037,190 @@ mod tests {
             .to_string();
         assert!(err.contains("git repository project"), "{err}");
         assert!(!git_dir.exists(), "nothing half-made stays");
+    }
+
+    /// #105: admission's size scan and baseline stop when cancelled, leaving no shadow.
+    #[tokio::test]
+    async fn a_cancelled_start_leaves_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let base = env(home.path());
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notes.txt"), "one\n").unwrap();
+        let shadows = tempfile::tempdir().unwrap();
+        let git_dir = shadows.path().join("t9.git");
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let got =
+            super::track_with(&base, folder.path(), &git_dir, "openchef/t9", None, &cancel).await;
+        assert!(matches!(got, Err(crate::Error::Cancelled)), "{got:?}");
+        assert!(!git_dir.exists(), "nothing half-made stays");
+        assert!(
+            opened(&base, folder.path(), &git_dir, "openchef/t9")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// #105: the guard is checked again before step commits: a folder that grew past
+    /// the limit since its baseline says so; a task worktree never does.
+    #[tokio::test]
+    async fn a_folder_that_outgrows_the_guard_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let base = env(home.path());
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notes.txt"), "one\n").unwrap();
+        let shadows = tempfile::tempdir().unwrap();
+        let git_dir = shadows.path().join("t10.git");
+        let Tracked::Shadow(wt) = track_with(&base, folder.path(), &git_dir, "openchef/t10", None)
+            .await
+            .unwrap()
+        else {
+            panic!("a small folder is tracked");
+        };
+        let cancel = CancellationToken::new();
+        assert_eq!(wt.outgrown(&cancel).await.unwrap(), None);
+        let big = std::fs::File::create(folder.path().join("download.iso")).unwrap();
+        big.set_len(super::MAX_BYTES).unwrap();
+        drop(big);
+        let why = wt.outgrown(&cancel).await.unwrap().unwrap();
+        assert!(why.contains("1 GiB"), "tracked and new bytes add up: {why}");
+        cancel.cancel();
+        assert!(matches!(
+            wt.outgrown(&cancel).await,
+            Err(crate::Error::Cancelled)
+        ));
+    }
+
+    /// #105: a `.gitignore` that hides itself (and what the task adds) is still a
+    /// change: listed, shown with a note in the diff, and removed by a restore together
+    /// with the files it hid. The folder's own self-ignoring `.gitignore` is part of the
+    /// baseline and stays.
+    #[tokio::test]
+    async fn ignore_rules_are_reviewed_and_undone() {
+        let home = tempfile::tempdir().unwrap();
+        let base = env(home.path());
+        let folder = tempfile::tempdir().unwrap();
+        let f = folder.path();
+        std::fs::write(f.join("notes.txt"), "one\n").unwrap();
+        std::fs::create_dir(f.join("cache")).unwrap();
+        std::fs::write(f.join("cache/.gitignore"), "*\n").unwrap();
+        std::fs::write(f.join("cache/data.bin"), "user's\n").unwrap();
+        let shadows = tempfile::tempdir().unwrap();
+        let git_dir = shadows.path().join("t11.git");
+        let Tracked::Shadow(wt) = track_with(&base, f, &git_dir, "openchef/t11", None)
+            .await
+            .unwrap()
+        else {
+            panic!("a small folder is tracked");
+        };
+        let baseline = wt.head().await.unwrap();
+        assert!(
+            wt.changed().await.unwrap().is_empty(),
+            "the folder's own ignore file is in the baseline"
+        );
+
+        std::fs::write(f.join(".gitignore"), "*\n").unwrap();
+        std::fs::write(f.join("hidden.txt"), "agent\n").unwrap();
+        assert_eq!(wt.changed().await.unwrap(), [".gitignore"]);
+        let diff = wt.diff(10_000).await.unwrap();
+        assert!(diff.starts_with(crate::worktree::IGNORE_NOTE), "{diff}");
+        assert!(diff.contains("+*"), "{diff}");
+
+        wt.restore(&baseline).await.unwrap();
+        assert!(
+            !f.join(".gitignore").exists(),
+            "the task's ignore file goes"
+        );
+        assert!(!f.join("hidden.txt").exists(), "and what it hid");
+        assert!(
+            f.join("cache/.gitignore").exists(),
+            "the folder's own stays"
+        );
+        assert!(
+            f.join("cache/data.bin").exists(),
+            "ignored files are left alone"
+        );
+        assert!(f.join("notes.txt").exists());
+    }
+
+    /// #105: undo gives back the permissions the baseline found (git keeps only the
+    /// executable bit): a private file stays private.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restore_gives_back_modes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let home = tempfile::tempdir().unwrap();
+        let base = env(home.path());
+        let folder = tempfile::tempdir().unwrap();
+        let f = folder.path();
+        for (name, m) in [
+            ("secret.txt", 0o600),
+            ("gone.txt", 0o640),
+            ("run.sh", 0o750),
+        ] {
+            std::fs::write(f.join(name), "x\n").unwrap();
+            std::fs::set_permissions(f.join(name), std::fs::Permissions::from_mode(m)).unwrap();
+        }
+        let shadows = tempfile::tempdir().unwrap();
+        let git_dir = shadows.path().join("t12.git");
+        let Tracked::Shadow(wt) = track_with(&base, f, &git_dir, "openchef/t12", None)
+            .await
+            .unwrap()
+        else {
+            panic!("a small folder is tracked");
+        };
+        let baseline = wt.head().await.unwrap();
+        std::fs::set_permissions(f.join("secret.txt"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::fs::write(f.join("secret.txt"), "changed\n").unwrap();
+        std::fs::remove_file(f.join("gone.txt")).unwrap();
+        std::fs::set_permissions(f.join("run.sh"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        wt.restore(&baseline).await.unwrap();
+        assert_eq!(std::fs::read(f.join("secret.txt")).unwrap(), b"x\n");
+        assert_eq!(mode(&f.join("secret.txt")), 0o600);
+        assert_eq!(mode(&f.join("gone.txt")), 0o640, "a recreated file too");
+        assert_eq!(mode(&f.join("run.sh")), 0o750);
+    }
+
+    /// #105: undo gives back the read-only attribute the baseline found (Windows keeps
+    /// no mode bits).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_restore_gives_back_read_only() {
+        let readonly = |p: &Path| std::fs::metadata(p).unwrap().permissions().readonly();
+        let set = |p: &Path, on: bool| {
+            let mut perms = std::fs::metadata(p).unwrap().permissions();
+            perms.set_readonly(on);
+            std::fs::set_permissions(p, perms).unwrap();
+        };
+        let home = tempfile::tempdir().unwrap();
+        let base = env(home.path());
+        let folder = tempfile::tempdir().unwrap();
+        let f = folder.path();
+        std::fs::write(f.join("locked.txt"), "x\n").unwrap();
+        std::fs::write(f.join("gone.txt"), "x\n").unwrap();
+        set(&f.join("locked.txt"), true);
+        set(&f.join("gone.txt"), true);
+        let shadows = tempfile::tempdir().unwrap();
+        let git_dir = shadows.path().join("t13.git");
+        let Tracked::Shadow(wt) = track_with(&base, f, &git_dir, "openchef/t13", None)
+            .await
+            .unwrap()
+        else {
+            panic!("a small folder is tracked");
+        };
+        let baseline = wt.head().await.unwrap();
+        set(&f.join("locked.txt"), false);
+        std::fs::write(f.join("locked.txt"), "changed\n").unwrap();
+        set(&f.join("gone.txt"), false);
+        std::fs::remove_file(f.join("gone.txt")).unwrap();
+        wt.restore(&baseline).await.unwrap();
+        assert_eq!(std::fs::read(f.join("locked.txt")).unwrap(), b"x\n");
+        assert!(readonly(&f.join("locked.txt")));
+        assert!(readonly(&f.join("gone.txt")), "a recreated file too");
+        // Let the temporary directory remove its files.
+        set(&f.join("locked.txt"), false);
+        set(&f.join("gone.txt"), false);
     }
 }

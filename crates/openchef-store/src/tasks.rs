@@ -25,6 +25,17 @@ pub struct TaskFilter {
     pub limit: Option<u32>,
 }
 
+/// A folder tasks ran in: OpenChef's memory of the user's projects (D-053).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRow {
+    /// The folder (a task's `repo_root`).
+    pub path: std::path::PathBuf,
+    /// How many tasks ran there.
+    pub tasks: u32,
+    /// When the last of them was created.
+    pub last_used: OffsetDateTime,
+}
+
 /// Fields a task transition may set alongside its new status.
 #[derive(Debug, Clone, Default)]
 pub struct TaskChange {
@@ -122,7 +133,7 @@ pub(crate) fn insert_step(
     Ok(())
 }
 
-fn read_task(tx: &Transaction<'_>, id: &TaskId) -> Result<Task, Error> {
+pub(crate) fn read_task(tx: &Transaction<'_>, id: &TaskId) -> Result<Task, Error> {
     tx.query_row(
         &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1"),
         [id.as_str()],
@@ -259,6 +270,37 @@ impl Store {
             let mut stmt = c.prepare(&sql)?;
             let rows = stmt.query_map([], |r| Ok(scan_task(r)))?;
             rows.map(|r| r?).collect()
+        })
+        .await
+    }
+
+    /// The folders tasks ran in, most recently used first, at most `limit`.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails or holds a malformed time.
+    pub async fn folders(&self, limit: u32) -> Result<Vec<FolderRow>, Error> {
+        self.read(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT repo_root, COUNT(*), MAX(created_at) FROM tasks \
+                 GROUP BY repo_root ORDER BY MAX(created_at) DESC, repo_root LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([limit], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            rows.map(|r| {
+                let (path, tasks, last) = r?;
+                Ok(FolderRow {
+                    path: path.into(),
+                    tasks,
+                    last_used: parse_time("tasks.created_at", &last)?,
+                })
+            })
+            .collect()
         })
         .await
     }
@@ -485,7 +527,7 @@ impl Store {
 }
 
 /// Rejects done while a step is unverified or an attempt still runs.
-fn require_finished(tx: &Transaction<'_>, id: &TaskId) -> Result<(), Error> {
+pub(crate) fn require_finished(tx: &Transaction<'_>, id: &TaskId) -> Result<(), Error> {
     let (steps, unverified, running): (i64, i64, i64) = tx.query_row(
         "SELECT (SELECT COUNT(*) FROM steps WHERE task_id = ?1), \
                 (SELECT COUNT(*) FROM steps WHERE task_id = ?1 AND status <> 'verified'), \
@@ -507,7 +549,12 @@ fn require_finished(tx: &Transaction<'_>, id: &TaskId) -> Result<(), Error> {
 }
 
 /// Ends a task's in-flight work when it leaves the active states.
-fn stop_work(tx: &Transaction<'_>, id: &TaskId, to: TaskStatus, now: &str) -> Result<(), Error> {
+pub(crate) fn stop_work(
+    tx: &Transaction<'_>,
+    id: &TaskId,
+    to: TaskStatus,
+    now: &str,
+) -> Result<(), Error> {
     let end = if to == TaskStatus::Cancelled {
         "cancelled"
     } else {

@@ -13,6 +13,7 @@ mod env;
 mod lock;
 mod notify;
 mod policy;
+mod projects;
 pub mod quota;
 mod router;
 mod sandbox;

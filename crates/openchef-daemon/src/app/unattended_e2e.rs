@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openchef_core::{ApprovalStatus, AttemptRole, DecidedBy, Task, TaskId, TaskStatus};
+use openchef_core::{Approval, ApprovalStatus, AttemptRole, DecidedBy, Task, TaskId, TaskStatus};
 use openchef_engine::service::{Deps, RunRequest, Service};
 use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Ordered, Runtimes, SpecFor};
 use openchef_fake::{FakeRuntime, Turn};
@@ -78,8 +78,11 @@ fn session_deps(dir: &Path, queue: LateQueue) -> SessionDeps {
 fn service(dir: &Path, store: &Store, claude: &FakeRuntime) -> Service {
     let queue = LateQueue::default();
     let session = Arc::new(session_deps(dir, queue.clone()));
-    let spec_for: SpecFor =
-        Arc::new(move |t: &Task, a: &Agent, role: AttemptRole| session.spec(t, a, role));
+    let spec_for: SpecFor = Arc::new(
+        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&Approval>| {
+            session.spec(t, a, role, granted)
+        },
+    );
     let mut runtimes: Runtimes = HashMap::new();
     runtimes.insert(
         "claude".into(),

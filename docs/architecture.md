@@ -1236,6 +1236,10 @@ made, review findings (including disputed and open ones), and how to merge.
 
 Planned, not promised; each needs a spike and an amendment before work starts.
 
+- **Docker backend (v0.2, D-054):** when the user has Docker installed and connected,
+  sandboxed tasks run in a container instead of the OS sandbox, picked automatically;
+  without Docker nothing changes (G5 holds). The README explains how to set it up.
+
 - **Hardware-virtualized backend (`--vm`):** a lightweight Linux guest per task through
   the OS hypervisor (Virtualization.framework on macOS, KVM on Linux, the Windows
   hypervisor platform or WSL 2 on Windows), with a signed base image, copy-on-write disks

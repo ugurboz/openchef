@@ -187,8 +187,8 @@ impl Default for Chef {
     }
 }
 
-/// `[workspace]`: folders whose subfolders are projects the TUI offers to move to when a
-/// request names one (D-049).
+/// `[workspace]`: folders holding the projects a request can name (D-049, D-053); with
+/// the folders tasks ran in, they are where `project/find` looks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     /// Folders holding projects; `~/` means the user's home.
@@ -198,12 +198,21 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            // Where people keep projects; missing ones are skipped. `project/find` looks
+            // two levels deep, so `~/Documents` also reaches `~/Documents/GitHub/x`.
             roots: [
                 "~/Documents/GitHub",
+                "~/GitHub",
                 "~/Projects",
+                "~/projects",
+                "~/Developer",
+                "~/dev",
                 "~/src",
                 "~/code",
-                "~/Developer",
+                "~/repos",
+                "~/workspace",
+                "~/Desktop",
+                "~/Documents",
             ]
             .map(str::to_owned)
             .to_vec(),

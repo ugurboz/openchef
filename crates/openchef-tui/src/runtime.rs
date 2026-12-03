@@ -105,6 +105,11 @@ where
                         }
                         continue;
                     }
+                    if let Cmd::FolderKind(dir) = c {
+                        // git runs in its own task: a key press never waits for it (#105).
+                        spawn_folder_kind(dir, sender_for_observer.clone());
+                        continue;
+                    }
                     if let Cmd::Remember(line) = c {
                         if let Some(path) = &app.history_file
                             && let Err(why) = crate::history::append(path, &line)
@@ -145,6 +150,16 @@ where
     // The actor ends at once on `stop`; a panic in it changes nothing for the user now.
     drop(actor.await);
     result.map(|()| app)
+}
+
+/// Finds out what kind of folder `dir` is in a task of its own and sends the answer
+/// back as a message.
+fn spawn_folder_kind(dir: String, back: mpsc::Sender<Msg>) {
+    drop(tokio::spawn(async move {
+        let kind = crate::folders::kind(std::path::Path::new(&dir)).await;
+        // A closed channel means the TUI is leaving; the answer is no longer needed.
+        drop(back.send(Msg::FolderKind { dir, kind }).await);
+    }));
 }
 
 /// Owns the daemon connection: dials (with backoff), runs calls one at a time and
@@ -294,6 +309,19 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
+        Cmd::FindProject { request, text, cwd } => {
+            let params = openchef_api::FindProjectParams { text, cwd };
+            // Without an answer the request still runs where the user is.
+            let dirs = client.find_projects(&params).await.map_or_else(
+                |_| Vec::new(),
+                |r| r.projects.into_iter().map(|p| p.path).collect(),
+            );
+            Msg::Projects { request, dirs }
+        }
+        Cmd::Report(id) => match client.report(&id).await {
+            Ok(r) => Msg::Report(Box::new(r)),
+            Err(e) => failed(&e),
+        },
         Cmd::GetSettings => match client.settings().await {
             Ok(s) => Msg::Settings(Box::new(s)),
             Err(e) => failed(&e),
@@ -355,8 +383,9 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         // The session runs the editor itself; this never reaches the actor.
         // The session runs the status line command itself; this never reaches the actor.
         Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
-        // The session writes the history file itself; this never reaches the actor.
-        Cmd::Remember(_) => Msg::Tick,
+        // The session writes the history file and asks git for a folder's kind itself;
+        // these never reach the actor.
+        Cmd::Remember(_) | Cmd::FolderKind(_) => Msg::Tick,
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),
@@ -589,8 +618,6 @@ pub struct Start {
     pub tui: openchef_config::Tui,
     /// The folder new tasks run in (`--dir`); `None` is the current directory.
     pub dir: Option<std::path::PathBuf>,
-    /// `[workspace] roots`, expanded: where projects a request names are found.
-    pub roots: Vec<std::path::PathBuf>,
     /// The permission mode new tasks get by default (settings `defaultMode`).
     pub permissions: String,
     /// The OpenChef home, for the input history; `None` keeps it in memory.
@@ -620,8 +647,6 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             cwd: cwd
                 .as_ref()
                 .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
-            cwd_kind: cwd.as_deref().map(crate::folders::kind),
-            roots: start.roots.clone(),
             history_file: start.home.as_ref().map(|h| h.join("history")),
             layout: start.tui.layout,
             statusline: start.tui.statusline,
@@ -637,6 +662,10 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
                 Ok(entries) => app.input.load_history(entries),
                 Err(why) => app.notice = Some(why),
             }
+        }
+        if !app.cwd.is_empty() {
+            // Shown when git answers; the first frame does not wait for it.
+            spawn_folder_kind(app.cwd.clone(), sender.clone());
         }
         if let Some(text) = prefill {
             // `openchef "<request>"`: the request waits in the input line for Enter.

@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "task/report result (openchef.v1, §21.4)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task", "title", "status"],
+  "properties": {
+    "task": { "type": "string", "minLength": 1 },
+    "title": { "type": "string" },
+    "status": {
+      "enum": [
+        "planning",
+        "awaiting_approval",
+        "running",
+        "reviewing",
+        "waiting_quota",
+        "needs_attention",
+        "done",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "reason": { "type": "string" },
+    "unattended": { "const": true },
+    "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+    "failovers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/failover" } },
+    "quotaWaits": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/quotaWait" } },
+    "granted": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/granted" } },
+    "deferred": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/deferred" } },
+    "assumptions": { "$ref": "#/$defs/assumptions" },
+    "findings": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/finding" } },
+    "merge": { "$ref": "#/$defs/merge" }
+  },
+  "$defs": {
+    "time": { "type": "string", "format": "date-time" },
+    "count": { "type": "integer", "minimum": 0 },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "title", "status"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string" },
+        "status": { "enum": ["pending", "running", "verified", "failed"] },
+        "verify": { "type": "string" },
+        "verification": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["passed", "runs"],
+          "properties": {
+            "passed": { "type": "boolean" },
+            "exitCode": { "type": "integer" },
+            "timedOut": { "const": true },
+            "runs": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "commit": { "type": "string", "minLength": 1 }
+      }
+    },
+    "failover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "role", "from", "at"],
+      "properties": {
+        "step": { "$ref": "#/$defs/count" },
+        "role": { "enum": ["implement", "plan", "review", "council", "arbiter", "audit"] },
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "outcome": { "type": "string" },
+        "at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "quotaWait": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from"],
+      "properties": {
+        "from": { "$ref": "#/$defs/time" },
+        "until": { "$ref": "#/$defs/time" },
+        "reason": { "type": "string" }
+      }
+    },
+    "granted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "agent", "summary", "by"],
+      "properties": {
+        "id": { "type": "integer" },
+        "agent": { "type": "string" },
+        "tool": { "type": "string" },
+        "summary": { "type": "string" },
+        "by": { "enum": ["unattended", "chef"] }
+      }
+    },
+    "deferred": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "agent", "summary", "state"],
+      "properties": {
+        "id": { "type": "integer" },
+        "agent": { "type": "string" },
+        "tool": { "type": "string" },
+        "summary": { "type": "string" },
+        "state": { "enum": ["open", "approved", "rejected"] },
+        "note": { "type": "string" }
+      }
+    },
+    "assumptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["questions"],
+      "properties": {
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "agent", "question"],
+            "properties": {
+              "id": { "type": "integer" },
+              "agent": { "type": "string" },
+              "step": { "$ref": "#/$defs/count" },
+              "question": { "type": "string" }
+            }
+          }
+        },
+        "finalAnswers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["step", "agent", "excerpt"],
+            "properties": {
+              "step": { "$ref": "#/$defs/count" },
+              "agent": { "type": "string" },
+              "excerpt": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "step", "id", "severity", "status", "claim"],
+      "properties": {
+        "phase": { "enum": ["council", "review", "audit"] },
+        "step": { "$ref": "#/$defs/count" },
+        "id": { "type": "string" },
+        "severity": { "enum": ["blocker", "major", "nit"] },
+        "status": { "enum": ["open", "fixed", "disputed", "dismissed", "nit"] },
+        "claim": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "$ref": "#/$defs/count" },
+        "note": { "type": "string" }
+      }
+    },
+    "merge": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "branch", "command"],
+          "properties": {
+            "kind": { "const": "branch" },
+            "branch": { "type": "string", "minLength": 1 },
+            "command": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "folder"],
+          "properties": {
+            "kind": { "const": "in_place" },
+            "folder": { "type": "string", "minLength": 1 },
+            "undo": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

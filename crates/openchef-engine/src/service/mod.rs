@@ -6,6 +6,7 @@
 
 mod approvals;
 mod events;
+mod report;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,11 @@ use openchef_core::{
 };
 use openchef_gitws::{Repo, Tracked};
 use openchef_store::{Store, TaskChange, TaskFilter};
+pub use report::{
+    Assumptions, AwayQuestion, DeferredItem, DeferredState, EXCERPT, Failover, FinalAnswer,
+    FindingLine, Granted, Merge, QuotaWait, Report, StepLine, Verification, deferred_state,
+    excerpt,
+};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -206,6 +212,9 @@ struct State {
     stopped: bool,
     /// Who waits for which approval request; a decision is sent once.
     waiting: HashMap<i64, tokio::sync::oneshot::Sender<Approval>>,
+    /// The final state (its time) each unattended task last notified the user of, so
+    /// one final state is told once (§21.4).
+    notified: HashMap<TaskId, OffsetDateTime>,
 }
 
 struct Inner {
@@ -233,6 +242,20 @@ struct Inner {
     /// waiting for Chef goes to the user at once (D-046).
     chef_gone: tokio::sync::watch::Sender<u64>,
 }
+
+/// What a folder task's shadow leaves out, for `status` and `undo` (D-049, #105): files
+/// the folder's `.gitignore` ignores and OpenChef's default excludes. A change to the
+/// ignore rules themselves is tracked.
+#[must_use]
+pub fn untracked_note() -> String {
+    format!(
+        "not tracked: files .gitignore ignores, and {}; changes to them are neither reviewed nor undone",
+        openchef_gitws::DEFAULT_EXCLUDES.join(" ")
+    )
+}
+
+/// What `undo` gives back and what it cannot (#105).
+pub const UNDO_NOTE: &str = "undo restores file contents and permissions, not owners, timestamps, Windows ACLs, alternate data streams or hard links";
 
 /// How long Chef has for a request routed to it, by default (`[chef] decide_within`).
 pub const CHEF_WINDOW: Duration = Duration::from_secs(60);
@@ -542,6 +565,16 @@ impl Service {
         })
     }
 
+    /// What the task did, for the user coming back (§21.4), from the store and the
+    /// event log only.
+    ///
+    /// # Errors
+    ///
+    /// When the task does not exist, the store fails or the log cannot be read.
+    pub async fn report(&self, id: &TaskId) -> Result<Report, Error> {
+        self.inner.report(id).await
+    }
+
     /// Tasks, newest first.
     ///
     /// # Errors
@@ -551,8 +584,19 @@ impl Service {
         Ok(self.inner.store.tasks(filter).await?)
     }
 
+    /// The folders tasks ran in, most recently used first (D-053).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn folders(&self, limit: u32) -> Result<Vec<openchef_store::FolderRow>, Error> {
+        Ok(self.inner.store.folders(limit).await?)
+    }
+
     /// Moves a task to cancelled and stops its engine run. The store transition comes
-    /// first, so nothing the engine does afterwards is authorized (D-018).
+    /// first, so nothing the engine does afterwards is authorized (D-018). A task
+    /// finishing a deferred request (R7.2) only stops that: it returns to the status it
+    /// had before.
     ///
     /// # Errors
     ///
@@ -562,6 +606,19 @@ impl Service {
             let t = self.inner.store.task(id).await?;
             if t.status.is_terminal() {
                 return Err(Error::Invalid(format!("task {id} is already {}", t.status)));
+            }
+            if let Some(r) = self.inner.store.queued_resume(id).await? {
+                match self.cancel_deferred(&t, &r).await {
+                    Err(Error::Store(e)) if e.is_conflict() => continue, // the engine moved it
+                    // The turn ended first; cancelling now would cancel the whole task.
+                    Err(Error::Store(e)) if e.is_not_found() => {
+                        return Err(Error::Invalid(format!(
+                            "deferred request {} of task {id} has finished already",
+                            r.approval.id
+                        )));
+                    }
+                    got => return got,
+                }
             }
             let change = TaskChange {
                 reason: Some("cancelled by the user".into()),
@@ -594,6 +651,34 @@ impl Service {
             }
             return Ok(got);
         }
+    }
+
+    /// Stops a task's deferred turn: the task returns to its status before the turn,
+    /// the request stays approved, and its turn is not run again.
+    async fn cancel_deferred(&self, t: &Task, r: &openchef_store::Resume) -> Result<Task, Error> {
+        let got = self
+            .inner
+            .store
+            .end_resume(&t.id, t.status, openchef_store::ResumeEnd::Cancelled)
+            .await?;
+        let driving = {
+            let mut st = self.inner.state();
+            if let Some((_, timer)) = st.timers.remove(&t.id) {
+                timer.cancel();
+            }
+            st.running.get(&t.id).inspect(|t| t.cancel()).is_some()
+        };
+        let why = format!("deferred request {} cancelled by the user", r.approval.id);
+        let mut ev = Event::new(&t.id, self.inner.now(), EventKind::DeferredFinished);
+        ev.status = Some("cancelled".to_owned());
+        ev.message = Some(why.clone());
+        ev.approval = Some(r.approval.clone());
+        self.inner.events.publish(ev);
+        self.inner.status_event(&t.id, got.status, &why);
+        if !driving && got.status.is_terminal() {
+            self.inner.events.close_task(&t.id);
+        }
+        Ok(got)
     }
 
     /// Restarts a task that needs attention or waits for quota (`openchef retry`).
@@ -674,7 +759,8 @@ impl Service {
     /// # Errors
     ///
     /// [`Error::Invalid`] for git or untracked tasks, a task still working, a task
-    /// without a shadow, or a finished task's folder changed since; git failures.
+    /// without a shadow, a finished task's folder changed since, or a folder grown past
+    /// the size guard (the copy kept first would hash it, #105); git failures.
     pub async fn undo(&self, id: &TaskId) -> Result<Undone, Error> {
         let t = self.inner.store.task(id).await?;
         match t.workspace {
@@ -722,6 +808,17 @@ impl Service {
                 "{} changed after task {id} finished ({}); undo would lose that",
                 t.repo_root.display(),
                 changed.join(", ")
+            )));
+        }
+        // The copy kept first must not hash what the size guard keeps out (#105).
+        let outgrown = match wt.outgrown(&self.inner.life).await {
+            Ok(why) => why,
+            Err(openchef_gitws::Error::Cancelled) => return Err(Error::Stopping),
+            Err(e) => return Err(git(e)),
+        };
+        if let Some(why) = outgrown {
+            return Err(Error::Invalid(format!(
+                "{why}; undo first keeps a copy of the folder, so remove the large files you do not need, then undo again"
             )));
         }
         let saved = wt
@@ -925,6 +1022,71 @@ impl Inner {
             .map_or_else(OffsetDateTime::now_utc, |c| c())
     }
 
+    async fn report(&self, id: &TaskId) -> Result<Report, Error> {
+        let task = self.store.task(id).await?;
+        let steps = self.store.steps(id).await?;
+        let attempts = self.store.attempts(id).await?;
+        let approvals = self
+            .store
+            .approvals(openchef_store::ApprovalFilter {
+                task: Some(id.clone()),
+                ..openchef_store::ApprovalFilter::default()
+            })
+            .await?;
+        let findings = self.store.findings(id).await?;
+        // Reading a long log is file work: off the async workers, keeping only the
+        // events the report reads.
+        let (log, task_id) = (Arc::clone(&self.events), id.clone());
+        let events = tokio::task::spawn_blocking(move || log.history(&task_id, report::wanted))
+            .await
+            .map_err(|e| Error::EventLog(format!("read the event log: {e}")))?
+            .map_err(Error::EventLog)?;
+        Ok(report::assemble(report::Facts {
+            task: &task,
+            steps: &steps,
+            attempts: &attempts,
+            approvals: &approvals,
+            findings: &findings,
+            events: &events,
+        }))
+    }
+
+    /// Tells the user an unattended task reached a final state (§21.4): done, failed
+    /// or needing attention, which an engine run ends in. Each state is told once.
+    async fn tell_final(&self, t: &Task) {
+        let Some(notify) = &self.notify else {
+            return;
+        };
+        let final_state = match t.status {
+            TaskStatus::Done | TaskStatus::Failed | TaskStatus::NeedsAttention => true,
+            // Cancelling is the user's own doing; the others are not final.
+            TaskStatus::Cancelled
+            | TaskStatus::Planning
+            | TaskStatus::AwaitingApproval
+            | TaskStatus::Running
+            | TaskStatus::Reviewing
+            | TaskStatus::WaitingQuota => false,
+        };
+        if !t.unattended || !final_state {
+            return;
+        }
+        let first = self.state().notified.insert(t.id.clone(), t.updated_at) != Some(t.updated_at);
+        if !first {
+            return;
+        }
+        let text = match self.report(&t.id).await {
+            Ok(r) => r.notification(),
+            // Without the counts the user still learns the task stopped.
+            Err(_) => format!(
+                "{}: {} (openchef report {})",
+                title(&t.prompt),
+                t.status.as_str().replace('_', " "),
+                t.id
+            ),
+        };
+        notify("OpenChef", &text);
+    }
+
     fn status_event(&self, id: &TaskId, status: TaskStatus, message: &str) {
         let mut ev = Event::new(id, self.now(), EventKind::TaskStatus);
         ev.status = Some(status.to_string());
@@ -1001,9 +1163,11 @@ impl Inner {
             Located::Folder(f) => f,
         };
         let cfg = &self.engine.cfg;
-        let tracked = match crate::engine::shadow(cfg, id, folder).await {
+        // A stopping daemon stops the size scan and the baseline (#105).
+        let tracked = match crate::engine::shadow(cfg, id, folder, &self.life).await {
             Ok(t) => t,
             Err(crate::engine::Error::Git(e)) => return Err(Error::Invalid(e.to_string())),
+            Err(crate::engine::Error::Shutdown) => return Err(Error::Stopping),
             Err(e) => return Err(e.into()),
         };
         match tracked {
@@ -1111,7 +1275,10 @@ impl Inner {
             if t.status == TaskStatus::WaitingQuota {
                 inner.schedule(&id, t.resume_at);
             } else if t.status.is_terminal() {
+                inner.tell_final(&t).await;
                 inner.events.close_task(&id);
+            } else if t.status == TaskStatus::NeedsAttention {
+                inner.tell_final(&t).await;
             } else if t.status == TaskStatus::AwaitingApproval
                 && inner.state().auto_approve.remove(&id)
             {
