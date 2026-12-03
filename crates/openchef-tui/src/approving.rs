@@ -98,6 +98,13 @@ impl App {
     /// but only on an empty input left alone for a moment, so typing never lands in it
     /// (D-047). Dismissed ones wait for `/approvals` or `/plan`.
     pub(crate) fn prompt_waiting(&mut self) -> Vec<Cmd> {
+        // A plan answered elsewhere (CLI, Chef) takes its box with it (#146).
+        if let Some(Modal::Plan { id, .. }) = &self.modal
+            && !self.plan_waiting(id)
+        {
+            self.modal = None;
+            self.modal_opened = None;
+        }
         if self.modal.is_some() || self.popup.is_some() || !self.input.text().is_empty() {
             return Vec::new();
         }
@@ -301,8 +308,15 @@ impl App {
             Some(Modal::Plan { id, plan, scroll })
         };
         let (modal, cmds) = match code {
-            KeyCode::Char('1') if loaded => (None, vec![Cmd::ApprovePlan(id)]),
-            KeyCode::Char('2') if loaded => (None, vec![Cmd::RejectPlan(id)]),
+            // Answered: the refresh already on its way must not open it again (#146).
+            KeyCode::Char('1') if loaded => {
+                self.dismissed_plans.insert(id.clone());
+                (None, vec![Cmd::ApprovePlan(id)])
+            }
+            KeyCode::Char('2') if loaded => {
+                self.dismissed_plans.insert(id.clone());
+                (None, vec![Cmd::RejectPlan(id)])
+            }
             KeyCode::Char('3') => {
                 let text = plan
                     .as_ref()
