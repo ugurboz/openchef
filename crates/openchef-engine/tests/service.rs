@@ -2786,6 +2786,64 @@ async fn folder_task_works_in_place_and_undoes() {
     stop(&s).await;
 }
 
+/// #105: `status` and `undo` say what a folder task leaves out and what undo restores.
+#[test]
+fn folder_notes_name_the_limits() {
+    let note = openchef_engine::service::untracked_note();
+    for part in [
+        ".gitignore",
+        "node_modules/",
+        "target/",
+        "build/",
+        "dist/",
+        "neither reviewed nor undone",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    let undo = openchef_engine::service::UNDO_NOTE;
+    for part in [
+        "permissions",
+        "ACLs",
+        "alternate data streams",
+        "hard links",
+    ] {
+        assert!(undo.contains(part), "{part}: {undo}");
+    }
+}
+
+/// #105: the size guard is checked again before a step commit: a folder the agent
+/// filled past the limit is not hashed into the shadow; the task waits for the user,
+/// who can clean up and undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_outgrows_the_guard_is_not_committed() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    e.claude.push([Turn::editing("downloaded", |d: &Path| {
+        let big = std::fs::File::create(d.join("download.iso")).map_err(|e| e.to_string())?;
+        big.set_len(openchef_gitws::MAX_BYTES + 1)
+            .map_err(|e| e.to_string())
+    })]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Download the image")
+        })
+        .await
+        .unwrap();
+    let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(reason.contains("was not committed"), "{reason}");
+    assert!(reason.contains("1 GiB"), "{reason}");
+    s.cancel(&t.id).await.unwrap();
+    let err = s.undo(&t.id).await.unwrap_err().to_string();
+    assert!(err.contains("remove the large files"), "{err}");
+    assert!(dir.join("download.iso").exists(), "nothing changed");
+    std::fs::remove_file(dir.join("download.iso")).unwrap();
+    s.undo(&t.id).await.unwrap();
+    stop(&s).await;
+}
+
 /// Team workers need checkouts; a home-sized folder is untracked, runs only `run`, and
 /// has nothing to undo.
 #[tokio::test(flavor = "multi_thread")]

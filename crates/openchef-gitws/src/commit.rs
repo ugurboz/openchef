@@ -213,6 +213,7 @@ impl Worktree {
     ///
     /// Git or file system failures.
     pub async fn capture_patch(&self, file: &Path) -> Result<bool, Error> {
+        self.pin_ignore_files().await?;
         let exclude = format!(":(exclude,top){CONTROL_DIR}");
         self.git
             .run(&self.path, None, &["add", "--all", "--", ".", &exclude])
@@ -288,6 +289,7 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn state(&self) -> Result<String, Error> {
+        self.pin_ignore_files().await?;
         let exclude = format!(":(exclude,top){CONTROL_DIR}");
         self.git
             .run(&self.path, None, &["add", "--all", "--", ".", &exclude])
