@@ -219,6 +219,21 @@ fn quitting_takes_ctrl_c_twice_and_never_cancels() {
     app.update(ctrl('c'));
     assert!(!app.quit, "too late: the second press warns again");
 
+    // #151: the warning leaves with its window, so it never asks for a press that
+    // would only warn again; a notice of its own stays.
+    let mut app = connected();
+    app.now = Some(t0);
+    app.update(ctrl('c'));
+    app.now = Some(t0 + time::Duration::seconds(1));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some(openchef_tui::app::QUIT_HINT));
+    app.now = Some(t0 + time::Duration::seconds(3));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice, None, "the hint outlived its window");
+    app.notice = Some("request 1 allowed".into());
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some("request 1 allowed"));
+
     let mut app = connected();
     for c in "q".chars() {
         app.update(key(KeyCode::Char(c)));
