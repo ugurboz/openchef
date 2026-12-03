@@ -497,10 +497,10 @@ fn a_long_popup_scrolls() {
     typed(&mut app, "/help");
     let lines = app.popup.as_ref().unwrap().lines.len();
     let first = screen(&app, 100, 24);
-    assert!(!first.contains("ctrl+c twice to leave"), "{first}");
+    assert!(!first.contains("ctrl+c twice /quit"), "{first}");
     app.update(key(KeyCode::End));
     let last = screen(&app, 100, 24);
-    assert!(last.contains("ctrl+c twice to leave"), "{last}");
+    assert!(last.contains("ctrl+c twice /quit"), "{last}");
     assert!(last.contains("/quit"), "{last}");
     assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
     app.update(key(KeyCode::PageUp));
@@ -1585,6 +1585,8 @@ fn a_paste_is_one_line_and_never_submits() {
     assert_eq!(app.input.text(), "a b c d", "from another focus too");
     assert_eq!(app.focus, Focus::Input);
 
+    // The box waits while the input holds text.
+    app.update(ctrl('u'));
     app.update(Msg::Approvals(vec![request(
         8,
         "question",
