@@ -1124,6 +1124,40 @@ fn the_status_line_command_runs_once_at_a_time() {
     );
 }
 
+/// R6.6 (D-058): conhost's look, the console glyph set with `no_color`; the same
+/// screens as `wide_screen`, `agent_layouts` and `footer`, drawn without a colour.
+#[test]
+fn console_glyphs_without_colour() {
+    let console = |mut app: App| {
+        app.glyphs = openchef_tui::glyphs::Glyphs::Console;
+        app.no_color = true;
+        app
+    };
+    let app = console(live());
+    insta::assert_snapshot!("wide_screen_console", screen(&app, 100, 16));
+    assert_colourless(&app, 100, 16);
+    let mut app = console(with_agents());
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("agents_grid_console", screen(&app, 140, 24));
+    assert_colourless(&app, 140, 24);
+    app.options.permissions = Some("acceptEdits".into());
+    app.status_extra = vec!["⎇ main · +14 −3".into()];
+    let footer = screen(&app, 120, 24);
+    let tail: Vec<&str> = footer.lines().rev().take(6).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    insta::assert_snapshot!("footer_accept_edits_console", tail.join("\n"));
+}
+
+/// Every cell of `app` drawn at `w`×`h` keeps the terminal's own colours.
+fn assert_colourless(app: &App, w: u16, h: u16) {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let reset = ratatui::style::Color::Reset;
+    for cell in &t.backend().buffer().content {
+        assert_eq!((cell.fg, cell.bg), (reset, reset), "{:?}", cell.symbol());
+    }
+}
+
 #[test]
 fn footer() {
     let mut app = with_agents();
