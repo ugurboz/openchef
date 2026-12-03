@@ -476,6 +476,23 @@ impl App {
         cmds
     }
 
+    /// A watch began: the task's past events replace its transcript.
+    fn watched(&mut self, id: &str, events: &[Event], omitted: usize) -> Vec<Cmd> {
+        self.replay_streams(events);
+        if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
+            o.transcript = Transcript::default();
+            if omitted > 0 {
+                o.transcript
+                    .note(&format!("{omitted} earlier events not shown"));
+            }
+            for ev in events {
+                o.transcript.push(ev);
+            }
+            o.back = 0;
+        }
+        Vec::new()
+    }
+
     /// Applies `msg` and returns the daemon calls it needs.
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
@@ -506,21 +523,7 @@ impl App {
                 id,
                 events,
                 omitted,
-            } => {
-                self.replay_streams(&events);
-                if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
-                    o.transcript = Transcript::default();
-                    if omitted > 0 {
-                        o.transcript
-                            .note(&format!("{omitted} earlier events not shown"));
-                    }
-                    for ev in &events {
-                        o.transcript.push(ev);
-                    }
-                    o.back = 0;
-                }
-                Vec::new()
-            }
+            } => self.watched(&id, &events, omitted),
             Msg::Event(ev) => self.event(&ev),
             Msg::WatchEnded { id, reason } => {
                 self.watching.remove(&id);
