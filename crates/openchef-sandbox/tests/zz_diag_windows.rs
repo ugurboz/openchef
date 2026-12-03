@@ -124,27 +124,68 @@ fn zz_runner_diagnosis() {
     for s in scripts {
         report += &show(&format!("after NUL: {s}"), &run(s));
     }
-    // Does the confined cmd.exe fail only when it has no console to share?
-    let flagged = |script: &str, flags: u32| {
-        use std::os::windows::process::CommandExt as _;
-        Command::new(HELPER)
+    // Which call sets "Access is denied" in the confined cmd.exe: a debugger (not
+    // confined, with symbols) follows the helper and its children.
+    let cdb = PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe");
+    report += &format!("\n### cdb exists: {}", cdb.exists());
+    if cdb.exists() {
+        let dbg_dir = tempfile::tempdir().unwrap();
+        let script = dbg_dir.path().join("trace.txt");
+        std::fs::write(
+            &script,
+            format!(
+                ".sympath srv*{}*https://msdl.microsoft.com/download/symbols\n\
+                 sxe -c \"bp ntdll!RtlSetLastWin32Error \\\".if (@rcx==5) {{.echo DENIED; |.; kb 14; gc}} .else {{gc}}\\\"; gc\" cpr\n\
+                 sxi ld\n\
+                 g\n",
+                dbg_dir.path().join("sym").display()
+            ),
+        )
+        .unwrap();
+        let mut child = Command::new(&cdb)
+            .arg("-o")
+            .arg("-cf")
+            .arg(&script)
+            .arg(HELPER)
             .args([HELPER_COMMAND, "--policy", &json, "--"])
             .arg(&cmd)
-            .args(["/d", "/s", "/c", script])
+            .args(["/d", "/s", "/c", r"C:\Windows\System32\whoami.exe"])
             .current_dir(&ws)
-            .stdin(Stdio::piped())
-            .creation_flags(flags)
-            .output()
-            .unwrap()
-    };
-    for (name, flags) in [
-        ("detached", 0x0000_0008),
-        ("new console", 0x0000_0010),
-        ("no window", 0x0800_0000),
-    ] {
-        for s in scripts {
-            report += &show(&format!("{name}: {s}"), &flagged(s, flags));
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let out = std::thread::spawn(move || {
+            let mut text = String::new();
+            drop(std::io::Read::read_to_string(&mut stdout, &mut text));
+            text
+        });
+        for _ in 0..480 {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
+        drop(child.kill());
+        drop(child.wait());
+        let text = out.join().unwrap();
+        let keep: Vec<&str> = text
+            .lines()
+            .skip_while(|l| !l.contains("DENIED"))
+            .take(200)
+            .collect();
+        report += &format!(
+            "\n### debugger ({} lines)\n{}",
+            text.lines().count(),
+            keep.join("\n")
+        );
+        let tail: Vec<&str> = text.lines().rev().take(25).collect();
+        report += &format!(
+            "\n### debugger tail\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
     }
     release(&policy).unwrap();
     panic!("diagnosis report:{report}");
