@@ -866,6 +866,49 @@ fn debate_view() {
     );
 }
 
+/// R7.4 (§21.4): `/report` shows the opened task's report in the task pane, from its
+/// top; `/report` again goes back to the events.
+#[test]
+fn report_view() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(debated())));
+    assert_eq!(typed(&mut app, "/report"), [Cmd::Report(A.into())]);
+    let report: openchef_api::Report = serde_json::from_str(include_str!(
+        "../../openchef-api/tests/fixtures/report.json"
+    ))
+    .unwrap();
+    let mut other = report.clone();
+    other.task = B.parse().unwrap();
+    app.update(Msg::Report(Box::new(other)));
+    assert!(
+        app.opened.as_ref().unwrap().report.is_none(),
+        "another task's report is not shown"
+    );
+    app.update(Msg::Report(Box::new(report)));
+    assert_eq!(app.focus, Focus::Task, "the arrows scroll it");
+    insta::assert_snapshot!(screen(&app, 120, 26));
+    let back = app.opened.as_ref().unwrap().back;
+    app.update(Msg::Event(Box::new(notice(A, "live"))));
+    assert_eq!(
+        app.opened.as_ref().unwrap().back,
+        back,
+        "a live event does not move the report"
+    );
+    assert_eq!(typed(&mut app, "/report"), Vec::new());
+    assert!(
+        app.opened.as_ref().unwrap().report.is_none(),
+        "/report again goes back to the events"
+    );
+
+    let mut none = connected();
+    assert_eq!(typed(&mut none, "/report"), Vec::new());
+    assert_eq!(
+        none.notice.as_deref(),
+        Some("open a task to see its report")
+    );
+}
+
 /// R6.4: an edit in the stream shows its diff, cut to a few lines a side.
 #[test]
 fn edits_show_a_short_diff() {

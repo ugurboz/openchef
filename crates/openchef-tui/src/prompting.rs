@@ -227,6 +227,7 @@ impl App {
             Command::Cancel => return self.target("cancel").map(Cmd::Cancel).into_iter().collect(),
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
             Command::Merge => return self.target("merge").map(Cmd::Merge).into_iter().collect(),
+            Command::Report => return self.toggle_report(),
             Command::Quit => self.quit = true,
         }
         Vec::new()
