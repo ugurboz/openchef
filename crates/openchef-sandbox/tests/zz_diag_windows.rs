@@ -8,6 +8,7 @@
     clippy::wildcard_enum_match_arm,
     clippy::format_push_string,
     clippy::too_many_lines,
+    clippy::print_stdout,
     unsafe_code
 )]
 
@@ -78,12 +79,58 @@ fn text(b: &[u8]) -> String {
 }
 
 fn show(label: &str, out: &Output) -> String {
-    format!(
+    let s = format!(
         "\n### {label}: {:?}\n{}\n{}",
         out.status.code(),
         text(&out.stdout).trim(),
         text(&out.stderr).trim()
-    )
+    );
+    // Printed as it goes: a hang still shows what ran before it.
+    println!("{s}");
+    s
+}
+
+/// Runs `cmd` for at most 20 s; a hung one is killed and reported with no exit code.
+fn bounded(cmd: &mut Command) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let o = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        drop(std::io::Read::read_to_end(&mut out, &mut v));
+        v
+    });
+    let e = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        drop(std::io::Read::read_to_end(&mut err, &mut v));
+        v
+    });
+    let mut status = None;
+    for _ in 0..80 {
+        if let Some(st) = child.try_wait().unwrap() {
+            status = Some(st);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let status = status.unwrap_or_else(|| {
+        drop(child.kill());
+        child.wait().unwrap()
+    });
+    let mut stderr = e.join().unwrap();
+    if status.code() == Some(1) && stderr.is_empty() {
+        stderr.extend_from_slice(b"(exit 1)");
+    }
+    Output {
+        status,
+        stdout: o.join().unwrap(),
+        stderr,
+    }
 }
 
 #[test]
@@ -102,14 +149,13 @@ fn zz_runner_diagnosis() {
     let json = serde_json::to_string(&policy).unwrap();
     let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
     let run = |script: &str| {
-        Command::new(HELPER)
-            .args([HELPER_COMMAND, "--policy", &json, "--"])
-            .arg(&cmd)
-            .args(["/d", "/s", "/c", script])
-            .current_dir(&ws)
-            .stdin(Stdio::piped())
-            .output()
-            .unwrap()
+        bounded(
+            Command::new(HELPER)
+                .args([HELPER_COMMAND, "--policy", &json, "--"])
+                .arg(&cmd)
+                .args(["/d", "/s", "/c", script])
+                .current_dir(&ws),
+        )
     };
     let scripts = [
         "echo x> nul",
@@ -128,7 +174,7 @@ fn zz_runner_diagnosis() {
     // runs a program: is the closed root of C: the cause?
     let icacls =
         PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\icacls.exe");
-    let acl = |args: &[&str]| Command::new(&icacls).args(args).output().unwrap();
+    let acl = |args: &[&str]| bounded(Command::new(&icacls).args(args));
     report += &show("root acl", &acl(&[r"C:\"]));
     report += &show(
         "confined volume info",
