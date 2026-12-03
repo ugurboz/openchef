@@ -58,10 +58,50 @@ const MARKERS: &[&str] = &[
 ];
 /// Name parts too common to point at one project on their own.
 const GENERIC: &[&str] = &[
-    "project", "proje", "projesi", "app", "apps", "test", "tests", "server", "client", "backend",
-    "frontend", "admin", "mobile", "web", "api", "core", "main", "demo", "sample", "example",
-    "template", "system", "sistem", "uygulama", "odev", "code", "docs", "github", "claude",
-    "agent", "tool", "tools", "utils", "common", "shared", "service", "manager",
+    "project",
+    "proje",
+    "projesi",
+    "app",
+    "apps",
+    "test",
+    "tests",
+    "server",
+    "client",
+    "backend",
+    "frontend",
+    "admin",
+    "mobile",
+    "web",
+    "api",
+    "core",
+    "main",
+    "demo",
+    "sample",
+    "example",
+    "template",
+    "system",
+    "sistem",
+    "uygulama",
+    "odev",
+    "code",
+    "docs",
+    "github",
+    "claude",
+    "agent",
+    "tool",
+    "tools",
+    "utils",
+    "common",
+    "shared",
+    "service",
+    "manager",
+    "script",
+    "scripts",
+    "deneme",
+    "denemeler",
+    "final",
+    "yeni",
+    "eski",
 ];
 
 /// How strongly a request names a project.
@@ -98,7 +138,7 @@ pub(crate) fn project_methods(service: Service, roots: &[String]) -> HashMap<Str
                     }
                     let disk = scan(&roots);
                     let cwd = Path::new(&p.cwd);
-                    rank(&p.text, cwd, home.as_deref(), &known, &disk)
+                    rank(&p.text, cwd, home.as_deref(), &roots, &known, &disk)
                 })
                 .await
                 .map_err(|e| RpcError::server(format!("project search: {e}")))?;
@@ -305,11 +345,15 @@ fn paths_in(text: &str, home: Option<&Path>) -> Vec<PathBuf> {
 
 /// The projects `text` names, best first: paths it spells out, then remembered and
 /// found folders by how strongly they are named; a remembered folder wins a tie, then
-/// the more used one. `cwd` and the folders around it are never offered.
+/// the more used one. `cwd` and the folders around it are never offered. Inside a
+/// project only a name spelled out or a path counts: a request about the work at hand
+/// must not ask about another project sharing a word with it. Partial matches count
+/// from the home folder, the root, or a folder of projects (`roots`).
 pub(crate) fn rank(
     text: &str,
     cwd: &Path,
     home: Option<&Path>,
+    roots: &[PathBuf],
     known: &[Known],
     disk: &[PathBuf],
 ) -> Vec<ProjectWire> {
@@ -354,7 +398,10 @@ pub(crate) fn rank(
     let here_named = cwd
         .file_name()
         .is_some_and(|n| score(&n.to_string_lossy(), &words) >= STRONG);
-    let floor = if here_named || scored.first().is_some_and(|s| s.0 >= STRONG) {
+    let loose = here.parent().is_none()
+        || home.is_some_and(|h| canonical(h) == here)
+        || roots.iter().any(|r| canonical(r) == here);
+    let floor = if !loose || here_named || scored.first().is_some_and(|s| s.0 >= STRONG) {
         STRONG
     } else {
         0
@@ -432,6 +479,47 @@ mod tests {
     }
 
     #[test]
+    fn inside_a_project_only_a_spelled_out_name_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = mkdir(&dir.path().join("GitHub"));
+        let here = mkdir(&root.join("openchef"));
+        mkdir(&root.join("Script_deneme"));
+        let kutuphane = mkdir(&root.join("kutuphane-otomasyonu"));
+        let sahabook = mkdir(&root.join("sahabook"));
+        let home = dir.path().canonicalize().unwrap();
+        let disk = scan(std::slice::from_ref(&root));
+        let ask = |text: &str, cwd: &Path| {
+            rank(
+                text,
+                cwd,
+                Some(&home),
+                std::slice::from_ref(&root),
+                &[],
+                &disk,
+            )
+        };
+        assert_eq!(
+            ask("add a shell script greet.sh", &here),
+            [],
+            "a common word never asks"
+        );
+        assert_eq!(
+            ask("kütüphane ödevine bak", &here),
+            [],
+            "nor does a partial match"
+        );
+        assert_eq!(
+            ask("sahabook'taki hatayı düzelt", &here)[0].path,
+            sahabook.to_string_lossy()
+        );
+        assert_eq!(
+            ask("kütüphane ödevine bak", &root)[0].path,
+            kutuphane.to_string_lossy(),
+            "from the folder of projects a partial match asks"
+        );
+    }
+
+    #[test]
     fn disk_and_memory_rank_together() {
         let dir = tempfile::tempdir().unwrap();
         let root = mkdir(&dir.path().join("GitHub"));
@@ -459,11 +547,18 @@ mod tests {
             tasks: 3,
             last_used: "2026-12-01T10:00:00Z".into(),
         }];
-        let got = rank("openchef'e devam", &home, Some(&home), &known, &disk);
+        let got = rank("openchef'e devam", &home, Some(&home), &[], &known, &disk);
         assert_eq!(got[0].path, openchef.to_string_lossy());
         assert!(got.len() == 1, "openchef-go is not named: {got:?}");
 
-        let got = rank("sahabook'ta hata var", &home, Some(&home), &known, &disk);
+        let got = rank(
+            "sahabook'ta hata var",
+            &home,
+            Some(&home),
+            &[],
+            &known,
+            &disk,
+        );
         assert_eq!(
             got[0].path,
             elsewhere.to_string_lossy(),
@@ -471,27 +566,38 @@ mod tests {
         );
         assert_eq!(got[0].tasks, 3);
 
-        let got = rank("vtys lab teslimi", &home, Some(&home), &known, &disk);
+        let got = rank("vtys lab teslimi", &home, Some(&home), &[], &known, &disk);
         assert_eq!(got[0].path, deep.to_string_lossy());
 
-        let got = rank("openchef testleri", &openchef, Some(&home), &known, &disk);
+        let got = rank(
+            "openchef testleri",
+            &openchef,
+            Some(&home),
+            &[],
+            &known,
+            &disk,
+        );
         assert_eq!(got, [], "never the folder the user is in");
 
         let spelled = format!("{} içinde çalış", go.display());
         assert_eq!(
-            rank(&spelled, &home, Some(&home), &known, &disk)[0].path,
+            rank(&spelled, &home, Some(&home), &[], &known, &disk)[0].path,
             go.to_string_lossy()
         );
 
-        assert_eq!(rank("nothing here", &home, Some(&home), &known, &disk), []);
         assert_eq!(
-            rank("split it 3 / 4", &home, Some(&home), &known, &disk),
+            rank("nothing here", &home, Some(&home), &[], &known, &disk),
+            []
+        );
+
+        assert_eq!(
+            rank("split it 3 / 4", &home, Some(&home), &[], &known, &disk),
             [],
             "a bare root is not a project"
         );
         let dotted = format!("look at {}.", openchef.display());
         assert_eq!(
-            rank(&dotted, &home, Some(&home), &known, &disk)[0].path,
+            rank(&dotted, &home, Some(&home), &[], &known, &disk)[0].path,
             openchef.to_string_lossy(),
             "a path at the end of a sentence"
         );

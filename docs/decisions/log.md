@@ -1298,7 +1298,8 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   see the memory, which lives in the daemon's store. (e) misses `~/Documents/Okul/x`.
 - **Decision:** (b), (d), (f). `project/find` ranks paths named in the text, then
   remembered and found folders by how strongly the text names them; an outright match
-  hides weak ones; the user's own folder is never offered. More default roots.
+  hides weak ones; the user's own folder is never offered; inside a project only a
+  name spelled out or a path counts. More default roots.
 - **Consequences:** the TUI asks the daemon before starting a request (no answer runs
   it where the user is); `openchef projects`; `run`/`pipeline` ask on a terminal and
   take `--here`. A user-defined alias, if wanted later, becomes a small table then.
