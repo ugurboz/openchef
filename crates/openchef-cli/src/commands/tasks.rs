@@ -82,6 +82,33 @@ struct Pipeline {
     mode: Option<String>,
 }
 
+/// The project the request names that the user chose to run it in (D-053); `None`
+/// runs it in `dir`. A failed search runs it in `dir` too.
+fn named_project(
+    out: &mut dyn Write,
+    deps: &Deps,
+    paths: &Paths,
+    prompt: &str,
+    dir: &std::path::Path,
+) -> anyhow::Result<Option<String>> {
+    let found = client_runtime()?.block_on(async {
+        let c = connect(Some(deps), paths).await?;
+        let found = c
+            .find_projects(&openchef_api::FindProjectParams {
+                text: prompt.to_owned(),
+                cwd: dir.to_string_lossy().into_owned(),
+            })
+            .await;
+        c.close();
+        anyhow::Ok(found.map_or_else(|_| Vec::new(), |f| f.projects))
+    })?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mut input = std::io::stdin().lock();
+    Ok(crate::commands::projects::choose(out, &mut input, &found)?)
+}
+
 /// Starts a run (`pipeline` is `None`) or a pipeline and follows it.
 fn start(
     out: &mut dyn Write,
@@ -95,10 +122,16 @@ fn start(
         None => std::env::current_dir().context("current directory")?,
     };
     let dir = std::path::absolute(&dir).context("current directory")?;
+    let prompt = args.prompt.join(" ");
+    let dir = if args.here || args.json || !deps.interactive {
+        dir
+    } else {
+        named_project(out, deps, paths, &prompt, &dir)?.map_or(dir, std::path::PathBuf::from)
+    };
     client_runtime()?.block_on(async {
         let mut c = connect(Some(deps), paths).await?;
         let params = RunParams {
-            prompt: args.prompt.join(" "),
+            prompt,
             dir: dir.to_string_lossy().into_owned(),
             verify: args.verify.clone(),
             agent: args.agent.clone(),
@@ -359,6 +392,13 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         write!(out, " (resumes {})", short_time(at))?;
     }
     write!(out, "\nrepo     {}\n", t.repo)?;
+    if t.workspace == "folder" {
+        writeln!(
+            out,
+            "limits   {}",
+            openchef_engine::service::untracked_note()
+        )?;
+    }
     if let Some(branch) = &t.branch {
         writeln!(
             out,
@@ -541,11 +581,13 @@ pub(crate) fn undo(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyho
         let u = result.map_err(|e| api(&e))?;
         let text = format!(
             "{} is back as it was before task {}\nthe folder as it was before the undo is kept \
-             as {}; to bring it back: {}",
+             as {}; to bring it back: {}\n{}\n{}",
             u.task.repo,
             u.task.id,
             short_sha(&u.saved),
-            u.recover
+            u.recover,
+            openchef_engine::service::untracked_note(),
+            openchef_engine::service::UNDO_NOTE
         );
         report(out, args.json, &u, &text)?;
         Ok(exit::OK)

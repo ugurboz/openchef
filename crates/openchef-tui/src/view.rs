@@ -724,9 +724,15 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
     if let Some(o) = &app.offer {
+        let dir = o.dirs.get(o.at).map_or("", String::as_str);
+        let more = if o.dirs.len() > 1 {
+            format!(" · tab other ({}/{})", o.at + 1, o.dirs.len())
+        } else {
+            String::new()
+        };
         f.render_widget(
             Paragraph::new(Line::styled(
-                format!(" work in {}? enter yes · esc stay", short_dir(&o.dir)),
+                format!(" work in {}? enter yes{more} · esc stay", short_dir(dir)),
                 Style::new().fg(Color::Yellow),
             )),
             area,
@@ -761,7 +767,8 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
     }
 }
 
-/// A box over the panes, centred.
+/// A box over the panes, centred. One with more lines than the panes have rows shows a
+/// page from `scroll` on and says how to scroll and where it is.
 fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
     let width = p
         .lines
@@ -780,11 +787,34 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
         wide,
         high,
     );
-    let block = Block::new()
+    let shown = usize::from(high.saturating_sub(2)).max(1);
+    let last = p.lines.len().saturating_sub(shown);
+    let from = p.scroll.min(last);
+    let mut block = Block::new()
         .borders(Borders::ALL)
-        .border_style(Style::new().fg(Color::Cyan))
-        .title(format!(" {} — any key closes ", p.title));
-    let lines: Vec<Line<'_>> = p.lines.iter().map(|l| Line::raw(format!(" {l}"))).collect();
+        .border_style(Style::new().fg(Color::Cyan));
+    block = if last == 0 {
+        block.title(format!(" {} — any key closes ", p.title))
+    } else {
+        block
+            .title(format!(
+                " {} — ↑↓ pgup pgdn scroll · other keys close ",
+                p.title
+            ))
+            .title_bottom(format!(
+                " {}–{} of {} ",
+                from + 1,
+                (from + shown).min(p.lines.len()),
+                p.lines.len()
+            ))
+    };
+    let lines: Vec<Line<'_>> = p
+        .lines
+        .iter()
+        .skip(from)
+        .take(shown)
+        .map(|l| Line::raw(format!(" {l}")))
+        .collect();
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(lines).block(block), r);
 }

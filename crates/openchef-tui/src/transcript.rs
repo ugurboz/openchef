@@ -201,6 +201,36 @@ impl Transcript {
                 &format!("  ◉ chef {status}: {}", first_line(msg, 160)),
                 Style::new().fg(Color::Cyan),
             ),
+            EventKind::DeferredResumed => self.text(
+                &format!(
+                    "▸ Deferred request{}: {} ({agent}, {status} session)",
+                    ev.approval
+                        .as_ref()
+                        .map_or_else(String::new, |a| format!(" #{}", a.id)),
+                    first_line(ev.approval.as_ref().map_or("", |a| a.summary.as_str()), 100),
+                ),
+                bold(Color::Cyan),
+            ),
+            EventKind::DeferredFinished => self.deferred(ev, status, msg),
+        }
+    }
+
+    /// A deferred turn's outcome (R7.2).
+    fn deferred(&mut self, ev: &Event, status: &str, msg: &str) -> usize {
+        let id = ev
+            .approval
+            .as_ref()
+            .map_or_else(String::new, |a| format!(" #{}", a.id));
+        match status {
+            "committed" => self.text(
+                &format!("  ✓ deferred request{id} done ({})", short_sha(msg)),
+                Style::new().fg(Color::Green),
+            ),
+            "cancelled" => self.text(&format!("  ✖ deferred request{id} cancelled"), dim()),
+            _ => self.text(
+                &format!("  ✗ deferred request{id} failed: {}", first_line(msg, 120)),
+                Style::new().fg(Color::Red),
+            ),
         }
     }
 

@@ -199,12 +199,14 @@ impl Worktree {
     }
 
     /// Paths with uncommitted changes (modified, added, deleted, untracked; renames as
-    /// both sides), excluding ignored files and [`CONTROL_DIR`].
+    /// both sides), excluding ignored files and [`CONTROL_DIR`]. In a shadow-tracked
+    /// folder a `.gitignore` counts even when it ignores itself (#105).
     ///
     /// # Errors
     ///
     /// When git fails.
     pub async fn changed(&self) -> Result<Vec<String>, Error> {
+        self.pin_ignore_files().await?;
         let out = self
             .git
             .run(
@@ -256,13 +258,16 @@ impl Worktree {
     }
 
     /// The step's uncommitted change for a reviewer: `git diff HEAD` of tracked files and
-    /// the contents of untracked ones, cut at `limit` bytes. Read-only: the index is not
-    /// touched.
+    /// the contents of untracked ones, cut at `limit` bytes. Read-only for the files: in a
+    /// task worktree the index is not touched; in a shadow-tracked folder a hidden
+    /// `.gitignore` is staged so it shows (#105), and a change to ignore rules starts the
+    /// diff with a note that the files they hide are not shown.
     ///
     /// # Errors
     ///
     /// When git fails.
     pub async fn diff(&self, limit: usize) -> Result<String, Error> {
+        self.pin_ignore_files().await?;
         let tracked = self
             .git
             .run(
@@ -271,7 +276,11 @@ impl Worktree {
                 &["diff", "--no-color", "--no-ext-diff", "HEAD", "--"],
             )
             .await?;
-        let mut out = String::from_utf8_lossy(&tracked).into_owned();
+        let mut out = String::new();
+        if self.in_place && self.ignore_rules_changed().await? {
+            out.push_str(IGNORE_NOTE);
+        }
+        out.push_str(&String::from_utf8_lossy(&tracked));
         let untracked = self
             .git
             .run(
@@ -310,4 +319,27 @@ impl Worktree {
         }
         Ok(out)
     }
+
+    /// Whether a `.gitignore` is among the uncommitted changes (new ones included).
+    async fn ignore_rules_changed(&self) -> Result<bool, Error> {
+        let out = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--",
+                    ":(glob)**/.gitignore",
+                ],
+            )
+            .await?;
+        Ok(out.iter().any(|b| *b != 0))
+    }
 }
+
+/// Heads a shadow's diff when the step changed ignore rules (#105).
+pub(crate) const IGNORE_NOTE: &str = "note: this change edits .gitignore; files the new rules hide are not shown here, and OpenChef neither reviews nor undoes them\n\n";

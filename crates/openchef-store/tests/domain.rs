@@ -193,6 +193,27 @@ async fn create_and_read_task() {
     assert_eq!(steps[0].task_id, created.id);
 }
 
+/// D-053: the folders tasks ran in, most recently used first, with their task counts.
+#[tokio::test]
+async fn folders_are_remembered_by_last_use() {
+    let db = open_domain().await;
+    assert_eq!(db.folders(10).await.unwrap(), []);
+    for root in ["/a", "/b", "/a"] {
+        let (mut task, steps) = new_run_task();
+        task.repo_root = PathBuf::from(root);
+        db.create_task(task, steps).await.unwrap();
+    }
+    let got = db.folders(10).await.unwrap();
+    let seen: Vec<(PathBuf, u32)> = got.iter().map(|f| (f.path.clone(), f.tasks)).collect();
+    assert_eq!(
+        seen,
+        [(PathBuf::from("/a"), 2), (PathBuf::from("/b"), 1)],
+        "the folder used last comes first"
+    );
+    assert!(got[0].last_used > got[1].last_used);
+    assert_eq!(db.folders(1).await.unwrap().len(), 1, "the limit holds");
+}
+
 /// A named change that makes a valid new task invalid.
 type Mutation = (&'static str, fn(&mut Task, &mut Vec<Step>));
 

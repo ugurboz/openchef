@@ -48,10 +48,10 @@ pub struct ApprovalFilter {
     pub limit: Option<u32>,
 }
 
-const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
+pub(crate) const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
      decided_by, created_at, expires_at, decided_at, chef";
 
-fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
+pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
     let options: String = r.get(7)?;
     let options: Vec<String> = serde_json::from_str(&options)
         .map_err(|e| Error::Invalid(format!("approvals.options: {e}")))?;

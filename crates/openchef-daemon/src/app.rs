@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openchef_config::{Config, Paths, Phase};
-use openchef_core::{APPROVAL_TIMEOUT, AttemptRole, Backend, Task};
+use openchef_core::{APPROVAL_TIMEOUT, Approval, AttemptRole, Backend, Task};
 use openchef_engine::service::{Deps, Service};
 use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Runtimes, SpecFor};
 use openchef_runtime::agy::{AgyOptions, AgyRuntime};
@@ -20,7 +20,7 @@ use openchef_store::Store;
 use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
-use crate::approver::{ChefRoute, LateQueue, PolicyApprover};
+use crate::approver::{ChefRoute, Granted, LateQueue, PolicyApprover};
 use crate::awake::{KeepAwake, store_count, system_hold};
 use crate::chef::{Chef, ChefTap, DaemonKitchen, Tee};
 use crate::env::session_env;
@@ -118,6 +118,10 @@ async fn services(
         agents: cfg.agents.keys().cloned().collect(),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    methods.extend(crate::projects::project_methods(
+        service.clone(),
+        &cfg.workspace.roots,
+    ));
     methods.extend(crate::settings::settings_methods(
         router,
         cfg.clone(),
@@ -216,6 +220,27 @@ fn start_chef(
     )
 }
 
+/// The unattended risk classes, checked once at start: a bad rule must not surface
+/// only when a task is away. The daemon log warns while the user has taken full
+/// responsibility (D-055).
+fn unattended_classes(
+    u: &openchef_config::Unattended,
+) -> Result<openchef_permissions::Classes, String> {
+    let mut classes = openchef_permissions::Classes::parse(&u.routine, &u.critical)
+        .map_err(|e| format!("config [unattended]: {e}"))?;
+    classes.full_responsibility = u.full_responsibility;
+    if classes.full_responsibility {
+        use std::io::Write as _;
+        // The daemon log is best effort; `doctor` says it too.
+        let _logged = writeln!(
+            std::io::stderr(),
+            "{}",
+            openchef_config::FULL_RESPONSIBILITY_WARNING
+        );
+    }
+    Ok(classes)
+}
+
 fn build(
     cfg: &Config,
     paths: &Paths,
@@ -230,10 +255,7 @@ fn build(
 
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
     let policies = Policies::new(paths)?;
-    // Checked once at start: a bad rule must not surface only when a task is away.
-    let classes =
-        openchef_permissions::Classes::parse(&cfg.unattended.routine, &cfg.unattended.critical)
-            .map_err(|e| format!("config [unattended]: {e}"))?;
+    let classes = unattended_classes(&cfg.unattended)?;
     let queue = LateQueue::default();
     let exe =
         std::env::current_exe().map_err(|e| format!("locate the openchef executable: {e}"))?;
@@ -265,8 +287,11 @@ fn build(
         tokens,
         chef_ready: chef.ready(),
     };
-    let spec_for: SpecFor =
-        Arc::new(move |t: &Task, a: &Agent, role: AttemptRole| session.spec(t, a, role));
+    let spec_for: SpecFor = Arc::new(
+        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&Approval>| {
+            session.spec(t, a, role, granted)
+        },
+    );
     let mut engine = EngineConfig::new(
         store.clone(),
         runtimes,
@@ -350,7 +375,13 @@ impl SessionDeps {
     /// model, effort, log path and `on_spawn`). The settings files are read again for
     /// every session, so edits apply to the next one; `bypassPermissions` runs only in
     /// an isolated worktree (§9.3).
-    fn spec(&self, t: &Task, a: &Agent, role: AttemptRole) -> Result<SessionSpec, String> {
+    fn spec(
+        &self,
+        t: &Task,
+        a: &Agent,
+        role: AttemptRole,
+        granted: Option<&Approval>,
+    ) -> Result<SessionSpec, String> {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
         let confine = if t.backend == Backend::Sandbox {
@@ -380,6 +411,7 @@ impl SessionDeps {
                     sandboxed: t.backend == Backend::Sandbox,
                     ready: Arc::clone(&self.chef_ready),
                 }),
+                granted: granted.and_then(Granted::of),
             }),
             ask_user: Some(self.ask_user(t, a)),
             log_path: None,
@@ -564,7 +596,7 @@ mod tests {
             effort: None,
         };
         let spec = session
-            .spec(&t, &a, openchef_core::AttemptRole::Implement)
+            .spec(&t, &a, openchef_core::AttemptRole::Implement, None)
             .unwrap_or_else(|e| panic!("{e}"));
         let m = spec
             .ask_user
@@ -662,7 +694,7 @@ mod tests {
             (AttemptRole::Audit, true),
         ] {
             let spec = session
-                .spec(&t, &a, role)
+                .spec(&t, &a, role, None)
                 .unwrap_or_else(|e| panic!("{role}: {e}"));
             let d = spec
                 .approver
