@@ -334,9 +334,9 @@ mod tests {
             raw: None,
             chef: false,
         };
-        let asker = s.clone();
+        let service = s.clone();
         let asked =
-            tokio::spawn(async move { asker.ask(req, &CancellationToken::new()).await.unwrap() });
+            tokio::spawn(async move { service.ask(req, &CancellationToken::new()).await.unwrap() });
         let pending = ApprovalFilter {
             pending: true,
             ..ApprovalFilter::default()

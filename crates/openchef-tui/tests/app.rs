@@ -1171,7 +1171,7 @@ fn a_permission_request_answers_like_claude_code() {
     );
     // "No" by number highlights it; what is typed goes with the refusal.
     let mut app = open(&[]);
-    assert!(app.update(key(KeyCode::Char('2'))).is_empty());
+    assert_eq!(app.update(key(KeyCode::Char('2'))), Vec::new());
     for c in "use make test".chars() {
         app.update(key(KeyCode::Char(c)));
     }

@@ -249,19 +249,19 @@ impl App {
     )]
     fn approval_key(
         &mut self,
-        k: KeyEvent,
+        key: KeyEvent,
         index: usize,
         mut answer: input::Line,
         choice: usize,
     ) -> Vec<Cmd> {
-        let Some(a) = self.approvals.get(index).cloned() else {
+        let Some(request) = self.approvals.get(index).cloned() else {
             return Vec::new();
         };
-        if a.kind == ApprovalKind::Question {
-            return self.question_key(k, index, answer, &a);
+        if request.kind == ApprovalKind::Question {
+            return self.question_key(key, index, answer, &request);
         }
-        let n = self.approvals.len();
-        let options = choices(&a);
+        let count = self.approvals.len();
+        let options = choices(&request);
         let keep = |index: usize, answer: input::Line, choice: usize| {
             Some(Modal::Approvals {
                 index,
@@ -269,16 +269,16 @@ impl App {
                 choice,
             })
         };
-        let pick = |c: Choice, answer: &input::Line| {
+        let pick = |picked: Choice, answer: &input::Line| {
             let text = Some(answer.text().trim().to_owned()).filter(|t| !t.is_empty());
-            let (verdict, text, remember) = match c {
+            let (verdict, text, remember) = match picked {
                 Choice::Yes => (Verdict::Allow, None, None),
                 Choice::Project => (Verdict::Allow, None, Some(Remember::Project)),
                 Choice::Everything => (Verdict::Allow, None, Some(Remember::Everything)),
                 Choice::No => (Verdict::Deny, text, None),
             };
             vec![Cmd::Decide(DecideParams {
-                id: a.id,
+                id: request.id,
                 verdict,
                 text,
                 remember,
@@ -286,34 +286,34 @@ impl App {
         };
         let last = options.len().saturating_sub(1);
         let mut cmds = Vec::new();
-        self.modal = match k.code {
-            KeyCode::Tab => keep((index + 1) % n, input::Line::default(), 0),
-            KeyCode::BackTab => keep((index + n - 1) % n, input::Line::default(), 0),
+        self.modal = match key.code {
+            KeyCode::Tab => keep((index + 1) % count, input::Line::default(), 0),
+            KeyCode::BackTab => keep((index + count - 1) % count, input::Line::default(), 0),
             KeyCode::Down => keep(index, answer, (choice + 1).min(last)),
             KeyCode::Up => keep(index, answer, choice.saturating_sub(1)),
             KeyCode::Enter => {
-                if let Some(c) = options.get(choice) {
-                    cmds = pick(*c, &answer);
+                if let Some(picked) = options.get(choice) {
+                    cmds = pick(*picked, &answer);
                 }
                 keep(index, input::Line::default(), 0)
             }
-            KeyCode::Char(c) if c.is_ascii_digit() && answer.text().is_empty() => {
-                let chosen = c
+            KeyCode::Char(digit) if digit.is_ascii_digit() && answer.text().is_empty() => {
+                let chosen = digit
                     .to_digit(10)
-                    .and_then(|d| usize::try_from(d).ok())
-                    .and_then(|d| d.checked_sub(1));
-                match chosen.and_then(|d| options.get(d).map(|c| (d, *c))) {
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| n.checked_sub(1));
+                match chosen.and_then(|at| options.get(at).map(|picked| (at, *picked))) {
                     // "No" by number highlights it, so a reason can be typed.
-                    Some((d, Choice::No)) => keep(index, answer, d),
-                    Some((_, c)) => {
-                        cmds = pick(c, &answer);
+                    Some((at, Choice::No)) => keep(index, answer, at),
+                    Some((_, picked)) => {
+                        cmds = pick(picked, &answer);
                         keep(index, input::Line::default(), 0)
                     }
                     None => keep(index, answer, choice),
                 }
             }
-            KeyCode::Char(c) if options.get(choice) == Some(&Choice::No) => {
-                answer.insert(c);
+            KeyCode::Char(typed) if options.get(choice) == Some(&Choice::No) => {
+                answer.insert(typed);
                 keep(index, answer, choice)
             }
             KeyCode::Backspace => {
@@ -326,6 +326,10 @@ impl App {
     }
 
     /// A question: a digit picks a suggested answer, text is typed and sent.
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: keys without a binding do nothing"
+    )]
     fn question_key(
         &mut self,
         k: KeyEvent,
