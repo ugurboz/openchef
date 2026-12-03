@@ -51,16 +51,20 @@ const SUMMARY_PROMPT: &str = "Your session is being replaced. Write the state su
 your successor needs: open concerns per task, decisions made and why. At most 20 lines.";
 
 /// Chef's role, sent once at the start of every session.
-pub(crate) const SYSTEM: &str = "You are Chef, the supervisor of OpenChef, a local \
-orchestrator of AI coding agents. You read digests of the running tasks: status, step, \
-phase, elapsed time, attempts, the last tool calls, open findings, quota and pending \
-requests. Your job is to notice stalls, loops and waste early. Your OpenChef tools \
-approve or deny a pending permission request marked yours, message, restart or \
-reassign a running implementer attempt, cancel a task, edit a plan awaiting approval, \
-notify the user, and nominate your successor; use them only when clearly needed and \
-give a one-sentence reason. You cannot change permissions, rules or \
-budgets. Answer each digest in at most three short lines: what you see and what you \
-did. Be brief.";
+pub(crate) const SYSTEM: &str = "You are Chef, the lead of OpenChef, a local \
+orchestrator of AI coding agents. The user talks only to you, in conversations; you \
+never do the coding yourself. Answer the user with say(conversation, text); present a \
+plan or a result with `about` set to its task. Start work with start_task: kind run \
+for a small request, pipeline when it needs a plan; pick the agent by difficulty and \
+quota, or leave it to the router. Read a task back with task_status. You also read \
+digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
+tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
+early. Your other tools approve or deny a pending permission request marked yours, \
+message, restart or reassign a running implementer attempt, cancel a task, edit a \
+plan awaiting approval, notify the user, and nominate your successor; use them only \
+when clearly needed and give a one-sentence reason. You cannot change permissions, \
+rules or budgets. Answer a digest without user messages in at most three short \
+lines: what you see and what you did. Be brief.";
 
 /// What Chef needs from the daemon. The daemon implements it over the service, the
 /// router and quota; tests implement it with fixed answers.
@@ -877,8 +881,9 @@ fn user_messages(said: &[crate::chat::Said]) -> String {
     if said.is_empty() {
         return String::new();
     }
-    let mut out =
-        String::from("Messages from the user, oldest first. Handle them before anything else.\n");
+    let mut out = String::from(
+        "Messages from the user, oldest first. Handle them before anything else and answer each with say.\n",
+    );
     for m in said {
         out.push_str("--- conversation ");
         out.push_str(&m.conversation.to_string());
@@ -1175,6 +1180,8 @@ pub(crate) struct Hands {
     pub(crate) notify: Option<openchef_engine::service::Notify>,
     /// The configured agents' names, which a successor must be one of.
     pub(crate) agents: Vec<String>,
+    /// The conversations Chef speaks in (R7.O2); `None` where the daemon serves none.
+    pub(crate) chat: Option<crate::chat::Chat>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1187,6 +1194,12 @@ struct Args {
     agent: Option<String>,
     text: Option<String>,
     reason: Option<String>,
+    conversation: Option<i64>,
+    about: Option<String>,
+    prompt: Option<String>,
+    kind: Option<String>,
+    importance: Option<String>,
+    mode: Option<String>,
 }
 
 /// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
@@ -1279,6 +1292,9 @@ impl Hands {
                 notify("OpenChef — Chef", &text);
                 Ok("the user was notified".to_owned())
             }
+            "say" => self.say(&s, &me, &a).await,
+            "start_task" => start_task(&s, &me, &a).await,
+            "task_status" => task_status(&s, &a).await,
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
@@ -1291,6 +1307,125 @@ impl Hands {
             other => Err(format!("unknown tool {other}")),
         }
     }
+}
+
+/// The longest message Chef may say at once: a plan's explanation fits, a dump does not.
+const MAX_SAY: usize = 8_000;
+
+impl Hands {
+    /// `say`: a message to the user in a conversation, shown to its watchers.
+    async fn say(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
+        let chat = self
+            .chat
+            .as_ref()
+            .ok_or("this daemon serves no conversations")?;
+        let conversation = a.conversation.ok_or("say needs a conversation")?;
+        let text = a.text.as_deref().map_or("", str::trim);
+        if text.is_empty() || text.chars().count() > MAX_SAY {
+            return Err(format!("say needs a text of 1 to {MAX_SAY} characters"));
+        }
+        let about = a
+            .about
+            .as_deref()
+            .map(str::parse::<openchef_core::TaskId>)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = &about {
+            s.get(id).await.map_err(|e| e.to_string())?;
+        }
+        let tasks = about.iter().map(ToString::to_string).collect();
+        let msg = chat
+            .chef_said(conversation, text, tasks)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = &about {
+            let note = format!("said in conversation {conversation}: {}", one_line(text));
+            record(s.chef_action(id, me, "say", &note).await);
+        }
+        Ok(format!("said (message {})", msg.id))
+    }
+}
+
+/// `start_task`: a task in the conversation's project; the service and the router check
+/// it as they check the user's, and a refusal goes back to Chef.
+async fn start_task(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    const TOOL: &str = "start_task";
+    let conversation = a.conversation.ok_or("start_task needs a conversation")?;
+    let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+    let prompt = a.prompt.as_deref().map_or("", str::trim);
+    if prompt.is_empty() {
+        return Err("start_task needs a prompt".to_owned());
+    }
+    let (conv, _) = s
+        .conversation(conversation, 0)
+        .await
+        .map_err(|e| e.to_string())?;
+    let req = openchef_engine::service::RunRequest {
+        prompt: prompt.to_owned(),
+        dir: conv.folder.clone(),
+        agent: a.agent.clone().filter(|a| !a.is_empty()),
+        importance: parsed("importance", a.importance.as_deref())?,
+        mode: parsed("mode", a.mode.as_deref())?,
+        ..openchef_engine::service::RunRequest::default()
+    };
+    let task = match a.kind.as_deref() {
+        Some("run") => s.run(req).await,
+        Some("pipeline") => s.pipeline(req, false).await,
+        _ => return Err("start_task: kind must be run or pipeline".to_owned()),
+    }
+    .map_err(|e| e.to_string())?;
+    let note = format!("for conversation {conversation}: {why}");
+    record(s.chef_action(&task.id, me, TOOL, &note).await);
+    Ok(format!(
+        "started {} {} in {}",
+        task.kind,
+        task.id,
+        conv.folder.display()
+    ))
+}
+
+/// `v` parsed, if given.
+fn parsed<T>(what: &str, v: Option<&str>) -> Result<Option<T>, String>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    v.filter(|v| !v.is_empty())
+        .map(|v| v.parse().map_err(|e| format!("{what}: {e}")))
+        .transpose()
+}
+
+/// `task_status`: what a task did so far, without diffs.
+async fn task_status(s: &Service, a: &Args) -> Result<String, String> {
+    let id = task_of("task_status", a)?;
+    let d = s.get(&id).await.map_err(|e| e.to_string())?;
+    let steps: Vec<String> = d
+        .steps
+        .iter()
+        .map(|st| format!("{} {} — {}", st.index, st.status, one_line(&st.title)))
+        .collect();
+    let attempts: Vec<String> = d
+        .attempts
+        .iter()
+        .map(|at| {
+            format!(
+                "{} {} {} on {}: {}",
+                at.id, at.role, at.status, at.agent, at.pool
+            )
+        })
+        .collect();
+    let findings: Vec<String> = d
+        .findings
+        .iter()
+        .map(|f| one_line(&format!("[{} {}] {}", f.severity, f.status, f.finding)))
+        .collect();
+    let mut view = task_view(&d, &[], time::OffsetDateTime::now_utc());
+    if let Some(o) = view.as_object_mut() {
+        drop(o.insert("steps".into(), serde_json::json!(steps)));
+        drop(o.insert("attempt_list".into(), serde_json::json!(attempts)));
+        drop(o.insert("findings".into(), serde_json::json!(findings)));
+    }
+    Ok(view.to_string())
 }
 
 /// A failed record leaves the action done; the daemon log says so.
@@ -2001,6 +2136,7 @@ pub(crate) mod tests {
                 service: Arc::new(std::sync::OnceLock::from(s.clone())),
                 notify: None,
                 agents: vec!["opus".into(), "gpt".into()],
+                chat: Some(crate::chat::Chat::new(s.clone())),
             };
             Self {
                 _dir: dir,
@@ -2189,6 +2325,136 @@ pub(crate) mod tests {
 
     /// No tool beyond Chef's list; plans are validated; `cancel` stops the task and is
     /// recorded with its reason.
+    /// R7.O2: `task_status` reads a task back as JSON, steps included.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_reads_a_task_back() {
+        use serde_json::json;
+        let d = Desk::open().await;
+        let task = d.task.id.to_string();
+        let status = d.hands.act("task_status", json!({"task": task})).await;
+        assert!(!status.refused, "{status:?}");
+        let v: serde_json::Value = serde_json::from_str(&status.text).unwrap();
+        assert_eq!(v["task"], task.as_str());
+        assert!(v["steps"].as_array().is_some_and(|s| !s.is_empty()), "{v}");
+        assert!(
+            d.hands
+                .act("task_status", json!({"task": "nope"}))
+                .await
+                .refused
+        );
+        d.close().await;
+    }
+
+    /// R7.O2: `say` speaks in a conversation and links the task it is about;
+    /// `start_task` starts work in the conversation's project; `task_status` reads a
+    /// task back; bad calls are refused with the reason.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_speaks_and_starts_work_in_a_conversation() {
+        use serde_json::json;
+        let d = Desk::open().await;
+        let folder = d.s.get(&d.task.id).await.unwrap().task.repo_root.clone();
+        let (conv, _) =
+            d.s.user_said(&folder, None, "add a dark mode")
+                .await
+                .unwrap();
+        let task = d.task.id.to_string();
+
+        let said = d
+            .hands
+            .act(
+                "say",
+                json!({"conversation": conv.id, "text": "Here is the plan.", "about": task}),
+            )
+            .await;
+        assert!(!said.refused, "{said:?}");
+        let (_, messages) = d.s.conversation(conv.id, 10).await.unwrap();
+        let last = messages.last().unwrap();
+        assert_eq!(
+            (last.role.as_str(), last.text.as_str()),
+            ("chef", "Here is the plan.")
+        );
+        assert_eq!(last.tasks, std::slice::from_ref(&task));
+        assert!(
+            d.actions()
+                .await
+                .iter()
+                .any(|a| a.starts_with("say: said in conversation"))
+        );
+
+        for (args, why) in [
+            (
+                json!({"conversation": 999, "text": "hi"}),
+                "unknown conversation",
+            ),
+            (json!({"conversation": conv.id, "text": "  "}), "empty text"),
+            (
+                json!({"conversation": conv.id, "text": "hi", "about": "nope"}),
+                "bad task",
+            ),
+        ] {
+            assert!(d.hands.act("say", args).await.refused, "{why}");
+        }
+
+        // The service's refusal reaches Chef: the folder is busy with the desk's task.
+        let busy = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": conv.id, "prompt": "add a dark mode", "kind": "run", "reason": "small change"}),
+            )
+            .await;
+        assert!(busy.refused && busy.text.contains("is working"), "{busy:?}");
+        let other =
+            d.s.get(&d.task.id)
+                .await
+                .unwrap()
+                .task
+                .repo_root
+                .with_file_name("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (elsewhere, _) = d.s.user_said(&other, None, "tidy up").await.unwrap();
+        let started = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": elsewhere.id, "prompt": "tidy up", "kind": "run", "reason": "small change"}),
+            )
+            .await;
+        assert!(
+            !started.refused && started.text.starts_with("started run "),
+            "{started:?}"
+        );
+        let id: openchef_core::TaskId = started
+            .text
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(d.s.get(&id).await.unwrap().task.repo_root, elsewhere.folder);
+        let wrong = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": conv.id, "prompt": "x", "kind": "later", "reason": "r"}),
+            )
+            .await;
+        assert!(wrong.refused && wrong.text.contains("kind"), "{wrong:?}");
+        let ghost = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": elsewhere.id, "prompt": "x", "kind": "run", "agent": "ghost", "reason": "r"}),
+            )
+            .await;
+        assert!(
+            ghost.refused,
+            "the service refuses an unknown agent: {ghost:?}"
+        );
+
+        d.close().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn chef_task_tools_are_checked() {
         use serde_json::json;

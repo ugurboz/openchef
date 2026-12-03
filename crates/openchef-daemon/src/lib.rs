@@ -27,7 +27,7 @@ use std::path::PathBuf;
 
 pub use app::{agents, daemon_options};
 pub use approvals::{approval_methods, service_methods};
-pub use chat::{OnSaid, Said, chat_methods};
+pub use chat::{Chat, OnSaid, Said, chat_methods};
 pub use lock::Lock;
 pub use server::{Conn, Init, Method, OnStop, Options, STOP_TIMEOUT, Services, run};
 pub use spawn::{Detached, start_detached};

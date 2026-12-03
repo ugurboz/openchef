@@ -1502,3 +1502,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** Chef answers with `say` from R7.O2, which records through
   `Service::chef_said` and the same stream. The TUI (R7.O4) and `openchef chat`
   (R7.O6) build on `chat/*`.
+
+## D-060 — Chef's office tools, part one: say, start_task, task_status
+*2026-12-04 · lead decision (R7.O2)*
+
+- **Context:** with conversations in (D-059), Chef must answer the user, start work and
+  read it back. The card splits consent (approve_plan, merge_task) from these.
+- **Options:** (a) Chef answers in its turn's text and the daemon copies it into the
+  chat; (b) an explicit `say` tool with the conversation and the task it is about.
+- **Challenge:** (a) mixes Chef's digest notes with what the user should read, and a
+  turn that handles two conversations cannot say which answer goes where.
+- **Decision:** (b). `say(conversation, text, about?)` records a `chef` message
+  (at most 8 000 characters) through the same stream the TUI watches; `about` must name
+  an existing task and becomes a `chef_action` on it, which is how R7.O2's consent check
+  will find a plan's presentation. `start_task(conversation, prompt, kind, agent?,
+  importance?, mode?)` starts a run or a pipeline (never pre-approved) in the
+  conversation's project; the service and the router check it as they check the user's
+  and their refusal goes back to Chef as text. `task_status(task)` returns the digest
+  view plus steps, attempts and findings, never diffs. `[chef] auto_start = false` and
+  `merge = "auto"` are added now (read by the consent tools). One `Chat` handle owns
+  the live stream, shared by `chat/*` and Chef.
+- **Consequences:** changed files with line counts in `task_status` arrive with
+  `merge_task` (both need the task branch's numstat). Chef's role prompt now starts
+  from the office: it talks to the user only through `say`.
