@@ -111,6 +111,7 @@ with the graphical clients (§22).
 | [R7.2](tasks/R7.2-deferred-approve.md) | Approving a deferred request resumes the step and re-verifies | Lead |
 | [R7.3](tasks/R7.3-keep-awake.md) | Keep-awake while an unattended task is active; `doctor` sleep checks | İbo |
 | [R7.4](tasks/R7.4-report.md) | Unattended report: `openchef report`, notification, TUI view | Elif |
+| [R7.P](tasks/R7.P-projects.md) | Projects: memory and local search, from any folder (D-053) | Lead |
 | [R7.5](tasks/R7.5-sandbox-defaults-e2e.md) | Sandbox defaults and the overnight e2e (R7 exit) | Lead |
 
 R7 also brings **Chef** (D-046, [card](tasks/R7-chef.md)): one supervising agent for the

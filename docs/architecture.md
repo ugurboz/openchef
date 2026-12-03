@@ -1173,6 +1173,14 @@ critical = ["Bash(docker *)"]
 For Claude sessions in `auto` mode, Claude's own classifier still runs first; OpenChef's
 classes apply to whatever reaches the permission tool.
 
+**Full responsibility (D-055).** For servers and disposable machines,
+`[unattended] i_take_full_responsibility = true` allows critical requests instead of
+deferring them while the user is away. Deny rules, OpenChef's protections (private
+files, `.git`, its own state), the user's ask rules and mode changes still hold, and
+every request is still recorded. It is off by default, absent from `init`'s template
+and `--help`, refuses `critical` rules beside it, and the daemon log and `doctor` warn
+while it is on: the user, not OpenChef's authors, is responsible for what agents do.
+
 ### 21.3 Built-in OS sandbox (`--sandbox`)
 
 - **What:** every agent process of the task, and every verification and setup command,
@@ -1229,6 +1237,10 @@ made, review findings (including disputed and open ones), and how to merge.
 ## 22. After v1
 
 Planned, not promised; each needs a spike and an amendment before work starts.
+
+- **Docker backend (v0.2, D-054):** when the user has Docker installed and connected,
+  sandboxed tasks run in a container instead of the OS sandbox, picked automatically;
+  without Docker nothing changes (G5 holds). The README explains how to set it up.
 
 - **Hardware-virtualized backend (`--vm`):** a lightweight Linux guest per task through
   the OS hypervisor (Virtualization.framework on macOS, KVM on Linux, the Windows

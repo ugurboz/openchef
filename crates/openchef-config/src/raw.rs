@@ -82,11 +82,13 @@ struct RawUnattended {
     routine: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     critical: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    i_take_full_responsibility: bool,
 }
 
 impl RawUnattended {
     const fn is_empty(&self) -> bool {
-        self.routine.is_empty() && self.critical.is_empty()
+        self.routine.is_empty() && self.critical.is_empty() && !self.i_take_full_responsibility
     }
 }
 
@@ -318,7 +320,11 @@ const MODELS: Schema = Schema::Keys(&[
     ("quality", Schema::Named(&PIN)),
 ]);
 const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf), ("statusline", STATUS_LINE)]);
-const UNATTENDED: Schema = Schema::Keys(&[("routine", Schema::Leaf), ("critical", Schema::Leaf)]);
+const UNATTENDED: Schema = Schema::Keys(&[
+    ("routine", Schema::Leaf),
+    ("critical", Schema::Leaf),
+    ("i_take_full_responsibility", Schema::Leaf),
+]);
 const ROOT: Schema = Schema::Keys(&[
     ("pools", Schema::Named(&POOL)),
     ("agents", Schema::Named(&AGENT)),
@@ -486,9 +492,17 @@ fn validate_unattended(raw: &RawUnattended, p: &mut Problems) -> crate::model::U
             }
         }
     }
+    if raw.i_take_full_responsibility && !raw.critical.is_empty() {
+        p.add(
+            "unattended: critical rules have no effect with i_take_full_responsibility; \
+             remove one of them"
+                .to_owned(),
+        );
+    }
     crate::model::Unattended {
         routine: raw.routine.clone(),
         critical: raw.critical.clone(),
+        full_responsibility: raw.i_take_full_responsibility,
     }
 }
 
@@ -1012,6 +1026,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         unattended: RawUnattended {
             routine: config.unattended.routine.clone(),
             critical: config.unattended.critical.clone(),
+            i_take_full_responsibility: config.unattended.full_responsibility,
         },
         chef: {
             let (c, d) = (&config.chef, crate::model::Chef::default());

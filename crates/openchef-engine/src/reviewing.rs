@@ -127,6 +127,11 @@ impl Run<'_> {
         let mut round = earlier.last_round;
         while round < self.depth(level).review_rounds {
             round += 1;
+            // Before the state is hashed and reviewers read the change; a fix round may
+            // have filled the folder too (#105).
+            if let Some(why) = self.outgrown(index).await? {
+                return self.give_up(i, a, live.take(), &why).await;
+            }
             // The content under review: a fix that undid an earlier one is a cycle.
             if let Some(why) = progress.state(self.worktree()?.state().await?) {
                 let s = Stagnation::plain(why, String::new());

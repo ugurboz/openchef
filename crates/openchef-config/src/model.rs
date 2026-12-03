@@ -187,8 +187,8 @@ impl Default for Chef {
     }
 }
 
-/// `[workspace]`: folders whose subfolders are projects the TUI offers to move to when a
-/// request names one (D-049).
+/// `[workspace]`: folders holding the projects a request can name (D-049, D-053); with
+/// the folders tasks ran in, they are where `project/find` looks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     /// Folders holding projects; `~/` means the user's home.
@@ -198,18 +198,34 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            // Where people keep projects; missing ones are skipped. `project/find` looks
+            // two levels deep, so `~/Documents` also reaches `~/Documents/GitHub/x`.
             roots: [
                 "~/Documents/GitHub",
+                "~/GitHub",
                 "~/Projects",
+                "~/projects",
+                "~/Developer",
+                "~/dev",
                 "~/src",
                 "~/code",
-                "~/Developer",
+                "~/repos",
+                "~/workspace",
+                "~/Desktop",
+                "~/Documents",
             ]
             .map(str::to_owned)
             .to_vec(),
         }
     }
 }
+
+/// What the daemon log and `doctor` say while `[unattended] i_take_full_responsibility`
+/// is on (D-055).
+pub const FULL_RESPONSIBILITY_WARNING: &str = "WARNING: [unattended] \
+    i_take_full_responsibility is on: while you are away, OpenChef allows critical \
+    requests instead of deferring them. You are responsible for what the agents do; \
+    OpenChef's authors are not.";
 
 /// `[unattended]`: rules (permission rule syntax, §9.1) checked before the built-in
 /// risk classes. A request matching both lists is critical. Every rule parses, or the
@@ -220,6 +236,10 @@ pub struct Unattended {
     pub routine: Vec<String>,
     /// Requests that always wait for the user.
     pub critical: Vec<String>,
+    /// `i_take_full_responsibility` (D-055): while the user is away, OpenChef allows the
+    /// critical requests it would defer. Deny rules, OpenChef's own protections, the
+    /// user's ask rules and mode changes still hold. Off unless the user sets it.
+    pub full_responsibility: bool,
 }
 
 /// One quota bucket the user owns.

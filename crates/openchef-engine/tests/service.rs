@@ -29,6 +29,12 @@ use openchef_store::{ApprovalFilter, Store};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
+/// How long a test waits for the service to reach a state before it fails. The bound
+/// only turns a hang into a failure: waits return as soon as the state is reached. A
+/// pipeline makes dozens of git and process calls, and a loaded runner (Windows CI, the
+/// stress job) ran them three times slower than usual and passed 10 s (#122).
+const WAIT: Duration = Duration::from_secs(60);
+
 struct AllowAll;
 
 impl Approver for AllowAll {
@@ -215,7 +221,7 @@ impl Env {
     }
 
     async fn wait_status(&self, id: &TaskId, status: TaskStatus) -> Task {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + WAIT;
         loop {
             let t = self.store.task(id).await.unwrap();
             if t.status == status {
@@ -245,7 +251,7 @@ async fn stop(s: &Service) {
 }
 
 async fn wait_for(mut cond: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
     while !cond().await {
         assert!(Instant::now() < deadline, "condition not met in time");
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -273,7 +279,7 @@ async fn run_and_watch() {
     let (past, mut sub) = s.watch(&t.id, true).await.unwrap();
     let mut seen = past;
     while !done(&seen) {
-        match tokio::time::timeout(Duration::from_secs(10), sub.rx.recv())
+        match tokio::time::timeout(WAIT, sub.rx.recv())
             .await
             .expect("no done event")
         {
@@ -579,7 +585,7 @@ fn ask(s: &Service, req: AskRequest, cancel: CancellationToken) -> Asked {
 
 /// The asker's result; a decided request wakes it at once, never by expiring.
 async fn asked(res: Asked) -> Approval {
-    tokio::time::timeout(Duration::from_secs(10), res)
+    tokio::time::timeout(WAIT, res)
         .await
         .expect("the asker missed the decision and waits for the request to expire")
         .unwrap()
@@ -770,7 +776,7 @@ async fn ask_and_decide() {
     // The viewer saw the request and its decision; it was watched, so no notification.
     let mut kinds = Vec::new();
     while kinds.len() < 2 {
-        let ev = tokio::time::timeout(Duration::from_secs(10), sub.rx.recv())
+        let ev = tokio::time::timeout(WAIT, sub.rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -2783,6 +2789,64 @@ async fn folder_task_works_in_place_and_undoes() {
         dir.join("later.txt").exists(),
         "the user's later work is kept"
     );
+    stop(&s).await;
+}
+
+/// #105: `status` and `undo` say what a folder task leaves out and what undo restores.
+#[test]
+fn folder_notes_name_the_limits() {
+    let note = openchef_engine::service::untracked_note();
+    for part in [
+        ".gitignore",
+        "node_modules/",
+        "target/",
+        "build/",
+        "dist/",
+        "neither reviewed nor undone",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    let undo = openchef_engine::service::UNDO_NOTE;
+    for part in [
+        "permissions",
+        "ACLs",
+        "alternate data streams",
+        "hard links",
+    ] {
+        assert!(undo.contains(part), "{part}: {undo}");
+    }
+}
+
+/// #105: the size guard is checked again before a step commit: a folder the agent
+/// filled past the limit is not hashed into the shadow; the task waits for the user,
+/// who can clean up and undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_outgrows_the_guard_is_not_committed() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    e.claude.push([Turn::editing("downloaded", |d: &Path| {
+        let big = std::fs::File::create(d.join("download.iso")).map_err(|e| e.to_string())?;
+        big.set_len(openchef_gitws::MAX_BYTES + 1)
+            .map_err(|e| e.to_string())
+    })]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Download the image")
+        })
+        .await
+        .unwrap();
+    let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(reason.contains("was not committed"), "{reason}");
+    assert!(reason.contains("1 GiB"), "{reason}");
+    s.cancel(&t.id).await.unwrap();
+    let err = s.undo(&t.id).await.unwrap_err().to_string();
+    assert!(err.contains("remove the large files"), "{err}");
+    assert!(dir.join("download.iso").exists(), "nothing changed");
+    std::fs::remove_file(dir.join("download.iso")).unwrap();
+    s.undo(&t.id).await.unwrap();
     stop(&s).await;
 }
 
