@@ -135,23 +135,25 @@ impl Env {
             }],
             cooldown: None,
         });
-        let spec_for: openchef_engine::SpecFor = Arc::new(|_: &Task, _: &Agent, _: AttemptRole| {
-            Ok(SessionSpec {
-                dir: PathBuf::new(),
-                model: None,
-                effort: None,
-                mode: PermissionMode::Manual,
-                deny_rules: Vec::new(),
-                ask_rules: Vec::new(),
-                web_access: false,
-                env: Vec::new(),
-                approver: Arc::new(AllowAll),
-                ask_user: None,
-                log_path: None,
-                on_spawn: None,
-                confine: None,
-            })
-        });
+        let spec_for: openchef_engine::SpecFor = Arc::new(
+            |_: &Task, _: &Agent, _: AttemptRole, _: Option<&openchef_core::Approval>| {
+                Ok(SessionSpec {
+                    dir: PathBuf::new(),
+                    model: None,
+                    effort: None,
+                    mode: PermissionMode::Manual,
+                    deny_rules: Vec::new(),
+                    ask_rules: Vec::new(),
+                    web_access: false,
+                    env: Vec::new(),
+                    approver: Arc::new(AllowAll),
+                    ask_user: None,
+                    log_path: None,
+                    on_spawn: None,
+                    confine: None,
+                })
+            },
+        );
         let mut cfg = Config::new(
             self.store.clone(),
             runtimes,
