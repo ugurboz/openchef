@@ -13,6 +13,8 @@ pub const TRAILER_STEP: &str = "OpenChef-Step";
 pub const TRAILER_AGENT: &str = "OpenChef-Agent";
 /// The pool trailer.
 pub const TRAILER_POOL: &str = "OpenChef-Pool";
+/// The trailer of a deferred turn's commit: the approved request (R7.2).
+pub const TRAILER_DEFERRED: &str = "Deferred-Approval";
 
 /// Used only when the user has no git identity configured.
 pub(crate) const FALLBACK_IDENTITY: [&str; 4] = [
@@ -73,6 +75,61 @@ impl Worktree {
         if let Some(sha) = self.find_step_commit(base, &c.task, c.step).await? {
             return Ok(sha);
         }
+        self.commit_all(&message).await
+    }
+
+    /// Commits the work of a deferred turn the user approved (R7.2, D-052) after the
+    /// step's verification passed again: [`Worktree::commit_step`]'s commit with the
+    /// trailer [`TRAILER_DEFERRED`] naming the approved request. Idempotent on that
+    /// trailer since `base`, so a replay after a crash finds the commit it made.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an incomplete [`StepCommit`]; git failures.
+    pub async fn commit_deferred(
+        &self,
+        base: &str,
+        c: &StepCommit,
+        approval: i64,
+    ) -> Result<String, Error> {
+        let message = format!("{}{TRAILER_DEFERRED}: {approval}\n", c.message()?);
+        if let Some(sha) = self.find_deferred_commit(base, approval).await? {
+            return Ok(sha);
+        }
+        self.commit_all(&message).await
+    }
+
+    /// The commit of the deferred turn of request `approval` since `base`, if any.
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn find_deferred_commit(
+        &self,
+        base: &str,
+        approval: i64,
+    ) -> Result<Option<String>, Error> {
+        let format = format!(
+            "--format=%H%x1f%(trailers:key={TRAILER_DEFERRED},valueonly,separator=%x2C)%x1e"
+        );
+        let range = format!("{base}..HEAD");
+        let out = self
+            .git
+            .run(&self.path, None, &["log", &format, &range])
+            .await?;
+        let want = approval.to_string();
+        let text = String::from_utf8_lossy(&out);
+        Ok(text.split('\x1e').find_map(|record| {
+            match record.trim().split('\x1f').collect::<Vec<_>>().as_slice() {
+                [sha, id] if id.trim() == want => Some((*sha).to_owned()),
+                _ => None,
+            }
+        }))
+    }
+
+    /// Stages every change ([`Worktree::changed`]) and commits it with `message`, even
+    /// when nothing changed; hooks do not run. Returns the new commit.
+    async fn commit_all(&self, message: &str) -> Result<String, Error> {
         let paths = self.changed().await?;
         if !paths.is_empty() {
             let mut spec = paths.join("\0").into_bytes();

@@ -15,7 +15,9 @@ mod worktree;
 
 use std::path::PathBuf;
 
-pub use commit::{StepCommit, TRAILER_AGENT, TRAILER_POOL, TRAILER_STEP, TRAILER_TASK};
+pub use commit::{
+    StepCommit, TRAILER_AGENT, TRAILER_DEFERRED, TRAILER_POOL, TRAILER_STEP, TRAILER_TASK,
+};
 pub use git::Repo;
 pub use integrate::{Merged, Rebased};
 pub use shadow::{

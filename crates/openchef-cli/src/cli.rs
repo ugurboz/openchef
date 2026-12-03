@@ -106,11 +106,13 @@ pub(crate) enum Command {
     /// approve <id>` or `openchef deny <id>`) and questions (`openchef answer <id>
     /// <text>`). Unanswered requests are denied after 15 minutes.
     Approvals(ApprovalsArgs),
-    /// List what was deferred while you were away, or reject one.
+    /// List what was deferred while you were away, then approve or reject each.
     ///
     /// An unattended task (`--unattended`) never waits for you: critical requests
     /// (network, installs, paths outside the workspace, …) are refused to the agent and
-    /// kept here. `openchef deferred reject <id> [reason]` closes one.
+    /// kept here. `openchef deferred approve <id>` lets the agent that asked finish that
+    /// part once its task has stopped: the step is verified again and the work
+    /// committed. `openchef deferred reject <id> [reason]` closes one.
     Deferred(DeferredArgs),
     /// Allow a waiting request.
     Approve(DecideArgs),
@@ -383,6 +385,12 @@ pub(crate) struct DeferredArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum DeferredAction {
+    /// Approve a deferred request: the agent that asked finishes it, the step is
+    /// verified again and the work committed. Only after its task has stopped.
+    Approve {
+        /// The request id from `openchef deferred`.
+        id: String,
+    },
     /// Reject a deferred request, optionally saying why.
     Reject {
         /// The request id from `openchef deferred`.
