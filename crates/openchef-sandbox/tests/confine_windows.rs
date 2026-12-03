@@ -401,66 +401,58 @@ fn wrap_agrees_with_check() {
     }
 }
 
-/// TEMPORARY (#117): what the CI runner allows a confined shell. Removed once the
-/// runner's denials are understood; it always fails so nextest prints its report.
-#[test]
-#[allow(clippy::format_push_string)]
-fn zz_runner_diagnosis() {
-    let f = fixture();
-    let mut report = String::new();
-    let mut probe = |label: &str, out: &Output| {
-        report += &[
-            format!("\n### {label}: {:?}", out.status.code()),
-            text(&out.stdout).trim().to_owned(),
-            text(&out.stderr).trim().to_owned(),
-        ]
-        .join("\n");
+/// The 8.3 form of `path`, or `None` when the volume keeps no short names.
+#[allow(unsafe_code)] // One Win32 call; this crate is allowed `unsafe` (AGENTS.md §3).
+fn short_name(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated; `buf` holds `buf.len()` UTF-16 units.
+    let n = unsafe {
+        GetShortPathNameW(
+            wide.as_ptr(),
+            buf.as_mut_ptr(),
+            u32::try_from(buf.len()).unwrap(),
+        )
     };
-    for script in [
-        "type nul",
-        r"start /b /wait C:\Windows\System32\cmd.exe /d /c type nul",
-        r"C:\Windows\System32\cmd.exe /d /c exit 5",
-        r"C:\Windows\System32\cmd.exe /d /c exit 5 < nul",
-        r"start /b /wait C:\Windows\System32\cmd.exe /d /c exit 5",
-    ] {
-        probe(&format!("confined {script}"), &confined(&f, script));
+    let n = usize::try_from(n).unwrap();
+    if n == 0 || n >= buf.len() {
+        return None;
     }
-    for key in [
-        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer",
-        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\SrpV2",
-        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
-        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\AppCompat",
-        r"HKCU\SOFTWARE\Policies\Microsoft\Windows\System",
-        r"HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy",
-    ] {
-        probe(
-            &format!("reg {key}"),
-            &unconfined(&f, &format!("reg query {key} /s")),
-        );
-    }
-    // Without cmd: the Win32 errors behind the denials.
-    let ps = system32()
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-    let script = r#"
-function T($n, $b) { try { $r = & $b; Write-Output "$n ok $r" } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; Write-Output "$n FAIL $($e.GetType().Name) hr=$('{0:x}' -f $e.HResult) native=$($e.NativeErrorCode) $($e.Message)" } }
-T 'open \\.\NUL' { $f = [IO.File]::Open('\\.\NUL', 'Open', 'Write'); $f.Close() }
-T 'open NUL' { $f = [IO.File]::Open('NUL', 'Open', 'Read'); $f.Close() }
-T 'spawn cmd' { $i = New-Object Diagnostics.ProcessStartInfo 'C:\Windows\System32\cmd.exe', '/d /c exit 5'; $i.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($i); $p.WaitForExit(); $p.ExitCode }
-T 'spawn cmd redirected' { $i = New-Object Diagnostics.ProcessStartInfo 'C:\Windows\System32\cmd.exe', '/d /c exit 5'; $i.UseShellExecute = $false; $i.RedirectStandardOutput = $true; $p = [Diagnostics.Process]::Start($i); $p.WaitForExit(); $p.ExitCode }
-"#;
+    let short = PathBuf::from(OsString::from_wide(&buf[..n]));
+    (short != path).then_some(short)
+}
+
+/// A work directory given by its short name (the CI runner's temp dir is
+/// `C:\Users\RUNNER~1\…`) still lets the command redirect to `nul` and start children:
+/// the helper starts it in the long form, which it can use without listing the
+/// closed directories above the worktree.
+#[test]
+fn a_short_work_dir_is_lengthened() {
+    let f = fixture();
+    let long = f.ws.join("a-long-directory-name");
+    std::fs::create_dir_all(&long).unwrap();
+    let Some(short) = short_name(&long) else {
+        eprintln!("this volume keeps no short names: nothing to test");
+        return;
+    };
     let json = serde_json::to_string(&policy(&f)).unwrap();
     let out = Command::new(HELPER)
         .args([HELPER_COMMAND, "--policy", &json, "--"])
-        .arg(&ps)
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .current_dir(&f.ws)
+        .arg(cmd_exe())
+        .args(["/d", "/s", "/c", "cd & type nul & %SBX_CMD% /d /c exit 0"])
+        .current_dir(&short)
+        .env_clear()
+        .envs(env(&f))
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    probe("confined powershell", &out);
+    succeeds(&out, &format!("a run in {}", short.display()));
+    assert!(
+        text(&out.stdout).contains("a-long-directory-name"),
+        "the command runs in the long form: {}",
+        text(&out.stdout)
+    );
     release(&policy(&f)).unwrap();
-    panic!("diagnosis report:{report}");
 }
