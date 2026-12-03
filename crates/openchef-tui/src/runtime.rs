@@ -309,6 +309,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
+        Cmd::Report(id) => match client.report(&id).await {
+            Ok(r) => Msg::Report(Box::new(r)),
+            Err(e) => failed(&e),
+        },
         Cmd::GetSettings => match client.settings().await {
             Ok(s) => Msg::Settings(Box::new(s)),
             Err(e) => failed(&e),

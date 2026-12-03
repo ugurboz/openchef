@@ -840,7 +840,9 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(hint, area);
         return;
     };
-    let title = if o.debate {
+    let title = if o.report.is_some() {
+        format!("task {} · report", o.id)
+    } else if o.debate {
         format!("task {} · debate", o.id)
     } else {
         format!("task {}", o.id)
@@ -853,13 +855,16 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [head, stream] =
         Layout::vertical([Constraint::Length(rows), Constraint::Min(1)]).areas(inner);
     f.render_widget(Paragraph::new(header), head);
-    let debate;
-    let lines: &[Line<'static>] = if o.debate {
-        debate = o
+    let drawn;
+    let lines: &[Line<'static>] = if let Some(r) = &o.report {
+        drawn = crate::report::lines(r);
+        &drawn
+    } else if o.debate {
+        drawn = o
             .detail
             .as_ref()
             .map_or_else(Vec::new, crate::debate::lines);
-        &debate
+        &drawn
     } else {
         o.transcript.lines()
     };
