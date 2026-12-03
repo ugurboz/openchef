@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use openchef_config::{
-    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, HOME_ENV, Layout, Paths, Phase, PlanTier,
-    Provider, Runtime, Strategy, default_config,
+    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, GlyphChoice, HOME_ENV, Layout, Paths,
+    Phase, PlanTier, Provider, Runtime, Strategy, default_config,
 };
 
 const VALID: &str = r#"
@@ -417,6 +417,29 @@ fn tui_layout_defaults_to_grid_and_is_validated() {
     );
     let unknown = Config::parse(&format!("{VALID}[tui]\ntheme = \"dark\"\n")).unwrap_err();
     assert!(problems(unknown)[0].contains("unknown key \"tui.theme\""));
+}
+
+/// D-058: `[tui] glyphs` chooses the glyph set; `auto` (the default) is not written.
+#[test]
+fn tui_glyphs_default_to_auto_and_are_validated() {
+    let cfg = Config::parse(VALID).unwrap();
+    assert_eq!(cfg.tui.glyphs, GlyphChoice::Auto);
+    let cfg = Config::parse(&format!("{VALID}[tui]\nglyphs = \"console\"\n")).unwrap();
+    assert_eq!(cfg.tui.glyphs, GlyphChoice::Console);
+    let toml = cfg.to_toml().unwrap();
+    assert!(toml.contains("glyphs = \"console\""), "{toml}");
+    assert_eq!(
+        Config::parse(&toml).unwrap().tui.glyphs,
+        GlyphChoice::Console,
+        "round trip"
+    );
+    let unicode = Config::parse(&format!("{VALID}[tui]\nglyphs = \"unicode\"\n")).unwrap();
+    assert_eq!(unicode.tui.glyphs, GlyphChoice::Unicode);
+    let bad = Config::parse(&format!("{VALID}[tui]\nglyphs = \"emoji\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["tui.glyphs: \"emoji\" is not one of auto, unicode, console"]
+    );
 }
 
 #[test]
