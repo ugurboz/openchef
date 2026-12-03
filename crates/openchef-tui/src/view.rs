@@ -267,6 +267,11 @@ fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
             welcome(app, f, area);
             return;
         }
+        // The task the user started or opened stays in view after its agents finish.
+        if app.opened.is_some() {
+            task(app, f, area);
+            return;
+        }
         let lines = vec![
             Line::raw(""),
             Line::styled(" no agent is running", dim()),

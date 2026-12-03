@@ -631,6 +631,31 @@ fn a_long_command_is_wrapped_in_its_box() {
     assert!(shown.contains(tail), "the end of the command shows:\n{shown}");
 }
 
+/// A finished task the user started stays in view with its events, instead of an
+/// empty "no agent is running" (found in a real terminal).
+#[test]
+fn a_finished_task_stays_in_view() {
+    let mut app = connected();
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "done",
+        "2026-11-30T10:00:00Z",
+        "create hello.txt",
+    )]));
+    let mut transcript = openchef_tui::transcript::Transcript::default();
+    transcript.note("created hello.txt and committed it");
+    app.opened = Some(openchef_tui::Opened {
+        id: A.into(),
+        detail: None,
+        transcript,
+        back: 0,
+        debate: false,
+    });
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("created hello.txt"), "{shown}");
+    assert!(!shown.contains("no agent is running"), "{shown}");
+}
+
 fn plan_result(id: &str) -> openchef_api::PlanResult {
     serde_json::from_value(json!({
         "task": serde_json::to_value(task(id, "awaiting_approval", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
