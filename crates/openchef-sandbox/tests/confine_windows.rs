@@ -416,53 +416,51 @@ fn zz_runner_diagnosis() {
         ]
         .join("\n");
     };
-    let scripts = [
-        "echo x> nul",
+    for script in [
         "type nul",
-        "echo x> out.txt",
+        r"start /b /wait C:\Windows\System32\cmd.exe /d /c type nul",
         r"C:\Windows\System32\cmd.exe /d /c exit 5",
-        "start /b /wait C:\\Windows\\System32\\cmd.exe /d /c echo started-child",
-    ];
-    for script in scripts {
+        r"C:\Windows\System32\cmd.exe /d /c exit 5 < nul",
+        r"start /b /wait C:\Windows\System32\cmd.exe /d /c exit 5",
+    ] {
         probe(&format!("confined {script}"), &confined(&f, script));
     }
-    // The same probes from a Basic User token (Administrators deny-only, medium
-    // integrity), started by `runas /trustlevel`, which returns at once: the batch
-    // file writes its report and then a marker.
-    let out = f.home.join("restricted.txt");
-    let marker = f.home.join("restricted.done");
-    let json = serde_json::to_string(&policy(&f))
-        .unwrap()
-        .replace('"', "\\\"");
-    let mut batch = format!(
-        "@echo off\r\ncd /d {}\r\nwhoami /groups > {} 2>&1\r\n",
-        f.ws.display(),
-        out.display()
-    );
-    for script in scripts {
-        batch += &format!(
-            "echo ### {script} >> {o}\r\n\"{HELPER}\" {HELPER_COMMAND} --policy \"{json}\" -- C:\\Windows\\System32\\cmd.exe /d /s /c \"{script}\" >> {o} 2>&1\r\necho rc=%errorlevel% >> {o}\r\n",
-            o = out.display()
+    for key in [
+        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\SrpV2",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\AppCompat",
+        r"HKCU\SOFTWARE\Policies\Microsoft\Windows\System",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy",
+    ] {
+        probe(
+            &format!("reg {key}"),
+            &unconfined(&f, &format!("reg query {key} /s")),
         );
     }
-    batch += &format!("echo done> {}\r\n", marker.display());
-    let bat = f.home.join("restricted.cmd");
-    std::fs::write(&bat, batch).unwrap();
-    let launched = Command::new(system32().join("runas.exe"))
-        .arg("/trustlevel:0x20000")
-        .arg(format!("cmd.exe /d /c {}", bat.display()))
+    // Without cmd: the Win32 errors behind the denials.
+    let ps = system32()
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let script = r#"
+function T($n, $b) { try { $r = & $b; Write-Output "$n ok $r" } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; Write-Output "$n FAIL $($e.GetType().Name) hr=$('{0:x}' -f $e.HResult) native=$($e.NativeErrorCode) $($e.Message)" } }
+T 'open \\.\NUL' { $f = [IO.File]::Open('\\.\NUL', 'Open', 'Write'); $f.Close() }
+T 'open NUL' { $f = [IO.File]::Open('NUL', 'Open', 'Read'); $f.Close() }
+T 'spawn cmd' { $i = New-Object Diagnostics.ProcessStartInfo 'C:\Windows\System32\cmd.exe', '/d /c exit 5'; $i.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($i); $p.WaitForExit(); $p.ExitCode }
+T 'spawn cmd redirected' { $i = New-Object Diagnostics.ProcessStartInfo 'C:\Windows\System32\cmd.exe', '/d /c exit 5'; $i.UseShellExecute = $false; $i.RedirectStandardOutput = $true; $p = [Diagnostics.Process]::Start($i); $p.WaitForExit(); $p.ExitCode }
+"#;
+    let json = serde_json::to_string(&policy(&f)).unwrap();
+    let out = Command::new(HELPER)
+        .args([HELPER_COMMAND, "--policy", &json, "--"])
+        .arg(&ps)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(&f.ws)
+        .stdin(Stdio::null())
         .output()
         .unwrap();
-    probe("runas", &launched);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !marker.exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    report += &format!(
-        "\n### restricted (done: {})\n{}",
-        marker.exists(),
-        std::fs::read_to_string(&out).unwrap_or_default()
-    );
+    probe("confined powershell", &out);
     release(&policy(&f)).unwrap();
     panic!("diagnosis report:{report}");
 }
