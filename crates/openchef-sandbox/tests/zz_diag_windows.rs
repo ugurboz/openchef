@@ -31,11 +31,16 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn open_null_to_app_containers() -> String {
+    set_dacl(r"\\.\NUL", CLIENT_NULL, 0)
+}
+
+/// Sets `path`'s DACL to `sddl` on its handle: no inheritance is propagated below it.
+fn set_dacl(path: &str, sddl: &str, flags: u32) -> String {
     let mut sd = std::ptr::null_mut();
     // SAFETY: NUL-terminated SDDL; `sd` receives a LocalAlloc'd descriptor.
     let ok = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide(CLIENT_NULL).as_ptr(),
+            wide(sddl).as_ptr(),
             1,
             &raw mut sd,
             std::ptr::null_mut(),
@@ -47,12 +52,12 @@ fn open_null_to_app_containers() -> String {
     // SAFETY: NUL-terminated path; WRITE_DAC only.
     let h = unsafe {
         CreateFileW(
-            wide(r"\\.\NUL").as_ptr(),
+            wide(path).as_ptr(),
             0x0004_0000,
             7,
             std::ptr::null(),
             OPEN_EXISTING,
-            0,
+            flags,
             std::ptr::null_mut(),
         )
     };
@@ -170,29 +175,34 @@ fn zz_runner_diagnosis() {
     for s in scripts {
         report += &show(&format!("after NUL: {s}"), &run(s));
     }
-    // cmd.exe's IsDriveLocked calls GetVolumeInformationW on the volume root before it
-    // runs a program: is the closed root of C: the cause?
-    let icacls =
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\icacls.exe");
-    let acl = |args: &[&str]| bounded(Command::new(&icacls).args(args));
-    report += &show("root acl", &acl(&[r"C:\"]));
-    report += &show(
-        "confined volume info",
-        &run(r"C:\Windows\System32\fsutil.exe fsinfo volumeinfo C:"),
-    );
-    for grant in ["(S,RA)", "(S,RD,X,RA)", "(RX)"] {
-        report += &show(
-            &format!("grant root {grant}"),
-            &acl(&[r"C:\", "/grant", &format!("*S-1-15-2-1:{grant}")]),
+    // cmd.exe's IsDriveLocked calls GetVolumeInformationW("C:\") before it runs a
+    // program: which access to the volume root does an AppContainer need?
+    let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let root = bounded(Command::new(&ps).args([
+        "-NoProfile",
+        "-Command",
+        r"[System.IO.Directory]::GetAccessControl('C:\').GetSecurityDescriptorSddlForm('Access')",
+    ]));
+    report += &show("root sddl", &root);
+    let base = text(&root.stdout).trim().to_owned();
+    for ace in [
+        "(A;;0x100080;;;AC)",
+        "(A;;0x1200a9;;;AC)",
+        "(A;;0x1301bf;;;AC)",
+    ] {
+        let backup = 0x0200_0000;
+        report += &format!(
+            "\n### grant {ace}: {}",
+            set_dacl(r"C:\", &format!("{base}{ace}"), backup)
         );
         for s in scripts {
-            report += &show(&format!("after root {grant}: {s}"), &run(s));
+            report += &show(&format!("after {ace}: {s}"), &run(s));
         }
-        report += &show("remove", &acl(&[r"C:\", "/remove:g", "*S-1-15-2-1"]));
+        report += &format!("\n### restore: {}", set_dacl(r"C:\", &base, backup));
     }
-    report += &show("remove root", &acl(&[r"C:\", "/remove:g", "*S-1-15-2-1"]));
     report += &show(
-        "after removal: child",
+        "after restore: child",
         &run(r"C:\Windows\System32\cmd.exe /d /c exit 5"),
     );
     release(&policy).unwrap();
