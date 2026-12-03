@@ -619,6 +619,18 @@ fn request_box() {
     insta::assert_snapshot!(screen(&app, 100, 20));
 }
 
+/// A command longer than the screen is wrapped in its box, never cut: the user sees
+/// all of what they allow (found in a real terminal).
+#[test]
+fn a_long_command_is_wrapped_in_its_box() {
+    let mut app = connected();
+    let tail = "ends-here-visibly";
+    let long = format!("printf 'hi' > {}/hello.txt && cat {tail}", "/very/long/path".repeat(8));
+    app.update(Msg::Approvals(vec![request(9, "command", &long, &[])]));
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains(tail), "the end of the command shows:\n{shown}");
+}
+
 fn plan_result(id: &str) -> openchef_api::PlanResult {
     serde_json::from_value(json!({
         "task": serde_json::to_value(task(id, "awaiting_approval", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
