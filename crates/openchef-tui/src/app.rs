@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use openchef_api::{DecideParams, PlanResult, QuotaResult, RunParams, TaskDetail, TaskWire};
+use openchef_api::{
+    DecideParams, PlanResult, QuotaResult, Report, RunParams, TaskDetail, TaskWire,
+};
 use openchef_config::Layout;
 use openchef_core::Approval;
 use openchef_engine::{Event, EventKind};
@@ -32,6 +34,13 @@ pub enum Msg {
     Tasks(Vec<TaskWire>),
     /// The custom status line's output, or why it failed.
     StatusLine(Result<Vec<String>, String>),
+    /// What kind of folder `dir` is, for the empty screen (D-049).
+    FolderKind {
+        /// The folder asked about.
+        dir: String,
+        /// Its kind, for the user.
+        kind: String,
+    },
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
     /// One task's detail, for the header.
@@ -56,6 +65,13 @@ pub enum Msg {
     },
     /// A daemon call failed; the message is for the user.
     Failed(String),
+    /// The projects a request named (D-053), best first; empty runs it where it is.
+    Projects {
+        /// The request.
+        request: crate::input::Command,
+        /// The projects' folders.
+        dirs: Vec<String>,
+    },
     /// A task was started from the input line.
     Started(Box<TaskWire>),
     /// A task action finished; what to tell the user.
@@ -70,6 +86,8 @@ pub enum Msg {
     Decided(Box<Approval>),
     /// A pipeline's plan (read, or stored after an edit).
     Plan(Box<PlanResult>),
+    /// A task's report (§21.4).
+    Report(Box<Report>),
     /// The plan text the user edited, or why editing failed.
     Edited {
         /// The task.
@@ -82,8 +100,10 @@ pub enum Msg {
 /// A request that named another folder: `enter` runs it there, `esc` here (D-049).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
-    /// The folder the request named.
-    pub dir: String,
+    /// The folders the request named, best first.
+    pub dirs: Vec<String>,
+    /// The one `enter` moves to.
+    pub at: usize,
     /// The request, as parsed.
     pub request: crate::input::Command,
 }
@@ -112,6 +132,8 @@ pub enum Cmd {
     Retry(String),
     /// Merge a done task into the user's branch.
     Merge(String),
+    /// Read a task's report (§21.4).
+    Report(String),
     /// Read the pools' quota.
     Quota,
     /// Read Chef's state, or turn Chef on or off first.
@@ -150,6 +172,18 @@ pub enum Cmd {
     StatusLine(String),
     /// Keep a submitted line in the history file (handled by the session).
     Remember(String),
+    /// Look for the projects a request names before running it (D-053).
+    FindProject {
+        /// The request.
+        request: crate::input::Command,
+        /// Its text.
+        text: String,
+        /// The folder it would run in.
+        cwd: String,
+    },
+    /// Find out what kind of folder this is (it runs git; handled by the session off
+    /// the input loop, #105).
+    FolderKind(String),
 }
 
 /// Which pane keys go to.
@@ -210,13 +244,16 @@ pub enum Modal {
     },
 }
 
-/// A box over the panes (`/help`, `/quota`); any key closes it.
+/// A box over the panes (`/help`, `/quota`); any key closes it, except the arrows
+/// and page keys when it has more lines than the terminal shows: they scroll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Popup {
     /// Its title.
     pub title: String,
     /// Its lines.
     pub lines: Vec<String>,
+    /// Lines scrolled down.
+    pub scroll: usize,
 }
 
 /// The state of the daemon connection.
@@ -241,8 +278,10 @@ pub struct Opened {
     pub transcript: Transcript,
     /// Lines scrolled back from the end; 0 follows new events.
     pub back: usize,
-    /// The debate view instead of the events (`d`).
+    /// The debate view instead of the events (`ctrl+o`).
     pub debate: bool,
+    /// The task's report, shown instead of the events once read (`/report`, §21.4).
+    pub report: Option<Box<Report>>,
 }
 
 /// The whole TUI state.
@@ -292,8 +331,6 @@ pub struct App {
     pub options: Options,
     /// The directory new tasks run on (the TUI's working directory, or `/cd`).
     pub cwd: String,
-    /// Where projects a request names are looked for (`[workspace] roots`).
-    pub roots: Vec<std::path::PathBuf>,
     /// A request waiting for the user to say where it runs (D-049).
     pub offer: Option<Offer>,
     /// A box over the panes.
@@ -391,7 +428,6 @@ impl Default for App {
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
-            roots: Vec::new(),
             offer: None,
             popup: None,
             approvals: Vec::new(),
@@ -441,6 +477,42 @@ impl App {
         usize::from(self.rows.saturating_sub(8)).max(1)
     }
 
+    /// Lines a box over the panes shows at once: the panes' rows (the terminal without
+    /// header, notice, input, key and status lines) inside its border; at least one.
+    #[must_use]
+    pub fn popup_page(&self) -> usize {
+        let around = 7 + crate::footer::extra_lines(self).len() + 2;
+        usize::from(self.rows).saturating_sub(around).max(1)
+    }
+
+    /// A key while a box is open: the arrows and page keys scroll one that does not fit;
+    /// any other key, or any key on one that fits, closes it.
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: every key without a scroll binding closes the box"
+    )]
+    fn popup_key(&mut self, code: KeyCode) {
+        let page = self.popup_page();
+        let Some(p) = self.popup.as_mut() else {
+            return;
+        };
+        let last = p.lines.len().saturating_sub(page);
+        let to = match code {
+            _ if last == 0 => None,
+            KeyCode::Up => Some(p.scroll.saturating_sub(1)),
+            KeyCode::Down => Some(p.scroll.saturating_add(1)),
+            KeyCode::PageUp => Some(p.scroll.saturating_sub(page)),
+            KeyCode::PageDown => Some(p.scroll.saturating_add(page)),
+            KeyCode::Home => Some(0),
+            KeyCode::End => Some(last),
+            _ => None,
+        };
+        match to {
+            Some(to) => p.scroll = to.min(last),
+            None => self.popup = None,
+        }
+    }
+
     /// A new connection: everything is read again; it has no watches, so the opened
     /// task's is re-established.
     fn connected(&mut self) -> Vec<Cmd> {
@@ -461,6 +533,23 @@ impl App {
         cmds
     }
 
+    /// A watch began: the task's past events replace its transcript.
+    fn watched(&mut self, id: &str, events: &[Event], omitted: usize) -> Vec<Cmd> {
+        self.replay_streams(events);
+        if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
+            o.transcript = Transcript::default();
+            if omitted > 0 {
+                o.transcript
+                    .note(&format!("{omitted} earlier events not shown"));
+            }
+            for ev in events {
+                o.transcript.push(ev);
+            }
+            o.back = 0;
+        }
+        Vec::new()
+    }
+
     /// Applies `msg` and returns the daemon calls it needs.
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
@@ -475,6 +564,13 @@ impl App {
                 Vec::new()
             }
             Msg::StatusLine(out) => self.status_line_done(out),
+            Msg::FolderKind { dir, kind } => {
+                // An answer for a folder the user has left since is stale.
+                if dir == self.cwd {
+                    self.cwd_kind = Some(kind);
+                }
+                Vec::new()
+            }
             Msg::Connected => self.connected(),
             Msg::Disconnected(why) => {
                 self.link = Link::Down(why);
@@ -491,21 +587,7 @@ impl App {
                 id,
                 events,
                 omitted,
-            } => {
-                self.replay_streams(&events);
-                if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
-                    o.transcript = Transcript::default();
-                    if omitted > 0 {
-                        o.transcript
-                            .note(&format!("{omitted} earlier events not shown"));
-                    }
-                    for ev in &events {
-                        o.transcript.push(ev);
-                    }
-                    o.back = 0;
-                }
-                Vec::new()
-            }
+            } => self.watched(&id, &events, omitted),
             Msg::Event(ev) => self.event(&ev),
             Msg::WatchEnded { id, reason } => {
                 self.watching.remove(&id);
@@ -518,6 +600,7 @@ impl App {
                 self.notice = Some(why);
                 Vec::new()
             }
+            Msg::Projects { request, dirs } => self.projects_found(request, dirs),
             Msg::Started(t) => {
                 let mut cmds = self.open_id(&t.id);
                 self.focus = Focus::Input; // keep typing, as Claude Code
@@ -550,6 +633,10 @@ impl App {
             Msg::Decided(a) => self.decided(&a),
             Msg::Plan(p) => {
                 self.got_plan(p);
+                Vec::new()
+            }
+            Msg::Report(r) => {
+                self.got_report(r);
                 Vec::new()
             }
             Msg::Edited { id, result } => self.edited(&id, result),
@@ -694,8 +781,10 @@ impl App {
             };
         };
         let added = o.transcript.push(ev);
-        if o.back > 0 {
-            o.back += added; // keep what the user scrolled to in place
+        // Keep what the user scrolled to in place; the report counts its own lines, so
+        // events arriving under it do not move it.
+        if o.back > 0 && o.report.is_none() {
+            o.back += added;
         }
         if matches!(
             ev.kind,
@@ -729,8 +818,9 @@ impl App {
         if quit_key {
             return self.quit_key();
         }
-        if self.popup.take().is_some() {
-            return Vec::new(); // any key closes the box
+        if self.popup.is_some() {
+            self.popup_key(k.code);
+            return Vec::new();
         }
         if self.offer.is_some() {
             return self.offer_key(k.code);
@@ -825,6 +915,7 @@ impl App {
             } else {
                 self.happenings.iter().rev().cloned().collect()
             },
+            scroll: 0,
         });
     }
 
@@ -835,6 +926,7 @@ impl App {
             return;
         };
         o.debate = !o.debate;
+        o.report = None;
         // The debate reads from the top, the events from the newest.
         o.back = if o.debate {
             o.detail
@@ -843,6 +935,31 @@ impl App {
         } else {
             0
         };
+    }
+
+    /// `/report`: ask for the opened task's report, or go back to its events when it
+    /// is shown.
+    pub(crate) fn toggle_report(&mut self) -> Vec<Cmd> {
+        let Some(o) = self.opened.as_mut() else {
+            self.notice = Some("open a task to see its report".to_owned());
+            return Vec::new();
+        };
+        if o.report.take().is_some() {
+            o.back = 0;
+            return Vec::new();
+        }
+        vec![Cmd::Report(o.id.clone())]
+    }
+
+    /// A report arrived: shown in the task pane from its top, if its task is still open.
+    fn got_report(&mut self, r: Box<Report>) {
+        let Some(o) = self.opened.as_mut().filter(|o| o.id == r.task.as_str()) else {
+            return;
+        };
+        o.back = crate::report::lines(&r).len();
+        o.debate = false;
+        o.report = Some(r);
+        self.focus = Focus::Task;
     }
 
     /// `tab` on an empty input: into the board, where the arrows move.
@@ -889,7 +1006,9 @@ impl App {
             self.focus = Focus::List;
             return;
         };
-        let max = if o.debate {
+        let max = if let Some(r) = &o.report {
+            crate::report::lines(r).len()
+        } else if o.debate {
             o.detail
                 .as_ref()
                 .map_or(0, |d| crate::debate::lines(d).len())
@@ -1040,6 +1159,7 @@ impl App {
             transcript: Transcript::default(),
             back: 0,
             debate: false,
+            report: None,
         });
         self.notice = None;
         if self.watching.insert(id.clone()) {

@@ -507,6 +507,26 @@ fn workspace_roots_default_and_round_trip() {
     assert_eq!(again.workspace, cfg.workspace, "round trip");
 }
 
+/// D-055: the full-responsibility switch is off by default, round-trips, and refuses
+/// critical rules it would make meaningless.
+#[test]
+fn full_responsibility_is_opt_in() {
+    assert!(!Config::parse(VALID).unwrap().unattended.full_responsibility);
+    let cfg = Config::parse(&format!(
+        "{VALID}[unattended]\ni_take_full_responsibility = true\n"
+    ))
+    .unwrap();
+    assert!(cfg.unattended.full_responsibility);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.unattended, cfg.unattended, "round trip");
+    let err = Config::parse(&format!(
+        "{VALID}[unattended]\ni_take_full_responsibility = true\ncritical = [\"Bash(make deploy)\"]\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("i_take_full_responsibility"), "{err}");
+}
+
 /// D-044: a malformed `[unattended]` rule is reported when the configuration loads,
 /// with the list and the position, not only when the daemon starts.
 #[test]

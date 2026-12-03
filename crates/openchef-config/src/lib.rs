@@ -17,8 +17,9 @@ pub use defaults::default_config;
 pub use doctor::{CommandOutput, Detector, Login, Runner, RuntimeStatus, SystemRunner};
 pub use error::Error;
 pub use model::{
-    Agent, Billing, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Layout, Phase,
-    PhaseRouting, PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui, Unattended, Workspace,
+    Agent, Billing, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,
+    FULL_RESPONSIBILITY_WARNING, Layout, Phase, PhaseRouting, PlanTier, Pool, Provider, Quota,
+    Runtime, Strategy, Tui, Unattended, Workspace,
 };
 pub use models::{Column, Models, Pin, Target, column};
 pub use paths::{HOME_ENV, Paths};

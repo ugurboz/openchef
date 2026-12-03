@@ -95,7 +95,7 @@ Exit: every `testdata/` replay passes; one turn + resume live on each runtime.
 | R6.3 | Approvals and questions modal; plan approval with edit | Uğur |
 | R6.4 | Debate view (findings by phase and round) and diff rendering | Elif |
 | R6.5 | ~~Progress tree widget~~ superseded by R6.7 (D-045) | — |
-| R6.6 | Windows terminal parity (after R6.7) | İbo |
+| [R6.6](tasks/R6.6-windows-terminal.md) | Windows terminal parity (after R6.7) | İbo |
 | [R6.7](tasks/R6.7-tui-redesign.md) | TUI redesign: agent grid, quota column, stage tree, Claude Code footer, `/model` (a–e) | Lead |
 
 R6.7 replaces the R6.5 progress tree (D-045): a fixed four-level stage tree in the right
@@ -111,6 +111,7 @@ with the graphical clients (§22).
 | [R7.2](tasks/R7.2-deferred-approve.md) | Approving a deferred request resumes the step and re-verifies | Lead |
 | [R7.3](tasks/R7.3-keep-awake.md) | Keep-awake while an unattended task is active; `doctor` sleep checks | İbo |
 | [R7.4](tasks/R7.4-report.md) | Unattended report: `openchef report`, notification, TUI view | Elif |
+| [R7.P](tasks/R7.P-projects.md) | Projects: memory and local search, from any folder (D-053) | Lead |
 | [R7.5](tasks/R7.5-sandbox-defaults-e2e.md) | Sandbox defaults and the overnight e2e (R7 exit) | Lead |
 
 R7 also brings **Chef** (D-046, [card](tasks/R7-chef.md)): one supervising agent for the

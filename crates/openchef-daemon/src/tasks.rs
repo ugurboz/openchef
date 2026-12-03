@@ -104,6 +104,10 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
         method(&h, |h, _, p| async move { h.undo(p).await }),
     );
     methods.insert(
+        openchef_api::METHOD_TASK_REPORT.into(),
+        method(&h, |h, _, p| async move { h.report(p).await }),
+    );
+    methods.insert(
         METHOD_TASK_WATCH.into(),
         method(&h, |h, c, p| async move { h.watch(c, p).await }),
     );
@@ -332,6 +336,16 @@ impl Handlers {
                 })
                 .collect(),
         })
+    }
+
+    async fn report(&self, params: Value) -> Result<Value, RpcError> {
+        let p: TaskParams = decode_required(params)?;
+        let r = self
+            .service
+            .report(&task_id(&p.id)?)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        encode(&r)
     }
 
     async fn cancel(&self, params: Value) -> Result<Value, RpcError> {

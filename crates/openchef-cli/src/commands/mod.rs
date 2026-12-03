@@ -7,7 +7,9 @@ pub(crate) mod doctor;
 pub(crate) mod init;
 pub(crate) mod mcp;
 pub(crate) mod plans;
+pub(crate) mod projects;
 pub(crate) mod quota;
+pub(crate) mod report;
 pub(crate) mod tasks;
 pub(crate) mod version;
 
@@ -25,15 +27,8 @@ fn tui_start(
     paths: &openchef_config::Paths,
     dir: Option<&std::path::Path>,
 ) -> anyhow::Result<openchef_tui::Start> {
-    let (tui, workspace) = openchef_config::Config::load(&paths.config).map_or_else(
-        |_| {
-            (
-                openchef_config::Tui::default(),
-                openchef_config::Workspace::default(),
-            )
-        },
-        |c| (c.tui, c.workspace),
-    );
+    let tui = openchef_config::Config::load(&paths.config)
+        .map_or_else(|_| openchef_config::Tui::default(), |c| c.tui);
     let dir = dir
         .map(|d| {
             d.canonicalize()
@@ -49,11 +44,6 @@ fn tui_start(
     Ok(openchef_tui::Start {
         tui,
         dir,
-        roots: workspace
-            .roots
-            .iter()
-            .map(|r| openchef_tui::folders::expand(r))
-            .collect(),
         permissions,
         home: Some(paths.home.clone()),
     })
@@ -152,7 +142,9 @@ pub(crate) fn dispatch(
         Some(Command::Retry(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Retry),
         Some(Command::Merge(args)) => tasks::merge(out, &paths()?, &args),
         Some(Command::Undo(args)) => tasks::undo(out, &paths()?, &args),
+        Some(Command::Report(args)) => report::run(out, &paths()?, &args),
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
+        Some(Command::Projects(args)) => projects::run(out, &paths()?, &args),
         Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),

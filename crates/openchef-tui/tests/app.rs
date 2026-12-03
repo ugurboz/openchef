@@ -301,13 +301,27 @@ fn disconnected_banner() {
 
 /// Types `text` and presses Enter; the daemon calls, without the history write.
 fn typed(app: &mut App, text: &str) -> Vec<Cmd> {
+    answered(app, text, &[])
+}
+
+/// Types `text` and enter; a project search is answered with `dirs`, as the daemon
+/// would (D-053).
+fn answered(app: &mut App, text: &str, dirs: &[&str]) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     for c in text.chars() {
         cmds.extend(app.update(key(KeyCode::Char(c))));
     }
     cmds.extend(app.update(key(KeyCode::Enter)));
     cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
-    cmds
+    cmds.into_iter()
+        .flat_map(|c| match c {
+            Cmd::FindProject { request, .. } => app.update(Msg::Projects {
+                request,
+                dirs: dirs.iter().map(|d| (*d).to_owned()).collect(),
+            }),
+            other => vec![other],
+        })
+        .collect()
 }
 
 /// R6.2: plain text starts a pipeline with the options set by slash commands, in the
@@ -473,6 +487,37 @@ fn help_popup() {
     app.update(key(KeyCode::Char('/')));
     typed(&mut app, "help");
     insta::assert_snapshot!(screen(&app, 100, 24));
+}
+
+/// `/help` on a 24-row terminal has more lines than fit: the arrows and page keys
+/// scroll to its last lines, any other key closes it; on a tall terminal any key does.
+#[test]
+fn a_long_popup_scrolls() {
+    let mut app = connected();
+    typed(&mut app, "/help");
+    let lines = app.popup.as_ref().unwrap().lines.len();
+    let first = screen(&app, 100, 24);
+    assert!(!first.contains("ctrl+c twice to leave"), "{first}");
+    app.update(key(KeyCode::End));
+    let last = screen(&app, 100, 24);
+    assert!(last.contains("ctrl+c twice to leave"), "{last}");
+    assert!(last.contains("/quit"), "{last}");
+    assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
+    app.update(key(KeyCode::PageUp));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 0);
+    assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 1);
+    app.update(key(KeyCode::Char('x')));
+    assert!(app.popup.is_none(), "another key closes it");
+
+    app.update(Msg::Resize(60));
+    typed(&mut app, "/help");
+    let tall = screen(&app, 100, 60);
+    assert!(tall.contains("any key closes"), "{tall}");
+    app.update(key(KeyCode::Down));
+    assert!(app.popup.is_none(), "a box that fits closes on any key");
 }
 
 fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_core::Approval {
@@ -777,6 +822,49 @@ fn debate_view() {
     assert!(
         !app.opened.as_ref().unwrap().debate,
         "ctrl+o goes back to the events"
+    );
+}
+
+/// R7.4 (§21.4): `/report` shows the opened task's report in the task pane, from its
+/// top; `/report` again goes back to the events.
+#[test]
+fn report_view() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(debated())));
+    assert_eq!(typed(&mut app, "/report"), [Cmd::Report(A.into())]);
+    let report: openchef_api::Report = serde_json::from_str(include_str!(
+        "../../openchef-api/tests/fixtures/report.json"
+    ))
+    .unwrap();
+    let mut other = report.clone();
+    other.task = B.parse().unwrap();
+    app.update(Msg::Report(Box::new(other)));
+    assert!(
+        app.opened.as_ref().unwrap().report.is_none(),
+        "another task's report is not shown"
+    );
+    app.update(Msg::Report(Box::new(report)));
+    assert_eq!(app.focus, Focus::Task, "the arrows scroll it");
+    insta::assert_snapshot!(screen(&app, 120, 26));
+    let back = app.opened.as_ref().unwrap().back;
+    app.update(Msg::Event(Box::new(notice(A, "live"))));
+    assert_eq!(
+        app.opened.as_ref().unwrap().back,
+        back,
+        "a live event does not move the report"
+    );
+    assert_eq!(typed(&mut app, "/report"), Vec::new());
+    assert!(
+        app.opened.as_ref().unwrap().report.is_none(),
+        "/report again goes back to the events"
+    );
+
+    let mut none = connected();
+    assert_eq!(typed(&mut none, "/report"), Vec::new());
+    assert_eq!(
+        none.notice.as_deref(),
+        Some("open a task to see its report")
     );
 }
 
@@ -1122,7 +1210,10 @@ fn welcome_names_the_folder_kind() {
     for (name, kind) in [
         ("welcome_git", "git repository"),
         ("welcome_folder", "folder — changes tracked by OpenChef"),
-        ("welcome_plain", "large folder — not tracked"),
+        (
+            "welcome_plain",
+            "home folder — name a project to work in it, or /cd",
+        ),
     ] {
         let mut app = App::default();
         app.update(Msg::Connected);
@@ -1133,18 +1224,34 @@ fn welcome_names_the_folder_kind() {
     }
 }
 
-/// D-049 acceptance: a request naming a project offers to move there first.
+/// D-049 acceptance: a request naming a project offers to move there first; with
+/// several, `tab` shows the next (D-053).
 #[test]
 fn the_folder_offer() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("sahabook")).unwrap();
     let mut app = connected();
     app.cwd = "/work/notes".into();
-    app.roots = vec![root.path().to_path_buf()];
-    typed(&mut app, "fix login in sahabook");
-    // A fixed path keeps the snapshot the same on every machine.
-    app.offer.as_mut().unwrap().dir = "/work/sahabook".into();
+    let cmds = typed_only(&mut app, "fix login in sahabook");
+    assert!(
+        matches!(&cmds[..], [Cmd::FindProject { text, cwd, .. }] if text == "fix login in sahabook" && cwd == "/work/notes"),
+        "the daemon is asked first: {cmds:?}"
+    );
+    answered(
+        &mut app,
+        "fix login in sahabook",
+        &["/work/sahabook", "/old/sahabook"],
+    );
     insta::assert_snapshot!("folder_offer", screen(&app, 120, 24));
+}
+
+/// Types `text` and enter, without answering a project search.
+fn typed_only(app: &mut App, text: &str) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    for c in text.chars() {
+        cmds.extend(app.update(key(KeyCode::Char(c))));
+    }
+    cmds.extend(app.update(key(KeyCode::Enter)));
+    cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
+    cmds
 }
 
 #[test]
@@ -1246,24 +1353,37 @@ fn model_picker() {
     insta::assert_snapshot!(screen(&app, 120, 24));
 }
 
-/// D-049: a request naming a project under the roots offers the move; enter runs it
-/// there, esc where the TUI is; `/cd` moves without asking.
+/// D-049, D-053: a request naming projects offers the move; `tab` picks another, enter
+/// runs it there, esc where the TUI is; `/cd` moves without asking.
 #[test]
 fn a_named_project_is_offered_and_cd_moves() {
     let root = tempfile::tempdir().unwrap();
+    let canon = |p: &std::path::Path| {
+        openchef_tui::folders::canonical(p)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
     std::fs::create_dir(root.path().join("sahabook")).unwrap();
+    std::fs::create_dir(root.path().join("sahabook-old")).unwrap();
+    let first = canon(&root.path().join("sahabook"));
+    let second = canon(&root.path().join("sahabook-old"));
     let here = tempfile::tempdir().unwrap();
     let here_dir = here.path().to_string_lossy().into_owned();
     let mut app = connected();
     app.cwd.clone_from(&here_dir);
-    app.roots = vec![root.path().to_path_buf()];
+    // Moving also asks for the new folder's kind first, off the input loop (#105).
     let dir_of = |cmds: &[Cmd]| match cmds {
         [Cmd::Start { params, .. }] => params.dir.clone(),
+        [Cmd::FolderKind(kind_of), Cmd::Start { params, .. }] if *kind_of == params.dir => {
+            params.dir.clone()
+        }
         other => panic!("{other:?}"),
     };
+    let found = [first.as_str(), second.as_str()];
 
     assert_eq!(
-        typed(&mut app, "fix login in sahabook"),
+        answered(&mut app, "fix login in sahabook", &found),
         Vec::new(),
         "asks first"
     );
@@ -1278,21 +1398,54 @@ fn a_named_project_is_offered_and_cd_moves() {
         "esc stays"
     );
 
-    typed(&mut app, "fix login in sahabook");
-    let there = openchef_tui::folders::canonical(&root.path().join("sahabook")).unwrap();
-    let there = there.to_string_lossy().into_owned();
+    assert_eq!(
+        dir_of(&typed(&mut app, "fix login in sahabook")),
+        here_dir,
+        "nothing found: runs here"
+    );
+
+    answered(&mut app, "fix login in sahabook", &found);
+    assert!(
+        app.update(key(KeyCode::Tab)).is_empty(),
+        "tab shows the next"
+    );
     assert_eq!(
         dir_of(&app.update(key(KeyCode::Enter))),
-        there,
+        second,
         "enter moves"
     );
-    assert_eq!(app.cwd, there, "and later tasks follow");
+    assert_eq!(app.cwd, second, "and later tasks follow");
 
     typed(&mut app, &format!("/cd {here_dir}"));
+    assert_eq!(app.cwd, canon(here.path()));
+}
+
+/// #105: `/cd` never runs git on a key press: the kind is asked for with a command,
+/// and an answer for a folder the user has left since is dropped.
+#[test]
+fn cd_asks_for_the_folder_kind() {
+    let here = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let mut app = connected();
+    app.cwd = here.path().to_string_lossy().into_owned();
+    app.cwd_kind = Some("git repository".into());
+    let cmds = typed(&mut app, &format!("/cd {}", there.path().display()));
+    let [Cmd::FolderKind(dir)] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(*dir, app.cwd);
+    assert_eq!(app.cwd_kind, None, "the old folder's kind is gone");
+    app.update(Msg::FolderKind {
+        dir: here.path().to_string_lossy().into_owned(),
+        kind: "git repository".into(),
+    });
+    assert_eq!(app.cwd_kind, None, "a stale answer is dropped");
+    app.update(Msg::FolderKind {
+        dir: dir.clone(),
+        kind: "folder — changes tracked by OpenChef".into(),
+    });
     assert_eq!(
-        app.cwd,
-        openchef_tui::folders::canonical(here.path())
-            .unwrap()
-            .to_string_lossy()
+        app.cwd_kind.as_deref(),
+        Some("folder — changes tracked by OpenChef")
     );
 }

@@ -145,6 +145,8 @@ pub enum Command {
     Retry,
     /// `/merge`: the opened task's branch into the user's branch.
     Merge,
+    /// `/report`: what the opened task did (§21.4), in the task pane; again goes back.
+    Report,
     /// `/quit`.
     Quit,
     /// `/layout grid|tabs|list`.
@@ -198,6 +200,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
+    (
+        "/report",
+        "",
+        "what the opened task did, or back to its events",
+    ),
     ("/help", "", "this list"),
     ("/quit", "", "leave (tasks keep running)"),
 ];
@@ -275,6 +282,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "cancel" => Ok(Command::Cancel),
         "retry" => Ok(Command::Retry),
         "merge" => Ok(Command::Merge),
+        "report" => Ok(Command::Report),
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
         "chef" if arg.is_empty() => Ok(Command::Chef(None)),
         "chef" => one_of(arg, &["on", "off"], "/chef").map(|a| Command::Chef(Some(a == "on"))),
@@ -342,6 +350,7 @@ mod tests {
         assert!(parse("/run").unwrap_err().contains("needs a prompt"));
         assert!(parse("/nope").unwrap_err().contains("/help"));
         assert_eq!(parse("/exit"), Ok(Command::Quit));
+        assert_eq!(parse("/report"), Ok(Command::Report));
         let names: Vec<&str> = completions("/m").iter().map(|c| c.0).collect();
         assert_eq!(names, ["/mode", "/model", "/merge"]);
         assert_eq!(completions("/mode t"), Vec::<&(&str, &str, &str)>::new());
