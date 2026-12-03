@@ -448,13 +448,22 @@ fn history_and_completion_in_the_input_line() {
     );
     app.update(key(KeyCode::Esc));
 
+    type_only(&mut app, "/chef");
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Remember("/chef".into()), Cmd::Chef(None)],
+        "an optional argument runs the bare command"
+    );
+    assert_eq!(app.input.text(), "", "and clears the line");
+    app.update(key(KeyCode::Esc));
+
     type_only(&mut app, "/");
     app.update(key(KeyCode::Esc));
     assert!(app.menu().is_empty(), "esc hides the popup");
     app.update(key(KeyCode::Up));
     assert_eq!(
         app.input.text(),
-        "/model",
+        "/chef",
         "with it hidden, ↑ is history again"
     );
 }

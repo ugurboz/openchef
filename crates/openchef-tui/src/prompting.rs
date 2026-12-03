@@ -20,7 +20,9 @@ impl App {
             KeyCode::Esc => self.zoom = false,
             KeyCode::Enter if !menu.is_empty() => {
                 let (name, arg, _) = *menu[self.completion.min(menu.len() - 1)];
-                if arg.is_empty() {
+                // An optional argument (`/chef [on|off]`) runs the bare command, as a
+                // missing one does; a required one is completed for typing.
+                if arg.is_empty() || arg.starts_with('[') {
                     self.input.set(name);
                     return self.submit();
                 }
