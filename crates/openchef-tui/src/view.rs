@@ -920,7 +920,7 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
         second.insert(
             0,
             Span::styled(
-                "press p to review the plan  ",
+                "/plan to review the plan  ",
                 Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             ),
         );

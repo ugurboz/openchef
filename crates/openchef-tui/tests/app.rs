@@ -494,6 +494,40 @@ fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_cor
     .unwrap()
 }
 
+/// A task's events show what an agent asked to do and how it was settled (they were
+/// empty lines; found in a real terminal).
+#[test]
+fn approval_events_name_the_request() {
+    let id: TaskId = A.parse().unwrap();
+    let mut asked = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalRequested,
+    );
+    asked.agent = Some("sonnet".into());
+    asked.approval = Some(request(3, "command", "chmod +x greet.sh", &[]));
+    let mut settled = request(3, "command", "chmod +x greet.sh", &[]);
+    settled.status = openchef_core::ApprovalStatus::Allowed;
+    settled.decided_by = Some(openchef_core::DecidedBy::User);
+    let mut decided = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalDecided,
+    );
+    decided.approval = Some(settled);
+    let mut t = openchef_tui::transcript::Transcript::default();
+    t.push(&asked);
+    t.push(&decided);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ? sonnet asks: Bash chmod +x greet.sh",
+            "  · decided: allowed by user: chmod +x greet.sh"
+        ]
+    );
+}
+
 fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
     Cmd::Decide(openchef_api::DecideParams {
         id,
@@ -625,10 +659,16 @@ fn request_box() {
 fn a_long_command_is_wrapped_in_its_box() {
     let mut app = connected();
     let tail = "ends-here-visibly";
-    let long = format!("printf 'hi' > {}/hello.txt && cat {tail}", "/very/long/path".repeat(8));
+    let long = format!(
+        "printf 'hi' > {}/hello.txt && cat {tail}",
+        "/very/long/path".repeat(8)
+    );
     app.update(Msg::Approvals(vec![request(9, "command", &long, &[])]));
     let shown = screen(&app, 80, 24);
-    assert!(shown.contains(tail), "the end of the command shows:\n{shown}");
+    assert!(
+        shown.contains(tail),
+        "the end of the command shows:\n{shown}"
+    );
 }
 
 /// A finished task the user started stays in view with its events, instead of an
