@@ -404,6 +404,7 @@ fn wrap_agrees_with_check() {
 /// TEMPORARY (#117): what the CI runner allows a confined shell. Removed once the
 /// runner's denials are understood; it always fails so nextest prints its report.
 #[test]
+#[allow(clippy::format_push_string)]
 fn zz_runner_diagnosis() {
     let f = fixture();
     let mut report = String::new();
@@ -415,26 +416,53 @@ fn zz_runner_diagnosis() {
         ]
         .join("\n");
     };
-    probe("unconfined whoami", &unconfined(&f, "whoami /all"));
-    probe(
-        "unconfined icacls cmd.exe",
-        &unconfined(&f, r"icacls %SystemRoot%\System32\cmd.exe"),
-    );
-    probe("unconfined icacls ws", &unconfined(&f, "icacls ."));
-    probe("unconfined nul", &unconfined(&f, "echo x> nul"));
-    for script in [
+    let scripts = [
         "echo x> nul",
-        r"echo x> \.\nul",
         "type nul",
         "echo x> out.txt",
-        "%SBX_CMD% /d /c exit 5",
-        r"%SystemRoot%\System32\whoami.exe /all",
-        "start /b /wait %SBX_CMD% /d /c exit 5",
-        r"dir %LOCALAPPDATA%\Packages\openchef.sandbox",
-        "set",
-    ] {
+        r"C:\Windows\System32\cmd.exe /d /c exit 5",
+        "start /b /wait C:\\Windows\\System32\\cmd.exe /d /c echo started-child",
+    ];
+    for script in scripts {
         probe(&format!("confined {script}"), &confined(&f, script));
     }
+    // The same probes from a Basic User token (Administrators deny-only, medium
+    // integrity), started by `runas /trustlevel`, which returns at once: the batch
+    // file writes its report and then a marker.
+    let out = f.home.join("restricted.txt");
+    let marker = f.home.join("restricted.done");
+    let json = serde_json::to_string(&policy(&f))
+        .unwrap()
+        .replace('"', "\\\"");
+    let mut batch = format!(
+        "@echo off\r\ncd /d {}\r\nwhoami /groups > {} 2>&1\r\n",
+        f.ws.display(),
+        out.display()
+    );
+    for script in scripts {
+        batch += &format!(
+            "echo ### {script} >> {o}\r\n\"{HELPER}\" {HELPER_COMMAND} --policy \"{json}\" -- C:\\Windows\\System32\\cmd.exe /d /s /c \"{script}\" >> {o} 2>&1\r\necho rc=%errorlevel% >> {o}\r\n",
+            o = out.display()
+        );
+    }
+    batch += &format!("echo done> {}\r\n", marker.display());
+    let bat = f.home.join("restricted.cmd");
+    std::fs::write(&bat, batch).unwrap();
+    let launched = Command::new(system32().join("runas.exe"))
+        .arg("/trustlevel:0x20000")
+        .arg(format!("cmd.exe /d /c {}", bat.display()))
+        .output()
+        .unwrap();
+    probe("runas", &launched);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !marker.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    report += &format!(
+        "\n### restricted (done: {})\n{}",
+        marker.exists(),
+        std::fs::read_to_string(&out).unwrap_or_default()
+    );
     release(&policy(&f)).unwrap();
     panic!("diagnosis report:{report}");
 }
