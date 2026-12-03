@@ -1574,3 +1574,29 @@ fn an_answered_plan_does_not_come_back() {
     app.update(Msg::Detail(Box::new(running)));
     assert!(app.modal.is_none(), "the box outlived its plan");
 }
+
+/// #152: on a narrow terminal nothing is cut mid-word: `/` popup descriptions end in
+/// `…`, the key hints drop whole items, and the header keeps a space before `●`.
+#[test]
+fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
+    let mut app = connected();
+    app.cwd = "/private/tmp/a-folder-with-a-rather-long-name/and-deeper".into();
+    let s = screen(&app, 80, 24);
+    let hint = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
+    assert!(hint.ends_with("tab next"), "whole items only: {hint:?}");
+
+    app.update(key(KeyCode::Char('/')));
+    let s = screen(&app, 80, 24);
+    let run = s.lines().find(|l| l.contains("/run")).unwrap();
+    assert!(run.ends_with('…') && run.chars().count() <= 80, "{run:?}");
+    let help = s.lines().find(|l| l.contains("/help")).unwrap();
+    assert!(
+        help.ends_with("this list"),
+        "a short one stays whole: {help:?}"
+    );
+
+    app.update(key(KeyCode::Esc));
+    let s = screen(&app, 60, 20);
+    let header = s.lines().next().unwrap();
+    assert!(header.contains("… ●"), "{header:?}");
+}
