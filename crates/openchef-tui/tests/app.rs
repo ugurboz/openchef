@@ -1536,3 +1536,41 @@ fn cd_asks_for_the_folder_kind() {
         Some("folder — changes tracked by OpenChef")
     );
 }
+
+/// #146: once a plan is answered its box stays closed while the task list still says
+/// `awaiting_approval` (the daemon's answer lags the key), and a box whose plan no
+/// longer waits closes by itself; in a real terminal it stayed up until the task was
+/// done and hid the next request.
+#[test]
+fn an_answered_plan_does_not_come_back() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    let mut waiting = detail(A);
+    waiting.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(waiting.clone())));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::ApprovePlan(A.into())]
+    );
+
+    // The refresh that was already on its way still sees the plan waiting.
+    let reopened = app.update(Msg::Detail(Box::new(waiting.clone())));
+    assert!(
+        reopened.iter().all(|c| !matches!(c, Cmd::GetPlan(_))) && app.modal.is_none(),
+        "the answered plan came back: {reopened:?}"
+    );
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "a tick brought it back");
+
+    // A box open for a plan answered elsewhere (CLI) closes once the task moves on.
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(waiting)));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert!(app.modal.is_some());
+    let mut running = detail(A);
+    running.task.status = "running".into();
+    app.update(Msg::Detail(Box::new(running)));
+    assert!(app.modal.is_none(), "the box outlived its plan");
+}
