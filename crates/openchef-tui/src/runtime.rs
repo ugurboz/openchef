@@ -445,17 +445,6 @@ impl Input {
                     let Some(msgs) = read_burst(&mut keys, &mut paster) else {
                         return;
                     };
-                    // TEMPORARY (#144): what the input thread reads under ConPTY.
-                    if let Some(path) = std::env::var_os("OPENCHEF_TUI_TRACE") {
-                        use std::io::Write as _;
-                        if let Ok(mut f) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(path)
-                        {
-                            drop(writeln!(f, "{msgs:?}"));
-                        }
-                    }
                     for msg in msgs {
                         if sender.blocking_send(msg).is_err() {
                             return;

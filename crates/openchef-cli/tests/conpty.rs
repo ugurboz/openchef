@@ -28,15 +28,10 @@ struct Term {
     console: PseudoConsole,
     input: std::fs::File,
     screen: Arc<Mutex<vt100::Parser>>,
-    raw: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Term {
     fn spawn(home: &Path, cwd: &Path) -> Self {
-        Self::spawn_with(home, cwd, Vec::new())
-    }
-
-    fn spawn_with(home: &Path, cwd: &Path, extra: Vec<(OsString, Option<OsString>)>) -> Self {
         let var =
             |k: &str, v: Option<&Path>| (OsString::from(k), v.map(|p| p.as_os_str().to_owned()));
         let mut console = PseudoConsole::spawn(&Spawn {
@@ -49,10 +44,7 @@ impl Term {
                 // Not Windows Terminal: the console glyphs, as in conhost.
                 var("WT_SESSION", None),
                 var("TERM_PROGRAM", None),
-            ]
-            .into_iter()
-            .chain(extra)
-            .collect(),
+            ],
             cols: COLS,
             rows: ROWS,
         })
@@ -65,8 +57,6 @@ impl Term {
             0,
         )));
         let sink = Arc::clone(&screen);
-        let raw = Arc::new(Mutex::new(Vec::new()));
-        let raw_sink = Arc::clone(&raw);
         drop(std::thread::spawn(move || {
             let mut buf = [0_u8; 4096];
             // Ends when the console closes its output (EOF or a broken pipe).
@@ -74,7 +64,6 @@ impl Term {
                 if n == 0 {
                     break;
                 }
-                raw_sink.lock().unwrap().extend_from_slice(&buf[..n]);
                 sink.lock().unwrap().process(&buf[..n]);
             }
         }));
@@ -82,7 +71,6 @@ impl Term {
             console,
             input,
             screen,
-            raw,
         }
     }
 
@@ -256,8 +244,18 @@ fn typing_history_popup_and_leaving_work_like_claude_code() {
     assert_eq!(history.lines().collect::<Vec<_>>(), ["/layout tabs"]);
 }
 
-/// R6.6 risks 2 and 4: three pasted lines arrive as one burst and become one line in
-/// the input, starting nothing; a resize redraws at the window's size.
+/// What `openchef` saved as typed history in `home`, line by line.
+fn history(home: &Path) -> Vec<String> {
+    std::fs::read_to_string(home.join("history"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// R6.6 risks 2 and 4: pasted lines arrive as one burst and become one line in the
+/// input, submitting nothing until `enter` is typed; a resize redraws at the window's
+/// size. The submitted history is the oracle for the input, not the emulated screen.
 #[test]
 fn a_pasted_burst_and_a_resize() {
     let home = configured_home();
@@ -265,65 +263,28 @@ fn a_pasted_burst_and_a_resize() {
     let cwd = tempfile::tempdir().unwrap();
     let mut t = Term::spawn(home.path(), cwd.path());
     t.wait_for("type a request, or / for commands");
+    t.wait_for("0 agents");
 
-    t.send("first line\r\nsecond line\r\nthird\r\n");
-    t.wait_for("› first line second line third");
+    // A clipboard's CR LF line ends; under ConPTY each LF is ctrl+enter.
+    t.send("/layout\r\ntabs\r\n");
     std::thread::sleep(Duration::from_secs(1));
-    let s = t.contents();
-    assert!(
-        s.contains("› first line second line third") && s.contains("no agent is running"),
-        "the paste started nothing; the screen:\n{s}"
+    assert_eq!(
+        history(home.path()),
+        Vec::<String>::new(),
+        "the paste submitted nothing"
     );
-    t.send("\x15");
-    t.wait_gone("› first line");
+    t.send("\r");
+    t.wait_for("layout: tabs");
+    assert_eq!(
+        history(home.path()),
+        ["/layout tabs"],
+        "one line in the input"
+    );
 
+    // The header's right end is past column 100 until the TUI redraws at 100.
     t.resize(100, 24);
-    t.typed("x");
-    let s = t.wait_for("› x");
-    assert!(
-        s.lines().all(|l| l.chars().count() <= 100),
-        "drawn at the new width; the screen:\n{s}"
-    );
+    t.wait_for("0 agents");
     t.send("\x03");
     t.send("\x03");
     t.exits_ok();
-    assert!(
-        !home.path().join("history").exists()
-            || std::fs::read_to_string(home.path().join("history"))
-                .unwrap()
-                .is_empty(),
-        "nothing was submitted"
-    );
-}
-
-/// TEMPORARY (#144): what the TUI's input thread reads for a paste, and the screen.
-#[test]
-fn zz_paste_probe() {
-    let home = configured_home();
-    let _daemon = Daemon(home.path().to_owned());
-    let cwd = tempfile::tempdir().unwrap();
-    let trace = home.path().join("trace.txt");
-    let mut t = Term::spawn_with(
-        home.path(),
-        cwd.path(),
-        vec![(
-            OsString::from("OPENCHEF_TUI_TRACE"),
-            Some(trace.clone().into_os_string()),
-        )],
-    );
-    t.wait_for("type a request, or / for commands");
-    t.wait_for("folder — changes tracked by OpenChef");
-    let mark = t.raw.lock().unwrap().len();
-    t.send("first line second line");
-    std::thread::sleep(Duration::from_secs(2));
-    let bytes = t.raw.lock().unwrap()[mark..].to_vec();
-    let sent = String::from_utf8_lossy(&bytes).escape_debug().to_string();
-    let pasted = t.contents();
-    t.send("Z");
-    std::thread::sleep(Duration::from_secs(1));
-    let z = t.contents();
-    let read = std::fs::read_to_string(&trace).unwrap_or_default();
-    panic!(
-        "paste probe:\n### read\n{read}\n### bytes\n{sent}\n### pasted\n{pasted}\n### then Z\n{z}"
-    );
 }
