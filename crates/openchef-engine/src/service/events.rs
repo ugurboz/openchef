@@ -174,13 +174,37 @@ impl EventLog {
         if !replay {
             return Ok((Vec::new(), sub));
         }
-        match read_log(&path, up_to) {
+        match read_log(&path, up_to, |_| true) {
             Ok(past) => Ok((past, sub)),
             Err(e) => {
                 self.unsubscribe(&sub);
                 Err(e)
             }
         }
+    }
+
+    /// The task's events so far that `keep` wants, without subscribing (the report,
+    /// §21.4). Only the kept events are held, so a long log of agent output is read
+    /// through, not loaded. The line count is taken under the task's lock, so a line
+    /// being written is not read half.
+    ///
+    /// # Errors
+    ///
+    /// When the log cannot be read.
+    pub fn history(&self, task: &TaskId, keep: fn(&Event) -> bool) -> Result<Vec<Event>, String> {
+        let path = self.path(task);
+        let log = self.log(task);
+        let up_to = {
+            let mut l = lock(&log);
+            if let Some(n) = l.lines {
+                n
+            } else {
+                let n = count_lines(&path)?;
+                l.lines = Some(n);
+                n
+            }
+        };
+        read_log(&path, up_to, keep)
     }
 
     /// Ends a subscription.
@@ -262,9 +286,9 @@ fn count_lines(path: &Path) -> Result<usize, String> {
     }
 }
 
-/// The events on the first `up_to` lines; lines that do not decode (cut short by a
-/// crash) are skipped but counted.
-fn read_log(path: &Path, up_to: usize) -> Result<Vec<Event>, String> {
+/// The events on the first `up_to` lines that `keep` wants; lines that do not decode
+/// (cut short by a crash) are skipped but counted.
+fn read_log(path: &Path, up_to: usize, keep: fn(&Event) -> bool) -> Result<Vec<Event>, String> {
     let f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -273,7 +297,9 @@ fn read_log(path: &Path, up_to: usize) -> Result<Vec<Event>, String> {
     let mut out = Vec::new();
     for line in BufReader::new(f).split(b'\n').take(up_to) {
         let line = line.map_err(|e| format!("read event log: {e}"))?;
-        if let Ok(ev) = serde_json::from_slice(&line) {
+        if let Ok(ev) = serde_json::from_slice::<Event>(&line)
+            && keep(&ev)
+        {
             out.push(ev);
         }
     }

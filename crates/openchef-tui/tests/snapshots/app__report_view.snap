@@ -1,0 +1,30 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 26)"
+---
+ ◉ OpenChef                                                                                         ● 1 task · 0 agents
+ task aaaaaaaaa1 · report                                                           │ Quota
+● running  pipeline, team, high importance                                          │ reading…
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │
+add rate limiting                                                                   │ Tasks
+Task aaaaaaaaa1 — Add rate limiting                                                 │ ● aaaaaaaaa1 add rate limiting
+done · unattended                                                                   │ ✓ bbbbbbbbb2 older but finished
+                                                                                    │
+Steps                                                                               │
+  1 Add the limiter — verified; cargo test: passed after 2 runs; commit 1111111     │
+  2 Document it — verified; commit 2222222                                          │ Stage tree · aaaaaaaaa1
+                                                                                    │                 ○
+Failovers                                                                           │         ╭───────┴───────╮
+  step 1 implement: opus → gpt (quota_exhausted) at 2026-11-30 22:05 UTC            │         ●               ○
+                                                                                    │     ╭───┴───╮       ╭───┴───╮
+Quota waits                                                                         │     ●       ●       ○       ○
+  from 2026-11-30 22:40 UTC until 2026-12-01 01:10 UTC: every pool is exhausted     │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+                                                                                    │   ●   ●   ●   ●   ●   ◉   ○   ○
+Approved by OpenChef                                                                │ ◉ delivery › implement › last ste…
+  #2 gpt Bash: cargo test (unattended)                                              │ 8/15 stages
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › type a request, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
+ ◉ Chef — · grid · 0 agents

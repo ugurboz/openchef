@@ -93,6 +93,13 @@ pub(crate) enum Command {
     /// are restored and files it added removed. Refuses while the task runs, or when
     /// the folder changed since the task.
     Undo(TaskArgs),
+    /// Show what a task did: steps, failovers, approvals, deferred items, assumptions.
+    ///
+    /// The report an unattended task leaves for your return (an OS notification
+    /// names it): steps and their verification, failovers and quota waits, requests
+    /// OpenChef approved, deferred items, assumptions agents made while you were away,
+    /// review findings and how to merge.
+    Report(ReportArgs),
     /// List requests and questions waiting for you.
     ///
     /// Lists what agents are waiting for: permission requests (answer with `openchef
@@ -358,6 +365,15 @@ pub(crate) struct TaskArgs {
 }
 
 #[derive(Debug, clap::Args)]
+pub(crate) struct ReportArgs {
+    /// The task id.
+    pub(crate) task: String,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
 pub(crate) struct ApprovalsArgs {
     /// Include settled requests.
     #[arg(long)]
@@ -446,4 +462,4 @@ pub(crate) enum OnOff {
 }
 
 /// Commands of §12.1 that later milestones build, and the milestone that does.
-pub(crate) const PENDING: &[(&str, &str)] = &[("report", "R7"), ("attach", "R3")];
+pub(crate) const PENDING: &[(&str, &str)] = &[("attach", "R3")];
