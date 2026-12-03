@@ -11,6 +11,9 @@ use crate::rule::{is_edit, is_read, within};
 use crate::shell::{Simple, split};
 use crate::{Error, Policy, Rule, pathguard};
 
+/// The rule name of a command line that only reads and prints (D-056).
+pub(crate) const READ_ONLY: &str = "read-only command";
+
 /// The evaluator's answer, from most to least permissive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Decision {
@@ -193,7 +196,8 @@ impl Evaluator {
     ///   everything else asks, is denied in dontAsk, and is allowed in bypass.
     fn apply_mode(&self, req: &Request, v: Verdict) -> Verdict {
         let mode = self.policy.mode;
-        let read = is_read(&req.tool);
+        // A command that only reads is a read, in plan mode too (D-056).
+        let read = is_read(&req.tool) || v.rule.as_deref() == Some(READ_ONLY);
         if v.decision == Decision::Deny {
             return v;
         }
@@ -256,17 +260,27 @@ impl Evaluator {
         }
         let mut worst = Verdict::allow();
         let mut allowed_by_rule = true;
+        let mut only_reads = true;
         for s in &cmds {
             match self.simple(s) {
                 Step::Deny(v) => return v,
                 Step::Weigh { verdict, by_rule } => {
                     allowed_by_rule &= by_rule;
+                    only_reads = false;
                     worst = worse(worst, verdict);
                 }
+                Step::Reads(verdict) => worst = worse(worst, verdict),
             }
         }
+        if worst.decision == Decision::Allow && only_reads {
+            return Verdict::by(Decision::Allow, READ_ONLY, "the command only reads");
+        }
         if worst.decision == Decision::Allow && allowed_by_rule {
-            return Verdict::by(Decision::Allow, "allow rules", "every command is allowed");
+            return Verdict::by(
+                Decision::Allow,
+                "allow rules",
+                "every command is allowed or only reads",
+            );
         }
         worst
     }
@@ -316,7 +330,12 @@ impl Evaluator {
                 by_rule: true,
             };
         }
-        if s.dynamic {
+        // A bare `Bash` allow rule allows every command, as in Claude Code (D-056).
+        let any_command = first(&self.policy.allow, |r| {
+            r.matches_tool("Bash") && r.specifier.is_empty()
+        })
+        .is_some();
+        if s.dynamic && !any_command {
             let v = Verdict::new(
                 Decision::Ask,
                 format!("{:?} is only known at run time", s.line()),
@@ -327,6 +346,18 @@ impl Evaluator {
             };
         }
         if first(&self.policy.allow, matches).is_none() {
+            if let Some(reads) = crate::risk::read_only(s) {
+                // Reading and printing never asks (D-056); the files it names still do
+                // when they are outside the workspace or denied.
+                for r in &reads {
+                    let v = self.files("Read", &[self.abs(r)]);
+                    if v.decision == Decision::Deny {
+                        return Step::Deny(v);
+                    }
+                    worst = worse(worst, v);
+                }
+                return Step::Reads(worst);
+            }
             let v = Verdict::new(Decision::Ask, format!("no rule allows {:?}", s.line()));
             return Step::Weigh {
                 verdict: worse(worst, v),
@@ -513,4 +544,6 @@ enum Step {
     Deny(Verdict),
     /// Joins the line's verdict; `by_rule` is false when no allow rule covered it.
     Weigh { verdict: Verdict, by_rule: bool },
+    /// Only reads and prints (D-056); the verdict covers the files it names.
+    Reads(Verdict),
 }

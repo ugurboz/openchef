@@ -2,7 +2,7 @@
 //! for each; nothing is approved by a key outside it (§12.2).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use openchef_api::{DecideParams, EditParams, PlanResult, Verdict};
+use openchef_api::{DecideParams, EditParams, PlanResult, Remember, Verdict};
 use openchef_core::{Approval, ApprovalKind};
 
 use crate::app::{App, Cmd, Modal};
@@ -91,6 +91,7 @@ impl App {
         self.modal = Some(Modal::Approvals {
             index: 0,
             answer: input::Line::default(),
+            choice: 0,
         });
     }
 
@@ -98,6 +99,13 @@ impl App {
     /// but only on an empty input left alone for a moment, so typing never lands in it
     /// (D-047). Dismissed ones wait for `/approvals` or `/plan`.
     pub(crate) fn prompt_waiting(&mut self) -> Vec<Cmd> {
+        // A plan answered elsewhere (CLI, Chef) takes its box with it (#146).
+        if let Some(Modal::Plan { id, .. }) = &self.modal
+            && !self.plan_waiting(id)
+        {
+            self.modal = None;
+            self.modal_opened = None;
+        }
         if self.modal.is_some() || self.popup.is_some() || !self.input.text().is_empty() {
             return Vec::new();
         }
@@ -116,6 +124,7 @@ impl App {
             self.modal = Some(Modal::Approvals {
                 index,
                 answer: input::Line::default(),
+                choice: 0,
             });
             self.modal_opened = self.now;
             return Vec::new();
@@ -182,6 +191,18 @@ impl App {
 
     pub(crate) fn modal_key(&mut self, k: KeyEvent) -> Vec<Cmd> {
         if k.code == KeyCode::Esc {
+            // Esc on a permission request is "No", as in Claude Code.
+            if let Some(Modal::Approvals { index, answer, .. }) = &self.modal
+                && let Some(no) = self
+                    .approvals
+                    .get(*index)
+                    .filter(|a| a.kind != ApprovalKind::Question)
+                    .and_then(|a| choices(a).iter().position(|c| *c == Choice::No))
+            {
+                let (index, answer) = (*index, answer.clone());
+                self.modal = None;
+                return self.approval_key(KeyEvent::from(KeyCode::Enter), index, answer, no);
+            }
             self.dismiss_modal();
             return Vec::new();
         }
@@ -193,7 +214,11 @@ impl App {
             return self.input_key(k);
         }
         match self.modal.take() {
-            Some(Modal::Approvals { index, answer }) => self.approval_key(k, index, answer),
+            Some(Modal::Approvals {
+                index,
+                answer,
+                choice,
+            }) => self.approval_key(k, index, answer, choice),
             Some(Modal::Plan { id, plan, scroll }) => self.plan_key(k.code, id, plan, scroll),
             Some(Modal::Model {
                 settings,
@@ -207,7 +232,7 @@ impl App {
     /// Pasted `line` goes into the open question's answer box; other boxes take choices
     /// only, so a paste there does nothing.
     pub(crate) fn paste_answer(&mut self, line: &str) {
-        let Some(Modal::Approvals { index, answer }) = &mut self.modal else {
+        let Some(Modal::Approvals { index, answer, .. }) = &mut self.modal else {
             return;
         };
         let question = self
@@ -229,10 +254,12 @@ impl App {
             return false;
         }
         match &self.modal {
-            Some(Modal::Approvals { index, .. }) => self
-                .approvals
-                .get(*index)
-                .is_some_and(|a| a.kind != ApprovalKind::Question),
+            // With "No" highlighted, letters tell the agent what to do instead.
+            Some(Modal::Approvals { index, choice, .. }) => {
+                self.approvals.get(*index).is_some_and(|a| {
+                    a.kind != ApprovalKind::Question && choices(a).get(*choice) != Some(&Choice::No)
+                })
+            }
             Some(Modal::Plan { .. }) => true,
             Some(Modal::Model { .. }) | None => false,
         }
@@ -242,57 +269,140 @@ impl App {
         clippy::wildcard_enum_match_arm,
         reason = "crossterm's KeyCode: keys without a binding do nothing"
     )]
-    fn approval_key(&mut self, k: KeyEvent, index: usize, mut answer: input::Line) -> Vec<Cmd> {
-        let Some(a) = self.approvals.get(index).cloned() else {
+    fn approval_key(
+        &mut self,
+        key: KeyEvent,
+        index: usize,
+        mut answer: input::Line,
+        choice: usize,
+    ) -> Vec<Cmd> {
+        let Some(request) = self.approvals.get(index).cloned() else {
             return Vec::new();
         };
-        let n = self.approvals.len();
-        let keep = |index: usize, answer: input::Line| Some(Modal::Approvals { index, answer });
-        let decide = |verdict: Verdict, text: Option<String>| {
+        if request.kind == ApprovalKind::Question {
+            return self.question_key(key, index, answer, &request);
+        }
+        let count = self.approvals.len();
+        let options = choices(&request);
+        let keep = |index: usize, answer: input::Line, choice: usize| {
+            Some(Modal::Approvals {
+                index,
+                answer,
+                choice,
+            })
+        };
+        let pick = |picked: Choice, answer: &input::Line| {
+            let text = Some(answer.text().trim().to_owned()).filter(|t| !t.is_empty());
+            let (verdict, text, remember) = match picked {
+                Choice::Yes => (Verdict::Allow, None, None),
+                Choice::Project => (Verdict::Allow, None, Some(Remember::Project)),
+                Choice::Everything => (Verdict::Allow, None, Some(Remember::Everything)),
+                Choice::No => (Verdict::Deny, text, None),
+            };
             vec![Cmd::Decide(DecideParams {
-                id: a.id,
+                id: request.id,
                 verdict,
                 text,
+                remember,
             })]
         };
-        let question = a.kind == ApprovalKind::Question;
+        let last = options.len().saturating_sub(1);
+        let mut cmds = Vec::new();
+        self.modal = match key.code {
+            KeyCode::Tab => keep((index + 1) % count, input::Line::default(), 0),
+            KeyCode::BackTab => keep((index + count - 1) % count, input::Line::default(), 0),
+            KeyCode::Down => keep(index, answer, (choice + 1).min(last)),
+            KeyCode::Up => keep(index, answer, choice.saturating_sub(1)),
+            KeyCode::Enter => {
+                if let Some(picked) = options.get(choice) {
+                    cmds = pick(*picked, &answer);
+                }
+                keep(index, input::Line::default(), 0)
+            }
+            KeyCode::Char(digit) if digit.is_ascii_digit() && answer.text().is_empty() => {
+                let chosen = digit
+                    .to_digit(10)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| n.checked_sub(1));
+                match chosen.and_then(|at| options.get(at).map(|picked| (at, *picked))) {
+                    // "No" by number highlights it, so a reason can be typed.
+                    Some((at, Choice::No)) => keep(index, answer, at),
+                    Some((_, picked)) => {
+                        cmds = pick(picked, &answer);
+                        keep(index, input::Line::default(), 0)
+                    }
+                    None => keep(index, answer, choice),
+                }
+            }
+            KeyCode::Char(typed) if options.get(choice) == Some(&Choice::No) => {
+                answer.insert(typed);
+                keep(index, answer, choice)
+            }
+            KeyCode::Backspace => {
+                answer.backspace();
+                keep(index, answer, choice)
+            }
+            _ => keep(index, answer, choice),
+        };
+        cmds
+    }
+
+    /// A question: a digit picks a suggested answer, text is typed and sent.
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: keys without a binding do nothing"
+    )]
+    fn question_key(
+        &mut self,
+        k: KeyEvent,
+        index: usize,
+        mut answer: input::Line,
+        a: &Approval,
+    ) -> Vec<Cmd> {
+        let n = self.approvals.len();
+        let keep = |index: usize, answer: input::Line| {
+            Some(Modal::Approvals {
+                index,
+                answer,
+                choice: 0,
+            })
+        };
+        let decide = |text: String| {
+            vec![Cmd::Decide(DecideParams {
+                id: a.id,
+                verdict: Verdict::Answer,
+                text: Some(text),
+                remember: None,
+            })]
+        };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let mut cmds = Vec::new();
         self.modal = match k.code {
             KeyCode::Tab | KeyCode::Down => keep((index + 1) % n, input::Line::default()),
             KeyCode::BackTab | KeyCode::Up => keep((index + n - 1) % n, input::Line::default()),
-            KeyCode::Char('1') if !question => {
-                cmds = decide(Verdict::Allow, None);
-                keep(index, answer)
-            }
-            KeyCode::Char('2') if !question => {
-                cmds = decide(Verdict::Deny, None);
-                keep(index, answer)
-            }
-            KeyCode::Char(c) if question && answer.text().is_empty() && c.is_ascii_digit() => {
+            KeyCode::Char(c) if answer.text().is_empty() && c.is_ascii_digit() => {
                 let chosen = c
                     .to_digit(10)
                     .and_then(|d| usize::try_from(d).ok())
                     .and_then(|d| d.checked_sub(1))
                     .and_then(|d| a.options.get(d));
                 if let Some(option) = chosen {
-                    cmds = decide(Verdict::Answer, Some(option.clone()));
+                    cmds = decide(option.clone());
                 } else {
                     answer.insert(c);
                 }
                 keep(index, answer)
             }
-            KeyCode::Char(c) if question && !ctrl => {
+            KeyCode::Char(c) if !ctrl => {
                 answer.insert(c);
                 keep(index, answer)
             }
-            KeyCode::Backspace if question => {
+            KeyCode::Backspace => {
                 answer.backspace();
                 keep(index, answer)
             }
-            KeyCode::Enter if question && !answer.text().trim().is_empty() => {
-                let text = answer.text().trim().to_owned();
-                cmds = decide(Verdict::Answer, Some(text));
+            KeyCode::Enter if !answer.text().trim().is_empty() => {
+                cmds = decide(answer.text().trim().to_owned());
                 keep(index, input::Line::default())
             }
             _ => keep(index, answer),
@@ -316,8 +426,15 @@ impl App {
             Some(Modal::Plan { id, plan, scroll })
         };
         let (modal, cmds) = match code {
-            KeyCode::Char('1') if loaded => (None, vec![Cmd::ApprovePlan(id)]),
-            KeyCode::Char('2') if loaded => (None, vec![Cmd::RejectPlan(id)]),
+            // Answered: the refresh already on its way must not open it again (#146).
+            KeyCode::Char('1') if loaded => {
+                self.dismissed_plans.insert(id.clone());
+                (None, vec![Cmd::ApprovePlan(id)])
+            }
+            KeyCode::Char('2') if loaded => {
+                self.dismissed_plans.insert(id.clone());
+                (None, vec![Cmd::RejectPlan(id)])
+            }
             KeyCode::Char('3') => {
                 let text = plan
                     .as_ref()
@@ -339,22 +456,110 @@ impl App {
     }
 }
 
-/// A request as the lines its box shows.
+/// One answer to a permission request, in Claude Code's order (D-056).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// Allow this once.
+    Yes,
+    /// Allow it, and requests like it in this project from now on.
+    Project,
+    /// Refuse it; what is typed tells the agent what to do instead.
+    No,
+    /// Allow it, and never ask again anywhere.
+    Everything,
+}
+
+/// The answers a permission request offers: "don't ask again in this project" only
+/// when the daemon found rules for it, and "never ask again" after Claude Code's three.
 #[must_use]
-pub fn request_lines(a: &Approval) -> Vec<String> {
-    let mut out = vec![format!(
-        "{} · task {} · agent {}",
-        a.kind, a.task_id, a.agent
-    )];
-    if let Some(tool) = &a.tool {
-        out.push(format!("tool     {tool}"));
+pub fn choices(a: &Approval) -> Vec<Choice> {
+    let mut out = vec![Choice::Yes];
+    if !a.options.is_empty() && a.kind != ApprovalKind::ModeChange {
+        out.push(Choice::Project);
     }
-    out.push(String::new());
-    out.extend(a.summary.lines().map(crate::transcript::sanitize));
+    out.push(Choice::No);
+    if a.kind != ApprovalKind::ModeChange {
+        out.push(Choice::Everything);
+    }
+    out
+}
+
+/// What a remembered rule covers, in words: `Bash(npm test:*)` → `npm test`.
+fn covers(rule: &str) -> String {
+    if let Some(cmd) = rule
+        .strip_prefix("Bash(")
+        .and_then(|r| r.strip_suffix(":*)"))
+    {
+        return format!("{cmd} commands");
+    }
+    if let Some(dir) = rule
+        .strip_prefix("Read(/")
+        .and_then(|r| r.strip_suffix("/**)"))
+    {
+        return format!("reads in {dir}");
+    }
+    if let Some(host) = rule
+        .strip_prefix("WebFetch(domain:")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        return format!("fetches from {host}");
+    }
+    match rule {
+        "Edit" => "file edits".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// The question a permission request's box asks, by what it wants.
+fn heading(a: &Approval) -> String {
+    let what = match a.kind {
+        ApprovalKind::Command => "Bash command".to_owned(),
+        ApprovalKind::FileChange => "Edit file".to_owned(),
+        ApprovalKind::ModeChange => "Permission mode change".to_owned(),
+        ApprovalKind::Question => "Question".to_owned(),
+        ApprovalKind::Tool => a.tool.clone().unwrap_or_else(|| "Tool".to_owned()),
+    };
+    format!("{what} · {} · task {}", a.agent, a.task_id)
+}
+
+/// A request as the lines its box shows. A permission request reads as Claude Code's
+/// prompt: what it wants, "Do you want to proceed?", the numbered answers with `❯` on
+/// the highlighted one, and under "No" what the agent will be told.
+#[must_use]
+pub fn request_lines(a: &Approval, choice: usize, answer: &str) -> Vec<String> {
+    let mut out = vec![heading(a), String::new()];
+    out.extend(
+        a.summary
+            .lines()
+            .map(|l| format!("  {}", crate::transcript::sanitize(l))),
+    );
     out.push(String::new());
     if a.kind == ApprovalKind::Question {
         for (i, o) in a.options.iter().enumerate() {
             out.push(format!("  {}. {o}", i + 1));
+        }
+        out.push(format!("› {answer}"));
+        return out;
+    }
+    out.push("Do you want to proceed?".to_owned());
+    for (i, c) in choices(a).into_iter().enumerate() {
+        let text = match c {
+            Choice::Yes => "Yes".to_owned(),
+            Choice::Project => format!(
+                "Yes, and don't ask again for {} in this project",
+                a.options
+                    .iter()
+                    .map(|r| covers(r))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Choice::No => format!("No, and tell {} what to do differently (esc)", a.agent),
+            Choice::Everything => "Yes, and never ask again (any project)".to_owned(),
+        };
+        let mark = if i == choice { "❯" } else { " " };
+        out.push(format!("{mark} {}. {text}", i + 1));
+        if c == Choice::No && i == choice {
+            out.push(format!("     › {answer}"));
         }
     }
     out
@@ -373,10 +578,12 @@ pub fn plan_lines(p: &PlanResult) -> Vec<String> {
         if let Some(v) = &s.verify {
             out.push(format!("   verify  {v}"));
         }
-        out.push(format!(
-            "   why     {}",
-            crate::transcript::first_line(&s.reason, 100)
-        ));
+        if !s.reason.trim().is_empty() {
+            out.push(format!(
+                "   why     {}",
+                crate::transcript::first_line(&s.reason, 100)
+            ));
+        }
     }
     let open: Vec<&openchef_api::FindingWire> = p
         .findings

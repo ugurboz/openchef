@@ -6,7 +6,7 @@ use std::io::{BufRead as _, Write};
 use anyhow::{Context as _, bail};
 use openchef_config::{Config, Paths, PlanTier, Runtime, RuntimeStatus, default_config};
 
-use crate::cli::{InitArgs, OnOff};
+use crate::cli::{Approvals, InitArgs, OnOff};
 use crate::commands::doctor::state;
 use crate::{Deps, exit};
 
@@ -79,6 +79,40 @@ fn probe_consent(
     ))
 }
 
+/// Shown before asking how agents ask (D-056).
+const APPROVALS_EXPLAINED: &str =
+    "Agents ask before they change files outside their task or run commands that do more
+than read, as in Claude Code. You can also let them work without asking: your deny
+rules and OpenChef's own protections still apply.
+  1. Ask me (recommended)
+  2. Never ask";
+
+/// The flag, else the user's answer on a terminal (default ask), else ask.
+fn approvals_choice(
+    out: &mut dyn Write,
+    deps: &Deps,
+    flag: Option<Approvals>,
+    dry_run: bool,
+) -> anyhow::Result<Approvals> {
+    if let Some(choice) = flag {
+        return Ok(choice);
+    }
+    if dry_run || !deps.interactive {
+        return Ok(Approvals::Ask);
+    }
+    write!(out, "\n{APPROVALS_EXPLAINED}\nChoose [1]: ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    let _bytes = std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .context("read answer")?;
+    Ok(match answer.trim().to_lowercase().as_str() {
+        "2" | "never" => Approvals::Never,
+        _ => Approvals::Ask,
+    })
+}
+
 pub(crate) fn run(
     out: &mut dyn Write,
     deps: &Deps,
@@ -100,6 +134,7 @@ pub(crate) fn run(
     let mut config = default_config(&runtimes, &plans);
     let probes = probe_consent(out, deps, args.quota_probes, args.dry_run)?;
     config.quota.probes = Some(probes);
+    let approvals = approvals_choice(out, deps, args.approvals, args.dry_run)?;
     let text = format!("{HEADER}{}", config.to_toml()?);
     let _check = Config::parse(&text).context("generated configuration is invalid (bug)")?;
 
@@ -115,6 +150,13 @@ pub(crate) fn run(
     }
     paths.ensure_dirs()?;
     config.save_with_header(&paths.config, HEADER)?;
+    if approvals == Approvals::Never {
+        let rules: Vec<String> = openchef_permissions::remember::EVERYTHING
+            .iter()
+            .map(|r| (*r).to_owned())
+            .collect();
+        openchef_permissions::remember::allow(&paths.settings, &rules)?;
+    }
 
     let names: Vec<&str> = runtimes.iter().map(|r| r.as_str()).collect();
     writeln!(out, "Wrote {}", paths.config.display())?;
@@ -142,6 +184,15 @@ pub(crate) fn run(
         out,
         "Probes:   {} (change with: openchef quota probes on|off)",
         if probes { "on" } else { "off" }
+    )?;
+    writeln!(
+        out,
+        "Approvals: {} (change in {})",
+        match approvals {
+            Approvals::Ask => "ask",
+            Approvals::Never => "never ask",
+        },
+        paths.settings.display()
     )?;
     writeln!(out, "Next:     openchef doctor")?;
     Ok(exit::OK)

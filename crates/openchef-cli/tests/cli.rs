@@ -226,6 +226,23 @@ fn init_refuses_overwrite_unless_forced() {
     );
 }
 
+/// D-056: init asks how agents ask; "never" allows every tool in the user's settings,
+/// "ask" (the default without a terminal) leaves them alone.
+#[test]
+fn init_offers_never_asking() {
+    let env = fake_env(&["claude"], &["claude"]);
+    let (code, out, _) = run_with(&env, &["init"]);
+    assert_eq!(code, exit::OK);
+    assert!(out.contains("Approvals: ask"), "{out}");
+    assert!(!env.paths.settings.exists(), "ask writes no settings");
+    let (code, out, _) = run_with(&env, &["init", "--force", "--approvals", "never"]);
+    assert_eq!(code, exit::OK);
+    assert!(out.contains("Approvals: never ask"), "{out}");
+    let policy = openchef_permissions::load(Some(&env.paths.settings), None).unwrap();
+    let allowed: Vec<&str> = policy.allow.iter().map(|r| r.raw.as_str()).collect();
+    assert_eq!(allowed, openchef_permissions::remember::EVERYTHING);
+}
+
 #[test]
 fn init_dry_run_writes_nothing() {
     let env = fake_env(&["claude"], &["claude"]);

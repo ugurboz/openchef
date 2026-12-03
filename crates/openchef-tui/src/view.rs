@@ -284,6 +284,11 @@ fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
             welcome(app, f, area);
             return;
         }
+        // The task the user started or opened stays in view after its agents finish.
+        if app.opened.is_some() {
+            task(app, f, area);
+            return;
+        }
         let lines = vec![
             Line::raw(""),
             Line::styled(" no agent is running", dim()),
@@ -490,8 +495,7 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     let since = &elapsed(app, &a.attempt.started_at);
     // A request of this agent waits: a warn stripe and the question at the bottom.
     let asks = app
-        .approvals
-        .iter()
+        .waiting_for_user()
         .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
     let area = if asks.is_some() {
         let block = Block::new()
@@ -569,32 +573,69 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     f.render_widget(Paragraph::new(shown), stream);
 }
 
+/// The text width inside a box drawn in `area`: borders and a one-column margin.
+fn inner_width(area: Rect) -> usize {
+    usize::from(area.width).saturating_sub(4).max(1)
+}
+
+/// `lines` broken into pieces of at most `width` characters.
+fn wrapped(lines: &[String], width: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        out.extend(chars.chunks(width).map(|c| c.iter().collect::<String>()));
+    }
+    out
+}
+
 /// The focused box: a waiting request, or a plan awaiting approval.
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     use crate::app::Modal;
     let (title, lines) = match m {
-        Modal::Approvals { index, answer } => {
+        Modal::Approvals {
+            index,
+            answer,
+            choice,
+        } => {
             let Some(a) = app.approvals.get(*index) else {
                 return;
             };
-            let question = a.kind == openchef_core::ApprovalKind::Question;
-            let keys = if question {
-                "1-9 choose · type an answer · enter send"
-            } else {
-                "1 allow · 2 deny"
-            };
-            let mut lines = crate::approving::request_lines(a);
-            if question {
-                lines.push(format!("› {}", answer.text()));
-            }
-            (
+            let lines = crate::approving::request_lines(a, *choice, answer.text());
+            let title = if app.approvals.len() > 1 {
                 format!(
-                    "request {} of {} — {keys} · tab next · esc later",
+                    "request {} of {} · tab next",
                     index + 1,
                     app.approvals.len()
-                ),
-                lines.into_iter().map(Line::raw).collect::<Vec<_>>(),
-            )
+                )
+            } else {
+                format!("request {}", a.id)
+            };
+            // Wrapped, never cut: the user must see all of what they allow. Every row of
+            // the chosen option stays highlighted.
+            let width = inner_width(area);
+            let styled = lines
+                .iter()
+                .flat_map(|l| {
+                    let chosen = l.starts_with('❯');
+                    wrapped(std::slice::from_ref(l), width)
+                        .into_iter()
+                        .map(move |row| {
+                            if chosen {
+                                Line::styled(
+                                    row,
+                                    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+                                )
+                            } else {
+                                Line::raw(row)
+                            }
+                        })
+                })
+                .collect::<Vec<_>>();
+            (title, styled)
         }
         Modal::Model {
             settings,
@@ -609,7 +650,11 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
                 || vec!["loading the plan…".to_owned()],
                 |p| crate::approving::plan_lines(p),
             );
-            let shown = lines.into_iter().skip(*scroll).map(Line::raw).collect();
+            let shown = wrapped(&lines, inner_width(area))
+                .into_iter()
+                .skip(*scroll)
+                .map(Line::raw)
+                .collect();
             (
                 "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
                 shown,
@@ -807,9 +852,10 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
 fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let mut heading = title("Tasks", app.focus == Focus::List);
-    if !app.approvals.is_empty() {
+    let waiting = app.waiting_for_user().count();
+    if waiting > 0 {
         heading.spans.push(Span::styled(
-            format!("  ⚠ {} waiting · /approvals", app.approvals.len()),
+            format!("  ⚠ {waiting} waiting · /approvals"),
             Style::new().fg(Color::Yellow),
         ));
     }
@@ -940,7 +986,7 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
         second.insert(
             0,
             Span::styled(
-                "press p to review the plan  ",
+                "/plan to review the plan  ",
                 Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             ),
         );

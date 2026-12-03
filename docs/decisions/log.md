@@ -1394,6 +1394,56 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the README's unattended section (R8) documents it with the
   responsibility notice.
 
+## D-056 — Approvals answer like Claude Code: read-only commands pass, "don't ask again"
+*2026-12-03 · maintainer request*
+
+- **Context:** a real run asked the maintainer about every `ls`, `cat` and `rg` Codex
+  ran, the box took only `1` allow and `2` deny, and nothing could be remembered. The
+  maintainer asked for Claude Code's behaviour exactly: people should not have to
+  unlearn their habits.
+- **Options:** read-only commands: (a) keep asking and leave it to Chef; (b) allow
+  them in the evaluator when every file they name may be read. Remembering: (c) per
+  session in memory; (d) as allow rules in the settings files Claude Code would write.
+  Who picks the rules: (e) the client; (f) the daemon, when it asks.
+- **Challenge:** (a) costs a Chef turn per `ls` and still shows the user requests
+  Claude Code never shows. (c) is lost on restart and invisible to the user. (e) would
+  let any client with the user's token allow anything by naming a rule.
+- **Decision:** (b), with a closed list of programs and the risk tables' argument
+  specs, so an option that writes or runs another program falls back to asking; a
+  line that only reads is a read, in `plan` mode too. (d): "this project" writes the
+  project's `settings.local.toml` (kept out of `git status`), "never ask again"
+  writes every tool into the user's settings, and `init` offers that choice. (f): the
+  rules travel with the request in its `options`; `approval/decide` takes only
+  `remember: project|everything`. Esc on a permission request is "No", as in Claude
+  Code; typing a letter still steps the box aside (D-047). A bare `Bash` rule allows
+  run-time commands too, as in Claude Code.
+- **Consequences:** sessions reload the settings before asking, so an answer applies
+  at once. `cat .env` with a `Read(./.env)` deny rule is now refused outright rather
+  than asked. Rewriting a settings file keeps the user's comments (`toml_edit`, already
+  in the dependency tree).
+
+## D-057 — Chef decides out of sight; acceptEdits is the default mode
+*2026-12-03 · maintainer request*
+
+- **Context:** the maintainer saw requests Chef was deciding counted as "waiting" and
+  marked on the agent, and expected their lead to settle routine requests without
+  them. File edits asked in `manual`, the old default, although every task edits a
+  worktree or a shadow-tracked folder.
+- **Options:** (a) show Chef's requests as the user's; (b) keep them out of the
+  user's counts and marks until Chef hands them over, with a quiet "Chef deciding N".
+  Default mode: (c) `manual`, Claude Code's default; (d) `acceptEdits`.
+- **Challenge:** (a) invites the user to answer what Chef was about to settle, which
+  is what happened. (d) departs from Claude Code's default; but Claude Code edits the
+  user's working tree, OpenChef edits a copy the user merges (`openchef merge`) or
+  undoes (`openchef undo`).
+- **Decision:** (b): Chef's requests open no box, send no notification and count
+  nowhere until handed over; `/approvals` still lists them so the user can overrule.
+  Chef's decisions are in the task's events only. (d): with no `defaultMode` set a
+  task runs in `acceptEdits`; `manual` stays one `shift+tab` away and can be set in
+  any settings file.
+- **Consequences:** a fresh install asks only about commands that are neither
+  read-only (D-056) nor allowed, and Chef answers the routine ones of those.
+
 ## D-058 — Windows terminals: console glyphs, pastes as bursts, no TUI without a console
 *2026-12-03 · R6.6 (#120) · amends D-045, D-047 for Windows*
 

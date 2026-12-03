@@ -1,13 +1,14 @@
 //! The approval queue API (§9.2), ported from Go `internal/daemon/approvals.go`.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use openchef_api::{
     ApprovalListParams, ApproveDeferredParams, AskParams, AskResult, CODE_INVALID_PARAMS,
     CODE_TASK_INVALID, DecideParams, METHOD_APPROVAL_APPROVE_DEFERRED, METHOD_APPROVAL_ASK,
     METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, METHOD_APPROVAL_REJECT, RejectDeferredParams,
-    Verdict, rpc_error,
+    Remember, Verdict, rpc_error,
 };
 use openchef_core::{ApprovalKind, ApprovalStatus, AttemptStatus, DecidedBy, Decision};
 use openchef_engine::service::{AskRequest, Error as ServiceError, Service};
@@ -20,10 +21,22 @@ use crate::Method;
 use crate::approver::{AWAY, log_unrecorded};
 use crate::tasks::{decode, decode_required, encode, rpc_err, task_id};
 
-/// The approval methods, served by `service`.
+/// The approval methods, served by `service`. Without the user's settings file
+/// "never ask again" is refused (D-056).
 #[must_use]
 pub fn approval_methods(service: Service) -> HashMap<String, Method> {
+    approval_methods_with(service, None)
+}
+
+/// The approval methods; `settings` is the user's settings file that "never ask
+/// again" writes to (D-056).
+#[must_use]
+pub(crate) fn approval_methods_with(
+    service: Service,
+    settings: Option<PathBuf>,
+) -> HashMap<String, Method> {
     let service = Arc::new(service);
+    let settings = Arc::new(settings);
     let mut methods: HashMap<String, Method> = HashMap::new();
     let s = Arc::clone(&service);
     methods.insert(
@@ -38,7 +51,8 @@ pub fn approval_methods(service: Service) -> HashMap<String, Method> {
         METHOD_APPROVAL_DECIDE.into(),
         Arc::new(move |_conn, params, _cancel| {
             let s = Arc::clone(&s);
-            Box::pin(async move { decide(&s, params).await })
+            let settings = Arc::clone(&settings);
+            Box::pin(async move { decide(&s, params, settings.as_deref()).await })
         }),
     );
     let s = Arc::clone(&service);
@@ -105,8 +119,19 @@ async fn approve_deferred(s: &Service, params: Value) -> Result<Value, RpcError>
     }
 }
 
-async fn decide(s: &Service, params: Value) -> Result<Value, RpcError> {
+async fn decide(s: &Service, params: Value, settings: Option<&Path>) -> Result<Value, RpcError> {
     let p: DecideParams = decode_required(params)?;
+    if let Some(what) = p.remember {
+        if p.verdict != Verdict::Allow {
+            return Err(rpc_error(
+                CODE_INVALID_PARAMS,
+                "only an allowed request can be remembered",
+            ));
+        }
+        // Remembered before the request is settled: when the rule cannot be written,
+        // nothing is decided and the user can still answer plainly.
+        remember(s, p.id, what, settings).await?;
+    }
     let status = match p.verdict {
         Verdict::Allow => ApprovalStatus::Allowed,
         Verdict::Deny => ApprovalStatus::Denied,
@@ -121,6 +146,85 @@ async fn decide(s: &Service, params: Value) -> Result<Value, RpcError> {
             format!("no such request {}", p.id),
         )),
         Err(e) => Err(rpc_err(&e)),
+    }
+}
+
+/// Writes what "don't ask again" means for request `id` (D-056): its rules into the
+/// project's local settings, or every tool into the user's settings.
+async fn remember(
+    s: &Service,
+    id: i64,
+    what: Remember,
+    settings: Option<&Path>,
+) -> Result<(), RpcError> {
+    let invalid = |m: String| rpc_error(CODE_TASK_INVALID, m);
+    let a = match s.approval(id).await {
+        Ok(a) => a,
+        Err(ServiceError::Store(e)) if e.is_not_found() => {
+            return Err(invalid(format!("no such request {id}")));
+        }
+        Err(e) => return Err(rpc_err(&e)),
+    };
+    if a.kind == ApprovalKind::Question || a.kind == ApprovalKind::ModeChange {
+        return Err(invalid(format!(
+            "request {id} is a {}, which is never remembered",
+            a.kind
+        )));
+    }
+    let written = match what {
+        Remember::Project => {
+            if a.options.is_empty() {
+                return Err(invalid(format!(
+                    "request {id} has nothing to remember: it runs commands only known at run time"
+                )));
+            }
+            let task = s.get(&a.task_id).await.map_err(|e| rpc_err(&e))?.task;
+            let file = task.repo_root.join(openchef_permissions::LOCAL_SETTINGS);
+            openchef_permissions::remember::allow(&file, &a.options)
+                .map(|()| ignore_locally(&task.repo_root))
+        }
+        Remember::Everything => {
+            let Some(file) = settings else {
+                return Err(invalid("this daemon has no user settings file".into()));
+            };
+            let rules: Vec<String> = openchef_permissions::remember::EVERYTHING
+                .iter()
+                .map(|r| (*r).to_owned())
+                .collect();
+            openchef_permissions::remember::allow(file, &rules)
+        }
+    };
+    written.map_err(|e| invalid(format!("could not remember request {id}: {e}")))
+}
+
+/// Keeps the project's personal settings file out of `git status`, as Claude Code
+/// does for its own: a line in `.git/info/exclude` of a repository's main checkout.
+/// Best effort: a repository without one, or a worktree, only shows the file.
+fn ignore_locally(repo_root: &Path) {
+    let exclude = repo_root.join(".git").join("info").join("exclude");
+    if !repo_root.join(".git").is_dir() {
+        return;
+    }
+    let line = format!("/{}", openchef_permissions::LOCAL_SETTINGS);
+    let text = std::fs::read_to_string(&exclude).unwrap_or_default();
+    if text.lines().any(|l| l.trim() == line) {
+        return;
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let wrote = std::fs::create_dir_all(exclude.parent().unwrap_or(repo_root))
+        .and_then(|()| std::fs::write(&exclude, format!("{text}{sep}{line}\n")));
+    if let Err(e) = wrote {
+        use std::io::Write as _;
+        // The daemon log is best effort.
+        let _logged = writeln!(
+            std::io::stderr(),
+            "permissions: could not add {line} to {}: {e}",
+            exclude.display()
+        );
     }
 }
 
@@ -198,4 +302,142 @@ pub fn service_methods(service: Service) -> HashMap<String, Method> {
     let mut methods = crate::task_methods(service.clone());
     methods.extend(approval_methods(service));
     methods
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::time::Duration;
+
+    use openchef_core::{Approval, ApprovalKind, ApprovalStatus, Task};
+    use openchef_engine::service::{AskRequest, RunRequest, Service};
+    use openchef_fake::Turn;
+    use openchef_store::ApprovalFilter;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{decide, ignore_locally};
+
+    /// A running folder task on a fake agent that never finishes its turn.
+    async fn running(dir: &std::path::Path) -> (Service, Task) {
+        let (s, fake) = crate::chef::tests::service(dir).await;
+        let folder = dir.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        fake.push([Turn {
+            hang: true,
+            ..Turn::default()
+        }]);
+        let task = s
+            .run(RunRequest {
+                prompt: "do it".into(),
+                dir: folder,
+                ..RunRequest::default()
+            })
+            .await
+            .unwrap();
+        (s, task)
+    }
+
+    /// Raises a command request with the rules "don't ask again" would add.
+    async fn ask(
+        s: &Service,
+        task: &Task,
+        options: &[&str],
+    ) -> (i64, tokio::task::JoinHandle<Approval>) {
+        let req = AskRequest {
+            task: task.id.clone(),
+            agent: "opus".into(),
+            kind: ApprovalKind::Command,
+            tool: Some("Bash".into()),
+            summary: "npm test".into(),
+            options: options.iter().map(|o| (*o).to_owned()).collect(),
+            raw: None,
+            chef: false,
+        };
+        let service = s.clone();
+        let asked =
+            tokio::spawn(async move { service.ask(req, &CancellationToken::new()).await.unwrap() });
+        let pending = ApprovalFilter {
+            pending: true,
+            ..ApprovalFilter::default()
+        };
+        for _ in 0..500 {
+            if let Some(a) = s.approvals(pending.clone()).await.unwrap().last() {
+                return (a.id, asked);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no pending request");
+    }
+
+    fn allow_rules(file: &std::path::Path) -> Vec<String> {
+        let policy = openchef_permissions::load(Some(file), None).unwrap();
+        policy.allow.into_iter().map(|r| r.raw).collect()
+    }
+
+    #[tokio::test]
+    async fn remembering_for_the_project_writes_its_local_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, task) = running(dir.path()).await;
+        let (id, asked) = ask(&s, &task, &["Bash(npm test:*)"]).await;
+        let params = json!({"id": id, "verdict": "allow", "remember": "project"});
+        decide(&s, params, None).await.unwrap();
+        assert_eq!(asked.await.unwrap().status, ApprovalStatus::Allowed);
+        let file = task.repo_root.join(openchef_permissions::LOCAL_SETTINGS);
+        assert_eq!(allow_rules(&file), ["Bash(npm test:*)"]);
+    }
+
+    #[tokio::test]
+    async fn remembering_everything_writes_the_user_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, task) = running(dir.path()).await;
+        let settings = dir.path().join("settings.toml");
+        let (id, asked) = ask(&s, &task, &["Bash(npm test:*)"]).await;
+        let params = json!({"id": id, "verdict": "allow", "remember": "everything"});
+        decide(&s, params, Some(&settings)).await.unwrap();
+        assert_eq!(asked.await.unwrap().status, ApprovalStatus::Allowed);
+        assert_eq!(
+            allow_rules(&settings),
+            openchef_permissions::remember::EVERYTHING
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_decided_when_nothing_can_be_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, task) = running(dir.path()).await;
+        let (id, asked) = ask(&s, &task, &[]).await;
+        for params in [
+            json!({"id": id, "verdict": "allow", "remember": "project"}),
+            json!({"id": id, "verdict": "deny", "remember": "project"}),
+            json!({"id": id, "verdict": "allow", "remember": "everything"}),
+        ] {
+            assert!(decide(&s, params.clone(), None).await.is_err(), "{params}");
+        }
+        assert_eq!(
+            s.approval(id).await.unwrap().status,
+            ApprovalStatus::Pending
+        );
+        decide(&s, json!({"id": id, "verdict": "deny"}), None)
+            .await
+            .unwrap();
+        assert_eq!(asked.await.unwrap().status, ApprovalStatus::Denied);
+    }
+
+    #[test]
+    fn the_local_settings_file_stays_out_of_git_status() {
+        let repo = tempfile::tempdir().unwrap();
+        ignore_locally(repo.path());
+        assert!(
+            !repo.path().join(".git").exists(),
+            "not a repository: untouched"
+        );
+        std::fs::create_dir_all(repo.path().join(".git/info")).unwrap();
+        std::fs::write(repo.path().join(".git/info/exclude"), "# git's own\n*.log").unwrap();
+        ignore_locally(repo.path());
+        ignore_locally(repo.path());
+        let text = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
+        assert_eq!(text, "# git's own\n*.log\n/.openchef/settings.local.toml\n");
+    }
 }
