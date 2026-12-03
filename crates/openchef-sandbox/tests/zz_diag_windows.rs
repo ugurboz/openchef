@@ -153,11 +153,22 @@ fn zz_runner_diagnosis() {
             .arg(&cmd)
             .args(["/d", "/s", "/c", r"C:\Windows\System32\whoami.exe"])
             .current_dir(&ws)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        // Every stop that is not a breakpoint of the script goes on.
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(
+            &mut stdin,
+            "g
+"
+            .repeat(400)
+            .as_bytes(),
+        )
+        .unwrap();
+        drop(stdin);
         let mut stdout = child.stdout.take().unwrap();
         let out = std::thread::spawn(move || {
             let mut text = String::new();
