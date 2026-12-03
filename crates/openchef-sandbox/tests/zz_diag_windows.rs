@@ -137,13 +137,15 @@ fn zz_runner_diagnosis() {
                 ".sympath srv*{}*https://msdl.microsoft.com/download/symbols\n\
                  sxe -c \"bp ntdll!RtlSetLastWin32Error \\\".if (@rcx==5) {{.echo DENIED; |.; kb 14; gc}} .else {{gc}}\\\"; gc\" cpr\n\
                  sxi ld\n\
+                 sxi ibp\n\
+                 sxi epr\n\
                  g\n",
                 dbg_dir.path().join("sym").display()
             ),
         )
         .unwrap();
         let mut child = Command::new(&cdb)
-            .arg("-o")
+            .args(["-o", "-g"])
             .arg("-cf")
             .arg(&script)
             .arg(HELPER)
