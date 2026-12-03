@@ -118,6 +118,12 @@ pub(crate) enum Command {
     /// seconds). Probes read the CLIs' stored logins and call undocumented provider
     /// endpoints; `openchef quota probes off` stops them.
     Quota(QuotaArgs),
+    /// The projects OpenChef knows, or the ones a text names.
+    ///
+    /// Without TEXT, lists the folders tasks ran in, most recent first. With TEXT, shows
+    /// the projects it names, from that memory and from the project folders on disk
+    /// ([workspace] roots in config.toml), best first.
+    Projects(ProjectsArgs),
     /// Chef, the agent that supervises the others.
     ///
     /// Shows Chef's state, agent and last note; `on` and `off` turn it on or off until
@@ -161,6 +167,16 @@ pub(crate) enum DaemonCommand {
     Stop(JsonFlag),
     /// Show whether the daemon is running (exit status 3 when it is not).
     Status(JsonFlag),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ProjectsArgs {
+    /// A project's name or a request naming it.
+    #[arg(value_name = "TEXT")]
+    pub(crate) text: Vec<String>,
+    /// Print as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -239,6 +255,10 @@ pub(crate) struct RunArgs {
     /// ones deferred for later (`openchef deferred`), questions answered "away".
     #[arg(long)]
     pub(crate) unattended: bool,
+    /// Run in the current folder even when the request names a project elsewhere
+    /// (otherwise a terminal asks where to run it).
+    #[arg(long)]
+    pub(crate) here: bool,
     /// Print only the final result.
     #[arg(short, long)]
     pub(crate) quiet: bool,
