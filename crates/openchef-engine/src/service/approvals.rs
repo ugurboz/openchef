@@ -339,6 +339,13 @@ impl Service {
                     .map_err(|e: openchef_core::Error| Error::Invalid(e.to_string()))?;
                 return Err(Error::Settled { id, status });
             }
+            Err(openchef_store::Error::Conflict { key, got, .. })
+                if got == openchef_core::TaskStatus::Cancelled.as_str() =>
+            {
+                return Err(Error::Invalid(format!(
+                    "task {key} was cancelled; its deferred requests can only be rejected"
+                )));
+            }
             Err(openchef_store::Error::Conflict { key, got, .. }) => {
                 return Err(Error::Invalid(format!(
                     "task {key} is {got}; approve after the task stops"

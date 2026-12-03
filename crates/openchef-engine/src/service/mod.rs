@@ -601,6 +601,13 @@ impl Service {
             if let Some(r) = self.inner.store.queued_resume(id).await? {
                 match self.cancel_deferred(&t, &r).await {
                     Err(Error::Store(e)) if e.is_conflict() => continue, // the engine moved it
+                    // The turn ended first; cancelling now would cancel the whole task.
+                    Err(Error::Store(e)) if e.is_not_found() => {
+                        return Err(Error::Invalid(format!(
+                            "deferred request {} of task {id} has finished already",
+                            r.approval.id
+                        )));
+                    }
                     got => return got,
                 }
             }
