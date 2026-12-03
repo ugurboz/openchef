@@ -1314,3 +1314,25 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     its previous status and the request stays approved.
 - **Consequences:** migration 0011 adds the resume columns to `approvals`; events
   `deferred_resumed` and `deferred_finished`; `SpecFor` takes the granted request.
+
+## D-057 — Chef decides out of sight; acceptEdits is the default mode
+*2026-12-03 · maintainer request*
+
+- **Context:** the maintainer saw requests Chef was deciding counted as "waiting" and
+  marked on the agent, and expected their lead to settle routine requests without
+  them. File edits asked in `manual`, the old default, although every task edits a
+  worktree or a shadow-tracked folder.
+- **Options:** (a) show Chef's requests as the user's; (b) keep them out of the
+  user's counts and marks until Chef hands them over, with a quiet "Chef deciding N".
+  Default mode: (c) `manual`, Claude Code's default; (d) `acceptEdits`.
+- **Challenge:** (a) invites the user to answer what Chef was about to settle, which
+  is what happened. (d) departs from Claude Code's default; but Claude Code edits the
+  user's working tree, OpenChef edits a copy the user merges (`openchef merge`) or
+  undoes (`openchef undo`).
+- **Decision:** (b): Chef's requests open no box, send no notification and count
+  nowhere until handed over; `/approvals` still lists them so the user can overrule.
+  Chef's decisions are in the task's events only. (d): with no `defaultMode` set a
+  task runs in `acceptEdits`; `manual` stays one `shift+tab` away and can be set in
+  any settings file.
+- **Consequences:** a fresh install asks only about commands that are neither
+  read-only (D-056) nor allowed, and Chef answers the routine ones of those.

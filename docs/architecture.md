@@ -651,8 +651,10 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 OpenChef uses Claude Code's permission vocabulary unchanged, so existing knowledge and
 existing rules carry over.
 
-**Modes:** `manual` (default; Claude Code's former `default`, accepted as an alias),
-`acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`.
+**Modes:** `manual` (Claude Code's former `default`, accepted as an alias),
+`acceptEdits` (OpenChef's default, D-057: every task edits a worktree or a
+shadow-tracked folder, so edits are reviewable and undoable), `plan`, `auto`,
+`dontAsk`, `bypassPermissions`.
 
 **Rules:** `allow`, `ask`, `deny` lists with Claude Code syntax, e.g.
 `Bash(npm run test *)`, `Bash(git diff:*)`, `Read(./.env)`, `Edit(src/**)`,
@@ -666,7 +668,7 @@ deny rules can never be overridden by a mode, by session memory or by an agent.
 # <repo>/.openchef/settings.toml    (project, committed)
 # <repo>/.openchef/settings.local.toml (project, git-ignored)
 [permissions]
-defaultMode = "manual"
+defaultMode = "acceptEdits"
 allow = ["Bash(npm run test *)", "Bash(git diff:*)"]
 ask   = ["Bash(git push:*)"]
 deny  = ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)"]

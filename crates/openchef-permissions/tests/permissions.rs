@@ -426,7 +426,11 @@ fn load_settings() {
     assert_eq!((p.allow.len(), p.ask.len(), p.deny.len()), (1, 1, 1));
 
     let none = load(Some(&dir.path().join("missing.toml")), None).unwrap();
-    assert_eq!(none.mode, PermissionMode::Manual);
+    assert_eq!(
+        none.mode,
+        PermissionMode::AcceptEdits,
+        "D-057: the default mode"
+    );
 
     write(
         &repo.join(LOCAL_SETTINGS),
