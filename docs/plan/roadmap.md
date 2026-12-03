@@ -95,7 +95,7 @@ Exit: every `testdata/` replay passes; one turn + resume live on each runtime.
 | R6.3 | Approvals and questions modal; plan approval with edit | Uğur |
 | R6.4 | Debate view (findings by phase and round) and diff rendering | Elif |
 | R6.5 | ~~Progress tree widget~~ superseded by R6.7 (D-045) | — |
-| R6.6 | Windows terminal parity (after R6.7) | İbo |
+| [R6.6](tasks/R6.6-windows-terminal.md) | Windows terminal parity (after R6.7) | İbo |
 | [R6.7](tasks/R6.7-tui-redesign.md) | TUI redesign: agent grid, quota column, stage tree, Claude Code footer, `/model` (a–e) | Lead |
 
 R6.7 replaces the R6.5 progress tree (D-045): a fixed four-level stage tree in the right
