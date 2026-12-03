@@ -1394,6 +1394,89 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the README's unattended section (R8) documents it with the
   responsibility notice.
 
+## D-056 — Approvals answer like Claude Code: read-only commands pass, "don't ask again"
+*2026-12-03 · maintainer request*
+
+- **Context:** a real run asked the maintainer about every `ls`, `cat` and `rg` Codex
+  ran, the box took only `1` allow and `2` deny, and nothing could be remembered. The
+  maintainer asked for Claude Code's behaviour exactly: people should not have to
+  unlearn their habits.
+- **Options:** read-only commands: (a) keep asking and leave it to Chef; (b) allow
+  them in the evaluator when every file they name may be read. Remembering: (c) per
+  session in memory; (d) as allow rules in the settings files Claude Code would write.
+  Who picks the rules: (e) the client; (f) the daemon, when it asks.
+- **Challenge:** (a) costs a Chef turn per `ls` and still shows the user requests
+  Claude Code never shows. (c) is lost on restart and invisible to the user. (e) would
+  let any client with the user's token allow anything by naming a rule.
+- **Decision:** (b), with a closed list of programs and the risk tables' argument
+  specs, so an option that writes or runs another program falls back to asking; a
+  line that only reads is a read, in `plan` mode too. (d): "this project" writes the
+  project's `settings.local.toml` (kept out of `git status`), "never ask again"
+  writes every tool into the user's settings, and `init` offers that choice. (f): the
+  rules travel with the request in its `options`; `approval/decide` takes only
+  `remember: project|everything`. Esc on a permission request is "No", as in Claude
+  Code; typing a letter still steps the box aside (D-047). A bare `Bash` rule allows
+  run-time commands too, as in Claude Code.
+- **Consequences:** sessions reload the settings before asking, so an answer applies
+  at once. `cat .env` with a `Read(./.env)` deny rule is now refused outright rather
+  than asked. Rewriting a settings file keeps the user's comments (`toml_edit`, already
+  in the dependency tree).
+
+## D-057 — Chef decides out of sight; acceptEdits is the default mode
+*2026-12-03 · maintainer request*
+
+- **Context:** the maintainer saw requests Chef was deciding counted as "waiting" and
+  marked on the agent, and expected their lead to settle routine requests without
+  them. File edits asked in `manual`, the old default, although every task edits a
+  worktree or a shadow-tracked folder.
+- **Options:** (a) show Chef's requests as the user's; (b) keep them out of the
+  user's counts and marks until Chef hands them over, with a quiet "Chef deciding N".
+  Default mode: (c) `manual`, Claude Code's default; (d) `acceptEdits`.
+- **Challenge:** (a) invites the user to answer what Chef was about to settle, which
+  is what happened. (d) departs from Claude Code's default; but Claude Code edits the
+  user's working tree, OpenChef edits a copy the user merges (`openchef merge`) or
+  undoes (`openchef undo`).
+- **Decision:** (b): Chef's requests open no box, send no notification and count
+  nowhere until handed over; `/approvals` still lists them so the user can overrule.
+  Chef's decisions are in the task's events only. (d): with no `defaultMode` set a
+  task runs in `acceptEdits`; `manual` stays one `shift+tab` away and can be set in
+  any settings file.
+- **Consequences:** a fresh install asks only about commands that are neither
+  read-only (D-056) nor allowed, and Chef answers the routine ones of those.
+
+## D-058 — Windows terminals: console glyphs, pastes as bursts, no TUI without a console
+*2026-12-03 · R6.6 (#120) · amends D-045, D-047 for Windows*
+
+- **Context:** the R6.7 TUI was built and tested on unix terminals. On Windows,
+  crossterm reports `AltGr` as `ctrl+alt` and a release for every key, cannot mark a
+  paste, sizes a resize by the console buffer, and conhost's Consolas lacks many of
+  R6.7's state glyphs. Under Git Bash's mintty the TUI reads a hidden console and never
+  gets a key. Details and file references: `docs/plan/tasks/R6.6-windows-terminal.md`.
+- **Options:** glyphs: (a) one Unicode set everywhere; (b) a second set from code points
+  Consolas has, chosen by `[tui] glyphs`. Pastes: (c) leave them as keys; (d) treat
+  a burst of keys already waiting together as a paste. mintty: (e) run anyway; (f)
+  refuse with what to run instead.
+- **Challenge:** (a) draws boxes in conhost, where states then differ by colour only.
+  (c) submits a task for every pasted line. A burst rule could take fast typing for a
+  paste: a person sends one key per read, and the rule needs at least 8 characters, a
+  character after an `enter`, or a burst right after a paste. (e) looks alive and
+  ignores every key.
+- **Decision:** (b), (d), (f). `Glyphs { Unicode, Console }` swaps each glyph Consolas
+  lacks after the screen is drawn; `auto` is Unicode on unix, in Windows Terminal
+  (`WT_SESSION`) and VS Code, and the console set elsewhere on Windows. Windows pastes
+  become one `Msg::Paste`; unix asks for bracketed paste. A console writes a paste
+  line by line (a pasted LF arrives as `ctrl+enter`), so a burst of characters ending a
+  line waits 30 ms for the rest before it is judged. A paste is one line in the
+  input or a question's answer and never submits or picks a choice. Keys pass one
+  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). A standard
+  input that is not a console is refused before raw mode; a console without VT draws
+  without colours and with the console glyphs and says so. `ctrl+break` and closing the
+  window end the session like `/quit`. Every `ctrl` key has a slash command.
+- **Consequences:** multi-line input stays out of scope (pasted newlines become
+  spaces). The Windows real-terminal test runs the binary on a pseudo console
+  (`crates/openchef-cli/tests/conpty.rs`). A glyph that overlaps its neighbour in a
+  Windows terminal is replaced in both sets.
+
 ## D-059 — The office's conversations: stored per project, one message stream, the user first
 *2026-12-03 · lead decision (R7.O1; design in `docs/plan/2026-12-03-chef-office-design.md`)*
 

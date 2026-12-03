@@ -24,6 +24,11 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
+    /// Text was pasted (R6.6): it goes into the input as one line and never submits.
+    Paste(String),
+    /// The console asks the session to end (`ctrl+break`, its window closing): leave
+    /// as `/quit` does, so the terminal is restored (R6.6).
+    Leave,
     /// One second passed.
     Tick,
     /// The connection to the daemon is up.
@@ -221,8 +226,10 @@ pub enum Modal {
     Approvals {
         /// The request shown.
         index: usize,
-        /// A question's typed answer.
+        /// A question's typed answer, or what a denied agent is told to do instead.
         answer: input::Line,
+        /// The highlighted choice of a permission request (↑↓), as in Claude Code.
+        choice: usize,
     },
     /// `/model`: the matrix, once read; the selected row and column.
     Model {
@@ -375,6 +382,8 @@ pub struct App {
     pub status_busy: bool,
     /// Draw without colours (`NO_COLOR`); states stay readable through their glyphs.
     pub no_color: bool,
+    /// The glyphs the screen is drawn with (`[tui] glyphs`, R6.6).
+    pub glyphs: crate::glyphs::Glyphs,
     /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
     /// newest shows above the input.
     pub happenings: Vec<String>,
@@ -451,6 +460,7 @@ impl Default for App {
             status_busy: false,
             happenings: Vec::new(),
             no_color: false,
+            glyphs: crate::glyphs::Glyphs::Unicode,
         }
     }
 }
@@ -466,6 +476,18 @@ fn active(status: &str) -> bool {
 }
 
 impl App {
+    /// The requests waiting for the user: those Chef decides first stay out of sight
+    /// until Chef hands them over (D-046, D-057).
+    pub fn waiting_for_user(&self) -> impl Iterator<Item = &openchef_core::Approval> {
+        self.approvals.iter().filter(|a| !a.chef)
+    }
+
+    /// How many requests Chef is deciding now.
+    #[must_use]
+    pub fn chef_deciding(&self) -> usize {
+        self.approvals.iter().filter(|a| a.chef).count()
+    }
+
     /// The selected task, if any.
     #[must_use]
     pub fn selected_task(&self) -> Option<&TaskWire> {
@@ -554,6 +576,11 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
             Msg::Key(k) => self.key(k),
+            Msg::Paste(text) => self.paste(&text),
+            Msg::Leave => {
+                self.quit = true;
+                Vec::new()
+            }
             Msg::Resize(rows) => {
                 self.rows = rows;
                 Vec::new()
@@ -920,7 +947,7 @@ impl App {
     }
 
     /// `ctrl+o`: the opened task's debate view instead of its events, and back.
-    fn toggle_debate(&mut self) {
+    pub(crate) fn toggle_debate(&mut self) {
         let Some(o) = self.opened.as_mut() else {
             self.notice = Some("open a task to see its debate".to_owned());
             return;
@@ -1032,6 +1059,13 @@ impl App {
     /// when it is not still running.
     fn tick(&mut self) -> Vec<Cmd> {
         self.ticks += 1;
+        // The exit hint leaves with its window: a press after it only warns again (#151).
+        if self.since(self.quit_armed).is_some_and(|d| d > QUIT_WINDOW) {
+            self.quit_armed = None;
+            if self.notice.as_deref() == Some(QUIT_HINT) {
+                self.notice = None;
+            }
+        }
         let mut cmds = self.refresh();
         let observed = self.quota.as_ref().is_some_and(|q| !q.pools.is_empty());
         let every = if observed {

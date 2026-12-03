@@ -85,4 +85,13 @@ pub enum Error {
         /// Why not.
         reason: String,
     },
+    /// A console or pseudo console call failed (R6.6).
+    #[error("{call}: {source}")]
+    Console {
+        /// The call that failed.
+        call: &'static str,
+        /// The OS error.
+        #[source]
+        source: io::Error,
+    },
 }

@@ -151,6 +151,12 @@ pub enum Command {
     Quit,
     /// `/layout grid|tabs|list`.
     Layout(openchef_config::Layout),
+    /// `/side`: shows or hides the right column, as `ctrl+b` does.
+    Side,
+    /// `/events`: notable events of every task, as `ctrl+e` does.
+    Events,
+    /// `/debate`: the opened task's debate or its events, as `ctrl+o` does.
+    Debate,
     /// `/model`.
     Model,
     /// `/approvals`: the requests waiting for the user.
@@ -187,6 +193,13 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "/layout",
         "grid|tabs|list",
         "how the running agents are arranged",
+    ),
+    ("/side", "", "show or hide the right column (ctrl+b)"),
+    ("/events", "", "notable events of every task (ctrl+e)"),
+    (
+        "/debate",
+        "",
+        "the opened task's debate, or its events (ctrl+o)",
     ),
     ("/model", "", "model and effort per profile and CLI"),
     ("/approvals", "", "the requests waiting for you"),
@@ -269,6 +282,9 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
         "model" | "models" => Ok(Command::Model),
+        "side" => Ok(Command::Side),
+        "events" => Ok(Command::Events),
+        "debate" => Ok(Command::Debate),
         "approvals" => Ok(Command::Approvals),
         "plan" => Ok(Command::Plan),
         "layout" => arg.parse().map(Command::Layout).map_err(|_| {

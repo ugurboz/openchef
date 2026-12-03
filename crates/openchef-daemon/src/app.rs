@@ -110,6 +110,11 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
+    // "Never ask again" writes the user's settings file (D-056).
+    methods.extend(crate::approvals::approval_methods_with(
+        service.clone(),
+        Some(paths.settings.clone()),
+    ));
     methods.extend(quota_methods(quota.clone()));
     let hands = crate::chef::Hands {
         chef: chef.clone(),
@@ -419,6 +424,7 @@ impl SessionDeps {
                     sandboxed: t.backend == Backend::Sandbox,
                     ready: Arc::clone(&self.chef_ready),
                 }),
+                reload: Some(self.reload(t, role)),
                 granted: granted.and_then(Granted::of),
             }),
             ask_user: Some(self.ask_user(t, a)),
@@ -426,6 +432,13 @@ impl SessionDeps {
             on_spawn: None,
             confine,
         })
+    }
+
+    /// Builds the session's policy again from the settings files (D-056).
+    fn reload(&self, t: &Task, role: AttemptRole) -> crate::approver::Reload {
+        let policies = self.policies.clone();
+        let task = t.clone();
+        Arc::new(move || policies.session(&task, role).map(|p| p.eval))
     }
 
     /// An unattended task's classifier over its worktree (D-044), for the roles that

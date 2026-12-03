@@ -5,6 +5,7 @@
 
 mod eval;
 pub mod pathguard;
+pub mod remember;
 pub mod risk;
 mod rule;
 mod settings;
