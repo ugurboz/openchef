@@ -180,6 +180,7 @@ pub(crate) struct Status {
 
 enum Command {
     Event(Box<Event>),
+    Said(crate::chat::Said),
     Nominate(String, String),
     Status(oneshot::Sender<Status>),
     Enable(bool, oneshot::Sender<Status>),
@@ -302,6 +303,7 @@ impl Chef {
             agent: None,
             busy: false,
             pending: BTreeSet::new(),
+            said: Vec::new(),
             summary: None,
             tools: BTreeMap::new(),
             attempts: BTreeMap::new(),
@@ -344,6 +346,13 @@ impl Chef {
             return stopped();
         }
         rx.await.unwrap_or_else(|_| stopped())
+    }
+
+    /// Hands Chef what the user said; it starts Chef's next turn, ahead of digests and
+    /// heartbeats.
+    pub(crate) async fn said(&self, said: crate::chat::Said) {
+        // A stopped actor reads no messages; the message stays in the conversation.
+        let _sent = self.tx.send(Command::Said(said)).await;
     }
 
     /// Records the agent Chef nominated as its successor.
@@ -436,6 +445,9 @@ struct Actor {
     agent: Option<Agent>,
     busy: bool,
     pending: BTreeSet<String>,
+    /// What the user said since Chef's last turn, oldest first; handled before anything
+    /// else (R7.O1).
+    said: Vec<crate::chat::Said>,
     /// The state summary a rotated session starts from.
     summary: Option<String>,
     tools: BTreeMap<String, VecDeque<String>>,
@@ -460,6 +472,7 @@ impl Actor {
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     Some(Command::Event(ev)) => self.event(&ev),
+                    Some(Command::Said(said)) => self.said.push(said),
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
@@ -503,7 +516,10 @@ impl Actor {
                 Some(done) = done_rx.recv() => self.finished(done),
                 _ = tick.tick() => self.tick(),
             }
-            if !self.busy && self.settings.enabled && !self.pending.is_empty() {
+            if !self.busy
+                && self.settings.enabled
+                && (!self.said.is_empty() || !self.pending.is_empty())
+            {
                 self.begin(done_tx.clone());
             }
         }
@@ -627,7 +643,7 @@ impl Actor {
             self.stalled.insert(a);
             self.pending.insert(why);
         }
-        if !self.pending.is_empty() || self.busy {
+        if !self.pending.is_empty() || !self.said.is_empty() || self.busy {
             return;
         }
         let due = self
@@ -652,7 +668,12 @@ impl Actor {
     /// Starts a turn on the pending triggers, opening a session first when there is
     /// none (the first turn, or after a rotation or a failure).
     fn begin(&mut self, done: mpsc::Sender<Done>) {
-        let why: Vec<String> = std::mem::take(&mut self.pending).into_iter().collect();
+        let said = std::mem::take(&mut self.said);
+        let why: Vec<String> = said
+            .iter()
+            .map(|m| format!("user message in conversation {}", m.conversation))
+            .chain(std::mem::take(&mut self.pending))
+            .collect();
         self.last_turn = Some(Instant::now());
         let session = match self.session.take() {
             Some(s) => match self.move_to() {
@@ -700,7 +721,11 @@ impl Actor {
                     summary: moved.or(summary),
                 },
                 Ok(r) => {
-                    let digest = kitchen.digest(why, tools).await;
+                    let digest = format!(
+                        "{}{}",
+                        user_messages(&said),
+                        kitchen.digest(why, tools).await
+                    );
                     let text = match (r.fresh, r.moved.or(summary)) {
                         (_, Some(sum)) => format!(
                             "{SYSTEM}\n\nYour state summary before rotation:\n{sum}\n\n{digest}"
@@ -845,6 +870,26 @@ pub(crate) fn digest(
 ) -> String {
     let body = serde_json::json!({ "tasks": tasks, "quota": pools, "pending_requests": pending });
     format!("Digest — {}\n{body}", why.join("; "))
+}
+
+/// The user's messages, put before the digest: they come first (R7.O1).
+fn user_messages(said: &[crate::chat::Said]) -> String {
+    if said.is_empty() {
+        return String::new();
+    }
+    let mut out =
+        String::from("Messages from the user, oldest first. Handle them before anything else.\n");
+    for m in said {
+        out.push_str("--- conversation ");
+        out.push_str(&m.conversation.to_string());
+        out.push_str(" (");
+        out.push_str(&m.folder);
+        out.push_str(")\n");
+        out.push_str(&m.text);
+        out.push('\n');
+    }
+    out.push('\n');
+    out
 }
 
 /// One line, at most 120 characters, for the digest.
@@ -1589,6 +1634,41 @@ pub(crate) mod tests {
         let before = r.until("settled", |s| s.state == "idle").await.turns;
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(r.chef.status().await.turns, before, "idle again: no turns");
+        r.chef.stop().await;
+    }
+
+    /// R7.O1: what the user says starts a turn on its own, comes before the digest and
+    /// is the first reason; a message said while Chef is busy waits for the next turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_message_starts_a_turn_and_comes_first() {
+        let r = rig(settings(60, 60));
+        r.fake
+            .push([Turn::completed("on it"), Turn::completed("and that")]);
+        r.publish(EventKind::StepStarted, None);
+        r.chef
+            .said(crate::chat::Said {
+                conversation: 3,
+                folder: "/p/app".into(),
+                text: "add a dark mode".into(),
+            })
+            .await;
+        r.until("the message handled", |s| {
+            s.state == "idle" && r.fake.turns().iter().any(|t| t.contains("add a dark mode"))
+        })
+        .await;
+        let sent = r.fake.turns();
+        let turn = sent.iter().find(|t| t.contains("add a dark mode")).unwrap();
+        let (before, _) = turn.split_once("DIGEST").unwrap();
+        assert!(
+            before.contains("--- conversation 3 (/p/app)\nadd a dark mode"),
+            "the message comes before the digest: {turn}"
+        );
+        let whys = r.whys.lock().unwrap().clone();
+        let why = whys
+            .iter()
+            .find(|w| w.iter().any(|x| x.starts_with("user message")))
+            .unwrap();
+        assert_eq!(why[0], "user message in conversation 3", "{why:?}");
         r.chef.stop().await;
     }
 

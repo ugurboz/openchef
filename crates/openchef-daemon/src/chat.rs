@@ -1,0 +1,261 @@
+//! The office's conversation API (R7.O1, D-059): `chat/send`, `chat/list`, `chat/get`
+//! and watches that forward a conversation's new messages to the connection. What the
+//! user says is recorded first, then handed to Chef as its top-priority trigger.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use openchef_api::{
+    ChatGetParams, ChatListParams, ChatSendParams, ChatSent, ChatWire, ConversationWire,
+    ConversationsWire, DEFAULT_MESSAGES, METHOD_CHAT_GET, METHOD_CHAT_LIST, METHOD_CHAT_SEND,
+    METHOD_CHAT_UNWATCH, METHOD_CHAT_WATCH, MessageWire, NOTIFY_CHAT_MESSAGE,
+};
+use openchef_engine::service::Service;
+use openchef_runtime::BoxFuture;
+use openchef_runtime::linerpc::RpcError;
+use openchef_store::{ConversationRow, MessageRow};
+use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::tasks::{decode, decode_required, encode, rpc_err};
+use crate::{Conn, Method};
+
+/// How many new messages a slow viewer may miss before its watch ends; it can watch
+/// again, the store has everything.
+const LIVE_BUFFER: usize = 256;
+/// `chat/list`'s default.
+const DEFAULT_CONVERSATIONS: u32 = 50;
+
+/// A message the user said to Chef (R7.O1): Chef's top-priority trigger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    /// The conversation.
+    pub conversation: i64,
+    /// Its project folder.
+    pub folder: String,
+    /// What the user said.
+    pub text: String,
+}
+
+/// Hands what the user said to Chef (the daemon wires Chef's actor).
+pub type OnSaid = Arc<dyn Fn(Said) -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// One live watch: a connection following a conversation.
+type WatchKey = (u64, i64);
+
+/// The watches in progress. A small leaf value, never held across `.await` (D-030).
+#[derive(Default)]
+struct Watches {
+    next: u64,
+    /// Each watch's generation and the token that ends its forwarder.
+    live: HashMap<WatchKey, (u64, CancellationToken)>,
+}
+
+struct Hub {
+    service: Service,
+    on_said: OnSaid,
+    live: broadcast::Sender<MessageWire>,
+    watches: Mutex<Watches>,
+}
+
+/// The conversation methods over `service`, handing the user's messages to `on_said`.
+#[must_use]
+pub fn chat_methods(service: Service, on_said: OnSaid) -> HashMap<String, Method> {
+    let (live, _) = broadcast::channel(LIVE_BUFFER);
+    let hub = Arc::new(Hub {
+        service,
+        on_said,
+        live,
+        watches: Mutex::new(Watches::default()),
+    });
+    let mut methods: HashMap<String, Method> = HashMap::new();
+    methods.insert(
+        METHOD_CHAT_SEND.into(),
+        method(&hub, |h, _, p| async move { h.send(p).await }),
+    );
+    methods.insert(
+        METHOD_CHAT_LIST.into(),
+        method(&hub, |h, _, p| async move { h.list(p).await }),
+    );
+    methods.insert(
+        METHOD_CHAT_GET.into(),
+        method(&hub, |h, _, p| async move {
+            let p: ChatGetParams = decode_required(p)?;
+            encode(&h.get(&p).await?)
+        }),
+    );
+    methods.insert(
+        METHOD_CHAT_WATCH.into(),
+        method(&hub, |h, c, p| async move { h.watch(c, p).await }),
+    );
+    methods.insert(
+        METHOD_CHAT_UNWATCH.into(),
+        method(&hub, |h, c, p| async move { h.unwatch(&c, p) }),
+    );
+    methods
+}
+
+fn method<F, Fut>(h: &Arc<Hub>, f: F) -> Method
+where
+    F: Fn(Arc<Hub>, Conn, Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, RpcError>> + Send + 'static,
+{
+    let h = Arc::clone(h);
+    let f = Arc::new(f);
+    Arc::new(move |conn, params, _cancel| {
+        let (h, f) = (Arc::clone(&h), Arc::clone(&f));
+        Box::pin(async move { f(h, conn, params).await })
+    })
+}
+
+impl Hub {
+    fn watches(&self) -> MutexGuard<'_, Watches> {
+        self.watches.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records the user's message, shows it to the conversation's viewers and hands it
+    /// to Chef.
+    async fn send(&self, params: Value) -> Result<Value, RpcError> {
+        let p: ChatSendParams = decode_required(params)?;
+        let (conv, msg) = self
+            .service
+            .user_said(Path::new(&p.dir), p.conversation, &p.text)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        let message = message_wire(&msg);
+        // Nobody watching is fine: the message is in the store.
+        let _viewers = self.live.send(message.clone());
+        (self.on_said)(Said {
+            conversation: conv.id,
+            folder: conv.folder.display().to_string(),
+            text: msg.text.clone(),
+        })
+        .await;
+        encode(&ChatSent {
+            conversation: conversation_wire(&conv),
+            message,
+        })
+    }
+
+    async fn list(&self, params: Value) -> Result<Value, RpcError> {
+        let p: ChatListParams = decode(params)?;
+        let rows = self
+            .service
+            .conversations(Path::new(&p.dir), p.limit.unwrap_or(DEFAULT_CONVERSATIONS))
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        encode(&ConversationsWire {
+            conversations: rows.iter().map(conversation_wire).collect(),
+        })
+    }
+
+    async fn get(&self, p: &ChatGetParams) -> Result<ChatWire, RpcError> {
+        let (conv, messages) = self
+            .service
+            .conversation(p.id, p.limit.unwrap_or(DEFAULT_MESSAGES))
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        Ok(ChatWire {
+            conversation: conversation_wire(&conv),
+            messages: messages.iter().map(message_wire).collect(),
+        })
+    }
+
+    /// The conversation as `chat/get` gives it, then its new messages as notifications
+    /// until an unwatch, a second watch of it on the connection, or the connection
+    /// closing.
+    async fn watch(self: Arc<Self>, conn: Conn, params: Value) -> Result<Value, RpcError> {
+        let p: ChatGetParams = decode_required(params)?;
+        // Subscribed before reading, so no message falls between the two.
+        let rx = self.live.subscribe();
+        let chat = self.get(&p).await?;
+        let seen = chat.messages.last().map_or(0, |m| m.id);
+        let key: WatchKey = (conn.id(), p.id);
+        let (generation, stop) = {
+            let mut w = self.watches();
+            w.next += 1;
+            let generation = w.next;
+            let stop = CancellationToken::new();
+            if let Some((_, old)) = w.live.insert(key, (generation, stop.clone())) {
+                old.cancel(); // a second watch of the same conversation replaces the first
+            }
+            (generation, stop)
+        };
+        let hub = Arc::clone(&self);
+        drop(tokio::spawn(async move {
+            hub.forward(conn, key, generation, seen, rx, stop).await;
+        }));
+        encode(&chat)
+    }
+
+    async fn forward(
+        &self,
+        conn: Conn,
+        key: WatchKey,
+        generation: u64,
+        seen: i64,
+        mut rx: broadcast::Receiver<MessageWire>,
+        stop: CancellationToken,
+    ) {
+        let closed = conn.closed();
+        loop {
+            let msg = tokio::select! {
+                () = stop.cancelled() => break,
+                () = closed.cancelled() => break,
+                msg = rx.recv() => msg,
+            };
+            // Lagged or closed: the viewer watches again and reads the store.
+            let Ok(msg) = msg else { break };
+            if msg.conversation != key.1 || msg.id <= seen {
+                continue;
+            }
+            let Ok(params) = serde_json::to_value(&msg) else {
+                break;
+            };
+            if conn.notify(NOTIFY_CHAT_MESSAGE, params).await.is_err() {
+                break; // the client is gone
+            }
+        }
+        let mut w = self.watches();
+        if w.live.get(&key).is_some_and(|(g, _)| *g == generation) {
+            drop(w.live.remove(&key));
+        }
+    }
+
+    fn unwatch(&self, conn: &Conn, params: Value) -> Result<Value, RpcError> {
+        let p: ChatGetParams = decode_required(params)?;
+        if let Some((_, stop)) = self.watches().live.remove(&(conn.id(), p.id)) {
+            stop.cancel();
+        }
+        Ok(Value::Object(serde_json::Map::new()))
+    }
+}
+
+fn rfc3339(t: OffsetDateTime) -> String {
+    t.format(&Rfc3339).unwrap_or_default()
+}
+
+fn conversation_wire(c: &ConversationRow) -> ConversationWire {
+    ConversationWire {
+        id: c.id,
+        folder: c.folder.display().to_string(),
+        title: c.title.clone(),
+        created_at: rfc3339(c.created_at),
+        updated_at: rfc3339(c.updated_at),
+    }
+}
+
+fn message_wire(m: &MessageRow) -> MessageWire {
+    MessageWire {
+        id: m.id,
+        conversation: m.conversation,
+        role: m.role.to_string(),
+        text: m.text.clone(),
+        tasks: m.tasks.clone(),
+        at: rfc3339(m.at),
+    }
+}
