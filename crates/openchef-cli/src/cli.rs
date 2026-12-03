@@ -90,8 +90,11 @@ pub(crate) enum Command {
     /// Put a folder back as it was before a task.
     ///
     /// For tasks run in a folder that is not a git repository: files the task changed
-    /// are restored and files it added removed. Refuses while the task runs, or when
-    /// the folder changed since the task.
+    /// are restored, with the permissions they had, and files it added removed. Files
+    /// .gitignore ignores and OpenChef's default excludes (dependencies, caches, build
+    /// output) are not tracked, so they are left as they are. Owners,
+    /// timestamps, Windows ACLs, alternate data streams and hard links are not restored.
+    /// Refuses while the task runs, or when the folder changed since the task.
     Undo(TaskArgs),
     /// Show what a task did: steps, failovers, approvals, deferred items, assumptions.
     ///
@@ -106,11 +109,13 @@ pub(crate) enum Command {
     /// approve <id>` or `openchef deny <id>`) and questions (`openchef answer <id>
     /// <text>`). Unanswered requests are denied after 15 minutes.
     Approvals(ApprovalsArgs),
-    /// List what was deferred while you were away, or reject one.
+    /// List what was deferred while you were away, then approve or reject each.
     ///
     /// An unattended task (`--unattended`) never waits for you: critical requests
     /// (network, installs, paths outside the workspace, …) are refused to the agent and
-    /// kept here. `openchef deferred reject <id> [reason]` closes one.
+    /// kept here. `openchef deferred approve <id>` lets the agent that asked finish that
+    /// part once its task has stopped: the step is verified again and the work
+    /// committed. `openchef deferred reject <id> [reason]` closes one.
     Deferred(DeferredArgs),
     /// Allow a waiting request.
     Approve(DecideArgs),
@@ -125,6 +130,12 @@ pub(crate) enum Command {
     /// seconds). Probes read the CLIs' stored logins and call undocumented provider
     /// endpoints; `openchef quota probes off` stops them.
     Quota(QuotaArgs),
+    /// The projects OpenChef knows, or the ones a text names.
+    ///
+    /// Without TEXT, lists the folders tasks ran in, most recent first. With TEXT, shows
+    /// the projects it names, from that memory and from the project folders on disk
+    /// ([workspace] roots in config.toml), best first.
+    Projects(ProjectsArgs),
     /// Chef, the agent that supervises the others.
     ///
     /// Shows Chef's state, agent and last note; `on` and `off` turn it on or off until
@@ -180,6 +191,16 @@ pub(crate) enum DaemonCommand {
     Stop(JsonFlag),
     /// Show whether the daemon is running (exit status 3 when it is not).
     Status(JsonFlag),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ProjectsArgs {
+    /// A project's name or a request naming it.
+    #[arg(value_name = "TEXT")]
+    pub(crate) text: Vec<String>,
+    /// Print as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -258,6 +279,10 @@ pub(crate) struct RunArgs {
     /// ones deferred for later (`openchef deferred`), questions answered "away".
     #[arg(long)]
     pub(crate) unattended: bool,
+    /// Run in the current folder even when the request names a project elsewhere
+    /// (otherwise a terminal asks where to run it).
+    #[arg(long)]
+    pub(crate) here: bool,
     /// Print only the final result.
     #[arg(short, long)]
     pub(crate) quiet: bool,
@@ -395,6 +420,12 @@ pub(crate) struct DeferredArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum DeferredAction {
+    /// Approve a deferred request: the agent that asked finishes it, the step is
+    /// verified again and the work committed. Only after its task has stopped.
+    Approve {
+        /// The request id from `openchef deferred`.
+        id: String,
+    },
     /// Reject a deferred request, optionally saying why.
     Reject {
         /// The request id from `openchef deferred`.

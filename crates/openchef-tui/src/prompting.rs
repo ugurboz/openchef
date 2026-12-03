@@ -121,21 +121,34 @@ impl App {
     }
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
-        if let Command::Pipeline(prompt) | Command::Run(prompt) = &c
-            && let Some(dir) =
-                crate::folders::named(prompt, std::path::Path::new(&self.cwd), &self.roots)
-        {
-            self.offer = Some(crate::app::Offer {
-                dir: dir.to_string_lossy().into_owned(),
+        if let Command::Pipeline(prompt) | Command::Run(prompt) = &c {
+            let text = prompt.clone();
+            return vec![Cmd::FindProject {
                 request: c,
-            });
-            return Vec::new();
+                text,
+                cwd: self.cwd.clone(),
+            }];
         }
         self.start(c)
     }
 
-    /// `enter` runs the offered request in the folder it named, `esc` here; other keys
-    /// leave the question open (D-049).
+    /// The daemon's answer to [`Cmd::FindProject`]: offer the projects the request
+    /// named, or run it where the TUI is (D-053).
+    pub(crate) fn projects_found(&mut self, request: Command, dirs: Vec<String>) -> Vec<Cmd> {
+        if dirs.is_empty() {
+            return self.start(request);
+        }
+        self.offer = Some(crate::app::Offer {
+            dirs,
+            at: 0,
+            request,
+        });
+        Vec::new()
+    }
+
+    /// `enter` runs the offered request in the folder it named, `tab` shows the next
+    /// project it may mean, `esc` runs it here; other keys leave the question open
+    /// (D-049, D-053).
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "crossterm's KeyCode: only enter and esc answer"
@@ -146,8 +159,19 @@ impl App {
         };
         match k {
             KeyCode::Enter => {
-                self.move_to(std::path::Path::new(&offer.dir));
-                self.start(offer.request)
+                let mut cmds = offer
+                    .dirs
+                    .get(offer.at)
+                    .map_or_else(Vec::new, |dir| self.move_to(std::path::Path::new(dir)));
+                cmds.extend(self.start(offer.request));
+                cmds
+            }
+            KeyCode::Tab => {
+                self.offer = Some(crate::app::Offer {
+                    at: (offer.at + 1) % offer.dirs.len().max(1),
+                    ..offer
+                });
+                Vec::new()
             }
             KeyCode::Esc => self.start(offer.request),
             _ => {
@@ -157,11 +181,13 @@ impl App {
         }
     }
 
-    /// New tasks run in `dir` from now on.
-    fn move_to(&mut self, dir: &std::path::Path) {
-        self.cwd_kind = Some(crate::folders::kind(dir));
+    /// New tasks run in `dir` from now on; its kind follows from the session, which
+    /// runs git off the input loop (#105).
+    fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
+        self.cwd_kind = None;
         self.cwd = dir.to_string_lossy().into_owned();
         self.notice = Some(format!("new tasks run in {}", self.cwd));
+        vec![Cmd::FolderKind(self.cwd.clone())]
     }
 
     fn start(&mut self, c: Command) -> Vec<Cmd> {
@@ -179,7 +205,7 @@ impl App {
             }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
-                    Ok(dir) => self.move_to(&dir),
+                    Ok(dir) => return self.move_to(&dir),
                     Err(why) => self.notice = Some(why),
                 }
             }
@@ -276,6 +302,7 @@ fn help_popup() -> Popup {
     Popup {
         title: "help".into(),
         lines,
+        scroll: 0,
     }
 }
 
@@ -304,6 +331,7 @@ pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     Popup {
         title: "chef".into(),
         lines,
+        scroll: 0,
     }
 }
 
@@ -332,5 +360,6 @@ pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
     Popup {
         title: "quota".into(),
         lines,
+        scroll: 0,
     }
 }

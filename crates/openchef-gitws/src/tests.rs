@@ -286,6 +286,50 @@ async fn commit_step() {
     ));
 }
 
+/// R7.2: a deferred turn's work is committed after the step's own commit, with the
+/// approved request's trailer, once.
+#[tokio::test]
+async fn commit_deferred() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let c = step(1, "opus", "claude-max");
+    let first = wt.commit_step(&base, &c).await.unwrap();
+    assert_eq!(wt.find_deferred_commit(&base, 7).await.unwrap(), None);
+    write(&wt.path.join("pushed.txt"), "done\n");
+    let sha = wt.commit_deferred(&base, &c, 7).await.unwrap();
+    assert_ne!(sha, first, "a commit of its own");
+    let msg = must(&f.git, &wt.path, &["log", "-1", "--format=%B", &sha]).await;
+    for want in [
+        "OpenChef-Task: k3m9x2q7ab",
+        "OpenChef-Step: 1",
+        "Deferred-Approval: 7",
+    ] {
+        assert!(msg.contains(want), "{want:?} missing in {msg:?}");
+    }
+    let files = must(
+        &f.git,
+        &wt.path,
+        &["show", "--name-only", "--format=", &sha],
+    )
+    .await;
+    assert_eq!(files.trim(), "pushed.txt");
+    assert_eq!(
+        wt.find_deferred_commit(&base, 7).await.unwrap(),
+        Some(sha.clone())
+    );
+    assert_eq!(wt.find_deferred_commit(&base, 8).await.unwrap(), None);
+    assert_eq!(
+        wt.commit_deferred(&base, &c, 7).await.unwrap(),
+        sha,
+        "a replay finds the commit"
+    );
+    assert_eq!(
+        wt.find_step_commit(&base, "k3m9x2q7ab", 1).await.unwrap(),
+        Some(sha),
+        "the newest commit of the step"
+    );
+}
+
 #[tokio::test]
 async fn capture_patch_and_reset() {
     let mut f = new_repo().await;

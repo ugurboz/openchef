@@ -66,12 +66,34 @@ pub(crate) fn list(
     })
 }
 
-/// `openchef deferred`: what unattended tasks deferred, or `reject <id>` one (D-044).
+/// `openchef deferred`: what unattended tasks deferred, or `approve <id>` (R7.2) or
+/// `reject <id>` one (D-044).
 pub(crate) fn deferred(
     out: &mut dyn Write,
     paths: &Paths,
     args: &crate::cli::DeferredArgs,
 ) -> anyhow::Result<i32> {
+    if let Some(crate::cli::DeferredAction::Approve { id }) = &args.action {
+        let id = parse_id(id)?;
+        return client_runtime()?.block_on(async {
+            let c = dial(paths).await?;
+            let result = c
+                .approve_deferred(&openchef_api::ApproveDeferredParams { id })
+                .await;
+            c.close();
+            let a = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+            report(
+                out,
+                args.json,
+                &a,
+                &format!(
+                    "request {} approved; task {} finishes it (openchef logs -f {})",
+                    a.id, a.task_id, a.task_id
+                ),
+            )?;
+            Ok(exit::OK)
+        });
+    }
     if let Some(crate::cli::DeferredAction::Reject { id, reason }) = &args.action {
         let id = parse_id(id)?;
         let reason = (!reason.is_empty()).then(|| reason.join(" "));
@@ -127,7 +149,10 @@ pub(crate) fn deferred(
             ]);
         }
         out.write_all(table(&rows).as_bytes())?;
-        writeln!(out, "\nreject one: openchef deferred reject <id> [reason]")?;
+        writeln!(
+            out,
+            "\napprove one once its task has stopped: openchef deferred approve <id>\nreject one: openchef deferred reject <id> [reason]"
+        )?;
         Ok(exit::OK)
     })
 }

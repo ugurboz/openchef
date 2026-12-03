@@ -420,7 +420,9 @@ fn triggers(ev: &Event) -> bool {
         | EventKind::StepIntegrated
         | EventKind::AuditStarted
         | EventKind::AuditFinished
-        | EventKind::ChefAction => false,
+        | EventKind::ChefAction
+        | EventKind::DeferredResumed
+        | EventKind::DeferredFinished => false,
     }
 }
 
@@ -582,7 +584,9 @@ impl Actor {
             | EventKind::StepIntegrated
             | EventKind::AuditStarted
             | EventKind::AuditFinished
-            | EventKind::ChefAction => {}
+            | EventKind::ChefAction
+            | EventKind::DeferredResumed
+            | EventKind::DeferredFinished => {}
         }
     }
 
@@ -1848,7 +1852,7 @@ pub(crate) mod tests {
             cooldown: None,
         });
         let spec_dir = dir.to_path_buf();
-        let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _| {
+        let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _, _| {
             Ok(SessionSpec {
                 dir: spec_dir.clone(),
                 model: None,

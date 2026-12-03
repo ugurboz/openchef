@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use openchef_api::{
-    ApprovalListParams, AskParams, AskResult, CODE_INVALID_PARAMS, CODE_TASK_INVALID, DecideParams,
-    METHOD_APPROVAL_ASK, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, METHOD_APPROVAL_REJECT,
-    RejectDeferredParams, Remember, Verdict, rpc_error,
+    ApprovalListParams, ApproveDeferredParams, AskParams, AskResult, CODE_INVALID_PARAMS,
+    CODE_TASK_INVALID, DecideParams, METHOD_APPROVAL_APPROVE_DEFERRED, METHOD_APPROVAL_ASK,
+    METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, METHOD_APPROVAL_REJECT, RejectDeferredParams,
+    Remember, Verdict, rpc_error,
 };
 use openchef_core::{ApprovalKind, ApprovalStatus, AttemptStatus, DecidedBy, Decision};
 use openchef_engine::service::{AskRequest, Error as ServiceError, Service};
@@ -62,6 +63,14 @@ pub(crate) fn approval_methods_with(
             Box::pin(async move { reject(&s, params).await })
         }),
     );
+    let s = Arc::clone(&service);
+    methods.insert(
+        METHOD_APPROVAL_APPROVE_DEFERRED.into(),
+        Arc::new(move |_conn, params, _cancel| {
+            let s = Arc::clone(&s);
+            Box::pin(async move { approve_deferred(&s, params).await })
+        }),
+    );
     let s = service;
     methods.insert(
         METHOD_APPROVAL_ASK.into(),
@@ -89,6 +98,18 @@ async fn reject(s: &Service, params: Value) -> Result<Value, RpcError> {
     let p: RejectDeferredParams = decode_required(params)?;
     let reason = p.reason.filter(|r| !r.trim().is_empty());
     match s.reject_deferred(p.id, reason).await {
+        Ok(a) => encode(&a),
+        Err(ServiceError::Store(e)) if e.is_not_found() => Err(rpc_error(
+            CODE_TASK_INVALID,
+            format!("no such request {}", p.id),
+        )),
+        Err(e) => Err(rpc_err(&e)),
+    }
+}
+
+async fn approve_deferred(s: &Service, params: Value) -> Result<Value, RpcError> {
+    let p: ApproveDeferredParams = decode_required(params)?;
+    match s.approve_deferred(p.id).await {
         Ok(a) => encode(&a),
         Err(ServiceError::Store(e)) if e.is_not_found() => Err(rpc_error(
             CODE_TASK_INVALID,

@@ -324,6 +324,57 @@ impl Service {
         Ok(got)
     }
 
+    /// Approves a deferred request for the user (`openchef deferred approve`, R7.2,
+    /// D-052): the agent that asked completes the deferred part in a deferred turn, the
+    /// step is verified again and the work committed, and the task returns to its
+    /// status. Only for a task that has stopped.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Settled`] when the request is not deferred (approved or rejected
+    /// already); [`Error::Invalid`] while its task is active or finishing another
+    /// deferred request; store failures.
+    pub async fn approve_deferred(&self, id: i64) -> Result<Approval, Error> {
+        let announcing = self.inner.announce.lock().await;
+        let r = match self.inner.store.approve_deferred(id).await {
+            Ok(r) => r,
+            Err(openchef_store::Error::Conflict {
+                entity: "approval",
+                got,
+                ..
+            }) => {
+                let status = got
+                    .parse()
+                    .map_err(|e: openchef_core::Error| Error::Invalid(e.to_string()))?;
+                return Err(Error::Settled { id, status });
+            }
+            Err(openchef_store::Error::Conflict { key, got, .. })
+                if got == openchef_core::TaskStatus::Cancelled.as_str() =>
+            {
+                return Err(Error::Invalid(format!(
+                    "task {key} was cancelled; its deferred requests can only be rejected"
+                )));
+            }
+            Err(openchef_store::Error::Conflict { key, got, .. }) => {
+                return Err(Error::Invalid(format!(
+                    "task {key} is {got}; approve after the task stops"
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        self.inner
+            .approval_event(EventKind::ApprovalDecided, &r.approval);
+        drop(announcing);
+        let task = r.approval.task_id.clone();
+        self.inner.status_event(
+            &task,
+            openchef_core::TaskStatus::Running,
+            &format!("deferred request {id} approved; finishing it"),
+        );
+        self.inner.drive(&task);
+        Ok(r.approval)
+    }
+
     /// Requests, oldest first.
     ///
     /// # Errors

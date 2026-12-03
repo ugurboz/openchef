@@ -14,6 +14,8 @@ pub const METHOD_APPROVAL_DECIDE: &str = "approval/decide";
 pub const METHOD_APPROVAL_ASK: &str = "approval/ask";
 /// Rejects a request deferred while the user was away (D-044).
 pub const METHOD_APPROVAL_REJECT: &str = "approval/reject";
+/// Approves a request deferred while the user was away: its task finishes it (R7.2).
+pub const METHOD_APPROVAL_APPROVE_DEFERRED: &str = "approval/approve_deferred";
 
 /// A request was already settled; the message says how.
 pub const CODE_APPROVAL_SETTLED: i64 = -32011;
@@ -98,6 +100,13 @@ pub struct RejectDeferredParams {
     pub reason: Option<String>,
 }
 
+/// `approval/approve_deferred`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproveDeferredParams {
+    /// The deferred request.
+    pub id: i64,
+}
+
 /// How a question was settled; `answer` is set only when it was answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskResult {
@@ -135,6 +144,16 @@ impl Client {
     /// [`CODE_APPROVAL_SETTLED`].
     pub async fn reject_deferred(&self, p: &RejectDeferredParams) -> Result<Approval, Error> {
         self.call(METHOD_APPROVAL_REJECT, p).await
+    }
+
+    /// Approves a deferred request: its task runs a deferred turn that finishes it.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails; a request that is not deferred carries
+    /// [`CODE_APPROVAL_SETTLED`], a task that has not stopped [`crate::CODE_TASK_INVALID`].
+    pub async fn approve_deferred(&self, p: &ApproveDeferredParams) -> Result<Approval, Error> {
+        self.call(METHOD_APPROVAL_APPROVE_DEFERRED, p).await
     }
 
     /// Puts a question to the user and waits.

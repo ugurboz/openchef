@@ -315,7 +315,9 @@ pub(crate) fn wanted(e: &Event) -> bool {
         | EventKind::StepIntegrated
         | EventKind::AuditStarted
         | EventKind::AuditFinished
-        | EventKind::ChefAction => false,
+        | EventKind::ChefAction
+        | EventKind::DeferredResumed
+        | EventKind::DeferredFinished => false,
     }
 }
 
