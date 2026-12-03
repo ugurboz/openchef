@@ -690,6 +690,7 @@ fn a_finished_task_stays_in_view() {
         transcript,
         back: 0,
         debate: false,
+        report: None,
     });
     let shown = screen(&app, 120, 24);
     assert!(shown.contains("created hello.txt"), "{shown}");
