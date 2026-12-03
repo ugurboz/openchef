@@ -28,8 +28,13 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    # Console code pages (R6.6).
+    "Win32_Globalization",
     "Win32_Security",
+    # Console checks and the test pseudo console (R6.6).
+    "Win32_System_Console",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     # SetThreadExecutionState for keep-awake (§21.1).
     "Win32_System_Power",
     "Win32_System_Threading",
