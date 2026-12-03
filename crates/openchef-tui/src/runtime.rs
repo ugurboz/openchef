@@ -509,6 +509,66 @@ fn keys_to_msgs(paster: &mut Paster, keys: Vec<crossterm::event::KeyEvent>) -> V
     }
 }
 
+/// `ctrl+break` and closing the console window end the session like `/quit`, so the
+/// terminal guard restores the console the user's shell shares (R6.6); without a
+/// handler Windows ends the process before `Drop` runs. Unix has no such signals here:
+/// raw mode delivers `ctrl+c` as a key.
+#[cfg(windows)]
+fn console_signals(sender: mpsc::Sender<Msg>) {
+    use tokio::signal::windows::{ctrl_break, ctrl_close};
+    let (Ok(mut brk), Ok(mut close)) = (ctrl_break(), ctrl_close()) else {
+        // Without the handlers the console works as before; only these two exits
+        // skip the restore.
+        return;
+    };
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = brk.recv() => {}
+            _ = close.recv() => {}
+        }
+        // The session may be gone already; then there is nothing left to end.
+        drop(sender.send(Msg::Leave).await);
+    });
+}
+
+#[cfg(not(windows))]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the same signature as the Windows one, which keeps the sender"
+)]
+fn console_signals(_: mpsc::Sender<Msg>) {}
+
+/// Said once when the console has no virtual terminal processing.
+const LEGACY_CONSOLE: &str =
+    "this console has no colours (legacy mode); Windows Terminal shows them";
+
+/// Why the TUI does not start in Git Bash's mintty without a pseudo console.
+const NOT_A_CONSOLE: &str = "the TUI needs a Windows console: run openchef in Windows \
+                                 Terminal, or \"winpty openchef\" in Git Bash";
+
+/// Checks the console before raw mode (R6.6): standard input must be a console the TUI
+/// can read keys from (mintty without a pseudo console hands it a pipe, and every key
+/// would be lost). Returns whether the console lacks virtual terminal processing (the
+/// legacy console): crossterm then draws every colour black, so the TUI draws without
+/// colours and with the console glyphs.
+///
+/// # Errors
+///
+/// [`Error::Terminal`] with [`NOT_A_CONSOLE`].
+fn console_check() -> Result<bool, Error> {
+    if !openchef_procs::console::stdin_is_console() {
+        return Err(Error::Terminal(NOT_A_CONSOLE.to_owned()));
+    }
+    #[cfg(windows)]
+    {
+        Ok(!crossterm::ansi_support::supports_ansi())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
 /// How long the custom status line command may take.
 const STATUS_LINE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -517,8 +577,9 @@ const STATUS_LINE_TIMEOUT: Duration = Duration::from_secs(1);
 async fn run_status_line(command: &str, input: String) -> Result<Vec<String>, String> {
     use tokio::io::AsyncWriteExt as _;
     let mut cmd = if cfg!(windows) {
+        // `/D`: not the user's AutoRun, which could print or change directory first.
         let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(command);
+        c.arg("/D").arg("/C").arg(command);
         c
     } else {
         let mut c = tokio::process::Command::new("sh");
@@ -542,7 +603,8 @@ async fn run_status_line(command: &str, input: String) -> Result<Vec<String>, St
         if !out.status.success() {
             return Err(format!("exited with {}", out.status));
         }
-        Ok(String::from_utf8_lossy(&out.stdout)
+        // `cmd` writes in the console's OEM code page (857 on Turkish Windows).
+        Ok(openchef_procs::console::decode_output(&out.stdout)
             .lines()
             .filter(|l| !l.trim().is_empty())
             .take(2)
@@ -674,6 +736,8 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         .enable_all()
         .build()
         .map_err(|e| Error::Terminal(format!("runtime: {e}")))?;
+    // Before raw mode: a console the TUI cannot read keys from is refused at once.
+    let legacy = console_check()?;
     rt.block_on(async {
         let guard = TerminalGuard::enter()?;
         let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
@@ -681,6 +745,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             Terminal::new(backend).map_err(|e| Error::Terminal(format!("terminal: {e}")))?;
         let (sender, messages) = mpsc::channel(QUEUE);
         let input = Input::start(sender.clone())?;
+        console_signals(sender.clone());
         let editor = system_editor(input.pause_flag());
         let cwd = start.dir.clone().or_else(|| std::env::current_dir().ok());
         let mut app = App {
@@ -691,10 +756,15 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             layout: start.tui.layout,
             statusline: start.tui.statusline,
             default_permissions: start.permissions,
-            no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
-            glyphs: crate::glyphs::resolve(start.tui.glyphs, Platform::current(), |k| {
-                std::env::var(k).ok()
-            }),
+            no_color: legacy || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+            glyphs: if legacy {
+                crate::glyphs::Glyphs::Console
+            } else {
+                crate::glyphs::resolve(start.tui.glyphs, Platform::current(), |k| {
+                    std::env::var(k).ok()
+                })
+            },
+            notice: legacy.then(|| LEGACY_CONSOLE.to_owned()),
             ..App::default()
         };
         if let Ok(size) = terminal.size() {
@@ -770,6 +840,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, ["one", "two"]);
+        // R6.6 risk 10: the user's AutoRun is skipped.
+        let line = run_status_line("echo %CMDCMDLINE%", String::new())
+            .await
+            .unwrap();
+        assert!(line[0].contains("/D"), "{line:?}");
         assert_eq!(
             run_status_line("ping -n 4 127.0.0.1 >nul", String::new()).await,
             Err("took longer than 1 s".to_owned())

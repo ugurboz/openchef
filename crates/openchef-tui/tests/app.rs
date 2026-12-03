@@ -1592,3 +1592,12 @@ fn the_page_is_the_drawn_height() {
     openchef_tui::view::draw(&mut t, &mut app).unwrap();
     assert_eq!(app.rows, 30);
 }
+
+/// R6.6 risk 8: `ctrl+break` or closing the console ends the session as `/quit` does,
+/// so the terminal is restored.
+#[test]
+fn the_console_can_end_the_session() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Leave), Vec::new());
+    assert!(app.quit);
+}

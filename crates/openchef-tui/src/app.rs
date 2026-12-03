@@ -26,6 +26,9 @@ pub enum Msg {
     Resize(u16),
     /// Text was pasted (R6.6): it goes into the input as one line and never submits.
     Paste(String),
+    /// The console asks the session to end (`ctrl+break`, its window closing): leave
+    /// as `/quit` does, so the terminal is restored (R6.6).
+    Leave,
     /// One second passed.
     Tick,
     /// The connection to the daemon is up.
@@ -560,6 +563,10 @@ impl App {
         match msg {
             Msg::Key(k) => self.key(k),
             Msg::Paste(text) => self.paste(&text),
+            Msg::Leave => {
+                self.quit = true;
+                Vec::new()
+            }
             Msg::Resize(rows) => {
                 self.rows = rows;
                 Vec::new()
