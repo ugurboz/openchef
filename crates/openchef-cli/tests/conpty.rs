@@ -284,31 +284,49 @@ fn a_pasted_burst_and_a_resize() {
     );
 }
 
-/// TEMPORARY (#144): what the input shows after pastes with each line ending.
+/// TEMPORARY (#144): the input records `ConPTY` makes of typed and of pasted text.
 #[allow(clippy::format_push_string, reason = "temporary probe")]
 #[test]
 fn zz_paste_probe() {
-    let home = configured_home();
-    let _daemon = Daemon(home.path().to_owned());
-    let cwd = tempfile::tempdir().unwrap();
-    let mut t = Term::spawn(home.path(), cwd.path());
-    t.wait_for("type a request, or / for commands");
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("keys.txt");
+    let script = format!(
+        "$f = '{}'; while ($true) {{ $k = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown,IncludeKeyUp'); Add-Content $f (\"vk={{0}} ch={{1}} state={{2}} down={{3}}\" -f $k.VirtualKeyCode, [int]$k.Character, $k.ControlKeyState, $k.KeyDown) }}",
+        log.display()
+    );
+    let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut console = PseudoConsole::spawn(&Spawn {
+        program: ps,
+        args: vec!["-NoProfile".into(), "-Command".into(), script.into()],
+        dir: dir.path().to_owned(),
+        env: Vec::new(),
+        cols: COLS,
+        rows: ROWS,
+    })
+    .unwrap();
+    let mut input = console.take_input().unwrap();
+    let mut output = console.take_output().unwrap();
+    drop(std::thread::spawn(move || {
+        let mut buf = [0_u8; 4096];
+        while let Ok(n) = output.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+        }
+    }));
+    std::thread::sleep(Duration::from_secs(5));
     let mut report = String::new();
-    for (name, text) in [
-        ("no newline", "first line second line"),
-        ("cr", "alpha one\rbeta two\r"),
-        ("crlf", "gamma one\r\ndelta two\r\n"),
-        ("lf", "eps one\nzeta two\n"),
-    ] {
-        t.send(text);
+    for (name, text) in [("typed", "a"), ("pasted", "bc d\r\ne\nf\r")] {
+        input.write_all(text.as_bytes()).unwrap();
+        input.flush().unwrap();
         std::thread::sleep(Duration::from_secs(2));
-        let s = t.contents();
-        t.send("Z");
-        std::thread::sleep(Duration::from_secs(1));
-        let z = t.contents();
-        report += &format!("\n### {name}\n{s}\n### {name} then Z\n{z}");
-        t.send("\x15");
-        std::thread::sleep(Duration::from_millis(500));
+        report.push_str(&format!(
+            "\n### {name}\n{}",
+            std::fs::read_to_string(&log).unwrap_or_default()
+        ));
+        drop(std::fs::write(&log, ""));
     }
+    drop(console);
     panic!("paste probe:{report}");
 }
