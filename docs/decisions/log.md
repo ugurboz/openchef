@@ -1393,3 +1393,34 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   rules beside it are a configuration error; the daemon log and `doctor` warn.
 - **Consequences:** the README's unattended section (R8) documents it with the
   responsibility notice.
+
+## D-058 — Windows terminals: console glyphs, pastes as bursts, no TUI without a console
+*2026-12-03 · R6.6 (#120) · amends D-045, D-047 for Windows*
+
+- **Context:** the R6.7 TUI was built and tested on unix terminals. On Windows,
+  crossterm reports `AltGr` as `ctrl+alt` and a release for every key, cannot mark a
+  paste, sizes a resize by the console buffer, and conhost's Consolas lacks many of
+  R6.7's state glyphs. Under Git Bash's mintty the TUI reads a hidden console and never
+  gets a key. Details and file references: `docs/plan/tasks/R6.6-windows-terminal.md`.
+- **Options:** glyphs: (a) one Unicode set everywhere; (b) a second set from code points
+  Consolas has, chosen by `[tui] glyphs`. Pastes: (c) leave them as keys; (d) treat
+  a burst of keys already waiting together as a paste. mintty: (e) run anyway; (f)
+  refuse with what to run instead.
+- **Challenge:** (a) draws boxes in conhost, where states then differ by colour only.
+  (c) submits a task for every pasted line. A burst rule could take fast typing for a
+  paste: a person sends one key per read, and the rule needs at least 8 characters, a
+  character after an `enter`, or a burst right after a paste. (e) looks alive and
+  ignores every key.
+- **Decision:** (b), (d), (f). `Glyphs { Unicode, Console }` swaps each glyph Consolas
+  lacks after the screen is drawn; `auto` is Unicode on unix, in Windows Terminal
+  (`WT_SESSION`) and VS Code, and the console set elsewhere on Windows. Windows pastes
+  become one `Msg::Paste`; unix asks for bracketed paste. A paste is one line in the
+  input or a question's answer and never submits or picks a choice. Keys pass one
+  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). A standard
+  input that is not a console is refused before raw mode; a console without VT draws
+  without colours and with the console glyphs and says so. `ctrl+break` and closing the
+  window end the session like `/quit`. Every `ctrl` key has a slash command.
+- **Consequences:** multi-line input stays out of scope (pasted newlines become
+  spaces). The Windows real-terminal test runs the binary on a pseudo console
+  (`crates/openchef-cli/tests/conpty.rs`). A glyph that overlaps its neighbour in a
+  Windows terminal is replaced in both sets.
