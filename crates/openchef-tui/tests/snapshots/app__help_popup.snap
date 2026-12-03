@@ -16,11 +16,11 @@ expression: "screen(&app, 100, 24)"
          │                              permission mode of new tasks                      │
          │ /quota                       each pool's health and resets                     │
          │ /layout grid|tabs|list       how the running agents are arranged               │
+         │ /side                        show or hide the right column (ctrl+b)            │
+         │ /events                      notable events of every task (ctrl+e)             │
+         │ /debate                      the opened task's debate, or its events (ctrl+o)  │
          │ /model                       model and effort per profile and CLI              │
-         │ /approvals                   the requests waiting for you                      │
-         │ /plan                        the plan waiting for approval                     │
-         │ /cd <path>                   the folder new tasks run in                       │
-         └ 1–15 of 26 ────────────────────────────────────────────────────────────────────┘
+         └ 1–15 of 31 ────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands

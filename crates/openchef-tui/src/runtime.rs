@@ -692,6 +692,9 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             statusline: start.tui.statusline,
             default_permissions: start.permissions,
             no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+            glyphs: crate::glyphs::resolve(start.tui.glyphs, Platform::current(), |k| {
+                std::env::var(k).ok()
+            }),
             ..App::default()
         };
         if let Ok(size) = terminal.size() {

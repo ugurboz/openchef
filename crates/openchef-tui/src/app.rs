@@ -377,6 +377,8 @@ pub struct App {
     pub status_busy: bool,
     /// Draw without colours (`NO_COLOR`); states stay readable through their glyphs.
     pub no_color: bool,
+    /// The glyphs the screen is drawn with (`[tui] glyphs`, R6.6).
+    pub glyphs: crate::glyphs::Glyphs,
     /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
     /// newest shows above the input.
     pub happenings: Vec<String>,
@@ -453,6 +455,7 @@ impl Default for App {
             status_busy: false,
             happenings: Vec::new(),
             no_color: false,
+            glyphs: crate::glyphs::Glyphs::Unicode,
         }
     }
 }
@@ -923,7 +926,7 @@ impl App {
     }
 
     /// `ctrl+o`: the opened task's debate view instead of its events, and back.
-    fn toggle_debate(&mut self) {
+    pub(crate) fn toggle_debate(&mut self) {
         let Some(o) = self.opened.as_mut() else {
             self.notice = Some("open a task to see its debate".to_owned());
             return;

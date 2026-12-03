@@ -1,6 +1,6 @@
 # The code points Consolas covers: the cmap of consola.ttf, Consolas version 7.01
 # (Windows 11), read with fontTools `TTFont(...).getBestCmap()`. One range per line,
-# inclusive, hexadecimal. The `Console` glyph set (D-055) may use only these.
+# inclusive, hexadecimal. The `Console` glyph set (D-058) may use only these.
 0000
 000D
 0020-007E

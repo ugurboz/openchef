@@ -123,7 +123,71 @@ pub fn resolve(
 mod tests {
     use openchef_config::GlyphChoice;
 
-    use super::{Glyphs, Platform, resolve};
+    use ratatui::text::Span;
+
+    use super::{Glyphs, Platform, STATES, TABLE, resolve};
+
+    /// The views' glyphs that Consolas has and both sets keep (see [`TABLE`]).
+    const KEPT: &str = "●○•·›▸─│╭╮┴┄█░←→↑↓…—?!";
+
+    /// Every glyph either set draws for a state.
+    fn every_glyph(set: Glyphs) -> Vec<char> {
+        STATES
+            .iter()
+            .flat_map(|(_, cs)| cs.iter())
+            .chain(TABLE.iter().map(|(from, _)| from))
+            .copied()
+            .chain(KEPT.chars())
+            .map(|c| set.glyph(c))
+            .collect()
+    }
+
+    /// The code points of `tests/data/consolas.txt`.
+    fn consolas() -> Vec<(u32, u32)> {
+        include_str!("../tests/data/consolas.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let (a, b) = l.trim().split_once('-').unwrap_or((l.trim(), l.trim()));
+                let hex =
+                    |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{l}: {e}"));
+                (hex(a), hex(b))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_glyph_is_one_cell() {
+        for set in [Glyphs::Unicode, Glyphs::Console] {
+            for c in every_glyph(set) {
+                assert_eq!(Span::raw(c.to_string()).width(), 1, "{set:?} {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_console_set_uses_only_consolas() {
+        let ranges = consolas();
+        for c in every_glyph(Glyphs::Console) {
+            let n = u32::from(c);
+            assert!(
+                ranges.iter().any(|(a, b)| (*a..=*b).contains(&n)),
+                "{c} (U+{n:04X}) is not in Consolas"
+            );
+        }
+    }
+
+    #[test]
+    fn states_stay_distinct_in_both_sets() {
+        for set in [Glyphs::Unicode, Glyphs::Console] {
+            for (place, glyphs) in STATES {
+                let mut drawn: Vec<char> = glyphs.iter().map(|c| set.glyph(*c)).collect();
+                drawn.sort_unstable();
+                drawn.dedup();
+                assert_eq!(drawn.len(), glyphs.len(), "{set:?}: {place} {glyphs:?}");
+            }
+        }
+    }
 
     fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| {

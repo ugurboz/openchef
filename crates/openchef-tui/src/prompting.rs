@@ -261,6 +261,9 @@ impl App {
             }
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
+            Command::Side => self.side = !self.side,
+            Command::Events => self.show_happenings(),
+            Command::Debate => self.toggle_debate(),
             Command::Approvals => self.open_approvals(),
             Command::Plan => return self.open_plan(),
             Command::Help => self.popup = Some(help_popup()),
@@ -312,8 +315,10 @@ fn help_popup() -> Popup {
     lines.extend([
         String::new(),
         "Keys: ↑↓ history · / commands · tab agents and tasks · esc back".to_owned(),
-        "      shift+tab permissions · ctrl+t isolated/team · ctrl+l layout".to_owned(),
-        "      ctrl+o debate · ctrl+e events · ctrl+c twice to leave".to_owned(),
+        "      shift+tab /permissions · ctrl+t /mode · ctrl+l /layout · ctrl+b /side".to_owned(),
+        "      ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
+        "A terminal may keep a ctrl key (VS Code: terminal.integrated".to_owned(),
+        ".sendKeybindingsToShell); its command always works.".to_owned(),
     ]);
     Popup {
         title: "help".into(),

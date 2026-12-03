@@ -1336,8 +1336,35 @@ fn the_model_picker_edits_and_applies_the_matrix() {
         cmds.as_slice(),
         [Cmd::SetSettings { persist: true, .. }]
     ));
+    // R6.6: `s` alone saves too, for terminals that keep ctrl+s.
+    assert!(matches!(
+        app.update(key(KeyCode::Char('s'))).as_slice(),
+        [Cmd::SetSettings { persist: true, .. }]
+    ));
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
+}
+
+/// R6.6 risk 9: every ctrl key has a slash command, for terminals that keep the key.
+#[test]
+fn ctrl_keys_have_slash_commands() {
+    let mut app = connected();
+    let side = app.side;
+    typed(&mut app, "/side");
+    assert_eq!(app.side, !side, "/side is ctrl+b");
+    typed(&mut app, "/events");
+    assert_eq!(
+        app.popup.as_ref().map(|p| p.title.as_str()),
+        Some("events"),
+        "/events is ctrl+e"
+    );
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/debate");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("open a task to see its debate"),
+        "/debate is ctrl+o"
+    );
 }
 
 #[test]

@@ -144,6 +144,7 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
             cell.bg = Color::Reset;
         }
     }
+    app.glyphs.apply(f.buffer_mut());
 }
 
 /// `◉ OpenChef · <dir>` on the left, the daemon and the counts on the right; the
