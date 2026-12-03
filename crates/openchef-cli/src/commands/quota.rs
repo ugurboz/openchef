@@ -4,9 +4,8 @@
 use std::fmt::Write as _;
 use std::io::Write;
 
-use openchef_api::{PoolQuota, ProbesParams, QuotaParams, QuotaResult, friendly};
+use openchef_api::{ProbesParams, QuotaParams, QuotaResult, friendly};
 use openchef_config::Paths;
-use openchef_quota::headroom;
 use time::OffsetDateTime;
 
 use crate::cli::{OnOff, QuotaArgs, QuotaCommand};
@@ -104,11 +103,6 @@ fn text(r: &QuotaResult, now: OffsetDateTime) -> String {
             }
         }
         out.push_str(&table(&rows));
-        for p in &r.pools {
-            if let Some(line) = reserve_line(p) {
-                out.push_str(&line);
-            }
-        }
     }
     for p in &r.probes {
         let state = p.problem.as_deref().unwrap_or("ok");
@@ -116,19 +110,6 @@ fn text(r: &QuotaResult, now: OffsetDateTime) -> String {
         let _written = writeln!(out, "probe {} ({}): {state}", p.name, p.pool);
     }
     out
-}
-
-/// Chef's reserve on its pool (#145): what is kept, or that workers may not use the
-/// pool now (the router's test, R7.C1b).
-fn reserve_line(p: &PoolQuota) -> Option<String> {
-    let reserve = p.reserve.filter(|r| *r > 0.0)?;
-    let percent = reserve * 100.0;
-    let free = headroom(&p.state, OffsetDateTime::UNIX_EPOCH).0;
-    Some(if !p.state.windows.is_empty() && free <= reserve {
-        format!("{}: reserved for Chef (last {percent:.0}%)\n", p.state.pool)
-    } else {
-        format!("{}: {percent:.0}% kept for Chef\n", p.state.pool)
-    })
 }
 
 /// A time as `15:04 UTC`.
@@ -188,7 +169,6 @@ mod tests {
                 },
                 health: Health::Yellow,
                 reset_at: None,
-                reserve: None,
             }],
             probes: vec![ProbeStatus {
                 name: "claude".into(),
@@ -208,22 +188,6 @@ mod tests {
         ] {
             assert!(out.contains(want), "lacks {want:?}:\n{out}");
         }
-        assert!(!out.contains("Chef"), "no reserve, no Chef line:\n{out}");
-
-        // #145: Chef's pool names its reserve, and says when workers may not use it.
-        let mut kept = r.clone();
-        kept.pools[0].reserve = Some(0.15);
-        assert!(
-            text(&kept, now).contains("claude-max: 15% kept for Chef\n"),
-            "{}",
-            text(&kept, now)
-        );
-        kept.pools[0].reserve = Some(0.35);
-        assert!(
-            text(&kept, now).contains("claude-max: reserved for Chef (last 35%)\n"),
-            "{}",
-            text(&kept, now)
-        );
     }
 
     #[test]
