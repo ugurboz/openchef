@@ -400,3 +400,41 @@ fn wrap_agrees_with_check() {
         (c, w) => panic!("check {c:?} but wrap {w:?}"),
     }
 }
+
+/// TEMPORARY (#117): what the CI runner allows a confined shell. Removed once the
+/// runner's denials are understood; it always fails so nextest prints its report.
+#[test]
+fn zz_runner_diagnosis() {
+    let f = fixture();
+    let mut report = String::new();
+    let mut probe = |label: &str, out: &Output| {
+        report += &[
+            format!("\n### {label}: {:?}", out.status.code()),
+            text(&out.stdout).trim().to_owned(),
+            text(&out.stderr).trim().to_owned(),
+        ]
+        .join("\n");
+    };
+    probe("unconfined whoami", &unconfined(&f, "whoami /all"));
+    probe(
+        "unconfined icacls cmd.exe",
+        &unconfined(&f, r"icacls %SystemRoot%\System32\cmd.exe"),
+    );
+    probe("unconfined icacls ws", &unconfined(&f, "icacls ."));
+    probe("unconfined nul", &unconfined(&f, "echo x> nul"));
+    for script in [
+        "echo x> nul",
+        r"echo x> \.\nul",
+        "type nul",
+        "echo x> out.txt",
+        "%SBX_CMD% /d /c exit 5",
+        r"%SystemRoot%\System32\whoami.exe /all",
+        "start /b /wait %SBX_CMD% /d /c exit 5",
+        r"dir %LOCALAPPDATA%\Packages\openchef.sandbox",
+        "set",
+    ] {
+        probe(&format!("confined {script}"), &confined(&f, script));
+    }
+    release(&policy(&f)).unwrap();
+    panic!("diagnosis report:{report}");
+}
