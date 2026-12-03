@@ -47,6 +47,18 @@ pub enum Verdict {
     Answer,
 }
 
+/// What an allowed request leaves behind, as Claude Code's "don't ask again" (D-056).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Remember {
+    /// Requests like this one run without asking in this project: the request's rules
+    /// go to the project's `.openchef/settings.local.toml`.
+    Project,
+    /// Nothing asks again, anywhere: every tool is allowed in the user's settings.
+    /// Deny rules, the user's ask rules and OpenChef's invariants still apply.
+    Everything,
+}
+
 /// `approval/decide`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecideParams {
@@ -57,6 +69,9 @@ pub struct DecideParams {
     /// The answer to a question, or the message a denied agent sees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// With [`Verdict::Allow`]: what to remember so it is not asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember: Option<Remember>,
 }
 
 /// `approval/ask`.

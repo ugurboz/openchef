@@ -1386,7 +1386,7 @@ pub(crate) fn chef_methods(chef: Chef, hands: Hands) -> HashMap<String, crate::M
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
 
     use std::sync::{Arc, Mutex};
@@ -1825,7 +1825,9 @@ mod tests {
     }
 
     /// A service over a fake agent whose turns hang, so a task stays running.
-    async fn service(dir: &std::path::Path) -> (openchef_engine::service::Service, FakeRuntime) {
+    pub(crate) async fn service(
+        dir: &std::path::Path,
+    ) -> (openchef_engine::service::Service, FakeRuntime) {
         let store = openchef_store::Store::open(&dir.join("state.db"))
             .await
             .unwrap();

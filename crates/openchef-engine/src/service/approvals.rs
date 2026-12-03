@@ -144,6 +144,15 @@ impl Service {
         }
     }
 
+    /// One request, settled or not.
+    ///
+    /// # Errors
+    ///
+    /// Store failures, not-found included.
+    pub async fn approval(&self, id: i64) -> Result<Approval, Error> {
+        Ok(self.inner.store.approval(id).await?)
+    }
+
     /// Settles a pending request for the user.
     ///
     /// # Errors
