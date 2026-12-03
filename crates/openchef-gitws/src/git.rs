@@ -7,6 +7,7 @@ use std::process::Stdio;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use crate::Error;
 
@@ -71,6 +72,46 @@ impl Git {
         stdin: Option<&[u8]>,
         args: &[&str],
     ) -> Result<Vec<u8>, Error> {
+        self.run_until(dir, stdin, args, &CancellationToken::new())
+            .await
+    }
+
+    /// [`Git::run`] that stops git when `cancel` fires: a long `add` of a large
+    /// folder must not hold up a stopping daemon.
+    pub(crate) async fn run_until(
+        &self,
+        dir: &Path,
+        stdin: Option<&[u8]>,
+        args: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, Error> {
+        let mut cmd = self.command(dir, args);
+        cmd.stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        let mut child = cmd.spawn().map_err(spawn_failed)?;
+        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            pipe.write_all(input)
+                .await
+                .map_err(|e| Error::io("write to git", e))?;
+            drop(pipe); // EOF
+        }
+        let out = tokio::select! {
+            out = child.wait_with_output() => out.map_err(|e| Error::io("wait for git", e))?,
+            // The child is dropped with the other branch and killed (`kill_on_drop`).
+            () = cancel.cancelled() => return Err(Error::Cancelled),
+        };
+        if out.status.success() {
+            return Ok(out.stdout);
+        }
+        Err(failed(args, out.status, &out.stderr))
+    }
+
+    /// git in `dir` with the same environment and options as [`Git::run`]: no stdin,
+    /// stdout and stderr piped, killed when dropped.
+    pub(crate) fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.arg("-C")
             .arg(dir)
@@ -78,49 +119,39 @@ impl Git {
             .args(args)
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::GitNotFound(e)
-            } else {
-                Error::io("start git", e)
-            }
-        })?;
-        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(input)
-                .await
-                .map_err(|e| Error::io("write to git", e))?;
-            drop(pipe); // EOF
-        }
-        let out = child
-            .wait_with_output()
-            .await
-            .map_err(|e| Error::io("wait for git", e))?;
-        if out.status.success() {
-            return Ok(out.stdout);
-        }
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(Error::Git {
-            args: args.join(" "),
-            stderr: if stderr.is_empty() {
-                out.status.to_string()
-            } else {
-                stderr
-            },
-        })
+        cmd
     }
 
     /// Runs git and returns trimmed stdout.
     pub(crate) async fn line(&self, dir: &Path, args: &[&str]) -> Result<String, Error> {
         let out = self.run(dir, None, args).await?;
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    }
+}
+
+/// git's failure: what it said, or its exit status when it said nothing.
+pub(crate) fn failed(args: &[&str], status: std::process::ExitStatus, stderr: &[u8]) -> Error {
+    let stderr = String::from_utf8_lossy(stderr).trim().to_owned();
+    Error::Git {
+        args: args.join(" "),
+        stderr: if stderr.is_empty() {
+            status.to_string()
+        } else {
+            stderr
+        },
+    }
+}
+
+/// git could not be started.
+pub(crate) fn spawn_failed(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Error::GitNotFound(e)
+    } else {
+        Error::io("start git", e)
     }
 }
 

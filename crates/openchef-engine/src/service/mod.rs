@@ -243,6 +243,20 @@ struct Inner {
     chef_gone: tokio::sync::watch::Sender<u64>,
 }
 
+/// What a folder task's shadow leaves out, for `status` and `undo` (D-049, #105): files
+/// the folder's `.gitignore` ignores and OpenChef's default excludes. A change to the
+/// ignore rules themselves is tracked.
+#[must_use]
+pub fn untracked_note() -> String {
+    format!(
+        "not tracked: files .gitignore ignores, and {}; changes to them are neither reviewed nor undone",
+        openchef_gitws::DEFAULT_EXCLUDES.join(" ")
+    )
+}
+
+/// What `undo` gives back and what it cannot (#105).
+pub const UNDO_NOTE: &str = "undo restores file contents and permissions, not owners, timestamps, Windows ACLs, alternate data streams or hard links";
+
 /// How long Chef has for a request routed to it, by default (`[chef] decide_within`).
 pub const CHEF_WINDOW: Duration = Duration::from_secs(60);
 
@@ -736,7 +750,8 @@ impl Service {
     /// # Errors
     ///
     /// [`Error::Invalid`] for git or untracked tasks, a task still working, a task
-    /// without a shadow, or a finished task's folder changed since; git failures.
+    /// without a shadow, a finished task's folder changed since, or a folder grown past
+    /// the size guard (the copy kept first would hash it, #105); git failures.
     pub async fn undo(&self, id: &TaskId) -> Result<Undone, Error> {
         let t = self.inner.store.task(id).await?;
         match t.workspace {
@@ -784,6 +799,17 @@ impl Service {
                 "{} changed after task {id} finished ({}); undo would lose that",
                 t.repo_root.display(),
                 changed.join(", ")
+            )));
+        }
+        // The copy kept first must not hash what the size guard keeps out (#105).
+        let outgrown = match wt.outgrown(&self.inner.life).await {
+            Ok(why) => why,
+            Err(openchef_gitws::Error::Cancelled) => return Err(Error::Stopping),
+            Err(e) => return Err(git(e)),
+        };
+        if let Some(why) = outgrown {
+            return Err(Error::Invalid(format!(
+                "{why}; undo first keeps a copy of the folder, so remove the large files you do not need, then undo again"
             )));
         }
         let saved = wt
@@ -1128,9 +1154,11 @@ impl Inner {
             Located::Folder(f) => f,
         };
         let cfg = &self.engine.cfg;
-        let tracked = match crate::engine::shadow(cfg, id, folder).await {
+        // A stopping daemon stops the size scan and the baseline (#105).
+        let tracked = match crate::engine::shadow(cfg, id, folder, &self.life).await {
             Ok(t) => t,
             Err(crate::engine::Error::Git(e)) => return Err(Error::Invalid(e.to_string())),
+            Err(crate::engine::Error::Shutdown) => return Err(Error::Stopping),
             Err(e) => return Err(e.into()),
         };
         match tracked {

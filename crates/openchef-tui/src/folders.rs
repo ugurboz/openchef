@@ -6,15 +6,18 @@ use std::path::{Path, PathBuf};
 /// What kind of folder `dir` is for tasks, shown before the first request.
 /// shortcut: a folder with too many files shows as tracked; the daemon decides and
 /// `status` shows the real kind — count files here if users are misled.
-#[must_use]
-pub fn kind(dir: &Path) -> String {
-    let inside = std::process::Command::new("git")
+/// Runs git, so the session asks it off the input loop (#105).
+pub async fn kind(dir: &Path) -> String {
+    let inside = tokio::process::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--is-inside-work-tree"])
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
+        .await
         .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"));
     let here = canonical(dir);
     let whole = dir.parent().is_none()
@@ -112,19 +115,22 @@ mod tests {
 
     use super::{canonical, kind, named, resolve};
 
-    #[test]
-    fn folder_kinds() {
+    #[tokio::test]
+    async fn folder_kinds() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(kind(dir.path()), "folder — changes tracked by OpenChef");
+        assert_eq!(
+            kind(dir.path()).await,
+            "folder — changes tracked by OpenChef"
+        );
         let made = std::process::Command::new("git")
             .args(["init", "--quiet"])
             .current_dir(dir.path())
             .status()
             .unwrap();
         assert!(made.success());
-        assert_eq!(kind(dir.path()), "git repository");
+        assert_eq!(kind(dir.path()).await, "git repository");
         assert_eq!(
-            kind(std::path::Path::new("/")),
+            kind(std::path::Path::new("/")).await,
             "large folder — not tracked"
         );
     }

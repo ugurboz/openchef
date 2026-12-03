@@ -523,7 +523,14 @@ impl<'e> Run<'e> {
     /// untracked shadow's commits and diffs are empty, so the rest of the engine is the
     /// same for every kind.
     async fn folder_workspace(&mut self) -> Result<(), Error> {
-        let wt = match shadow(&self.e.cfg, &self.task.id, &self.task.repo_root).await? {
+        let wt = match shadow(
+            &self.e.cfg,
+            &self.task.id,
+            &self.task.repo_root,
+            self.shutdown,
+        )
+        .await?
+        {
             Tracked::Shadow(wt) | Tracked::Untracked { wt, .. } => wt,
         };
         if self.task.worktree.is_none() {
@@ -607,23 +614,33 @@ impl<'e> Run<'e> {
 }
 
 /// Opens (or starts) the shadow tracking a folder task's folder (D-049). Idempotent, so
-/// admission and the engine (also after a restart) share it.
+/// admission and the engine (also after a restart) share it. `cancel` stops a start's
+/// size scan and baseline (#105).
 ///
 /// # Errors
 ///
-/// When git or the file system fails.
+/// [`Error::Shutdown`] when cancelled; when git or the file system fails.
 pub(crate) async fn shadow(
     cfg: &Config,
     task: &TaskId,
     folder: &std::path::Path,
+    cancel: &CancellationToken,
 ) -> Result<Tracked, Error> {
-    Ok(openchef_gitws::track_folder(
+    openchef_gitws::track_folder(
         folder,
         &shadow_dir(cfg, task),
         &format!("openchef/{task}"),
         cfg.user_home.as_deref(),
+        cancel,
     )
-    .await?)
+    .await
+    .map_err(|e| {
+        if matches!(e, openchef_gitws::Error::Cancelled) {
+            Error::Shutdown
+        } else {
+            Error::Git(e)
+        }
+    })
 }
 
 /// The shadow of a folder task if it was started, without starting one (D-049).
