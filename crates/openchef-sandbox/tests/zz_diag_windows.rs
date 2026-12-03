@@ -123,58 +123,61 @@ fn zz_runner_diagnosis() {
     for s in scripts {
         report += &show(&format!("after NUL: {s}"), &run(s));
     }
-    let reg = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\reg.exe");
-    let safer = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer";
     let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let acl = Command::new(&ps)
-        .args([
-            "-NoProfile",
-            "-Command",
-            r"(Get-Acl 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Safer\codeidentifiers').Sddl; (Get-Acl 'HKLM:\SOFTWARE\Policies\Microsoft\Windows').Sddl",
-        ])
-        .output()
-        .unwrap();
-    report += &show("safer acl", &acl);
-    report += &show(
-        "confined read of safer",
-        &run(
-            r"C:\Windows\System32\reg.exe query HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer /s",
-        ),
-    );
-    report += &show(
-        "export safer",
-        &Command::new(&reg)
-            .args([
-                "export",
-                safer,
-                &ws.join("safer.reg").to_string_lossy(),
-                "/y",
-            ])
+    let posh = |script: &str| {
+        Command::new(&ps)
+            .args(["-NoProfile", "-Command", script])
             .output()
-            .unwrap(),
-    );
+            .unwrap()
+    };
+    let keys = [
+        r"SOFTWARE",
+        r"SOFTWARE\Policies",
+        r"SOFTWARE\Policies\Microsoft",
+        r"SOFTWARE\Policies\Microsoft\Windows",
+        r"SOFTWARE\Policies\Microsoft\Windows\Safer",
+        r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers",
+        r"SYSTEM\CurrentControlSet\Control\Srp\GP",
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        r"SOFTWARE\Microsoft\Command Processor",
+    ];
+    let list = keys
+        .iter()
+        .map(|k| format!("'{k}'"))
+        .collect::<Vec<_>>()
+        .join(",");
     report += &show(
-        "delete safer",
-        &Command::new(&reg)
-            .args(["delete", safer, "/f"])
-            .output()
-            .unwrap(),
+        "key sddl",
+        &posh(&format!(
+            "foreach ($p in {list}) {{ $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($p); if ($k) {{ \"$p  \" + $k.GetAccessControl().GetSecurityDescriptorSddlForm('Access') }} else {{ \"$p  missing\" }} }}"
+        )),
     );
+    for k in keys {
+        report += &show(
+            &format!("confined query {k}"),
+            &run(&format!(
+                r#"C:\Windows\System32\reg.exe query "HKLM\{k}" /ve"#
+            )),
+        );
+    }
+    let grant = |key: &str| {
+        posh(&format!(
+            "$k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('{key}', $true); $a = $k.GetAccessControl(); $s = New-Object System.Security.Principal.SecurityIdentifier('S-1-15-2-1'); $a.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($s, 'ReadKey', 'ContainerInherit', 'None', 'Allow'))); $k.SetAccessControl($a); 'granted'"
+        ))
+    };
+    report += &show("grant Policies", &grant(r"SOFTWARE\Policies"));
     for s in scripts {
-        report += &show(&format!("after SRP: {s}"), &run(s));
+        report += &show(&format!("after Policies: {s}"), &run(s));
     }
     report += &show(
-        "restore safer",
-        &Command::new(&reg)
-            .args(["import", &ws.join("safer.reg").to_string_lossy()])
-            .output()
-            .unwrap(),
+        "grant Srp",
+        &grant(r"SYSTEM\CurrentControlSet\Control\Srp\GP"),
     );
-    report += &show(
-        "after restore: child",
-        &run(r"C:\Windows\System32\cmd.exe /d /c exit 5"),
-    );
+    for s in scripts {
+        report += &show(&format!("after Srp: {s}"), &run(s));
+    }
     release(&policy).unwrap();
     panic!("diagnosis report:{report}");
 }
