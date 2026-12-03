@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use openchef_api::{DecideParams, PlanResult, QuotaResult, RunParams, TaskDetail, TaskWire};
+use openchef_api::{
+    DecideParams, PlanResult, QuotaResult, Report, RunParams, TaskDetail, TaskWire,
+};
 use openchef_config::Layout;
 use openchef_core::Approval;
 use openchef_engine::{Event, EventKind};
@@ -70,6 +72,8 @@ pub enum Msg {
     Decided(Box<Approval>),
     /// A pipeline's plan (read, or stored after an edit).
     Plan(Box<PlanResult>),
+    /// A task's report (§21.4).
+    Report(Box<Report>),
     /// The plan text the user edited, or why editing failed.
     Edited {
         /// The task.
@@ -112,6 +116,8 @@ pub enum Cmd {
     Retry(String),
     /// Merge a done task into the user's branch.
     Merge(String),
+    /// Read a task's report (§21.4).
+    Report(String),
     /// Read the pools' quota.
     Quota,
     /// Read Chef's state, or turn Chef on or off first.
@@ -241,8 +247,10 @@ pub struct Opened {
     pub transcript: Transcript,
     /// Lines scrolled back from the end; 0 follows new events.
     pub back: usize,
-    /// The debate view instead of the events (`d`).
+    /// The debate view instead of the events (`ctrl+o`).
     pub debate: bool,
+    /// The task's report, shown instead of the events once read (`/report`, §21.4).
+    pub report: Option<Box<Report>>,
 }
 
 /// The whole TUI state.
@@ -552,6 +560,10 @@ impl App {
                 self.got_plan(p);
                 Vec::new()
             }
+            Msg::Report(r) => {
+                self.got_report(r);
+                Vec::new()
+            }
             Msg::Edited { id, result } => self.edited(&id, result),
         }
     }
@@ -694,8 +706,10 @@ impl App {
             };
         };
         let added = o.transcript.push(ev);
-        if o.back > 0 {
-            o.back += added; // keep what the user scrolled to in place
+        // Keep what the user scrolled to in place; the report counts its own lines, so
+        // events arriving under it do not move it.
+        if o.back > 0 && o.report.is_none() {
+            o.back += added;
         }
         if matches!(
             ev.kind,
@@ -835,6 +849,7 @@ impl App {
             return;
         };
         o.debate = !o.debate;
+        o.report = None;
         // The debate reads from the top, the events from the newest.
         o.back = if o.debate {
             o.detail
@@ -843,6 +858,31 @@ impl App {
         } else {
             0
         };
+    }
+
+    /// `/report`: ask for the opened task's report, or go back to its events when it
+    /// is shown.
+    pub(crate) fn toggle_report(&mut self) -> Vec<Cmd> {
+        let Some(o) = self.opened.as_mut() else {
+            self.notice = Some("open a task to see its report".to_owned());
+            return Vec::new();
+        };
+        if o.report.take().is_some() {
+            o.back = 0;
+            return Vec::new();
+        }
+        vec![Cmd::Report(o.id.clone())]
+    }
+
+    /// A report arrived: shown in the task pane from its top, if its task is still open.
+    fn got_report(&mut self, r: Box<Report>) {
+        let Some(o) = self.opened.as_mut().filter(|o| o.id == r.task.as_str()) else {
+            return;
+        };
+        o.back = crate::report::lines(&r).len();
+        o.debate = false;
+        o.report = Some(r);
+        self.focus = Focus::Task;
     }
 
     /// `tab` on an empty input: into the board, where the arrows move.
@@ -889,7 +929,9 @@ impl App {
             self.focus = Focus::List;
             return;
         };
-        let max = if o.debate {
+        let max = if let Some(r) = &o.report {
+            crate::report::lines(r).len()
+        } else if o.debate {
             o.detail
                 .as_ref()
                 .map_or(0, |d| crate::debate::lines(d).len())
@@ -1040,6 +1082,7 @@ impl App {
             transcript: Transcript::default(),
             back: 0,
             debate: false,
+            report: None,
         });
         self.notice = None;
         if self.watching.insert(id.clone()) {
