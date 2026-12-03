@@ -41,7 +41,7 @@ pub struct Said {
     pub text: String,
 }
 
-/// Hands what the user said to Chef (the daemon wires [`crate::chef`]'s actor).
+/// Hands what the user said to Chef (the daemon wires Chef's actor).
 pub type OnSaid = Arc<dyn Fn(Said) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// One live watch: a connection following a conversation.
