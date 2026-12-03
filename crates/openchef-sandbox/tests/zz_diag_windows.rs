@@ -7,6 +7,7 @@
     clippy::panic,
     clippy::wildcard_enum_match_arm,
     clippy::format_push_string,
+    clippy::too_many_lines,
     unsafe_code
 )]
 
@@ -131,53 +132,65 @@ fn zz_runner_diagnosis() {
             .output()
             .unwrap()
     };
-    let keys = [
-        r"SOFTWARE",
-        r"SOFTWARE\Policies",
-        r"SOFTWARE\Policies\Microsoft",
-        r"SOFTWARE\Policies\Microsoft\Windows",
-        r"SOFTWARE\Policies\Microsoft\Windows\Safer",
-        r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers",
-        r"SYSTEM\CurrentControlSet\Control\Srp\GP",
-        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer",
-        r"SOFTWARE\Microsoft\Command Processor",
-    ];
-    let list = keys
-        .iter()
-        .map(|k| format!("'{k}'"))
-        .collect::<Vec<_>>()
-        .join(",");
+    // Process Monitor records which call of the confined cmd.exe is denied.
+    let pm_dir = tempfile::tempdir().unwrap();
+    let pm = pm_dir.path().join("pm.exe");
+    let pml = pm_dir.path().join("trace.pml");
+    let csv = pm_dir.path().join("trace.csv");
     report += &show(
-        "key sddl",
+        "download procmon",
         &posh(&format!(
-            "foreach ($p in {list}) {{ $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($p); if ($k) {{ \"$p  \" + $k.GetAccessControl().GetSecurityDescriptorSddlForm('Access') }} else {{ \"$p  missing\" }} }}"
+            "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest https://live.sysinternals.com/Procmon64.exe -OutFile '{}' -UseBasicParsing; 'ok'",
+            pm.display()
         )),
     );
-    for k in keys {
-        report += &show(
-            &format!("confined query {k}"),
-            &run(&format!(
-                r#"C:\Windows\System32\reg.exe query "HKLM\{k}" /ve"#
-            )),
-        );
-    }
-    let grant = |key: &str| {
-        posh(&format!(
-            "$k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('{key}', $true); $a = $k.GetAccessControl(); $s = New-Object System.Security.Principal.SecurityIdentifier('S-1-15-2-1'); $a.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($s, 'ReadKey', 'ContainerInherit', 'None', 'Allow'))); $k.SetAccessControl($a); 'granted'"
-        ))
-    };
-    report += &show("grant Policies", &grant(r"SOFTWARE\Policies"));
-    for s in scripts {
-        report += &show(&format!("after Policies: {s}"), &run(s));
-    }
+    let mut capture = Command::new(&pm)
+        .args(["/AcceptEula", "/Quiet", "/Minimized", "/BackingFile"])
+        .arg(&pml)
+        .spawn()
+        .unwrap();
     report += &show(
-        "grant Srp",
-        &grant(r"SYSTEM\CurrentControlSet\Control\Srp\GP"),
+        "wait for idle",
+        &Command::new(&pm)
+            .args(["/AcceptEula", "/WaitForIdle"])
+            .output()
+            .unwrap(),
     );
-    for s in scripts {
-        report += &show(&format!("after Srp: {s}"), &run(s));
+    report += &show(
+        "traced child",
+        &run(r"C:\Windows\System32\cmd.exe /d /c exit 5"),
+    );
+    report += &show(
+        "terminate",
+        &Command::new(&pm)
+            .args(["/AcceptEula", "/Terminate"])
+            .output()
+            .unwrap(),
+    );
+    for _ in 0..60 {
+        if capture.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
+    drop(capture.kill());
+    report += &show(
+        "convert",
+        &Command::new(&pm)
+            .args(["/AcceptEula", "/Quiet", "/OpenLog"])
+            .arg(&pml)
+            .arg("/SaveAs")
+            .arg(&csv)
+            .output()
+            .unwrap(),
+    );
+    report += &show(
+        "denied or process calls",
+        &posh(&format!(
+            "$r = Import-Csv '{}'; \"rows: $($r.Count)\"; $r | Where-Object {{ ($_.'Process Name' -in 'cmd.exe','sandbox-test-helper.exe','whoami.exe') -and ($_.Result -match 'DENIED|PRIVILEGE|BAD_IMPERSONATION|NOT_SUPPORTED' -or $_.Operation -match 'Process') }} | Select-Object -First 60 | ForEach-Object {{ \"$($_.'Process Name') $($_.PID) | $($_.Operation) | $($_.Path) | $($_.Result) | $($_.Detail)\" }}",
+            csv.display()
+        )),
+    );
     release(&policy).unwrap();
     panic!("diagnosis report:{report}");
 }
