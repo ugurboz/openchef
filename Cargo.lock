@@ -2117,6 +2117,7 @@ dependencies = [
  "openchef-config",
  "openchef-core",
  "openchef-engine",
+ "openchef-procs",
  "openchef-quota",
  "openchef-runtime",
  "ratatui",
