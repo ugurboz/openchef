@@ -1,6 +1,6 @@
 # Design: the office — the user talks only to Chef
 
-*2026-12-03 · maintainer request · status: draft for approval*
+*2026-12-03 · maintainer request · status: approved in principle; to be merged into the roadmap*
 
 ## Intent
 
@@ -56,7 +56,7 @@ work.
   raw diffs or logs in its context, summaries only (as today's digests).
 - The user is asked more, not less. The office must reduce questions: Chef settles
   routine approvals (D-046/D-057), read-only commands never ask (D-056).
-- Chef merges into the user's branch without asking.
+- Chef merges work that has not passed verification and review.
 - Chef is a bottleneck: a running project stalls because Chef is busy talking.
 
 ## Constraints
@@ -94,9 +94,12 @@ work.
 - There is still one Chef session for the daemon (D-046). Every user message reaches it
   tagged with its conversation and folder; Chef answers with `say(conversation, …)`.
   Two projects open at once share the one Chef, as one lead serves several desks.
-- **Chef off or unable to work** (`/chef off`, its quota gone, the session failing):
-  the chat says so in one line and the input line falls back to today's behaviour, a
-  message becomes a task. When Chef is back, the chat resumes.
+- **Chef is always there.** Chef is the product: there is no `/chef off` and no
+  `[chef] enabled`. When Chef's quota runs out or its session fails, another model
+  becomes Chef automatically (the successor of R7.C1b: the nominated one, else the
+  standard-tier-or-better agent with the most quota left), resuming from Chef's last
+  summary; the chat says who took over in one line. Only when every pool is exhausted
+  does the chat wait for the first reset, saying when.
 
 ### Chef's new tools (OpenChef MCP server, Chef session only)
 
@@ -106,13 +109,13 @@ work.
 | `start_task(conversation, prompt, kind=run\|pipeline, agent?, importance?, mode?)` | Starts a task for the conversation's folder. `agent` pins the CLI/model Chef chose; omitted → router decides. |
 | `approve_plan(task, consent?)` | Approves a plan awaiting approval; `consent` is the user's message that agreed (see below), unless `auto_start` is on. |
 | `task_status(task)` | Steps, attempts, verification and review verdicts, changed files (names and line counts, never diffs). |
-| `merge_task(task, consent?)` | Merges a finished task into the user's branch; `consent` as above, unless `merge = "auto"`. |
+| `merge_task(task)` | Merges a finished, verified and reviewed task into the user's branch and says so in the chat. With `merge = "ask"` it needs `consent` as above. |
 | existing | `decide`, `message`, `restart`, `reassign`, `edit_plan`, `cancel`, `notify_user`, `nominate_successor` (R7.C2). |
 
 The daemon checks every call as today. Consent is recorded, not inferred from wording:
-Chef presents a plan or a result with `say(…, about: task)`; `approve_plan` and
-`merge_task` must name a user message in that conversation that is newer than that
-presentation, or the matching setting (`auto_start`, `merge = "auto"`) must be on.
+Chef presents a plan with `say(…, about: task)`; `approve_plan` must name a user
+message in that conversation that is newer than that presentation, unless `auto_start`
+is on (the same holds for `merge_task` when `merge = "ask"`).
 The message is shown with the action, so the user sees which words Chef took as a yes.
 Each call is a `chef_action` event.
 
@@ -145,11 +148,10 @@ Each call is a `chef_action` event.
 max_concurrent = 3          # sessions of this CLI at once; init suggests by plan tier
 
 [chef]
-enabled = true
 spare_below = 0.40          # start sparing Chef's pool for workers
 reserve = 0.15              # close Chef's pool for workers
 auto_start = false          # start work when a plan is approved, without "başla"
-merge = "ask"               # ask | auto (merge finished tasks without asking)
+merge = "auto"              # auto: Chef merges finished, verified, reviewed work; ask: Chef asks first
 ```
 
 `openchef init` suggests `max_concurrent` per plan tier (Pro/Plus 2, Max/Pro-high 4,
@@ -202,10 +204,11 @@ the folder's latest conversation and prints Chef's answer (scripts, quick use).
 
 - One conversation per project folder, Claude Code style (`/resume`, `--continue`).
 - Chef never writes plans; it explains and edits the planner's plan.
-- Merging stays the user's yes by default (`merge = "ask"`).
+- Chef merges finished, verified and reviewed work by itself (`merge = "auto"`); a
+  merge that conflicts is resolved by a task, never forced. (Maintainer: no asking.)
 - `spare_below = 0.40` as the point where Chef starts sparing its pool.
 - `init` suggestions for `max_concurrent`: Pro/Plus 2, Max 4, Ultra 6.
 - Shell commands (`run`, `pipeline`) stay; `openchef chat` added.
-- One Chef session serves every conversation; with Chef off the input line makes
-  tasks directly, as today.
+- One Chef session serves every conversation. Chef cannot be switched off; a successor
+  takes over automatically when its quota ends (maintainer decision).
 - Consent for approving a plan or merging is a user message Chef must cite.
