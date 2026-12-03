@@ -610,6 +610,10 @@ fn chef_requests_do_not_open_a_box() {
     app.now = Some(t0 + time::Duration::seconds(5));
     app.update(Msg::Tick);
     assert!(app.modal.is_none(), "Chef's to decide first");
+    // D-057: nothing calls the user while Chef decides; the footer says Chef is on it.
+    let shown = screen(&app, 120, 24);
+    assert!(!shown.contains("waiting"), "{shown}");
+    assert!(shown.contains("Chef deciding 1"), "{shown}");
     chefs.chef = false;
     app.update(Msg::Approvals(vec![chefs]));
     app.update(Msg::Tick);

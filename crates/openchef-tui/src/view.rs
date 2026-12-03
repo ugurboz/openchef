@@ -478,8 +478,7 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     let since = &elapsed(app, &a.attempt.started_at);
     // A request of this agent waits: a warn stripe and the question at the bottom.
     let asks = app
-        .approvals
-        .iter()
+        .waiting_for_user()
         .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
     let area = if asks.is_some() {
         let block = Block::new()
@@ -836,9 +835,10 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
 fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let mut heading = title("Tasks", app.focus == Focus::List);
-    if !app.approvals.is_empty() {
+    let waiting = app.waiting_for_user().count();
+    if waiting > 0 {
         heading.spans.push(Span::styled(
-            format!("  ⚠ {} waiting · /approvals", app.approvals.len()),
+            format!("  ⚠ {waiting} waiting · /approvals"),
             Style::new().fg(Color::Yellow),
         ));
     }

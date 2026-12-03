@@ -468,6 +468,18 @@ fn active(status: &str) -> bool {
 }
 
 impl App {
+    /// The requests waiting for the user: those Chef decides first stay out of sight
+    /// until Chef hands them over (D-046, D-057).
+    pub fn waiting_for_user(&self) -> impl Iterator<Item = &openchef_core::Approval> {
+        self.approvals.iter().filter(|a| !a.chef)
+    }
+
+    /// How many requests Chef is deciding now.
+    #[must_use]
+    pub fn chef_deciding(&self) -> usize {
+        self.approvals.iter().filter(|a| a.chef).count()
+    }
+
     /// The selected task, if any.
     #[must_use]
     pub fn selected_task(&self) -> Option<&TaskWire> {
