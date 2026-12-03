@@ -32,6 +32,10 @@ struct Term {
 
 impl Term {
     fn spawn(home: &Path, cwd: &Path) -> Self {
+        Self::spawn_with(home, cwd, Vec::new())
+    }
+
+    fn spawn_with(home: &Path, cwd: &Path, extra: Vec<(OsString, Option<OsString>)>) -> Self {
         let var =
             |k: &str, v: Option<&Path>| (OsString::from(k), v.map(|p| p.as_os_str().to_owned()));
         let mut console = PseudoConsole::spawn(&Spawn {
@@ -44,7 +48,10 @@ impl Term {
                 // Not Windows Terminal: the console glyphs, as in conhost.
                 var("WT_SESSION", None),
                 var("TERM_PROGRAM", None),
-            ],
+            ]
+            .into_iter()
+            .chain(extra)
+            .collect(),
             cols: COLS,
             rows: ROWS,
         })
@@ -284,49 +291,29 @@ fn a_pasted_burst_and_a_resize() {
     );
 }
 
-/// TEMPORARY (#144): the input records `ConPTY` makes of typed and of pasted text.
-#[allow(clippy::format_push_string, reason = "temporary probe")]
+/// TEMPORARY (#144): what the TUI's input thread reads for a paste, and the screen.
 #[test]
 fn zz_paste_probe() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("keys.txt");
-    let script = format!(
-        "$f = '{}'; while ($true) {{ $k = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown,IncludeKeyUp'); Add-Content $f (\"vk={{0}} ch={{1}} state={{2}} down={{3}}\" -f $k.VirtualKeyCode, [int]$k.Character, $k.ControlKeyState, $k.KeyDown) }}",
-        log.display()
+    let home = configured_home();
+    let _daemon = Daemon(home.path().to_owned());
+    let cwd = tempfile::tempdir().unwrap();
+    let trace = home.path().join("trace.txt");
+    let mut t = Term::spawn_with(
+        home.path(),
+        cwd.path(),
+        vec![(
+            OsString::from("OPENCHEF_TUI_TRACE"),
+            Some(trace.clone().into_os_string()),
+        )],
     );
-    let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut console = PseudoConsole::spawn(&Spawn {
-        program: ps,
-        args: vec!["-NoProfile".into(), "-Command".into(), script.into()],
-        dir: dir.path().to_owned(),
-        env: Vec::new(),
-        cols: COLS,
-        rows: ROWS,
-    })
-    .unwrap();
-    let mut input = console.take_input().unwrap();
-    let mut output = console.take_output().unwrap();
-    drop(std::thread::spawn(move || {
-        let mut buf = [0_u8; 4096];
-        while let Ok(n) = output.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-        }
-    }));
-    std::thread::sleep(Duration::from_secs(5));
-    let mut report = String::new();
-    for (name, text) in [("typed", "a"), ("pasted", "bc d\r\ne\nf\r")] {
-        input.write_all(text.as_bytes()).unwrap();
-        input.flush().unwrap();
-        std::thread::sleep(Duration::from_secs(2));
-        report.push_str(&format!(
-            "\n### {name}\n{}",
-            std::fs::read_to_string(&log).unwrap_or_default()
-        ));
-        drop(std::fs::write(&log, ""));
-    }
-    drop(console);
-    panic!("paste probe:{report}");
+    t.wait_for("type a request, or / for commands");
+    t.wait_for("folder — changes tracked by OpenChef");
+    t.send("first line second line");
+    std::thread::sleep(Duration::from_secs(2));
+    let pasted = t.contents();
+    t.send("Z");
+    std::thread::sleep(Duration::from_secs(1));
+    let z = t.contents();
+    let read = std::fs::read_to_string(&trace).unwrap_or_default();
+    panic!("paste probe:\n### read\n{read}\n### pasted\n{pasted}\n### then Z\n{z}");
 }
