@@ -1321,7 +1321,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   the AppContainer `openchef.sandbox` with its capabilities plus `internetClient` and
   `privateNetworkClientServer`, the standard handles and the spec's environment, then
   exits with its code. The helper quotes the command line with `std`'s rules and looks
-  the program up itself. Fail closed: a writable mounted volume without ACLs, a home or
+  the program up itself, and starts it in the long form of its working directory (a
+  confined process cannot expand a short name such as `RUNNER~1`: that lists directories
+  closed to it, and `cmd.exe` then fails every `nul` redirection and child). Fail
+  closed: a writable mounted volume without ACLs, a home or
   private path that grants `ALL APPLICATION PACKAGES` read, a grant containing a private
   path, a `.bat`/`.cmd` program (also with trailing dots or spaces, which Win32 drops),
   a grant that is or sits below a junction or symbolic link inside a writable path (a

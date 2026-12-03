@@ -276,6 +276,23 @@ pub(crate) fn check() -> Result<Support, Error> {
     }
 }
 
+/// This process's working directory with its long names, without the `\\?\` prefix
+/// that `cmd.exe` refuses; `None` (inherit it as it is) when it cannot be resolved.
+///
+/// A confined process cannot turn a short name (`C:\Users\RUNNER~1`) into its long
+/// one: that lists the parent directories, and the profile directories above the
+/// worktree are closed to it. `cmd.exe` then fails every `nul` redirection and every
+/// child it starts with "Access is denied", and PowerShell fails on its own directory.
+fn long_work_dir() -> Option<PathBuf> {
+    let full = std::env::current_dir().ok()?.canonicalize().ok()?;
+    let text = full.to_str()?;
+    let plain = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(text).to_owned(),
+    };
+    Some(PathBuf::from(plain))
+}
+
 /// The helper: open the policy's paths, run the command confined, exit with its code.
 pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, Error> {
     let (given, cmd) = crate::helper::parse_raw(args)?;
@@ -291,12 +308,13 @@ pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, 
     let command_line = crate::cmdline::command_line(&program, rest)?;
     let container = container()?;
     let caps = open(&policy)?;
+    let work_dir = long_work_dir();
     let launch = spawn::Launch {
         program: &program,
         command_line,
         container: &container,
         capabilities: &caps,
-        dir: None,
+        dir: work_dir.as_deref(),
         stdio: true,
     };
     let code = spawn::run(&launch)
