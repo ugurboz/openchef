@@ -63,6 +63,30 @@ fn short_sha(s: &str) -> String {
     rest.map_or_else(|| sha.to_owned(), |r| format!("{sha} {r}"))
 }
 
+/// What an approval event asks: the tool and the request's summary.
+fn asked(ev: &Event, msg: &str) -> String {
+    ev.approval.as_ref().map_or_else(
+        || msg.to_owned(),
+        |a| match &a.tool {
+            Some(tool) => format!("{tool} {}", a.summary),
+            None => a.summary.clone(),
+        },
+    )
+}
+
+/// How an approval event was settled: status, by whom, and the request.
+fn decided(ev: &Event, msg: &str) -> String {
+    ev.approval.as_ref().map_or_else(
+        || msg.to_owned(),
+        |a| {
+            let by = a
+                .decided_by
+                .map_or_else(String::new, |d| format!(" by {d}"));
+            format!("{}{by}: {}", a.status, a.summary)
+        },
+    )
+}
+
 impl Transcript {
     /// How many lines there are.
     #[must_use]
@@ -139,13 +163,15 @@ impl Transcript {
                 Style::new().fg(Color::Red),
             ),
             EventKind::Notice => self.text(&format!("  · {}", first_line(msg, 160)), dim()),
+            // Approval events carry the request itself, not a message.
             EventKind::ApprovalRequested => self.text(
-                &format!("  ? {agent} asks: {}", first_line(msg, 120)),
+                &format!("  ? {agent} asks: {}", first_line(&asked(ev, msg), 120)),
                 bold(Color::Yellow),
             ),
-            EventKind::ApprovalDecided => {
-                self.text(&format!("  · decided: {}", first_line(msg, 120)), dim())
-            }
+            EventKind::ApprovalDecided => self.text(
+                &format!("  · decided: {}", first_line(&decided(ev, msg), 120)),
+                dim(),
+            ),
             EventKind::ReviewStarted => self.text(
                 &format!("  ◇ review by {agent} ({msg})"),
                 Style::new().fg(Color::Magenta),

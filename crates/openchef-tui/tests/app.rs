@@ -462,13 +462,22 @@ fn history_and_completion_in_the_input_line() {
     );
     app.update(key(KeyCode::Esc));
 
+    type_only(&mut app, "/chef");
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Remember("/chef".into()), Cmd::Chef(None)],
+        "an optional argument runs the bare command"
+    );
+    assert_eq!(app.input.text(), "", "and clears the line");
+    app.update(key(KeyCode::Esc));
+
     type_only(&mut app, "/");
     app.update(key(KeyCode::Esc));
     assert!(app.menu().is_empty(), "esc hides the popup");
     app.update(key(KeyCode::Up));
     assert_eq!(
         app.input.text(),
-        "/model",
+        "/chef",
         "with it hidden, ↑ is history again"
     );
 }
@@ -528,6 +537,40 @@ fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_cor
         "expires_at": "2026-11-30T10:15:00Z"
     }))
     .unwrap()
+}
+
+/// A task's events show what an agent asked to do and how it was settled (they were
+/// empty lines; found in a real terminal).
+#[test]
+fn approval_events_name_the_request() {
+    let id: TaskId = A.parse().unwrap();
+    let mut asked = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalRequested,
+    );
+    asked.agent = Some("sonnet".into());
+    asked.approval = Some(request(3, "command", "chmod +x greet.sh", &[]));
+    let mut settled = request(3, "command", "chmod +x greet.sh", &[]);
+    settled.status = openchef_core::ApprovalStatus::Allowed;
+    settled.decided_by = Some(openchef_core::DecidedBy::User);
+    let mut decided = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalDecided,
+    );
+    decided.approval = Some(settled);
+    let mut t = openchef_tui::transcript::Transcript::default();
+    t.push(&asked);
+    t.push(&decided);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ? sonnet asks: Bash chmod +x greet.sh",
+            "  · decided: allowed by user: chmod +x greet.sh"
+        ]
+    );
 }
 
 fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
@@ -654,6 +697,50 @@ fn request_box() {
     assert!(app.modal.is_some(), "an idle, empty input lets it open");
     app.update(key(KeyCode::Char('m')));
     insta::assert_snapshot!(screen(&app, 100, 20));
+}
+
+/// A command longer than the screen is wrapped in its box, never cut: the user sees
+/// all of what they allow (found in a real terminal).
+#[test]
+fn a_long_command_is_wrapped_in_its_box() {
+    let mut app = connected();
+    let tail = "ends-here-visibly";
+    let long = format!(
+        "printf 'hi' > {}/hello.txt && cat {tail}",
+        "/very/long/path".repeat(8)
+    );
+    app.update(Msg::Approvals(vec![request(9, "command", &long, &[])]));
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains(tail),
+        "the end of the command shows:\n{shown}"
+    );
+}
+
+/// A finished task the user started stays in view with its events, instead of an
+/// empty "no agent is running" (found in a real terminal).
+#[test]
+fn a_finished_task_stays_in_view() {
+    let mut app = connected();
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "done",
+        "2026-11-30T10:00:00Z",
+        "create hello.txt",
+    )]));
+    let mut transcript = openchef_tui::transcript::Transcript::default();
+    transcript.note("created hello.txt and committed it");
+    app.opened = Some(openchef_tui::Opened {
+        id: A.into(),
+        detail: None,
+        transcript,
+        back: 0,
+        debate: false,
+        report: None,
+    });
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("created hello.txt"), "{shown}");
+    assert!(!shown.contains("no agent is running"), "{shown}");
 }
 
 fn plan_result(id: &str) -> openchef_api::PlanResult {

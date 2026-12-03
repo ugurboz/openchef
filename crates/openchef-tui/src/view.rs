@@ -267,6 +267,11 @@ fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
             welcome(app, f, area);
             return;
         }
+        // The task the user started or opened stays in view after its agents finish.
+        if app.opened.is_some() {
+            task(app, f, area);
+            return;
+        }
         let lines = vec![
             Line::raw(""),
             Line::styled(" no agent is running", dim()),
@@ -552,6 +557,25 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     f.render_widget(Paragraph::new(shown), stream);
 }
 
+/// The text width inside a box drawn in `area`: borders and a one-column margin.
+fn inner_width(area: Rect) -> usize {
+    usize::from(area.width).saturating_sub(4).max(1)
+}
+
+/// `lines` broken into pieces of at most `width` characters.
+fn wrapped(lines: &[String], width: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        out.extend(chars.chunks(width).map(|c| c.iter().collect::<String>()));
+    }
+    out
+}
+
 /// The focused box: a waiting request, or a plan awaiting approval.
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     use crate::app::Modal;
@@ -574,14 +598,25 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             } else {
                 format!("request {}", a.id)
             };
+            // Wrapped, never cut: the user must see all of what they allow. Every row of
+            // the chosen option stays highlighted.
+            let width = inner_width(area);
             let styled = lines
-                .into_iter()
-                .map(|l| {
-                    if l.starts_with('❯') {
-                        Line::styled(l, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
-                    } else {
-                        Line::raw(l)
-                    }
+                .iter()
+                .flat_map(|l| {
+                    let chosen = l.starts_with('❯');
+                    wrapped(std::slice::from_ref(l), width)
+                        .into_iter()
+                        .map(move |row| {
+                            if chosen {
+                                Line::styled(
+                                    row,
+                                    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+                                )
+                            } else {
+                                Line::raw(row)
+                            }
+                        })
                 })
                 .collect::<Vec<_>>();
             (title, styled)
@@ -599,7 +634,11 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
                 || vec!["loading the plan…".to_owned()],
                 |p| crate::approving::plan_lines(p),
             );
-            let shown = lines.into_iter().skip(*scroll).map(Line::raw).collect();
+            let shown = wrapped(&lines, inner_width(area))
+                .into_iter()
+                .skip(*scroll)
+                .map(Line::raw)
+                .collect();
             (
                 "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
                 shown,
@@ -930,7 +969,7 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
         second.insert(
             0,
             Span::styled(
-                "press p to review the plan  ",
+                "/plan to review the plan  ",
                 Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             ),
         );

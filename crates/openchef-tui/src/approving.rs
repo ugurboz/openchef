@@ -549,10 +549,12 @@ pub fn plan_lines(p: &PlanResult) -> Vec<String> {
         if let Some(v) = &s.verify {
             out.push(format!("   verify  {v}"));
         }
-        out.push(format!(
-            "   why     {}",
-            crate::transcript::first_line(&s.reason, 100)
-        ));
+        if !s.reason.trim().is_empty() {
+            out.push(format!(
+                "   why     {}",
+                crate::transcript::first_line(&s.reason, 100)
+            ));
+        }
     }
     let open: Vec<&openchef_api::FindingWire> = p
         .findings
