@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use openchef_config::{
-    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, GlyphChoice, HOME_ENV, Layout, Paths,
-    Phase, PlanTier, Provider, Runtime, Strategy, default_config,
+    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, GlyphChoice, HOME_ENV, Layout,
+    MergePolicy, Paths, Phase, PlanTier, Provider, Runtime, Strategy, default_config,
 };
 
 const VALID: &str = r#"
@@ -512,6 +512,32 @@ fn chef_settings() {
             "{share}"
         );
     }
+}
+
+/// R7.O2: `[chef] auto_start` and `merge`: defaults, overrides, validation, round trip.
+#[test]
+fn chef_office_settings() {
+    let plain = Config::parse(VALID).unwrap();
+    assert!(!plain.chef.auto_start, "work waits for the user's yes");
+    assert_eq!(plain.chef.merge, MergePolicy::Auto, "Chef merges by itself");
+    let cfg = Config::parse(&format!(
+        "{VALID}[chef]\nauto_start = true\nmerge = \"ask\"\n"
+    ))
+    .unwrap();
+    assert!(cfg.chef.auto_start);
+    assert_eq!(cfg.chef.merge, MergePolicy::Ask);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.chef, cfg.chef, "round trip");
+    let written = plain.to_toml().unwrap();
+    assert!(
+        !written.contains("auto_start") && !written.contains("merge"),
+        "defaults not written"
+    );
+    let bad = Config::parse(&format!("{VALID}[chef]\nmerge = \"never\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["chef.merge: must be auto or ask, not \"never\""]
+    );
 }
 
 /// D-049: `[workspace] roots` replaces the default project folders and round-trips.

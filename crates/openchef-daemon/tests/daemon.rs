@@ -520,7 +520,7 @@ mod socket {
             let tx = said_tx.clone();
             Box::pin(async move { tx.send(said).unwrap() })
         });
-        let methods = openchef_daemon::chat_methods(service, on_said);
+        let methods = openchef_daemon::chat_methods(openchef_daemon::Chat::new(service), on_said);
         let r = start(methods, None, Some(paths)).await;
         let send = |conversation: Option<i64>, text: &str| ChatSendParams {
             dir: project.display().to_string(),

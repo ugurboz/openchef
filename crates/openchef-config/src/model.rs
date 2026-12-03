@@ -189,6 +189,31 @@ pub struct Chef {
     pub decide_within: u32,
     /// The share of Chef's pool kept for Chef: workers stop using it there.
     pub reserve: f64,
+    /// Chef starts work once a plan is approved, without the user saying so (R7.O2).
+    pub auto_start: bool,
+    /// Whether Chef merges finished work by itself or asks first (R7.O2).
+    pub merge: MergePolicy,
+}
+
+/// `[chef] merge` (R7.O2): who agrees to merging a finished task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MergePolicy {
+    /// Chef merges finished, verified and reviewed work by itself.
+    #[default]
+    Auto,
+    /// Chef merges only with a user message that agrees.
+    Ask,
+}
+
+impl MergePolicy {
+    /// The configuration value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ask => "ask",
+        }
+    }
 }
 
 impl Default for Chef {
@@ -199,6 +224,8 @@ impl Default for Chef {
             stall_after: 180,
             decide_within: 60,
             reserve: 0.15,
+            auto_start: false,
+            merge: MergePolicy::Auto,
         }
     }
 }

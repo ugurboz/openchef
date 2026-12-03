@@ -55,21 +55,59 @@ struct Watches {
     live: HashMap<WatchKey, (u64, CancellationToken)>,
 }
 
+/// The conversations and their live stream, shared by the chat methods and Chef's
+/// `say` (R7.O2): whoever records a message shows it to the conversation's watchers.
+#[derive(Clone)]
+pub struct Chat {
+    service: Service,
+    live: broadcast::Sender<MessageWire>,
+}
+
+impl Chat {
+    /// The conversations of `service`, with no watcher yet.
+    #[must_use]
+    pub fn new(service: Service) -> Self {
+        let (live, _) = broadcast::channel(LIVE_BUFFER);
+        Self { service, live }
+    }
+
+    /// Records what Chef said in `conversation`, about `tasks`, and shows it.
+    ///
+    /// # Errors
+    ///
+    /// An empty message, an unknown conversation, store failures.
+    pub async fn chef_said(
+        &self,
+        conversation: i64,
+        text: &str,
+        tasks: Vec<String>,
+    ) -> Result<MessageWire, openchef_engine::service::Error> {
+        let msg = self.service.chef_said(conversation, text, tasks).await?;
+        let message = message_wire(&msg);
+        self.publish(&message);
+        Ok(message)
+    }
+
+    fn publish(&self, message: &MessageWire) {
+        // Nobody watching is fine: the message is in the store.
+        let _viewers = self.live.send(message.clone());
+    }
+}
+
 struct Hub {
     service: Service,
+    chat: Chat,
     on_said: OnSaid,
-    live: broadcast::Sender<MessageWire>,
     watches: Mutex<Watches>,
 }
 
-/// The conversation methods over `service`, handing the user's messages to `on_said`.
+/// The conversation methods over `chat`, handing the user's messages to `on_said`.
 #[must_use]
-pub fn chat_methods(service: Service, on_said: OnSaid) -> HashMap<String, Method> {
-    let (live, _) = broadcast::channel(LIVE_BUFFER);
+pub fn chat_methods(chat: Chat, on_said: OnSaid) -> HashMap<String, Method> {
     let hub = Arc::new(Hub {
-        service,
+        service: chat.service.clone(),
+        chat,
         on_said,
-        live,
         watches: Mutex::new(Watches::default()),
     });
     let mut methods: HashMap<String, Method> = HashMap::new();
@@ -127,8 +165,7 @@ impl Hub {
             .await
             .map_err(|e| rpc_err(&e))?;
         let message = message_wire(&msg);
-        // Nobody watching is fine: the message is in the store.
-        let _viewers = self.live.send(message.clone());
+        self.chat.publish(&message);
         (self.on_said)(Said {
             conversation: conv.id,
             folder: conv.folder.display().to_string(),
@@ -171,7 +208,7 @@ impl Hub {
     async fn watch(self: Arc<Self>, conn: Conn, params: Value) -> Result<Value, RpcError> {
         let p: ChatGetParams = decode_required(params)?;
         // Subscribed before reading, so no message falls between the two.
-        let rx = self.live.subscribe();
+        let rx = self.chat.live.subscribe();
         let chat = self.get(&p).await?;
         let seen = chat.messages.last().map_or(0, |m| m.id);
         let key: WatchKey = (conn.id(), p.id);
