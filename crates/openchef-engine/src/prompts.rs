@@ -48,6 +48,19 @@ pub(crate) fn retry_prompt(t: &Task, s: &Step, total: usize, res: &Outcome) -> S
     )
 }
 
+/// The deferred turn's message to the session that asked (R7.2): exactly what the
+/// user approved, and nothing else to do.
+pub(crate) fn deferred_prompt(summary: &str) -> String {
+    format!(
+        "The user approved: {summary}. Complete the part you deferred, remove its TODO, and stop."
+    )
+}
+
+/// The deferred turn's message to a fresh session (R7.2): the step, then the approval.
+pub(crate) fn deferred_fresh_prompt(t: &Task, s: &Step, total: usize, summary: &str) -> String {
+    format!("{}\n{}\n", restate(t, s, total), deferred_prompt(summary))
+}
+
 pub(crate) fn loop_prompt(t: &Task, s: &Step, total: usize, repeats: u32) -> String {
     format!(
         "You repeated the same tool call {repeats} times in a row, so OpenChef stopped the turn. Step back, find \

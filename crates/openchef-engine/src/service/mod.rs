@@ -243,6 +243,20 @@ struct Inner {
     chef_gone: tokio::sync::watch::Sender<u64>,
 }
 
+/// What a folder task's shadow leaves out, for `status` and `undo` (D-049, #105): files
+/// the folder's `.gitignore` ignores and OpenChef's default excludes. A change to the
+/// ignore rules themselves is tracked.
+#[must_use]
+pub fn untracked_note() -> String {
+    format!(
+        "not tracked: files .gitignore ignores, and {}; changes to them are neither reviewed nor undone",
+        openchef_gitws::DEFAULT_EXCLUDES.join(" ")
+    )
+}
+
+/// What `undo` gives back and what it cannot (#105).
+pub const UNDO_NOTE: &str = "undo restores file contents and permissions, not owners, timestamps, Windows ACLs, alternate data streams or hard links";
+
 /// How long Chef has for a request routed to it, by default (`[chef] decide_within`).
 pub const CHEF_WINDOW: Duration = Duration::from_secs(60);
 
@@ -580,7 +594,9 @@ impl Service {
     }
 
     /// Moves a task to cancelled and stops its engine run. The store transition comes
-    /// first, so nothing the engine does afterwards is authorized (D-018).
+    /// first, so nothing the engine does afterwards is authorized (D-018). A task
+    /// finishing a deferred request (R7.2) only stops that: it returns to the status it
+    /// had before.
     ///
     /// # Errors
     ///
@@ -590,6 +606,19 @@ impl Service {
             let t = self.inner.store.task(id).await?;
             if t.status.is_terminal() {
                 return Err(Error::Invalid(format!("task {id} is already {}", t.status)));
+            }
+            if let Some(r) = self.inner.store.queued_resume(id).await? {
+                match self.cancel_deferred(&t, &r).await {
+                    Err(Error::Store(e)) if e.is_conflict() => continue, // the engine moved it
+                    // The turn ended first; cancelling now would cancel the whole task.
+                    Err(Error::Store(e)) if e.is_not_found() => {
+                        return Err(Error::Invalid(format!(
+                            "deferred request {} of task {id} has finished already",
+                            r.approval.id
+                        )));
+                    }
+                    got => return got,
+                }
             }
             let change = TaskChange {
                 reason: Some("cancelled by the user".into()),
@@ -622,6 +651,34 @@ impl Service {
             }
             return Ok(got);
         }
+    }
+
+    /// Stops a task's deferred turn: the task returns to its status before the turn,
+    /// the request stays approved, and its turn is not run again.
+    async fn cancel_deferred(&self, t: &Task, r: &openchef_store::Resume) -> Result<Task, Error> {
+        let got = self
+            .inner
+            .store
+            .end_resume(&t.id, t.status, openchef_store::ResumeEnd::Cancelled)
+            .await?;
+        let driving = {
+            let mut st = self.inner.state();
+            if let Some((_, timer)) = st.timers.remove(&t.id) {
+                timer.cancel();
+            }
+            st.running.get(&t.id).inspect(|t| t.cancel()).is_some()
+        };
+        let why = format!("deferred request {} cancelled by the user", r.approval.id);
+        let mut ev = Event::new(&t.id, self.inner.now(), EventKind::DeferredFinished);
+        ev.status = Some("cancelled".to_owned());
+        ev.message = Some(why.clone());
+        ev.approval = Some(r.approval.clone());
+        self.inner.events.publish(ev);
+        self.inner.status_event(&t.id, got.status, &why);
+        if !driving && got.status.is_terminal() {
+            self.inner.events.close_task(&t.id);
+        }
+        Ok(got)
     }
 
     /// Restarts a task that needs attention or waits for quota (`openchef retry`).
@@ -702,7 +759,8 @@ impl Service {
     /// # Errors
     ///
     /// [`Error::Invalid`] for git or untracked tasks, a task still working, a task
-    /// without a shadow, or a finished task's folder changed since; git failures.
+    /// without a shadow, a finished task's folder changed since, or a folder grown past
+    /// the size guard (the copy kept first would hash it, #105); git failures.
     pub async fn undo(&self, id: &TaskId) -> Result<Undone, Error> {
         let t = self.inner.store.task(id).await?;
         match t.workspace {
@@ -750,6 +808,17 @@ impl Service {
                 "{} changed after task {id} finished ({}); undo would lose that",
                 t.repo_root.display(),
                 changed.join(", ")
+            )));
+        }
+        // The copy kept first must not hash what the size guard keeps out (#105).
+        let outgrown = match wt.outgrown(&self.inner.life).await {
+            Ok(why) => why,
+            Err(openchef_gitws::Error::Cancelled) => return Err(Error::Stopping),
+            Err(e) => return Err(git(e)),
+        };
+        if let Some(why) = outgrown {
+            return Err(Error::Invalid(format!(
+                "{why}; undo first keeps a copy of the folder, so remove the large files you do not need, then undo again"
             )));
         }
         let saved = wt
@@ -1094,9 +1163,11 @@ impl Inner {
             Located::Folder(f) => f,
         };
         let cfg = &self.engine.cfg;
-        let tracked = match crate::engine::shadow(cfg, id, folder).await {
+        // A stopping daemon stops the size scan and the baseline (#105).
+        let tracked = match crate::engine::shadow(cfg, id, folder, &self.life).await {
             Ok(t) => t,
             Err(crate::engine::Error::Git(e)) => return Err(Error::Invalid(e.to_string())),
+            Err(crate::engine::Error::Shutdown) => return Err(Error::Stopping),
             Err(e) => return Err(e.into()),
         };
         match tracked {

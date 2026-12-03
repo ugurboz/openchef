@@ -133,7 +133,7 @@ pub(crate) fn insert_step(
     Ok(())
 }
 
-fn read_task(tx: &Transaction<'_>, id: &TaskId) -> Result<Task, Error> {
+pub(crate) fn read_task(tx: &Transaction<'_>, id: &TaskId) -> Result<Task, Error> {
     tx.query_row(
         &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1"),
         [id.as_str()],
@@ -527,7 +527,7 @@ impl Store {
 }
 
 /// Rejects done while a step is unverified or an attempt still runs.
-fn require_finished(tx: &Transaction<'_>, id: &TaskId) -> Result<(), Error> {
+pub(crate) fn require_finished(tx: &Transaction<'_>, id: &TaskId) -> Result<(), Error> {
     let (steps, unverified, running): (i64, i64, i64) = tx.query_row(
         "SELECT (SELECT COUNT(*) FROM steps WHERE task_id = ?1), \
                 (SELECT COUNT(*) FROM steps WHERE task_id = ?1 AND status <> 'verified'), \
@@ -549,7 +549,12 @@ fn require_finished(tx: &Transaction<'_>, id: &TaskId) -> Result<(), Error> {
 }
 
 /// Ends a task's in-flight work when it leaves the active states.
-fn stop_work(tx: &Transaction<'_>, id: &TaskId, to: TaskStatus, now: &str) -> Result<(), Error> {
+pub(crate) fn stop_work(
+    tx: &Transaction<'_>,
+    id: &TaskId,
+    to: TaskStatus,
+    now: &str,
+) -> Result<(), Error> {
     let end = if to == TaskStatus::Cancelled {
         "cancelled"
     } else {

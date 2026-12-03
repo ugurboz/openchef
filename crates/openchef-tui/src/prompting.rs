@@ -159,10 +159,12 @@ impl App {
         };
         match k {
             KeyCode::Enter => {
-                if let Some(dir) = offer.dirs.get(offer.at) {
-                    self.move_to(std::path::Path::new(dir));
-                }
-                self.start(offer.request)
+                let mut cmds = offer
+                    .dirs
+                    .get(offer.at)
+                    .map_or_else(Vec::new, |dir| self.move_to(std::path::Path::new(dir)));
+                cmds.extend(self.start(offer.request));
+                cmds
             }
             KeyCode::Tab => {
                 self.offer = Some(crate::app::Offer {
@@ -179,11 +181,13 @@ impl App {
         }
     }
 
-    /// New tasks run in `dir` from now on.
-    fn move_to(&mut self, dir: &std::path::Path) {
-        self.cwd_kind = Some(crate::folders::kind(dir));
+    /// New tasks run in `dir` from now on; its kind follows from the session, which
+    /// runs git off the input loop (#105).
+    fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
+        self.cwd_kind = None;
         self.cwd = dir.to_string_lossy().into_owned();
         self.notice = Some(format!("new tasks run in {}", self.cwd));
+        vec![Cmd::FolderKind(self.cwd.clone())]
     }
 
     fn start(&mut self, c: Command) -> Vec<Cmd> {
@@ -201,7 +205,7 @@ impl App {
             }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
-                    Ok(dir) => self.move_to(&dir),
+                    Ok(dir) => return self.move_to(&dir),
                     Err(why) => self.notice = Some(why),
                 }
             }
@@ -298,6 +302,7 @@ fn help_popup() -> Popup {
     Popup {
         title: "help".into(),
         lines,
+        scroll: 0,
     }
 }
 
@@ -326,6 +331,7 @@ pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     Popup {
         title: "chef".into(),
         lines,
+        scroll: 0,
     }
 }
 
@@ -354,5 +360,6 @@ pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
     Popup {
         title: "quota".into(),
         lines,
+        scroll: 0,
     }
 }

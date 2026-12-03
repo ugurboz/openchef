@@ -392,6 +392,13 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         write!(out, " (resumes {})", short_time(at))?;
     }
     write!(out, "\nrepo     {}\n", t.repo)?;
+    if t.workspace == "folder" {
+        writeln!(
+            out,
+            "limits   {}",
+            openchef_engine::service::untracked_note()
+        )?;
+    }
     if let Some(branch) = &t.branch {
         writeln!(
             out,
@@ -574,11 +581,13 @@ pub(crate) fn undo(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyho
         let u = result.map_err(|e| api(&e))?;
         let text = format!(
             "{} is back as it was before task {}\nthe folder as it was before the undo is kept \
-             as {}; to bring it back: {}",
+             as {}; to bring it back: {}\n{}\n{}",
             u.task.repo,
             u.task.id,
             short_sha(&u.saved),
-            u.recover
+            u.recover,
+            openchef_engine::service::untracked_note(),
+            openchef_engine::service::UNDO_NOTE
         );
         report(out, args.json, &u, &text)?;
         Ok(exit::OK)

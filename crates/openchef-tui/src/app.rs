@@ -34,6 +34,13 @@ pub enum Msg {
     Tasks(Vec<TaskWire>),
     /// The custom status line's output, or why it failed.
     StatusLine(Result<Vec<String>, String>),
+    /// What kind of folder `dir` is, for the empty screen (D-049).
+    FolderKind {
+        /// The folder asked about.
+        dir: String,
+        /// Its kind, for the user.
+        kind: String,
+    },
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
     /// One task's detail, for the header.
@@ -174,6 +181,9 @@ pub enum Cmd {
         /// The folder it would run in.
         cwd: String,
     },
+    /// Find out what kind of folder this is (it runs git; handled by the session off
+    /// the input loop, #105).
+    FolderKind(String),
 }
 
 /// Which pane keys go to.
@@ -234,13 +244,16 @@ pub enum Modal {
     },
 }
 
-/// A box over the panes (`/help`, `/quota`); any key closes it.
+/// A box over the panes (`/help`, `/quota`); any key closes it, except the arrows
+/// and page keys when it has more lines than the terminal shows: they scroll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Popup {
     /// Its title.
     pub title: String,
     /// Its lines.
     pub lines: Vec<String>,
+    /// Lines scrolled down.
+    pub scroll: usize,
 }
 
 /// The state of the daemon connection.
@@ -464,6 +477,42 @@ impl App {
         usize::from(self.rows.saturating_sub(8)).max(1)
     }
 
+    /// Lines a box over the panes shows at once: the panes' rows (the terminal without
+    /// header, notice, input, key and status lines) inside its border; at least one.
+    #[must_use]
+    pub fn popup_page(&self) -> usize {
+        let around = 7 + crate::footer::extra_lines(self).len() + 2;
+        usize::from(self.rows).saturating_sub(around).max(1)
+    }
+
+    /// A key while a box is open: the arrows and page keys scroll one that does not fit;
+    /// any other key, or any key on one that fits, closes it.
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: every key without a scroll binding closes the box"
+    )]
+    fn popup_key(&mut self, code: KeyCode) {
+        let page = self.popup_page();
+        let Some(p) = self.popup.as_mut() else {
+            return;
+        };
+        let last = p.lines.len().saturating_sub(page);
+        let to = match code {
+            _ if last == 0 => None,
+            KeyCode::Up => Some(p.scroll.saturating_sub(1)),
+            KeyCode::Down => Some(p.scroll.saturating_add(1)),
+            KeyCode::PageUp => Some(p.scroll.saturating_sub(page)),
+            KeyCode::PageDown => Some(p.scroll.saturating_add(page)),
+            KeyCode::Home => Some(0),
+            KeyCode::End => Some(last),
+            _ => None,
+        };
+        match to {
+            Some(to) => p.scroll = to.min(last),
+            None => self.popup = None,
+        }
+    }
+
     /// A new connection: everything is read again; it has no watches, so the opened
     /// task's is re-established.
     fn connected(&mut self) -> Vec<Cmd> {
@@ -515,6 +564,13 @@ impl App {
                 Vec::new()
             }
             Msg::StatusLine(out) => self.status_line_done(out),
+            Msg::FolderKind { dir, kind } => {
+                // An answer for a folder the user has left since is stale.
+                if dir == self.cwd {
+                    self.cwd_kind = Some(kind);
+                }
+                Vec::new()
+            }
             Msg::Connected => self.connected(),
             Msg::Disconnected(why) => {
                 self.link = Link::Down(why);
@@ -762,8 +818,9 @@ impl App {
         if quit_key {
             return self.quit_key();
         }
-        if self.popup.take().is_some() {
-            return Vec::new(); // any key closes the box
+        if self.popup.is_some() {
+            self.popup_key(k.code);
+            return Vec::new();
         }
         if self.offer.is_some() {
             return self.offer_key(k.code);
@@ -858,6 +915,7 @@ impl App {
             } else {
                 self.happenings.iter().rev().cloned().collect()
             },
+            scroll: 0,
         });
     }
 

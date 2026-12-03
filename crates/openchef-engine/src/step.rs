@@ -240,18 +240,7 @@ impl Run<'_> {
                 .await?;
             return Ok((None, TurnKind::Prompt, fresh));
         };
-        let agent = self
-            .e
-            .cfg
-            .router
-            .agent_named(&a.agent)
-            .unwrap_or_else(|| Agent {
-                name: a.agent.clone(),
-                runtime: a.runtime.clone(),
-                model: (!a.model.is_empty()).then(|| a.model.clone()),
-                pool: a.pool.clone(),
-                effort: None,
-            });
+        let agent = self.agent_of(&a);
         let seq = u32::try_from(self.store().sessions(a.id).await?.len())
             .unwrap_or(u32::MAX)
             .saturating_add(1);
@@ -338,7 +327,7 @@ impl Run<'_> {
 
     /// Parks the task: `waiting_quota` when a pool resets at a known time,
     /// `needs_attention` otherwise.
-    async fn no_agent(
+    pub(crate) async fn no_agent(
         &mut self,
         no: NoAgent,
         earliest_reset: Option<OffsetDateTime>,
@@ -695,7 +684,13 @@ impl Run<'_> {
     }
 
     /// Closes the crashed session and continues its conversation in a new process.
-    async fn resume(&self, a: &Attempt, agent: &Agent, old: Live, seq: u32) -> Result<Live, Error> {
+    pub(crate) async fn resume(
+        &self,
+        a: &Attempt,
+        agent: &Agent,
+        old: Live,
+        seq: u32,
+    ) -> Result<Live, Error> {
         let reference = old.session.session_ref().clone();
         let from = old.row;
         if let Err(e) = self.close_session(old).await {
@@ -711,7 +706,13 @@ impl Run<'_> {
             .await
     }
 
-    async fn backoff(&self, step: u32, a: &Attempt, f: &Failure, n: u32) -> Result<(), Error> {
+    pub(crate) async fn backoff(
+        &self,
+        step: u32,
+        a: &Attempt,
+        f: &Failure,
+        n: u32,
+    ) -> Result<(), Error> {
         let mut wait = Duration::from_secs(30).saturating_mul(1 << (n - 1).min(10));
         if let Some(reset) = f.resets_at {
             let until = reset - self.e.now();
@@ -798,6 +799,9 @@ impl Run<'_> {
             pool: agent.pool.clone(),
             subject: self.steps[i].title.clone(),
         };
+        if let Some(why) = self.outgrown(index).await? {
+            return self.give_up(i, a, None, &why).await;
+        }
         let sha = self
             .worktree()?
             .commit_step(self.base_commit(), &step)
@@ -839,6 +843,37 @@ impl Run<'_> {
         Ok(AttemptEnd::Verified)
     }
 
+    /// Why step `index` cannot be committed in a folder task's folder that grew past the
+    /// size guard since its baseline (#105), or `None`. A replay that finds the step's
+    /// commit already made needs no check.
+    pub(crate) async fn outgrown(&self, index: u32) -> Result<Option<String>, Error> {
+        let wt = self.worktree()?;
+        if !wt.in_place()
+            || wt
+                .find_step_commit(self.base_commit(), self.task.id.as_str(), index)
+                .await?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        Ok(self.folder_outgrown().await?.map(|why| {
+            format!(
+                "step {index} was not committed: {why} now; remove what it does not need or add it to .gitignore, then `openchef retry {}`",
+                self.task.id
+            )
+        }))
+    }
+
+    /// Why a folder task's folder has grown past the size guard since its baseline, or
+    /// `None` (always for a task worktree). A stopping daemon stops the count (#105).
+    pub(crate) async fn folder_outgrown(&self) -> Result<Option<String>, Error> {
+        match self.worktree()?.outgrown(self.shutdown).await {
+            Ok(why) => Ok(why),
+            Err(openchef_gitws::Error::Cancelled) => Err(Error::Shutdown),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Saves the attempt's partial work as a patch, resets the workspace to the last
     /// verified commit and ends the attempt so the step can fail over (§7.2).
     pub(crate) async fn exhausted(
@@ -856,7 +891,13 @@ impl Run<'_> {
         // this attempt (a crash after the reset) find the patch it saved.
         let wt = self.worktree()?;
         let (abs, rel) = patch_path(wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
-        let saved = wt.capture_patch(&abs).await? || abs.exists();
+        // The patch stages every change, so a folder grown past the size guard would be
+        // hashed into its shadow and copied into the patch: none is saved (#105).
+        let saved = if self.folder_outgrown().await?.is_some() {
+            abs.exists()
+        } else {
+            wt.capture_patch(&abs).await? || abs.exists()
+        };
         // In the user's own folder (D-049) the next agent continues in place: a reset
         // would also revert what the user changed there since the last verified state.
         if !wt.in_place() {
