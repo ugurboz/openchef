@@ -45,14 +45,19 @@ pub fn split_command(command: &str) -> Vec<String> {
     words
 }
 
-/// The edited text, or why it is not one: an editor that came back within
-/// [`AT_ONCE`] with the text unchanged opened it somewhere and did not wait (Windows 11
-/// Notepad in an open window).
+/// The edited text without a leading byte order mark, or why it is not one: an editor
+/// that came back within [`AT_ONCE`] with the text unchanged opened it somewhere and
+/// did not wait (Windows 11 Notepad in an open window).
 ///
 /// # Errors
 ///
 /// [`AT_ONCE_NOTICE`] for such an editor.
 pub fn outcome(original: &str, edited: String, took: Duration) -> Result<String, String> {
+    // Older Notepad saves UTF-8 with a byte order mark, which JSON does not allow.
+    let edited = match edited.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => edited,
+    };
     if took < AT_ONCE && edited == original {
         return Err(AT_ONCE_NOTICE.to_owned());
     }
@@ -120,7 +125,7 @@ mod tests {
         );
         assert_eq!(split_command(r"C:\tools\hx.exe"), [r"C:\tools\hx.exe"]);
         assert_eq!(split_command(r#"ed """#), ["ed", ""]);
-        assert!(split_command("   ").is_empty());
+        assert_eq!(split_command("   "), Vec::<String>::new());
     }
 
     #[test]
@@ -135,6 +140,20 @@ mod tests {
             outcome("plan", "plan".into(), Duration::from_secs(5)),
             Ok("plan".into()),
             "looked at and left unchanged"
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_dropped() {
+        let slow = Duration::from_secs(5);
+        assert_eq!(
+            outcome("{}", "\u{feff}{\"a\":1}".into(), slow),
+            Ok("{\"a\":1}".into())
+        );
+        assert_eq!(
+            outcome("{}", "\u{feff}{}".into(), Duration::from_millis(10)),
+            Err(AT_ONCE_NOTICE.to_owned()),
+            "a mark alone is no edit"
         );
     }
 }

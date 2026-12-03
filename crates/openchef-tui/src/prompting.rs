@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use openchef_api::{QuotaResult, RunParams};
 
-use crate::app::{App, Cmd, Popup};
+use crate::app::{App, Cmd, Focus, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
 
 impl App {
@@ -53,6 +53,22 @@ impl App {
             KeyCode::Down => self.input.recall(false),
             _ => {}
         }
+        Vec::new()
+    }
+
+    /// A paste (R6.6): one line, into a question's answer box when one is open,
+    /// otherwise into the input. It never submits and never picks a choice.
+    pub(crate) fn paste(&mut self, text: &str) -> Vec<Cmd> {
+        let line = crate::keys::one_line(text);
+        if line.is_empty() || self.popup.is_some() {
+            return Vec::new();
+        }
+        if self.modal.is_some() {
+            self.paste_answer(&line);
+            return Vec::new();
+        }
+        self.focus = Focus::Input;
+        self.edited_with(|l| line.chars().for_each(|c| l.insert(c)));
         Vec::new()
     }
 

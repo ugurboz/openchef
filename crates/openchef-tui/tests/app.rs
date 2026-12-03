@@ -1449,3 +1449,119 @@ fn cd_asks_for_the_folder_kind() {
         Some("folder — changes tracked by OpenChef")
     );
 }
+
+/// R6.6: `text` as a Turkish Q keyboard sends it on Windows: the characters that need
+/// `AltGr` arrive with `ctrl+alt`, and every key has a release.
+fn turkish_keys(text: &str) -> Vec<KeyEvent> {
+    use crossterm::event::KeyEventKind;
+    let altgr = ['\\', '@', '#', '$', '{', '}', '[', ']', '|', '~', '€'];
+    text.chars()
+        .flat_map(|c| {
+            let mods = if altgr.contains(&c) {
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            } else {
+                KeyModifiers::NONE
+            };
+            [
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Press),
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Release),
+            ]
+        })
+        .collect()
+}
+
+/// Feeds `text` through the Windows key rules, as the input thread does.
+fn type_on_windows(app: &mut App, text: &str) {
+    let mut keys = openchef_tui::keys::Normaliser::new(openchef_tui::keys::Platform::Windows);
+    for k in turkish_keys(text) {
+        if let Some(k) = keys.key(k) {
+            app.update(Msg::Key(k));
+        }
+    }
+}
+
+/// R6.6 risk 1: `AltGr` characters land in the input from every focus, once each.
+#[test]
+fn altgr_characters_are_typed_from_every_focus() {
+    for focus in [Focus::Input, Focus::List, Focus::Task, Focus::Agents] {
+        let mut app = connected();
+        app.focus = focus;
+        type_on_windows(&mut app, r"C:\work @a #1 {x} [y] | ~ $ €");
+        assert_eq!(
+            app.input.text(),
+            r"C:\work @a #1 {x} [y] | ~ $ €",
+            "from {focus:?}"
+        );
+        assert_eq!(app.focus, Focus::Input);
+    }
+}
+
+/// R6.6 risk 1: a question's answer box takes `AltGr` characters too.
+#[test]
+fn altgr_characters_reach_a_question_answer() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which path?",
+        &[],
+    )]));
+    type_on_windows(&mut app, r"C:\data @prod");
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open: {:?}", app.modal);
+    };
+    assert_eq!(answer.text(), r"C:\data @prod");
+}
+
+/// R6.6 risk 2: a paste becomes one line in the input and starts nothing.
+#[test]
+fn a_paste_is_one_line_and_never_submits() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Paste("a\nb\r\nc\n".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c");
+    app.focus = Focus::List;
+    assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c d", "from another focus too");
+    assert_eq!(app.focus, Focus::Input);
+
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which database?",
+        &["sqlite", "postgres"],
+    )]));
+    assert_eq!(
+        app.update(Msg::Paste("1\n".into())),
+        Vec::new(),
+        "a pasted digit picks no option"
+    );
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open");
+    };
+    assert_eq!(answer.text(), "1");
+}
+
+/// R6.6 risk 2: a permission request takes choices only; a paste there does nothing.
+#[test]
+fn a_paste_at_a_permission_request_does_nothing() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        9,
+        "command",
+        "rm -rf build",
+        &[],
+    )]));
+    assert_eq!(app.update(Msg::Paste("1".into())), Vec::new());
+    assert!(app.modal.is_some(), "still waiting for a choice");
+}
+
+/// R6.6 risk 4: conhost's resize carries the buffer size (9001 rows); the page is the
+/// height actually drawn.
+#[test]
+fn the_page_is_the_drawn_height() {
+    let mut app = connected();
+    app.update(Msg::Resize(9002));
+    let mut t = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    openchef_tui::view::draw(&mut t, &mut app).unwrap();
+    assert_eq!(app.rows, 30);
+}

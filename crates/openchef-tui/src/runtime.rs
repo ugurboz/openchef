@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Error;
 use crate::app::{App, Cmd, LIST_LIMIT, Msg};
+use crate::keys::{Normaliser, Paster, Platform};
 
 /// Dials the daemon (starting it when needed, as the CLI does); the error is for the
 /// user.
@@ -76,9 +77,7 @@ where
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = async {
         loop {
-            terminal
-                .draw(|f| crate::view::view(&app, f))
-                .map_err(|e| Error::Terminal(e.to_string()))?;
+            crate::view::draw(terminal, &mut app).map_err(|e| Error::Terminal(e.to_string()))?;
             let first = tokio::select! {
                 m = messages.recv() => m,
                 _ = tick.tick() => Some(Msg::Tick),
@@ -430,6 +429,8 @@ impl Input {
         let thread = std::thread::Builder::new()
             .name("openchef-tui-input".into())
             .spawn(move || {
+                let mut keys = Normaliser::new(Platform::current());
+                let mut paster = Paster::default();
                 while !flag.load(Ordering::Relaxed) {
                     if hold.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(50));
@@ -441,14 +442,13 @@ impl Input {
                         Ok(true) => {}
                         Err(_) => return,
                     }
-                    let msg = match crossterm::event::read() {
-                        Ok(TermEvent::Key(k)) => Msg::Key(k),
-                        Ok(TermEvent::Resize(_, rows)) => Msg::Resize(rows),
-                        Ok(_) => continue,
-                        Err(_) => return,
-                    };
-                    if sender.blocking_send(msg).is_err() {
+                    let Some(msgs) = read_burst(&mut keys, &mut paster) else {
                         return;
+                    };
+                    for msg in msgs {
+                        if sender.blocking_send(msg).is_err() {
+                            return;
+                        }
                     }
                 }
             })
@@ -464,6 +464,48 @@ impl Input {
     #[must_use]
     pub fn pause_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.paused)
+    }
+}
+
+/// Reads every event already waiting (one burst): keys through the normaliser, a
+/// paste (bracketed on unix, a burst of keys on Windows, R6.6) as one message, and a
+/// resize with the window's rows. `None` when the terminal cannot be read.
+#[allow(
+    clippy::wildcard_enum_match_arm,
+    reason = "crossterm's Event: focus and mouse events are not used"
+)]
+fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
+    let mut out = Vec::new();
+    let mut burst = Vec::new();
+    loop {
+        match crossterm::event::read().ok()? {
+            TermEvent::Key(k) => burst.extend(keys.key(k)),
+            TermEvent::Paste(text) => {
+                out.extend(keys_to_msgs(paster, std::mem::take(&mut burst)));
+                out.push(Msg::Paste(text));
+            }
+            // Windows reports the console buffer's size; the window is what is drawn.
+            TermEvent::Resize(_, rows) => {
+                out.extend(keys_to_msgs(paster, std::mem::take(&mut burst)));
+                let window = crossterm::terminal::size().map_or(rows, |(_, r)| r);
+                out.push(Msg::Resize(window));
+            }
+            _ => {}
+        }
+        if !crossterm::event::poll(Duration::ZERO).ok()? {
+            break;
+        }
+    }
+    out.extend(keys_to_msgs(paster, burst));
+    Some(out)
+}
+
+/// A burst's keys as messages: on Windows, which cannot mark a paste, a burst that is
+/// a paste becomes one; on unix a paste arrives bracketed and keys stay keys.
+fn keys_to_msgs(paster: &mut Paster, keys: Vec<crossterm::event::KeyEvent>) -> Vec<Msg> {
+    match Platform::current() {
+        Platform::Windows => paster.burst(keys, Instant::now()),
+        Platform::Unix => keys.into_iter().map(Msg::Key).collect(),
     }
 }
 
@@ -520,43 +562,17 @@ fn system_editor(paused: Arc<AtomicBool>) -> Editor {
         // Let the input thread finish its current poll before the editor reads keys.
         std::thread::sleep(Duration::from_millis(120));
         restore();
-        let result = run_editor(text);
-        let back = crossterm::terminal::enable_raw_mode().and_then(|()| {
-            crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
-        });
+        let result = crate::editor::run(text);
+        let back = crossterm::terminal::enable_raw_mode()
+            .and_then(|()| {
+                crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+            })
+            .map_err(|e| Error::Terminal(e.to_string()))
+            .and_then(|()| bracketed_paste());
         paused.store(false, Ordering::Relaxed);
         back.map_err(|e| format!("terminal: {e}"))?;
         result
     })
-}
-
-fn run_editor(text: &str) -> Result<String, String> {
-    let default = if cfg!(windows) { "notepad" } else { "vi" };
-    let command = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| default.to_owned());
-    let mut words = command.split_whitespace();
-    let program = words.next().unwrap_or(default);
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let file = std::env::temp_dir().join(format!(
-        "openchef-plan-{}-{unique}.json",
-        std::process::id()
-    ));
-    std::fs::write(&file, text).map_err(|e| format!("write {}: {e}", file.display()))?;
-    let status = std::process::Command::new(program)
-        .args(words)
-        .arg(&file)
-        .status();
-    let read = std::fs::read_to_string(&file);
-    // The temporary file is ours; failing to remove it leaves only clutter.
-    drop(std::fs::remove_file(&file));
-    match status {
-        Ok(s) if s.success() => read.map_err(|e| format!("read the plan back: {e}")),
-        Ok(s) => Err(format!("{program} exited with {s}")),
-        Err(e) => Err(format!("start {program}: {e}")),
-    }
 }
 
 impl Drop for Input {
@@ -576,6 +592,11 @@ pub struct TerminalGuard;
 /// Leaves raw mode and the alternate screen; errors are ignored because there is no
 /// better terminal to report them on.
 fn restore() {
+    #[cfg(unix)]
+    drop(crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::DisableBracketedPaste
+    ));
     drop(crossterm::terminal::disable_raw_mode());
     drop(crossterm::execute!(
         std::io::stdout(),
@@ -601,8 +622,27 @@ impl TerminalGuard {
         let guard = Self;
         crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
             .map_err(|e| Error::Terminal(format!("alternate screen: {e}")))?;
+        bracketed_paste()?;
         Ok(guard)
     }
+}
+
+/// Unix terminals mark a paste when asked, so it never reads as typed keys; Windows
+/// consoles cannot (crossterm refuses there), and the input thread finds pastes as
+/// bursts instead.
+#[cfg(unix)]
+fn bracketed_paste() -> Result<(), Error> {
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)
+        .map_err(|e| Error::Terminal(format!("bracketed paste: {e}")))
+}
+
+#[cfg(not(unix))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the unix one, which can fail"
+)]
+const fn bracketed_paste() -> Result<(), Error> {
+    Ok(())
 }
 
 impl Drop for TerminalGuard {

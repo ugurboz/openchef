@@ -55,7 +55,10 @@ pub const STATES: &[(&str, &[char])] = &[
     ("transcript status", &['◆', '✔', '⏸', '!', '✖']),
     ("verification", &['▶', '✓', '✗']),
     ("stage tree", &['●', '◉', '○', '·']),
-    ("transcript marker", &['▸', '◇', '◉', '⇢', '⎿', '●', '·', '?']),
+    (
+        "transcript marker",
+        &['▸', '◇', '◉', '⇢', '⎿', '●', '·', '?'],
+    ),
     ("quota", &['█', '░', '↻', '⏸', '◉']),
 ];
 
@@ -93,7 +96,11 @@ impl Glyphs {
 /// Unicode on macOS and Linux, in Windows Terminal (`WT_SESSION`) and in VS Code
 /// (`TERM_PROGRAM=vscode`), and the console set elsewhere on Windows (conhost).
 #[must_use]
-pub fn resolve(choice: GlyphChoice, platform: Platform, env: impl Fn(&str) -> Option<String>) -> Glyphs {
+pub fn resolve(
+    choice: GlyphChoice,
+    platform: Platform,
+    env: impl Fn(&str) -> Option<String>,
+) -> Glyphs {
     match choice {
         GlyphChoice::Unicode => Glyphs::Unicode,
         GlyphChoice::Console => Glyphs::Console,
@@ -119,7 +126,11 @@ mod tests {
     use super::{Glyphs, Platform, resolve};
 
     fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
-        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+        move |k| {
+            vars.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
     }
 
     #[test]

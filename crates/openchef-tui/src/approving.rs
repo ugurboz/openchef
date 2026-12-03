@@ -204,6 +204,21 @@ impl App {
         }
     }
 
+    /// Pasted `line` goes into the open question's answer box; other boxes take choices
+    /// only, so a paste there does nothing.
+    pub(crate) fn paste_answer(&mut self, line: &str) {
+        let Some(Modal::Approvals { index, answer }) = &mut self.modal else {
+            return;
+        };
+        let question = self
+            .approvals
+            .get(*index)
+            .is_some_and(|a| a.kind == ApprovalKind::Question);
+        if question {
+            line.chars().for_each(|c| answer.insert(c));
+        }
+    }
+
     /// Whether `k` is a letter typed at a box whose choices are digits: a permission
     /// request or a plan (a question's box takes text).
     fn types_through(&self, k: KeyEvent) -> bool {

@@ -24,6 +24,8 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
+    /// Text was pasted (R6.6): it goes into the input as one line and never submits.
+    Paste(String),
     /// One second passed.
     Tick,
     /// The connection to the daemon is up.
@@ -554,6 +556,7 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
             Msg::Key(k) => self.key(k),
+            Msg::Paste(text) => self.paste(&text),
             Msg::Resize(rows) => {
                 self.rows = rows;
                 Vec::new()

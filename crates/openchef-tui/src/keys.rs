@@ -1,5 +1,5 @@
 //! Keys as the TUI wants them, whatever the terminal sends (R6.6, D-058): one key per
-//! press, AltGr characters as typed, and a paste as one message that never submits.
+//! press, `AltGr` characters as typed, and a paste as one message that never submits.
 //! Pure: the input thread runs it on what crossterm reads, the tests on recorded keys.
 
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use crate::app::Msg;
 /// runs the Windows rules too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
-    /// Windows: AltGr arrives as `ctrl+alt`, and every key has a release.
+    /// Windows: `AltGr` arrives as `ctrl+alt`, and every key has a release.
     Windows,
     /// macOS, Linux and the other unixes.
     Unix,
@@ -35,7 +35,7 @@ const HELD_MAX: usize = 16;
 
 /// Turns key events into the keys the TUI acts on: presses and repeats pass, releases
 /// are dropped, except the release that is the only event of a character typed as an
-/// Alt+numpad code; on Windows AltGr (`ctrl+alt` with a character that is not an ASCII
+/// Alt+numpad code; on Windows `AltGr` (`ctrl+alt` with a character that is not an ASCII
 /// letter or digit) becomes the plain character.
 #[derive(Debug, Clone)]
 pub struct Normaliser {
@@ -71,7 +71,8 @@ impl Normaliser {
                 if self.held.is_empty() {
                     // No key is down: a character typed as an Alt code (Windows sends
                     // it only as the release of Alt).
-                    let mut typed = KeyEvent::new_with_kind(k.code, k.modifiers, KeyEventKind::Press);
+                    let mut typed =
+                        KeyEvent::new_with_kind(k.code, k.modifiers, KeyEventKind::Press);
                     typed.modifiers.remove(KeyModifiers::ALT);
                     return Some(typed);
                 }
@@ -98,7 +99,7 @@ impl Normaliser {
         self.held.push(c);
     }
 
-    /// Windows reports AltGr as `ctrl+alt`; no binding uses `ctrl+alt`, so a character
+    /// Windows reports `AltGr` as `ctrl+alt`; no binding uses `ctrl+alt`, so a character
     /// that is not an ASCII letter or digit with both is a typed character.
     fn altgr(&self, mut k: KeyEvent) -> KeyEvent {
         let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
@@ -219,11 +220,8 @@ mod tests {
         let mut n = Normaliser::new(Platform::Windows);
         let a = press(KeyCode::Char('a'), KeyModifiers::NONE);
         assert_eq!(n.key(a), Some(a));
-        let repeat = KeyEvent::new_with_kind(
-            KeyCode::Char('a'),
-            KeyModifiers::NONE,
-            KeyEventKind::Repeat,
-        );
+        let repeat =
+            KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Repeat);
         assert_eq!(n.key(repeat), Some(repeat));
         assert_eq!(n.key(release(KeyCode::Char('a'), KeyModifiers::NONE)), None);
         assert_eq!(n.key(release(KeyCode::Enter, KeyModifiers::NONE)), None);
@@ -237,19 +235,34 @@ mod tests {
             Some(press(KeyCode::Char('é'), KeyModifiers::NONE))
         );
         // A release whose character changed (shift let go first) is still a release.
-        assert!(n.key(press(KeyCode::Char('!'), KeyModifiers::SHIFT)).is_some());
+        assert!(
+            n.key(press(KeyCode::Char('!'), KeyModifiers::SHIFT))
+                .is_some()
+        );
         assert_eq!(n.key(release(KeyCode::Char('1'), KeyModifiers::NONE)), None);
-        assert!(n.key(press(KeyCode::Char('A'), KeyModifiers::SHIFT)).is_some());
+        assert!(
+            n.key(press(KeyCode::Char('A'), KeyModifiers::SHIFT))
+                .is_some()
+        );
         assert_eq!(n.key(release(KeyCode::Char('a'), KeyModifiers::NONE)), None);
         // Overlapping keys: both releases are matched.
-        assert!(n.key(press(KeyCode::Char('x'), KeyModifiers::NONE)).is_some());
-        assert!(n.key(press(KeyCode::Char('y'), KeyModifiers::NONE)).is_some());
+        assert!(
+            n.key(press(KeyCode::Char('x'), KeyModifiers::NONE))
+                .is_some()
+        );
+        assert!(
+            n.key(press(KeyCode::Char('y'), KeyModifiers::NONE))
+                .is_some()
+        );
         assert_eq!(n.key(release(KeyCode::Char('x'), KeyModifiers::NONE)), None);
         assert_eq!(n.key(release(KeyCode::Char('y'), KeyModifiers::NONE)), None);
-        assert!(n.key(release(KeyCode::Char('z'), KeyModifiers::NONE)).is_some());
+        assert!(
+            n.key(release(KeyCode::Char('z'), KeyModifiers::NONE))
+                .is_some()
+        );
     }
 
-    /// Risk 1: the AltGr characters of a Turkish Q keyboard.
+    /// Risk 1: the `AltGr` characters of a Turkish Q keyboard.
     #[test]
     fn altgr_characters_are_typed_on_windows_and_untouched_on_unix() {
         for c in ['@', '\\', '{', '}', '[', ']', '|', '~', '#', '$', '€'] {
