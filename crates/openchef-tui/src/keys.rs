@@ -155,11 +155,26 @@ impl Paster {
 )]
 fn pasted(keys: &[KeyEvent], tail: bool) -> Option<String> {
     let plain = |k: &KeyEvent| (k.modifiers - KeyModifiers::SHIFT).is_empty();
+    // A pasted CR is a plain `enter`; a pasted LF reaches a console as `ctrl+j` or
+    // `ctrl+enter` (`ConPTY`, conhost). CR, LF and CR LF are each one line break.
+    let ctrl = |k: &KeyEvent| k.modifiers - KeyModifiers::SHIFT == KeyModifiers::CONTROL;
+    let cr = |k: &KeyEvent| k.code == KeyCode::Enter && plain(k);
+    let lf = |k: &KeyEvent| (k.code == KeyCode::Enter || k.code == KeyCode::Char('j')) && ctrl(k);
     let mut text = String::new();
     let mut printable = 0usize;
     let mut after_enter = false;
     let mut enter_then_char = false;
+    let mut after_cr = false;
     for k in keys {
+        if cr(k) || lf(k) {
+            if !(after_cr && lf(k)) {
+                text.push('\n');
+            }
+            after_cr = cr(k);
+            after_enter = true;
+            continue;
+        }
+        after_cr = false;
         if !plain(k) {
             return None;
         }
@@ -168,10 +183,6 @@ fn pasted(keys: &[KeyEvent], tail: bool) -> Option<String> {
                 text.push(c);
                 printable += 1;
                 enter_then_char |= after_enter;
-            }
-            KeyCode::Enter => {
-                text.push('\n');
-                after_enter = true;
             }
             KeyCode::Tab => text.push('\t'),
             _ => return None,
@@ -319,6 +330,30 @@ mod tests {
             p.burst(typed("Fix the login bug\n"), now),
             [Msg::Paste("Fix the login bug\n".into())],
             "a long line with its newline"
+        );
+    }
+
+    /// A console delivers a pasted LF as `ctrl+j` (`ConPTY`) or `ctrl+enter`: still a
+    /// line break of the paste, never a shortcut that makes the burst typed keys.
+    #[test]
+    fn a_console_line_feed_is_a_line_break() {
+        let now = Instant::now();
+        let ctrl = KeyModifiers::CONTROL;
+        let mut keys = typed("first line\n");
+        keys.push(press(KeyCode::Char('j'), ctrl));
+        keys.extend(typed("second"));
+        keys.push(press(KeyCode::Enter, ctrl));
+        keys.extend(typed("third"));
+        assert_eq!(
+            Paster::default().burst(keys, now),
+            [Msg::Paste("first line\nsecond\nthird".into())],
+            "CR LF is one line break"
+        );
+        let alone = vec![press(KeyCode::Char('j'), ctrl)];
+        assert_eq!(
+            Paster::default().burst(alone.clone(), now),
+            alone.into_iter().map(Msg::Key).collect::<Vec<_>>(),
+            "a typed ctrl+j stays a key"
         );
     }
 
