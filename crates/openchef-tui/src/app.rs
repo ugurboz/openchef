@@ -1032,6 +1032,13 @@ impl App {
     /// when it is not still running.
     fn tick(&mut self) -> Vec<Cmd> {
         self.ticks += 1;
+        // The exit hint leaves with its window: a press after it only warns again (#151).
+        if self.since(self.quit_armed).is_some_and(|d| d > QUIT_WINDOW) {
+            self.quit_armed = None;
+            if self.notice.as_deref() == Some(QUIT_HINT) {
+                self.notice = None;
+            }
+        }
         let mut cmds = self.refresh();
         let observed = self.quota.as_ref().is_some_and(|q| !q.pools.is_empty());
         let every = if observed {
