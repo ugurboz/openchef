@@ -118,6 +118,10 @@ async fn services(
         agents: cfg.agents.keys().cloned().collect(),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    methods.extend(crate::projects::project_methods(
+        service.clone(),
+        &cfg.workspace.roots,
+    ));
     methods.extend(crate::settings::settings_methods(
         router,
         cfg.clone(),
