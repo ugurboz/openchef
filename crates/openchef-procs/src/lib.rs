@@ -19,6 +19,9 @@
 #![allow(unsafe_code)]
 
 mod awake;
+#[cfg(windows)]
+pub mod conpty;
+pub mod console;
 mod error;
 mod process;
 mod sys;

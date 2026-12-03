@@ -11,8 +11,8 @@ use toml::de::{DeTable, DeValue};
 
 use crate::Error;
 use crate::model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Layout, Phase, PhaseRouting,
-    PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
+    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, GlyphChoice, Layout, Phase,
+    PhaseRouting, PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
 use crate::models::{Column, Models, Pin, Target};
 
@@ -137,6 +137,8 @@ struct RawTui {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    glyphs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     statusline: Option<RawStatusLine>,
 }
 
@@ -148,7 +150,7 @@ struct RawStatusLine {
 
 impl RawTui {
     const fn is_empty(&self) -> bool {
-        self.layout.is_none() && self.statusline.is_none()
+        self.layout.is_none() && self.glyphs.is_none() && self.statusline.is_none()
     }
 }
 
@@ -319,7 +321,11 @@ const MODELS: Schema = Schema::Keys(&[
     ("balanced", Schema::Named(&PIN)),
     ("quality", Schema::Named(&PIN)),
 ]);
-const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf), ("statusline", STATUS_LINE)]);
+const TUI: Schema = Schema::Keys(&[
+    ("layout", Schema::Leaf),
+    ("glyphs", Schema::Leaf),
+    ("statusline", STATUS_LINE),
+]);
 const UNATTENDED: Schema = Schema::Keys(&[
     ("routine", Schema::Leaf),
     ("critical", Schema::Leaf),
@@ -832,6 +838,13 @@ fn validate_tui(raw: &RawTui, p: &mut Problems) -> Tui {
     {
         tui.layout = layout;
     }
+    if let Some(glyphs) = raw
+        .glyphs
+        .as_deref()
+        .and_then(|v| p.one_of("tui.glyphs", v, GlyphChoice::ALL))
+    {
+        tui.glyphs = glyphs;
+    }
     if let Some(s) = &raw.statusline {
         if s.command.trim().is_empty() {
             p.add("tui.statusline.command: must not be empty");
@@ -1045,6 +1058,8 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         },
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
+            glyphs: (config.tui.glyphs != GlyphChoice::default())
+                .then(|| config.tui.glyphs.to_string()),
             statusline: config
                 .tui
                 .statusline

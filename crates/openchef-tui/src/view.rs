@@ -79,6 +79,22 @@ fn rule(width: u16) -> Line<'static> {
     Line::styled("─".repeat(usize::from(width)), dim())
 }
 
+/// Draws `app` on `terminal` and takes the page size from the height drawn: on Windows
+/// a resize event carries the console buffer's size, thousands of rows in conhost,
+/// not the window's (R6.6).
+///
+/// # Errors
+///
+/// When the terminal cannot be drawn on.
+pub fn draw<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+    app: &mut App,
+) -> Result<(), B::Error> {
+    let area = terminal.draw(|f| view(app, f))?.area;
+    app.rows = area.height;
+    Ok(())
+}
+
 /// Draws `app`: header, centre and right column, notice line, input between two rules,
 /// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
@@ -128,6 +144,7 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
             cell.bg = Color::Reset;
         }
     }
+    app.glyphs.apply(f.buffer_mut());
 }
 
 /// `◉ OpenChef · <dir>` on the left, the daemon and the counts on the right; the

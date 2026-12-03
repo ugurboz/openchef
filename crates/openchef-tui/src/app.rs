@@ -24,6 +24,11 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
+    /// Text was pasted (R6.6): it goes into the input as one line and never submits.
+    Paste(String),
+    /// The console asks the session to end (`ctrl+break`, its window closing): leave
+    /// as `/quit` does, so the terminal is restored (R6.6).
+    Leave,
     /// One second passed.
     Tick,
     /// The connection to the daemon is up.
@@ -377,6 +382,8 @@ pub struct App {
     pub status_busy: bool,
     /// Draw without colours (`NO_COLOR`); states stay readable through their glyphs.
     pub no_color: bool,
+    /// The glyphs the screen is drawn with (`[tui] glyphs`, R6.6).
+    pub glyphs: crate::glyphs::Glyphs,
     /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
     /// newest shows above the input.
     pub happenings: Vec<String>,
@@ -453,6 +460,7 @@ impl Default for App {
             status_busy: false,
             happenings: Vec::new(),
             no_color: false,
+            glyphs: crate::glyphs::Glyphs::Unicode,
         }
     }
 }
@@ -568,6 +576,11 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
             Msg::Key(k) => self.key(k),
+            Msg::Paste(text) => self.paste(&text),
+            Msg::Leave => {
+                self.quit = true;
+                Vec::new()
+            }
             Msg::Resize(rows) => {
                 self.rows = rows;
                 Vec::new()
@@ -934,7 +947,7 @@ impl App {
     }
 
     /// `ctrl+o`: the opened task's debate view instead of its events, and back.
-    fn toggle_debate(&mut self) {
+    pub(crate) fn toggle_debate(&mut self) {
         let Some(o) = self.opened.as_mut() else {
             self.notice = Some("open a task to see its debate".to_owned());
             return;

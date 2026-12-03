@@ -521,10 +521,10 @@ fn a_long_popup_scrolls() {
     typed(&mut app, "/help");
     let lines = app.popup.as_ref().unwrap().lines.len();
     let first = screen(&app, 100, 24);
-    assert!(!first.contains("ctrl+c twice to leave"), "{first}");
+    assert!(!first.contains("ctrl+c twice /quit"), "{first}");
     app.update(key(KeyCode::End));
     let last = screen(&app, 100, 24);
-    assert!(last.contains("ctrl+c twice to leave"), "{last}");
+    assert!(last.contains("ctrl+c twice /quit"), "{last}");
     assert!(last.contains("/quit"), "{last}");
     assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
     app.update(key(KeyCode::PageUp));
@@ -1231,6 +1231,40 @@ fn the_status_line_command_runs_once_at_a_time() {
     );
 }
 
+/// R6.6 (D-058): conhost's look, the console glyph set with `no_color`; the same
+/// screens as `wide_screen`, `agent_layouts` and `footer`, drawn without a colour.
+#[test]
+fn console_glyphs_without_colour() {
+    let console = |mut app: App| {
+        app.glyphs = openchef_tui::glyphs::Glyphs::Console;
+        app.no_color = true;
+        app
+    };
+    let app = console(live());
+    insta::assert_snapshot!("wide_screen_console", screen(&app, 100, 16));
+    assert_colourless(&app, 100, 16);
+    let mut app = console(with_agents());
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("agents_grid_console", screen(&app, 140, 24));
+    assert_colourless(&app, 140, 24);
+    app.options.permissions = Some("acceptEdits".into());
+    app.status_extra = vec!["⎇ main · +14 −3".into()];
+    let footer = screen(&app, 120, 24);
+    let tail: Vec<&str> = footer.lines().rev().take(6).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    insta::assert_snapshot!("footer_accept_edits_console", tail.join("\n"));
+}
+
+/// Every cell of `app` drawn at `w`×`h` keeps the terminal's own colours.
+fn assert_colourless(app: &App, w: u16, h: u16) {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let reset = ratatui::style::Color::Reset;
+    for cell in &t.backend().buffer().content {
+        assert_eq!((cell.fg, cell.bg), (reset, reset), "{:?}", cell.symbol());
+    }
+}
+
 #[test]
 fn footer() {
     let mut app = with_agents();
@@ -1509,8 +1543,35 @@ fn the_model_picker_edits_and_applies_the_matrix() {
         cmds.as_slice(),
         [Cmd::SetSettings { persist: true, .. }]
     ));
+    // R6.6: `s` alone saves too, for terminals that keep ctrl+s.
+    assert!(matches!(
+        app.update(key(KeyCode::Char('s'))).as_slice(),
+        [Cmd::SetSettings { persist: true, .. }]
+    ));
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
+}
+
+/// R6.6 risk 9: every ctrl key has a slash command, for terminals that keep the key.
+#[test]
+fn ctrl_keys_have_slash_commands() {
+    let mut app = connected();
+    let side = app.side;
+    typed(&mut app, "/side");
+    assert_eq!(app.side, !side, "/side is ctrl+b");
+    typed(&mut app, "/events");
+    assert_eq!(
+        app.popup.as_ref().map(|p| p.title.as_str()),
+        Some("events"),
+        "/events is ctrl+e"
+    );
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/debate");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("open a task to see its debate"),
+        "/debate is ctrl+o"
+    );
 }
 
 #[test]
@@ -1621,6 +1682,133 @@ fn cd_asks_for_the_folder_kind() {
         app.cwd_kind.as_deref(),
         Some("folder — changes tracked by OpenChef")
     );
+}
+
+/// R6.6: `text` as a Turkish Q keyboard sends it on Windows: the characters that need
+/// `AltGr` arrive with `ctrl+alt`, and every key has a release.
+fn turkish_keys(text: &str) -> Vec<KeyEvent> {
+    use crossterm::event::KeyEventKind;
+    let altgr = ['\\', '@', '#', '$', '{', '}', '[', ']', '|', '~', '€'];
+    text.chars()
+        .flat_map(|c| {
+            let mods = if altgr.contains(&c) {
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            } else {
+                KeyModifiers::NONE
+            };
+            [
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Press),
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Release),
+            ]
+        })
+        .collect()
+}
+
+/// Feeds `text` through the Windows key rules, as the input thread does.
+fn type_on_windows(app: &mut App, text: &str) {
+    let mut keys = openchef_tui::keys::Normaliser::new(openchef_tui::keys::Platform::Windows);
+    for k in turkish_keys(text) {
+        if let Some(k) = keys.key(k) {
+            app.update(Msg::Key(k));
+        }
+    }
+}
+
+/// R6.6 risk 1: `AltGr` characters land in the input from every focus, once each.
+#[test]
+fn altgr_characters_are_typed_from_every_focus() {
+    for focus in [Focus::Input, Focus::List, Focus::Task, Focus::Agents] {
+        let mut app = connected();
+        app.focus = focus;
+        type_on_windows(&mut app, r"C:\work @a #1 {x} [y] | ~ $ €");
+        assert_eq!(
+            app.input.text(),
+            r"C:\work @a #1 {x} [y] | ~ $ €",
+            "from {focus:?}"
+        );
+        assert_eq!(app.focus, Focus::Input);
+    }
+}
+
+/// R6.6 risk 1: a question's answer box takes `AltGr` characters too.
+#[test]
+fn altgr_characters_reach_a_question_answer() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which path?",
+        &[],
+    )]));
+    type_on_windows(&mut app, r"C:\data @prod");
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open: {:?}", app.modal);
+    };
+    assert_eq!(answer.text(), r"C:\data @prod");
+}
+
+/// R6.6 risk 2: a paste becomes one line in the input and starts nothing.
+#[test]
+fn a_paste_is_one_line_and_never_submits() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Paste("a\nb\r\nc\n".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c");
+    app.focus = Focus::List;
+    assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c d", "from another focus too");
+    assert_eq!(app.focus, Focus::Input);
+
+    // The box waits while the input holds text.
+    app.update(ctrl('u'));
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which database?",
+        &["sqlite", "postgres"],
+    )]));
+    assert_eq!(
+        app.update(Msg::Paste("1\n".into())),
+        Vec::new(),
+        "a pasted digit picks no option"
+    );
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open");
+    };
+    assert_eq!(answer.text(), "1");
+}
+
+/// R6.6 risk 2: a permission request takes choices only; a paste there does nothing.
+#[test]
+fn a_paste_at_a_permission_request_does_nothing() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        9,
+        "command",
+        "rm -rf build",
+        &[],
+    )]));
+    assert_eq!(app.update(Msg::Paste("1".into())), Vec::new());
+    assert!(app.modal.is_some(), "still waiting for a choice");
+}
+
+/// R6.6 risk 4: conhost's resize carries the buffer size (9001 rows); the page is the
+/// height actually drawn.
+#[test]
+fn the_page_is_the_drawn_height() {
+    let mut app = connected();
+    app.update(Msg::Resize(9002));
+    let mut t = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    openchef_tui::view::draw(&mut t, &mut app).unwrap();
+    assert_eq!(app.rows, 30);
+}
+
+/// R6.6 risk 8: `ctrl+break` or closing the console ends the session as `/quit` does,
+/// so the terminal is restored.
+#[test]
+fn the_console_can_end_the_session() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Leave), Vec::new());
+    assert!(app.quit);
 }
 
 /// #146: once a plan is answered its box stays closed while the task list still says

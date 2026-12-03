@@ -125,11 +125,27 @@ openchef_core::string_enum! {
     }
 }
 
+openchef_core::string_enum! {
+    /// Which glyphs the TUI draws states with (D-058).
+    #[derive(Default)]
+    pub enum GlyphChoice: "tui glyphs" {
+        /// Unicode glyphs, except in a Windows console whose font may lack them.
+        #[default]
+        Auto => "auto",
+        /// Unicode glyphs everywhere (R6.7's look).
+        Unicode => "unicode",
+        /// Only glyphs that Consolas, the Windows console font, has.
+        Console => "console",
+    }
+}
+
 /// Terminal UI preferences (`[tui]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tui {
     /// The layout the TUI opens with.
     pub layout: Layout,
+    /// The glyph set the TUI draws with (`[tui] glyphs`).
+    pub glyphs: GlyphChoice,
     /// A command whose output is shown under the status line, as Claude Code's
     /// `statusLine` (`[tui.statusline] command`).
     pub statusline: Option<String>,
