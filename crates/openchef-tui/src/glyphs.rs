@@ -32,6 +32,8 @@ pub const TABLE: &[(char, char)] = &[
     ('✗', '×'),
     ('✖', '×'),
     ('⚠', '!'),
+    // The chosen option in a request's box (D-056).
+    ('❯', '›'),
     // Runtime marks.
     ('✻', '*'),
     ('◆', '♦'),
