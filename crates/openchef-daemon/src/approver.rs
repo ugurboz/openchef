@@ -287,9 +287,30 @@ impl PolicyApprover {
             classes.classify_with(&permission_request(request), &self.eval)
         };
         let reason = open.reason.as_str();
+        // D-055: the user's own ask rules, mode changes and paths their deny rules or
+        // OpenChef's protections refuse still wait for them.
+        let waived = class.risk == Risk::Critical
+            && classes.full_responsibility()
+            && request.kind != RequestKind::ModeChange
+            && open.rule.is_none()
+            && classes
+                .refused_path(&permission_request(request), &self.eval)
+                .is_none();
         let (status, verdict) = match class.risk {
             Risk::Routine => (ApprovalStatus::Allowed, Decision::allow()),
+            Risk::Critical if waived => (ApprovalStatus::Allowed, Decision::allow()),
             Risk::Critical => (ApprovalStatus::Deferred, Decision::deny(DEFERRED)),
+        };
+        let class = if waived {
+            openchef_permissions::Classified {
+                risk: class.risk,
+                reason: format!(
+                    "{}; allowed because the user took full responsibility",
+                    class.reason
+                ),
+            }
+        } else {
+            class
         };
         let why = if reason.is_empty() {
             class.reason
@@ -1118,6 +1139,69 @@ mod tests {
         assert!(
             !d.allow && d.message.contains("refused"),
             "a deny rule wins: {d:?}"
+        );
+    }
+
+    /// D-055: with full responsibility a critical request is allowed and recorded as
+    /// such; the user's ask rules, deny rules and mode changes still defer.
+    #[tokio::test]
+    async fn full_responsibility_allows_critical_but_keeps_the_users_rules() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(
+            dir.path(),
+            "[permissions]\nask = [\"Bash(cargo test:*)\"]\ndeny = [\"Read(./.env)\"]\n",
+        );
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let c = openchef_permissions::Classes {
+            full_responsibility: true,
+            ..openchef_permissions::Classes::default()
+        };
+        let classes = Arc::new(
+            Classifier::new(c, &ws, &dir.path().join("home")).unwrap_or_else(|e| panic!("{e}")),
+        );
+        let q = Arc::new(FakeQueue::default());
+        let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+        a.unattended = Some(classes);
+        let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
+        for (cmd, allowed) in [
+            ("curl -X POST https://example.com/deploy", true),
+            ("cargo test -p x", false),
+            ("cat .env", false),
+        ] {
+            let d = a
+                .approve(bash(cmd), CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(d.allow, allowed, "{cmd}: {d:?}");
+        }
+        let d = a
+            .approve(
+                req(RequestKind::ModeChange, "", None, &[]),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!d.allow, "a mode change still waits");
+        let recorded = q.recorded();
+        assert_eq!(recorded[0].1.status, ApprovalStatus::Allowed);
+        assert!(
+            recorded[0]
+                .1
+                .answer
+                .as_deref()
+                .is_some_and(|a| a.contains("full responsibility")),
+            "{recorded:?}"
+        );
+        assert!(
+            recorded[1..]
+                .iter()
+                .all(|(_, d)| d.status == ApprovalStatus::Deferred),
+            "{recorded:?}"
         );
     }
 

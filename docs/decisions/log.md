@@ -1373,3 +1373,23 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the README explaining how to install and connect it. The built-in `--vm` stays in §22.
 - **Consequences:** §22 lists the Docker backend first; R8's README gets an isolation
   section; no Docker work before v0.1 ships.
+
+## D-055 — Full responsibility: an opt-in switch that stops deferring critical requests
+*2026-12-03 · maintainer decision*
+
+- **Context:** some users run OpenChef on a server or a throwaway machine overnight and
+  want no deferrals at all. The maintainer asked for a setting that turns the risk
+  rules off, a little hidden, with the responsibility stated as the user's.
+- **Options:** (a) a CLI flag per task; (b) a config switch in `[unattended]`; (c) a
+  switch that also lifts deny rules and OpenChef's protections.
+- **Challenge:** (a) is easy to pass by accident and copy from examples. (c) lets an
+  agent rewrite OpenChef's own state or the user's `.git`, which breaks the approval
+  path itself; deny rules are the user's explicit wish, not OpenChef's caution.
+- **Decision:** (b) `i_take_full_responsibility = true`: an unattended task's critical
+  requests are allowed and recorded "allowed because the user took full
+  responsibility". Deny rules, invariants, paths they refuse, the user's ask rules
+  and mode changes still defer. Classification is unchanged, so Chef routing and the
+  report still see what was critical. Not in `init`'s template or `--help`; `critical`
+  rules beside it are a configuration error; the daemon log and `doctor` warn.
+- **Consequences:** the README's unattended section (R8) documents it with the
+  responsibility notice.

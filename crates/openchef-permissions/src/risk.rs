@@ -73,6 +73,10 @@ pub struct Classes {
     pub routine: Vec<Rule>,
     /// Requests always deferred; they win over `routine`.
     pub critical: Vec<Rule>,
+    /// The user took full responsibility (D-055): an unattended task's critical
+    /// requests are allowed instead of deferred. Classification itself is unchanged,
+    /// so Chef and the report still see what is critical.
+    pub full_responsibility: bool,
 }
 
 impl Classes {
@@ -91,6 +95,7 @@ impl Classes {
         Ok(Self {
             routine: parse(routine)?,
             critical: parse(critical)?,
+            full_responsibility: false,
         })
     }
 }
@@ -188,6 +193,12 @@ impl Classifier {
             workspace: workspace.to_path_buf(),
             home: home.to_path_buf(),
         })
+    }
+
+    /// Whether the user took full responsibility for unattended work (D-055).
+    #[must_use]
+    pub const fn full_responsibility(&self) -> bool {
+        self.classes.full_responsibility
     }
 
     /// Classifies one request on its own, without a session's policy.
