@@ -219,6 +219,21 @@ fn quitting_takes_ctrl_c_twice_and_never_cancels() {
     app.update(ctrl('c'));
     assert!(!app.quit, "too late: the second press warns again");
 
+    // #151: the warning leaves with its window, so it never asks for a press that
+    // would only warn again; a notice of its own stays.
+    let mut app = connected();
+    app.now = Some(t0);
+    app.update(ctrl('c'));
+    app.now = Some(t0 + time::Duration::seconds(1));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some(openchef_tui::app::QUIT_HINT));
+    app.now = Some(t0 + time::Duration::seconds(3));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice, None, "the hint outlived its window");
+    app.notice = Some("request 1 allowed".into());
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some("request 1 allowed"));
+
     let mut app = connected();
     for c in "q".chars() {
         app.update(key(KeyCode::Char(c)));
@@ -1602,4 +1617,42 @@ fn cd_asks_for_the_folder_kind() {
         app.cwd_kind.as_deref(),
         Some("folder — changes tracked by OpenChef")
     );
+}
+
+/// #146: once a plan is answered its box stays closed while the task list still says
+/// `awaiting_approval` (the daemon's answer lags the key), and a box whose plan no
+/// longer waits closes by itself; in a real terminal it stayed up until the task was
+/// done and hid the next request.
+#[test]
+fn an_answered_plan_does_not_come_back() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    let mut waiting = detail(A);
+    waiting.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(waiting.clone())));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::ApprovePlan(A.into())]
+    );
+
+    // The refresh that was already on its way still sees the plan waiting.
+    let reopened = app.update(Msg::Detail(Box::new(waiting.clone())));
+    assert!(
+        reopened.iter().all(|c| !matches!(c, Cmd::GetPlan(_))) && app.modal.is_none(),
+        "the answered plan came back: {reopened:?}"
+    );
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "a tick brought it back");
+
+    // A box open for a plan answered elsewhere (CLI) closes once the task moves on.
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(waiting)));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert!(app.modal.is_some());
+    let mut running = detail(A);
+    running.task.status = "running".into();
+    app.update(Msg::Detail(Box::new(running)));
+    assert!(app.modal.is_none(), "the box outlived its plan");
 }
