@@ -1280,3 +1280,46 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a long `waiting_quota` (a weekly limit) keeps an unattended
   machine awake until the reset; `doctor` says what still sleeps it (lid, sleep
   button).
+
+## D-053 — Projects: the task history is the memory, the disk is searched, the daemon matches
+*2026-12-03 · R7.P · maintainer decision*
+
+- **Context:** the maintainer wants OpenChef opened anywhere (the home folder too) to
+  work on a project the user names, as Claude Code does, with a memory of projects.
+  R7.G offered a folder only when a word equalled a folder name under `[workspace]
+  roots`, in the TUI only: `openchef'e devam`, `sahabookta` or `yurdum yanımda` found
+  nothing, and nothing was remembered.
+- **Options:** memory: (a) a `projects` table with aliases; (b) the folders tasks ran
+  in. Matching: (c) in each client; (d) in the daemon. Disk: (e) roots one level deep;
+  (f) two levels for project folders.
+- **Challenge:** (a) adds a table, a migration and forget/alias commands for what the
+  task history already records; aliases are rarely needed once matching folds suffixes
+  and several-word names. (c) duplicates the matcher between TUI and CLI and cannot
+  see the memory, which lives in the daemon's store. (e) misses `~/Documents/Okul/x`.
+- **Decision:** (b), (d), (f). `project/find` ranks paths named in the text, then
+  remembered and found folders by how strongly the text names them; an outright match
+  hides weak ones; the user's own folder is never offered. More default roots.
+- **Consequences:** the TUI asks the daemon before starting a request (no answer runs
+  it where the user is); `openchef projects`; `run`/`pipeline` ask on a terminal and
+  take `--here`. A user-defined alias, if wanted later, becomes a small table then.
+
+## D-054 — Releases: the first ships as v0.1; an optional Docker backend in v0.2
+*2026-12-03 · maintainer decision*
+
+- **Context:** the maintainer asked for VM-level isolation so that strict rules are not
+  needed while agents work unattended. G5 requires no external runtime, and §22 plans a
+  built-in `--vm` after the first release.
+- **Options:** (a) a built-in VM manager now (three hypervisors, images, signing);
+  (b) an optional Docker backend: when the user has Docker connected, isolation uses
+  it; without it, the OS sandbox (§21.3) as today; (c) nothing until `--vm`.
+- **Challenge:** (a) delays the first release by a product of its own. (b) needs
+  Docker, but only for those who choose it, so G5 holds: OpenChef still runs with
+  nothing installed. Docker also covers egress control and credential mediation more
+  easily than the OS sandbox, which leaves the network open. (c) leaves overnight work
+  with the rules alone.
+- **Decision:** the first release (R8, "v1" in this repository's documents) ships as
+  **v0.1** with the OS sandbox and today's rules. **v0.2** adds (b): a Docker backend
+  picked automatically for sandboxed tasks when Docker is available and connected, with
+  the README explaining how to install and connect it. The built-in `--vm` stays in §22.
+- **Consequences:** §22 lists the Docker backend first; R8's README gets an isolation
+  section; no Docker work before v0.1 ships.
