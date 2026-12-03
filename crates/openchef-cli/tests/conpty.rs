@@ -285,6 +285,7 @@ fn a_pasted_burst_and_a_resize() {
 }
 
 /// TEMPORARY (#144): what the input shows after pastes with each line ending.
+#[allow(clippy::format_push_string, reason = "temporary probe")]
 #[test]
 fn zz_paste_probe() {
     let home = configured_home();
