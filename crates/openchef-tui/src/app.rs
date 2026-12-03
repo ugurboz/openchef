@@ -193,8 +193,10 @@ pub enum Modal {
     Approvals {
         /// The request shown.
         index: usize,
-        /// A question's typed answer.
+        /// A question's typed answer, or what a denied agent is told to do instead.
         answer: input::Line,
+        /// The highlighted choice of a permission request (↑↓), as in Claude Code.
+        choice: usize,
     },
     /// `/model`: the matrix, once read; the selected row and column.
     Model {

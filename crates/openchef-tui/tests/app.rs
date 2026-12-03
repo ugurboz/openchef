@@ -490,6 +490,7 @@ fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
         id,
         verdict,
         text: text.map(str::to_owned),
+        remember: None,
     })
 }
 
@@ -1120,8 +1121,74 @@ fn a_waiting_request_marks_its_agent() {
     r.agent = "codex".into();
     r.tool = Some("Edit".into());
     app.update(Msg::Approvals(vec![r]));
-    app.update(key(KeyCode::Esc)); // later: the box steps aside, the marks stay
+    // Later: typing steps the box aside (D-047); the marks stay.
+    app.update(key(KeyCode::Char('x')));
+    app.update(ctrl('u'));
     insta::assert_snapshot!("agents_request", screen(&app, 140, 24));
+}
+
+/// D-056: a permission request reads and answers as Claude Code's prompt: ↑↓ and
+/// enter or a number; "don't ask again" for the project when the daemon found rules;
+/// "never ask again"; esc is "No", and with "No" highlighted the typed text tells the
+/// agent what to do instead.
+#[test]
+fn a_permission_request_answers_like_claude_code() {
+    let remembering = |id: i64, remember: Option<openchef_api::Remember>| {
+        Cmd::Decide(openchef_api::DecideParams {
+            id,
+            verdict: openchef_api::Verdict::Allow,
+            text: None,
+            remember,
+        })
+    };
+    let open = |options: &[&str]| {
+        let mut app = connected();
+        app.update(Msg::Approvals(vec![request(
+            7, "command", "npm test", options,
+        )]));
+        assert!(app.modal.is_some());
+        app
+    };
+    let mut app = open(&["Bash(npm test:*)"]);
+    insta::assert_snapshot!("permission_box", screen(&app, 100, 20));
+    app.update(key(KeyCode::Down));
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [remembering(7, Some(openchef_api::Remember::Project))]
+    );
+    let mut app = open(&["Bash(npm test:*)"]);
+    assert_eq!(app.update(key(KeyCode::Char('1'))), [remembering(7, None)]);
+    let mut app = open(&["Bash(npm test:*)"]);
+    assert_eq!(
+        app.update(key(KeyCode::Char('4'))),
+        [remembering(7, Some(openchef_api::Remember::Everything))]
+    );
+    // Nothing to remember: Yes, No, never ask again.
+    let mut app = open(&[]);
+    assert_eq!(
+        app.update(key(KeyCode::Char('3'))),
+        [remembering(7, Some(openchef_api::Remember::Everything))]
+    );
+    // "No" by number highlights it; what is typed goes with the refusal.
+    let mut app = open(&[]);
+    assert!(app.update(key(KeyCode::Char('2'))).is_empty());
+    for c in "use make test".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(
+            7,
+            openchef_api::Verdict::Deny,
+            Some("use make test")
+        )]
+    );
+    let mut app = open(&[]);
+    assert_eq!(
+        app.update(key(KeyCode::Esc)),
+        [decide(7, openchef_api::Verdict::Deny, None)],
+        "esc is No"
+    );
 }
 
 #[test]

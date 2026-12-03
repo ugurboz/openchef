@@ -1,6 +1,5 @@
 ---
 source: crates/openchef-tui/tests/app.rs
-assertion_line: 475
 expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
