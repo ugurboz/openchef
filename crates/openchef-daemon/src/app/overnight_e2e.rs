@@ -560,6 +560,7 @@ async fn approve_later(e: &Env, id: &TaskId, report: &Report) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "needs the Windows sandbox, R4.7 (#117)")]
 async fn overnight_pipeline_finishes_without_the_user() {
     let sandbox = sandboxed();
     let e = env().await;
