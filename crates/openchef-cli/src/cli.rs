@@ -470,9 +470,6 @@ pub(crate) struct AnswerArgs {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct ChefArgs {
-    /// `on` or `off`; nothing shows the state.
-    #[arg(value_enum)]
-    pub(crate) state: Option<OnOff>,
     /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,

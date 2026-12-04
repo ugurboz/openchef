@@ -894,8 +894,9 @@ fn count(key: &str, value: Option<i64>, p: &mut Problems) -> Option<u32> {
 
 fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
     let mut chef = crate::model::Chef::default();
-    if let Some(on) = raw.enabled {
-        chef.enabled = on;
+    if raw.enabled.is_some() {
+        // Kept readable so an old file gets this message, not "unknown key" (D-062).
+        p.add("chef.enabled: Chef cannot be switched off any more (D-062); delete this line");
     }
     for (key, value, field) in [
         ("chef.heartbeat", raw.heartbeat, &mut chef.heartbeat),
@@ -1061,7 +1062,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         chef: {
             let (c, d) = (&config.chef, crate::model::Chef::default());
             RawChef {
-                enabled: (c.enabled != d.enabled).then_some(c.enabled),
+                enabled: None,
                 heartbeat: (c.heartbeat != d.heartbeat).then_some(i64::from(c.heartbeat)),
                 stall_after: (c.stall_after != d.stall_after).then_some(i64::from(c.stall_after)),
                 decide_within: (c.decide_within != d.decide_within)

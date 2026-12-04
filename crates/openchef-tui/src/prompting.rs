@@ -20,7 +20,7 @@ impl App {
             KeyCode::Esc => self.zoom = false,
             KeyCode::Enter if !menu.is_empty() => {
                 let (name, arg, _) = *menu[self.completion.min(menu.len() - 1)];
-                // An optional argument (`/chef [on|off]`) runs the bare command, as a
+                // An optional argument (`[…]`) runs the bare command, as a
                 // missing one does; a required one is completed for typing.
                 if arg.is_empty() || arg.starts_with('[') {
                     self.input.set(name);
@@ -213,13 +213,9 @@ impl App {
             format!("{what} for new tasks: {}", v.unwrap_or("default"))
         };
         match c {
-            Command::Chef(None) => {
+            Command::Chef => {
                 self.chef_popup = true;
-                return vec![Cmd::Chef(None)];
-            }
-            Command::Chef(Some(on)) => {
-                self.notice = Some(format!("chef {}", if on { "on" } else { "off" }));
-                return vec![Cmd::Chef(Some(on))];
+                return vec![Cmd::Chef];
             }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {

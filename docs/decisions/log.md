@@ -1552,3 +1552,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   (`git diff --numstat`, never content).
 - **Consequences:** Chef cannot approve work nobody saw: an unpresented task has no
   consent to name. The TUI (R7.O4) can mark the quoted message.
+
+## D-062 — Chef never switches off: a successor takes over, or Chef waits and says when
+*2026-12-04 · lead decision (R7.O3; maintainer: "Chef can never be off")*
+
+- **Context:** in the office the user talks only to Chef, so Chef being off or stuck
+  leaves the user talking to nobody. D-046 let the user turn Chef off and fell back to
+  "requests go to the user" when it could not work.
+- **Decision:** `/chef on|off`, `openchef chef on|off`, `chef/set` and `[chef] enabled`
+  are removed; an old config naming `enabled` gets a clear error. Before each turn Chef
+  leaves its agent when the last turn failed or its pool ran out. The successor is the
+  nominated agent when it qualifies, else the standard-tier-or-better agent with the
+  most quota, never one of the leaving pool (`QuotaRouter::chef_successor`); the old
+  session writes its summary when it can, else the last note carries on. The
+  conversations the user spoke in lately get one line: "<agent> (<model>) took over as
+  Chef: <why>." With nobody else and its own pool still open, a failed session is
+  opened again on the same agent. With every pool empty, Chef waits for the first
+  reset (or a recheck), says once when it continues, and answers then.
+- **Bugs found on the way:** messages were lost when no agent could be Chef (`begin`
+  took them and returned) or when a turn failed; they now wait for the next turn. A
+  session failing at once was retried in a tight loop; failed turns now pause 2 s,
+  4 s, … up to 60 s.
+- **Consequences:** requests routed to Chef still go to the user while Chef waits
+  (`release`), so nothing blocks. Economy steps 3–4 and `chef_returned` follow in
+  R7.O3b.

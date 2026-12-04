@@ -187,6 +187,63 @@ impl QuotaRouter {
         })
     }
 
+    /// Who takes over as Chef (R7.O3, D-062): not an agent of `leaving_pool`, standard
+    /// tier or better, admitted now; `preferred` (the nominated successor) when it
+    /// qualifies, else the one with the most quota left. The effort is the `/model`
+    /// pin or `medium`, as for [`Self::chef`].
+    ///
+    /// # Errors
+    ///
+    /// [`NoAgent`] when no agent qualifies; `resume_at` is the first reset.
+    pub(crate) fn chef_successor(
+        &self,
+        leaving_pool: &str,
+        preferred: Option<&str>,
+    ) -> Result<Agent, NoAgent> {
+        let models = self.models();
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let exclude = [leaving_pool.to_owned()];
+        let mut refused = Vec::new();
+        let mut best: Option<(bool, f64, Agent, Option<openchef_config::Pin>)> = None;
+        for a in &self.agents {
+            if a.pool == leaving_pool {
+                continue;
+            }
+            let pin = self
+                .column(a, &models)
+                .and_then(|c| models.pin(c, openchef_config::Target::Chef))
+                .cloned();
+            let (c, r) = self.candidate(a, &view, now, &exclude, true);
+            refused.extend(r);
+            if c.excluded || c.tier < openchef_core::Tier::Standard {
+                continue;
+            }
+            let named = preferred == Some(a.name.as_str());
+            let free = self.room(&a.pool).1;
+            let better = best
+                .as_ref()
+                .is_none_or(|(n, f, _, _)| (named, free) > (*n, *f));
+            if better {
+                best = Some((named, free, a.clone(), pin));
+            }
+        }
+        let Some((_, _, a, pin)) = best else {
+            return Err(no_agent(
+                "no other agent can be Chef now".into(),
+                &refused,
+                true,
+            ));
+        };
+        Ok(Agent {
+            effort: Some(
+                pin.and_then(|p| p.effort)
+                    .unwrap_or(openchef_core::Effort::Medium),
+            ),
+            ..a
+        })
+    }
+
     /// What every cell of the matrix resolves to now, without quota: for a runtime the
     /// first configured agent of it a normal step may use (a pinned model narrows it),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
@@ -980,6 +1037,58 @@ mod tests {
         models.profile = Some(EffortProfile::Economy);
         r.set_models(models);
         assert_eq!(pick(Importance::Normal).name, "sonnet");
+    }
+
+    /// R7.O3: Chef's successor leaves its pool, takes the nominated agent when it
+    /// qualifies, else the most quota left among standard tier or better; a fast-tier
+    /// agent never takes over, and with nobody left the first reset is given.
+    #[test]
+    fn chef_successor_prefers_the_nominee_then_quota() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools
+            .insert("gemini".to_owned(), pool(Provider::Google, PlanTier::Pro));
+        cfg.agents.insert(
+            "gem".to_owned(),
+            AgentConfig {
+                tier: Tier::Standard,
+                ..agent(Runtime::Agy, "gemini")
+            },
+        );
+        cfg.pools
+            .insert("cheap".to_owned(), pool(Provider::Google, PlanTier::Pro));
+        cfg.agents.insert(
+            "flash".to_owned(),
+            AgentConfig {
+                tier: Tier::Fast,
+                ..agent(Runtime::Agy, "cheap")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.60, H4);
+        q.set("gemini", 0.20, H4);
+        q.set("cheap", 0.0, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let next = |pref: Option<&str>| r.chef_successor("claude-max", pref);
+        assert_eq!(
+            next(None).unwrap().name,
+            "gem",
+            "most quota, fast tier skipped"
+        );
+        assert_eq!(next(Some("gpt")).unwrap().name, "gpt", "the nominee first");
+        assert_eq!(
+            next(Some("opus")).unwrap().name,
+            "gem",
+            "not from the leaving pool"
+        );
+        assert_eq!(
+            next(None).unwrap().effort,
+            Some(openchef_core::Effort::Medium)
+        );
+        q.set("chatgpt", 1.0, H4);
+        q.set("gemini", 1.0, H4);
+        let none = next(None).unwrap_err();
+        assert!(none.resume_at.is_some(), "{none:?}");
     }
 
     /// R7.C1b: with Chef's pool at the reserve, a worker step goes to another pool (or
