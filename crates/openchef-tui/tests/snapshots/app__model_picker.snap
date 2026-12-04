@@ -17,7 +17,7 @@ expression: "screen(&app, 120, 24)"
              │    codex      default   low       default   medium    default   high                      │
              │                                                                                           │
              │    dim = auto, OpenChef chooses   bright = your pin                                       │
-             │    ↑↓ row · ←→ column · m model · e effort · enter apply · ctrl+s save · esc close        │
+             │    ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close             │
              └───────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                     │
 

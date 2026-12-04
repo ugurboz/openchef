@@ -166,6 +166,18 @@ pub(crate) struct InitArgs {
     /// Read your CLIs' logins to check plan usage (asked when omitted).
     #[arg(long, value_enum, value_name = "ON|OFF")]
     pub(crate) quota_probes: Option<OnOff>,
+    /// Whether agents ask before doing more than reading (asked when omitted).
+    #[arg(long, value_enum, value_name = "ASK|NEVER")]
+    pub(crate) approvals: Option<Approvals>,
+}
+
+/// `init --approvals`: ask as Claude Code does, or never ask (D-056).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Approvals {
+    /// Ask before file changes and commands that do more than read.
+    Ask,
+    /// Never ask: agents do anything the deny rules do not refuse.
+    Never,
 }
 
 #[derive(Debug, Subcommand)]
@@ -458,9 +470,6 @@ pub(crate) struct AnswerArgs {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct ChefArgs {
-    /// `on` or `off`; nothing shows the state.
-    #[arg(value_enum)]
-    pub(crate) state: Option<OnOff>,
     /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,

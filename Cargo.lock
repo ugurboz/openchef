@@ -2021,6 +2021,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -2117,6 +2118,7 @@ dependencies = [
  "openchef-config",
  "openchef-core",
  "openchef-engine",
+ "openchef-procs",
  "openchef-quota",
  "openchef-runtime",
  "ratatui",
@@ -3549,6 +3551,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

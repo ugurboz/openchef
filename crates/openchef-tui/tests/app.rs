@@ -65,7 +65,7 @@ fn connected() -> App {
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
             Cmd::Quota,
-            Cmd::Chef(None)
+            Cmd::Chef
         ]
     );
     assert_eq!(
@@ -188,7 +188,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
             Cmd::Quota,
-            Cmd::Chef(None),
+            Cmd::Chef,
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
         ]
@@ -218,6 +218,21 @@ fn quitting_takes_ctrl_c_twice_and_never_cancels() {
     app.now = Some(t0 + time::Duration::seconds(3));
     app.update(ctrl('c'));
     assert!(!app.quit, "too late: the second press warns again");
+
+    // #151: the warning leaves with its window, so it never asks for a press that
+    // would only warn again; a notice of its own stays.
+    let mut app = connected();
+    app.now = Some(t0);
+    app.update(ctrl('c'));
+    app.now = Some(t0 + time::Duration::seconds(1));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some(openchef_tui::app::QUIT_HINT));
+    app.now = Some(t0 + time::Duration::seconds(3));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice, None, "the hint outlived its window");
+    app.notice = Some("request 1 allowed".into());
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some("request 1 allowed"));
 
     let mut app = connected();
     for c in "q".chars() {
@@ -462,13 +477,22 @@ fn history_and_completion_in_the_input_line() {
     );
     app.update(key(KeyCode::Esc));
 
+    type_only(&mut app, "/chef");
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Remember("/chef".into()), Cmd::Chef],
+        "an optional argument runs the bare command"
+    );
+    assert_eq!(app.input.text(), "", "and clears the line");
+    app.update(key(KeyCode::Esc));
+
     type_only(&mut app, "/");
     app.update(key(KeyCode::Esc));
     assert!(app.menu().is_empty(), "esc hides the popup");
     app.update(key(KeyCode::Up));
     assert_eq!(
         app.input.text(),
-        "/model",
+        "/chef",
         "with it hidden, ↑ is history again"
     );
 }
@@ -497,10 +521,10 @@ fn a_long_popup_scrolls() {
     typed(&mut app, "/help");
     let lines = app.popup.as_ref().unwrap().lines.len();
     let first = screen(&app, 100, 24);
-    assert!(!first.contains("ctrl+c twice to leave"), "{first}");
+    assert!(!first.contains("ctrl+c twice /quit"), "{first}");
     app.update(key(KeyCode::End));
     let last = screen(&app, 100, 24);
-    assert!(last.contains("ctrl+c twice to leave"), "{last}");
+    assert!(last.contains("ctrl+c twice /quit"), "{last}");
     assert!(last.contains("/quit"), "{last}");
     assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
     app.update(key(KeyCode::PageUp));
@@ -530,11 +554,46 @@ fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_cor
     .unwrap()
 }
 
+/// A task's events show what an agent asked to do and how it was settled (they were
+/// empty lines; found in a real terminal).
+#[test]
+fn approval_events_name_the_request() {
+    let id: TaskId = A.parse().unwrap();
+    let mut asked = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalRequested,
+    );
+    asked.agent = Some("sonnet".into());
+    asked.approval = Some(request(3, "command", "chmod +x greet.sh", &[]));
+    let mut settled = request(3, "command", "chmod +x greet.sh", &[]);
+    settled.status = openchef_core::ApprovalStatus::Allowed;
+    settled.decided_by = Some(openchef_core::DecidedBy::User);
+    let mut decided = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalDecided,
+    );
+    decided.approval = Some(settled);
+    let mut t = openchef_tui::transcript::Transcript::default();
+    t.push(&asked);
+    t.push(&decided);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ? sonnet asks: Bash chmod +x greet.sh",
+            "  · decided: allowed by user: chmod +x greet.sh"
+        ]
+    );
+}
+
 fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
     Cmd::Decide(openchef_api::DecideParams {
         id,
         verdict,
         text: text.map(str::to_owned),
+        remember: None,
     })
 }
 
@@ -551,6 +610,10 @@ fn chef_requests_do_not_open_a_box() {
     app.now = Some(t0 + time::Duration::seconds(5));
     app.update(Msg::Tick);
     assert!(app.modal.is_none(), "Chef's to decide first");
+    // D-057: nothing calls the user while Chef decides; the footer says Chef is on it.
+    let shown = screen(&app, 120, 24);
+    assert!(!shown.contains("waiting"), "{shown}");
+    assert!(shown.contains("Chef deciding 1"), "{shown}");
     chefs.chef = false;
     app.update(Msg::Approvals(vec![chefs]));
     app.update(Msg::Tick);
@@ -653,6 +716,50 @@ fn request_box() {
     assert!(app.modal.is_some(), "an idle, empty input lets it open");
     app.update(key(KeyCode::Char('m')));
     insta::assert_snapshot!(screen(&app, 100, 20));
+}
+
+/// A command longer than the screen is wrapped in its box, never cut: the user sees
+/// all of what they allow (found in a real terminal).
+#[test]
+fn a_long_command_is_wrapped_in_its_box() {
+    let mut app = connected();
+    let tail = "ends-here-visibly";
+    let long = format!(
+        "printf 'hi' > {}/hello.txt && cat {tail}",
+        "/very/long/path".repeat(8)
+    );
+    app.update(Msg::Approvals(vec![request(9, "command", &long, &[])]));
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains(tail),
+        "the end of the command shows:\n{shown}"
+    );
+}
+
+/// A finished task the user started stays in view with its events, instead of an
+/// empty "no agent is running" (found in a real terminal).
+#[test]
+fn a_finished_task_stays_in_view() {
+    let mut app = connected();
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "done",
+        "2026-11-30T10:00:00Z",
+        "create hello.txt",
+    )]));
+    let mut transcript = openchef_tui::transcript::Transcript::default();
+    transcript.note("created hello.txt and committed it");
+    app.opened = Some(openchef_tui::Opened {
+        id: A.into(),
+        detail: None,
+        transcript,
+        back: 0,
+        debate: false,
+        report: None,
+    });
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("created hello.txt"), "{shown}");
+    assert!(!shown.contains("no agent is running"), "{shown}");
 }
 
 fn plan_result(id: &str) -> openchef_api::PlanResult {
@@ -1124,6 +1231,40 @@ fn the_status_line_command_runs_once_at_a_time() {
     );
 }
 
+/// R6.6 (D-058): conhost's look, the console glyph set with `no_color`; the same
+/// screens as `wide_screen`, `agent_layouts` and `footer`, drawn without a colour.
+#[test]
+fn console_glyphs_without_colour() {
+    let console = |mut app: App| {
+        app.glyphs = openchef_tui::glyphs::Glyphs::Console;
+        app.no_color = true;
+        app
+    };
+    let app = console(live());
+    insta::assert_snapshot!("wide_screen_console", screen(&app, 100, 16));
+    assert_colourless(&app, 100, 16);
+    let mut app = console(with_agents());
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("agents_grid_console", screen(&app, 140, 24));
+    assert_colourless(&app, 140, 24);
+    app.options.permissions = Some("acceptEdits".into());
+    app.status_extra = vec!["⎇ main · +14 −3".into()];
+    let footer = screen(&app, 120, 24);
+    let tail: Vec<&str> = footer.lines().rev().take(6).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    insta::assert_snapshot!("footer_accept_edits_console", tail.join("\n"));
+}
+
+/// Every cell of `app` drawn at `w`×`h` keeps the terminal's own colours.
+fn assert_colourless(app: &App, w: u16, h: u16) {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let reset = ratatui::style::Color::Reset;
+    for cell in &t.backend().buffer().content {
+        assert_eq!((cell.fg, cell.bg), (reset, reset), "{:?}", cell.symbol());
+    }
+}
+
 #[test]
 fn footer() {
     let mut app = with_agents();
@@ -1165,8 +1306,74 @@ fn a_waiting_request_marks_its_agent() {
     r.agent = "codex".into();
     r.tool = Some("Edit".into());
     app.update(Msg::Approvals(vec![r]));
-    app.update(key(KeyCode::Esc)); // later: the box steps aside, the marks stay
+    // Later: typing steps the box aside (D-047); the marks stay.
+    app.update(key(KeyCode::Char('x')));
+    app.update(ctrl('u'));
     insta::assert_snapshot!("agents_request", screen(&app, 140, 24));
+}
+
+/// D-056: a permission request reads and answers as Claude Code's prompt: ↑↓ and
+/// enter or a number; "don't ask again" for the project when the daemon found rules;
+/// "never ask again"; esc is "No", and with "No" highlighted the typed text tells the
+/// agent what to do instead.
+#[test]
+fn a_permission_request_answers_like_claude_code() {
+    let remembering = |id: i64, remember: Option<openchef_api::Remember>| {
+        Cmd::Decide(openchef_api::DecideParams {
+            id,
+            verdict: openchef_api::Verdict::Allow,
+            text: None,
+            remember,
+        })
+    };
+    let open = |options: &[&str]| {
+        let mut app = connected();
+        app.update(Msg::Approvals(vec![request(
+            7, "command", "npm test", options,
+        )]));
+        assert!(app.modal.is_some());
+        app
+    };
+    let mut app = open(&["Bash(npm test:*)"]);
+    insta::assert_snapshot!("permission_box", screen(&app, 100, 20));
+    app.update(key(KeyCode::Down));
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [remembering(7, Some(openchef_api::Remember::Project))]
+    );
+    let mut app = open(&["Bash(npm test:*)"]);
+    assert_eq!(app.update(key(KeyCode::Char('1'))), [remembering(7, None)]);
+    let mut app = open(&["Bash(npm test:*)"]);
+    assert_eq!(
+        app.update(key(KeyCode::Char('4'))),
+        [remembering(7, Some(openchef_api::Remember::Everything))]
+    );
+    // Nothing to remember: Yes, No, never ask again.
+    let mut app = open(&[]);
+    assert_eq!(
+        app.update(key(KeyCode::Char('3'))),
+        [remembering(7, Some(openchef_api::Remember::Everything))]
+    );
+    // "No" by number highlights it; what is typed goes with the refusal.
+    let mut app = open(&[]);
+    assert_eq!(app.update(key(KeyCode::Char('2'))), Vec::new());
+    for c in "use make test".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(
+            7,
+            openchef_api::Verdict::Deny,
+            Some("use make test")
+        )]
+    );
+    let mut app = open(&[]);
+    assert_eq!(
+        app.update(key(KeyCode::Esc)),
+        [decide(7, openchef_api::Verdict::Deny, None)],
+        "esc is No"
+    );
 }
 
 #[test]
@@ -1336,8 +1543,35 @@ fn the_model_picker_edits_and_applies_the_matrix() {
         cmds.as_slice(),
         [Cmd::SetSettings { persist: true, .. }]
     ));
+    // R6.6: `s` alone saves too, for terminals that keep ctrl+s.
+    assert!(matches!(
+        app.update(key(KeyCode::Char('s'))).as_slice(),
+        [Cmd::SetSettings { persist: true, .. }]
+    ));
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
+}
+
+/// R6.6 risk 9: every ctrl key has a slash command, for terminals that keep the key.
+#[test]
+fn ctrl_keys_have_slash_commands() {
+    let mut app = connected();
+    let side = app.side;
+    typed(&mut app, "/side");
+    assert_eq!(app.side, !side, "/side is ctrl+b");
+    typed(&mut app, "/events");
+    assert_eq!(
+        app.popup.as_ref().map(|p| p.title.as_str()),
+        Some("events"),
+        "/events is ctrl+e"
+    );
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/debate");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("open a task to see its debate"),
+        "/debate is ctrl+o"
+    );
 }
 
 #[test]
@@ -1448,4 +1682,169 @@ fn cd_asks_for_the_folder_kind() {
         app.cwd_kind.as_deref(),
         Some("folder — changes tracked by OpenChef")
     );
+}
+
+/// R6.6: `text` as a Turkish Q keyboard sends it on Windows: the characters that need
+/// `AltGr` arrive with `ctrl+alt`, and every key has a release.
+fn turkish_keys(text: &str) -> Vec<KeyEvent> {
+    use crossterm::event::KeyEventKind;
+    let altgr = ['\\', '@', '#', '$', '{', '}', '[', ']', '|', '~', '€'];
+    text.chars()
+        .flat_map(|c| {
+            let mods = if altgr.contains(&c) {
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            } else {
+                KeyModifiers::NONE
+            };
+            [
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Press),
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Release),
+            ]
+        })
+        .collect()
+}
+
+/// Feeds `text` through the Windows key rules, as the input thread does.
+fn type_on_windows(app: &mut App, text: &str) {
+    let mut keys = openchef_tui::keys::Normaliser::new(openchef_tui::keys::Platform::Windows);
+    for k in turkish_keys(text) {
+        if let Some(k) = keys.key(k) {
+            app.update(Msg::Key(k));
+        }
+    }
+}
+
+/// R6.6 risk 1: `AltGr` characters land in the input from every focus, once each.
+#[test]
+fn altgr_characters_are_typed_from_every_focus() {
+    for focus in [Focus::Input, Focus::List, Focus::Task, Focus::Agents] {
+        let mut app = connected();
+        app.focus = focus;
+        type_on_windows(&mut app, r"C:\work @a #1 {x} [y] | ~ $ €");
+        assert_eq!(
+            app.input.text(),
+            r"C:\work @a #1 {x} [y] | ~ $ €",
+            "from {focus:?}"
+        );
+        assert_eq!(app.focus, Focus::Input);
+    }
+}
+
+/// R6.6 risk 1: a question's answer box takes `AltGr` characters too.
+#[test]
+fn altgr_characters_reach_a_question_answer() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which path?",
+        &[],
+    )]));
+    type_on_windows(&mut app, r"C:\data @prod");
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open: {:?}", app.modal);
+    };
+    assert_eq!(answer.text(), r"C:\data @prod");
+}
+
+/// R6.6 risk 2: a paste becomes one line in the input and starts nothing.
+#[test]
+fn a_paste_is_one_line_and_never_submits() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Paste("a\nb\r\nc\n".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c");
+    app.focus = Focus::List;
+    assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c d", "from another focus too");
+    assert_eq!(app.focus, Focus::Input);
+
+    // The box waits while the input holds text.
+    app.update(ctrl('u'));
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which database?",
+        &["sqlite", "postgres"],
+    )]));
+    assert_eq!(
+        app.update(Msg::Paste("1\n".into())),
+        Vec::new(),
+        "a pasted digit picks no option"
+    );
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open");
+    };
+    assert_eq!(answer.text(), "1");
+}
+
+/// R6.6 risk 2: a permission request takes choices only; a paste there does nothing.
+#[test]
+fn a_paste_at_a_permission_request_does_nothing() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        9,
+        "command",
+        "rm -rf build",
+        &[],
+    )]));
+    assert_eq!(app.update(Msg::Paste("1".into())), Vec::new());
+    assert!(app.modal.is_some(), "still waiting for a choice");
+}
+
+/// R6.6 risk 4: conhost's resize carries the buffer size (9001 rows); the page is the
+/// height actually drawn.
+#[test]
+fn the_page_is_the_drawn_height() {
+    let mut app = connected();
+    app.update(Msg::Resize(9002));
+    let mut t = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    openchef_tui::view::draw(&mut t, &mut app).unwrap();
+    assert_eq!(app.rows, 30);
+}
+
+/// R6.6 risk 8: `ctrl+break` or closing the console ends the session as `/quit` does,
+/// so the terminal is restored.
+#[test]
+fn the_console_can_end_the_session() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Leave), Vec::new());
+    assert!(app.quit);
+}
+
+/// #146: once a plan is answered its box stays closed while the task list still says
+/// `awaiting_approval` (the daemon's answer lags the key), and a box whose plan no
+/// longer waits closes by itself; in a real terminal it stayed up until the task was
+/// done and hid the next request.
+#[test]
+fn an_answered_plan_does_not_come_back() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    let mut waiting = detail(A);
+    waiting.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(waiting.clone())));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::ApprovePlan(A.into())]
+    );
+
+    // The refresh that was already on its way still sees the plan waiting.
+    let reopened = app.update(Msg::Detail(Box::new(waiting.clone())));
+    assert!(
+        reopened.iter().all(|c| !matches!(c, Cmd::GetPlan(_))) && app.modal.is_none(),
+        "the answered plan came back: {reopened:?}"
+    );
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "a tick brought it back");
+
+    // A box open for a plan answered elsewhere (CLI) closes once the task moves on.
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(waiting)));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert!(app.modal.is_some());
+    let mut running = detail(A);
+    running.task.status = "running".into();
+    app.update(Msg::Detail(Box::new(running)));
+    assert!(app.modal.is_none(), "the box outlived its plan");
 }

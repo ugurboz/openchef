@@ -135,6 +135,18 @@ string_enum! {
     }
 }
 
+impl Effort {
+    /// One level lower (`low` stays `low`): Chef's economy ladder (R7.O3b).
+    #[must_use]
+    pub const fn lowered(self) -> Self {
+        match self {
+            Self::Low | Self::Medium => Self::Low,
+            Self::High => Self::Medium,
+            Self::Max => Self::High,
+        }
+    }
+}
+
 string_enum! {
     /// What an attempt's agent does (D-037). Task-level roles (`plan`, `council`,
     /// `audit`) belong to step 0.

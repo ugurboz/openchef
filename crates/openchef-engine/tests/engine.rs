@@ -745,11 +745,15 @@ async fn different_tool_calls_are_not_a_loop() {
     assert_eq!(h.claude.turns().len(), 1, "no loop expected");
 }
 
+/// The limits of the tests whose first turn trips one: the retry turn runs under the
+/// same limit, so it must leave room for a loaded CI machine to schedule it.
+const TRIPPED_LIMIT: Duration = Duration::from_secs(5);
+
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_turn_is_interrupted() {
     let mut h = harness().await;
     h.cfg.limits = Limits {
-        idle_timeout: Duration::from_secs(1),
+        idle_timeout: TRIPPED_LIMIT,
         ..Limits::default()
     };
     h.claude.push([
@@ -763,7 +767,7 @@ async fn idle_turn_is_interrupted() {
     h.run(&id).await.unwrap();
     let turns = h.claude.turns();
     assert!(
-        turns.len() == 2 && turns[1].contains("no activity for 1s"),
+        turns.len() == 2 && turns[1].contains("no activity for 5s"),
         "{turns:?}"
     );
 }
@@ -772,7 +776,7 @@ async fn idle_turn_is_interrupted() {
 async fn turn_timeout() {
     let mut h = harness().await;
     h.cfg.limits = Limits {
-        turn_timeout: Duration::from_secs(1),
+        turn_timeout: TRIPPED_LIMIT,
         ..Limits::default()
     };
     h.claude.push([
@@ -786,7 +790,7 @@ async fn turn_timeout() {
     h.run(&id).await.unwrap();
     let turns = h.claude.turns();
     assert!(
-        turns.len() == 2 && turns[1].contains("took longer than 1s"),
+        turns.len() == 2 && turns[1].contains("took longer than 5s"),
         "{turns:?}"
     );
 }
@@ -973,7 +977,8 @@ async fn cancel_during_verification() {
 async fn stubborn_agent_is_replaced() {
     let mut h = harness().await;
     h.cfg.limits = Limits {
-        idle_timeout: Duration::from_secs(1),
+        idle_timeout: TRIPPED_LIMIT,
+        // The stubborn turn never stops: this wait always runs out.
         stop_wait: Duration::from_secs(1),
         ..Limits::default()
     };

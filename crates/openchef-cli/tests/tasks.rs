@@ -1953,6 +1953,10 @@ fn tui_starts_a_run_from_the_input_line() {
         .enable_all()
         .build()
         .unwrap();
+    // This daemon serves no `chef/*` methods: the TUI's Chef refresh fails and its
+    // notice may replace "started run" before the end, so every notice is checked.
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&started);
     let app = rt.block_on(async {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
@@ -1967,6 +1971,13 @@ fn tui_starts_a_run_from_the_input_line() {
                 Instant::now() < deadline,
                 "the typed task never finished: {app:?}"
             );
+            if app
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("started run"))
+            {
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if app.link != openchef_tui::Link::Up {
                 return Control::Continue;
             }
@@ -1998,10 +2009,8 @@ fn tui_starts_a_run_from_the_input_line() {
         .unwrap()
     });
     assert!(
-        app.notice
-            .as_deref()
-            .is_some_and(|n| n.starts_with("started run")),
-        "{:?}",
+        started.load(std::sync::atomic::Ordering::SeqCst),
+        "never said started run; last notice {:?}",
         app.notice
     );
     let id = app.opened.unwrap().id;

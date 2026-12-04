@@ -181,6 +181,15 @@ fn right_column() {
     insta::assert_snapshot!(screen(&app, 140, 34));
 }
 
+/// R6.6 (D-058): the right column with the console glyph set and no colours.
+#[test]
+fn right_column_console() {
+    let mut app = column_app(&["verified", "running", "pending"]);
+    app.glyphs = openchef_tui::glyphs::Glyphs::Console;
+    app.no_color = true;
+    insta::assert_snapshot!(screen(&app, 140, 34));
+}
+
 #[test]
 fn quota_popup_only_when_asked() {
     let mut app = column_app(&["running"]);

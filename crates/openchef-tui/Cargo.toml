@@ -12,6 +12,7 @@ publish = false
 crossterm.workspace = true
 openchef-api.workspace = true
 openchef-config.workspace = true
+openchef-procs.workspace = true
 openchef-core.workspace = true
 openchef-engine.workspace = true
 openchef-quota.workspace = true
@@ -20,7 +21,7 @@ ratatui.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process", "io-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process", "io-util", "signal"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
