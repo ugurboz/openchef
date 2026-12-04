@@ -1602,3 +1602,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   busy. Stated as a concrete cost, not a threat: threats make a model timid (it avoids
   starting work or routes everything to the cheapest model), which costs quality.
 - **Consequences:** the unattended report does not list Chef's moves yet (follow-up).
+
+## D-064 — `max_concurrent` is enforced: a full pool takes no more workers
+*2026-12-04 · lead decision (R7.O5)*
+
+- **Context:** `[pools.*] max_concurrent` was parsed but never enforced: any number of
+  sessions could run on one subscription at once. The office promises the user's
+  per-CLI limits ("3 claude, 5 agy, 2 codex").
+- **Options:** (a) a per-pool semaphore that a step waits on; (b) the router refuses a
+  full pool, so a step goes to another pool or parks and routes again.
+- **Challenge:** (a) waits on one pool while another has room and adds a lock across
+  `.await`; routing already knows the alternatives.
+- **Decision:** (b). The daemon's router counts running attempts per pool from
+  `attempt_started` / `attempt_ended` events (`CapacityTap`), plus Chef's session on
+  its pool. A worker candidate at `busy ≥ max_concurrent` is refused ("<pool> is full
+  (n/m sessions)") with a retry in 30 s, so with every pool full the step parks as
+  `waiting_quota` and routes again. Chef itself is never refused for capacity (D-062).
+  Chef's digest shows `sessions: n/m` per pool. Shortcut: two steps routed in the same
+  instant may both take the last slot (counts follow attempt events); a per-pool lease
+  would close it.
+- **Consequences:** with the default `max_concurrent = 2`, Chef's pool runs Chef and
+  one worker; `init` will suggest more by plan tier (R7.O5b).
