@@ -339,16 +339,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),
         },
-        Cmd::Chef(on) => {
-            let got = match on {
-                Some(on) => client.set_chef(on).await,
-                None => client.chef().await,
-            };
-            match got {
-                Ok(c) => Msg::Chef(Box::new(c)),
-                Err(e) => failed(&e),
-            }
-        }
+        Cmd::Chef => match client.chef().await {
+            Ok(c) => Msg::Chef(Box::new(c)),
+            Err(e) => failed(&e),
+        },
         Cmd::RefreshApprovals => match client.approvals(&ApprovalListParams::default()).await {
             Ok(list) => Msg::Approvals(list),
             Err(e) => failed(&e),

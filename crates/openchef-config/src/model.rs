@@ -179,8 +179,6 @@ pub struct Config {
 /// `[chef]`: the supervising agent (D-046). Durations are seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chef {
-    /// Chef runs.
-    pub enabled: bool,
     /// At most one digest this often while any attempt runs; none while idle.
     pub heartbeat: u32,
     /// An attempt with no event for this long is reported to Chef as stalled.
@@ -219,7 +217,6 @@ impl MergePolicy {
 impl Default for Chef {
     fn default() -> Self {
         Self {
-            enabled: true,
             heartbeat: 300,
             stall_after: 180,
             decide_within: 60,

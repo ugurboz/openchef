@@ -78,7 +78,7 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn spec(&self, agent: &Agent) -> Result<SessionSpec, String>;
     /// A digest of the daemon's work for these triggers.
     fn digest(&self, why: Vec<String>, tools: Recent) -> BoxFuture<'static, String>;
-    /// Tells the router the pool Chef works on (`None`: Chef is off), so workers leave
+    /// Tells the router the pool Chef works on (`None`: Chef has no agent), so workers leave
     /// its reserve alone (R7.C1b).
     fn chef_pool(&self, pool: Option<String>);
     /// How much room `pool` has: its health and the tightest window's free share.
@@ -94,8 +94,6 @@ pub(crate) type Recent = BTreeMap<String, Vec<String>>;
 /// `[chef]` as the actor uses it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Settings {
-    /// Chef runs.
-    pub(crate) enabled: bool,
     /// At most one heartbeat digest this often while work runs.
     pub(crate) heartbeat: Duration,
     /// Silence after which an attempt counts as stalled.
@@ -109,7 +107,6 @@ pub(crate) struct Settings {
 impl From<&openchef_config::Chef> for Settings {
     fn from(c: &openchef_config::Chef) -> Self {
         Self {
-            enabled: c.enabled,
             heartbeat: Duration::from_secs(c.heartbeat.into()),
             stall_after: Duration::from_secs(c.stall_after.into()),
             reserve: c.reserve,
@@ -165,9 +162,7 @@ impl Economy {
 /// What `chef status` shows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Status {
-    /// Chef runs.
-    pub(crate) enabled: bool,
-    /// `off`, `idle`, `thinking`, or why Chef cannot work.
+    /// `idle`, `thinking`, or why Chef cannot work.
     pub(crate) state: String,
     /// The agent of the current session.
     pub(crate) agent: Option<Agent>,
@@ -190,7 +185,6 @@ enum Command {
     Said(crate::chat::Said),
     Nominate(String, String),
     Status(oneshot::Sender<Status>),
-    Enable(bool, oneshot::Sender<Status>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -299,7 +293,7 @@ impl Chef {
     pub(crate) fn start(kitchen: Arc<dyn Kitchen>, runtimes: Runtimes, settings: Settings) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE);
         let activity = Activity::default();
-        let ready = Arc::new(std::sync::atomic::AtomicBool::new(settings.enabled));
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let actor = Actor {
             kitchen,
             runtimes,
@@ -319,8 +313,7 @@ impl Chef {
             rechecked: None,
             stop: CancellationToken::new(),
             status: Status {
-                enabled: settings.enabled,
-                state: state_of(settings.enabled),
+                state: idle(),
                 ..Status::default()
             },
         };
@@ -341,15 +334,6 @@ impl Chef {
     pub(crate) async fn status(&self) -> Status {
         let (reply, rx) = oneshot::channel();
         if self.tx.send(Command::Status(reply)).await.is_err() {
-            return stopped();
-        }
-        rx.await.unwrap_or_else(|_| stopped())
-    }
-
-    /// Turns Chef on or off for the daemon's life (`/chef on|off`).
-    pub(crate) async fn enable(&self, on: bool) -> Status {
-        let (reply, rx) = oneshot::channel();
-        if self.tx.send(Command::Enable(on, reply)).await.is_err() {
             return stopped();
         }
         rx.await.unwrap_or_else(|_| stopped())
@@ -385,8 +369,8 @@ fn stopped() -> Status {
     }
 }
 
-fn state_of(enabled: bool) -> String {
-    if enabled { "idle" } else { "off" }.into()
+fn idle() -> String {
+    "idle".into()
 }
 
 /// The engine's events, as Chef sees them.
@@ -465,7 +449,7 @@ struct Actor {
     last_turn: Option<Instant>,
     /// When Chef last checked whether to move to another agent.
     rechecked: Option<Instant>,
-    /// Stops the turn under way (`/chef off`, the daemon stopping).
+    /// Stops the turn under way (the daemon stopping).
     stop: CancellationToken,
     status: Status,
 }
@@ -483,25 +467,6 @@ impl Actor {
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
-                    }
-                    Some(Command::Enable(on, reply)) => {
-                        self.settings.enabled = on;
-                        self.set_ready(on);
-                        self.status.enabled = on;
-                        if !self.busy {
-                            self.status.state = state_of(on);
-                        }
-                        if !on {
-                            self.pending.clear();
-                            // Chef acts no more: its turn stops, its requests go to
-                            // the user.
-                            self.stop.cancel();
-                            self.kitchen.release();
-                        }
-                        // Off, Chef uses nothing: workers may have its reserve.
-                        let pool = self.agent.as_ref().filter(|_| on).map(|a| a.pool.clone());
-                        self.kitchen.chef_pool(pool);
-                        drop(reply.send(self.status.clone()));
                     }
                     Some(Command::Stop(reply)) => {
                         self.stop.cancel();
@@ -523,10 +488,7 @@ impl Actor {
                 Some(done) = done_rx.recv() => self.finished(done),
                 _ = tick.tick() => self.tick(),
             }
-            if !self.busy
-                && self.settings.enabled
-                && (!self.said.is_empty() || !self.pending.is_empty())
-            {
+            if !self.busy && (!self.said.is_empty() || !self.pending.is_empty()) {
                 self.begin(done_tx.clone());
             }
         }
@@ -614,14 +576,12 @@ impl Actor {
     }
 
     fn want(&mut self, why: String) {
-        if self.settings.enabled {
-            self.pending.insert(why);
-        }
+        self.pending.insert(why);
     }
 
     /// Stalls and the heartbeat; nothing while no attempt runs.
     fn tick(&mut self) {
-        if !self.settings.enabled || self.attempts.is_empty() {
+        if self.attempts.is_empty() {
             return;
         }
         let now = Instant::now();
@@ -804,7 +764,7 @@ impl Actor {
     fn finished(&mut self, done: Done) {
         self.busy = false;
         // A session that answered can take requests; one that failed opening cannot.
-        self.set_ready(self.settings.enabled && (done.note.is_ok() || done.session.is_some()));
+        self.set_ready(done.note.is_ok() || done.session.is_some());
         self.session = done.session;
         self.status.turns += 1;
         match done.note {
@@ -815,7 +775,7 @@ impl Actor {
             self.status.rotations += 1;
             self.summary = Some(s);
         }
-        self.status.state = state_of(self.settings.enabled);
+        self.status.state = idle();
     }
 }
 
@@ -1152,7 +1112,6 @@ impl Sink for Tee {
 
 fn to_wire(s: Status) -> openchef_api::ChefWire {
     openchef_api::ChefWire {
-        enabled: s.enabled,
         state: s.state,
         agent: s.agent.as_ref().map(|a| a.name.clone()),
         model: s.agent.as_ref().and_then(|a| a.model.clone()),
@@ -1274,9 +1233,6 @@ impl Hands {
             .cloned()
             .ok_or("the daemon is still starting")?;
         let status = self.chef.status().await;
-        if !status.enabled {
-            return Err("Chef is off: the user decides now".to_owned());
-        }
         let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
         match tool {
             "approve" | "deny" => decide(&s, &me, tool, &a).await,
@@ -1666,12 +1622,12 @@ async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String, String> {
 
 /// `chef/status`, `chef/set` and `chef/act`.
 pub(crate) fn chef_methods(chef: Chef, hands: Hands) -> HashMap<String, crate::Method> {
-    use openchef_api::{ChefSetParams, METHOD_CHEF_SET, METHOD_CHEF_STATUS};
+    use openchef_api::METHOD_CHEF_STATUS;
 
     use crate::tasks::{decode_required, encode};
 
     let mut methods: HashMap<String, crate::Method> = HashMap::new();
-    let c = chef.clone();
+    let c = chef;
     methods.insert(
         METHOD_CHEF_STATUS.into(),
         Arc::new(move |_conn, _params, _cancel| {
@@ -1686,16 +1642,6 @@ pub(crate) fn chef_methods(chef: Chef, hands: Hands) -> HashMap<String, crate::M
             Box::pin(async move {
                 let p: openchef_api::ChefActParams = decode_required(params)?;
                 encode(&h.act(&p.tool, p.args).await)
-            })
-        }),
-    );
-    methods.insert(
-        METHOD_CHEF_SET.into(),
-        Arc::new(move |_conn, params, _cancel| {
-            let c = chef.clone();
-            Box::pin(async move {
-                let p: ChefSetParams = decode_required(params)?;
-                encode(&to_wire(c.enable(p.on).await))
             })
         }),
     );
@@ -1822,7 +1768,6 @@ pub(crate) mod tests {
 
     fn settings(heartbeat: u64, stall_after: u64) -> Settings {
         Settings {
-            enabled: true,
             heartbeat: Duration::from_secs(heartbeat),
             stall_after: Duration::from_secs(stall_after),
             reserve: 0.15,
@@ -1940,45 +1885,6 @@ pub(crate) mod tests {
         r.chef.stop().await;
     }
 
-    /// `/chef off` stops digests at once; on brings them back.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn off_means_no_turns() {
-        let r = rig(settings(60, 60));
-        r.fake.push([Turn::completed("back")]);
-        assert_eq!(r.chef.enable(false).await.state, "off");
-        r.publish(EventKind::StepStarted, None);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(r.chef.status().await.turns, 0);
-        r.chef.enable(true).await;
-        r.publish(EventKind::StepFinished, None);
-        r.until("a turn after on", |s| s.turns == 1).await;
-        r.chef.stop().await;
-    }
-
-    /// `/chef off` stops a turn under way: Chef acts no more once it is off.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn off_stops_the_turn_under_way() {
-        let r = rig(settings(60, 60));
-        r.fake.push([Turn {
-            hang: true,
-            ..Turn::default()
-        }]);
-        r.publish(EventKind::StepStarted, None);
-        r.until("thinking", |s| s.state == "thinking").await;
-        r.chef.enable(false).await;
-        let s = r
-            .until("the turn ended", |s| s.turns == 1 && s.state == "off")
-            .await;
-        // The runtime may report its own end of the cancelled turn first.
-        assert!(
-            s.note
-                .as_deref()
-                .is_some_and(|n| n.starts_with("turn failed")),
-            "{s:?}"
-        );
-        r.chef.stop().await;
-    }
-
     /// Past 70 % of the context Chef writes a summary; the next session starts from it.
     #[tokio::test(flavor = "multi_thread")]
     async fn rotation_carries_the_summary() {
@@ -2013,25 +1919,15 @@ pub(crate) mod tests {
         r.chef.stop().await;
     }
 
-    /// R7.C1b: Chef tells the router its pool when it opens a session, and gives the
-    /// reserve back while it is off.
+    /// R7.C1b: Chef tells the router its pool when it opens a session.
     #[tokio::test(flavor = "multi_thread")]
-    async fn chef_reports_its_pool_and_releases_it_when_off() {
+    async fn chef_reports_its_pool() {
         let r = rig(settings(60, 60));
         r.fake.push([Turn::completed("ok")]);
         assert!(r.pools.lock().unwrap().is_empty(), "no session, no reserve");
         r.publish(EventKind::StepStarted, None);
         r.until("one turn", |s| s.turns == 1).await;
-        r.chef.enable(false).await;
-        r.chef.enable(true).await;
-        assert_eq!(
-            *r.pools.lock().unwrap(),
-            [
-                Some("claude-max".to_owned()),
-                None,
-                Some("claude-max".to_owned())
-            ]
-        );
+        assert_eq!(*r.pools.lock().unwrap(), [Some("claude-max".to_owned())]);
         r.chef.stop().await;
     }
 
@@ -2745,12 +2641,6 @@ pub(crate) mod tests {
             ],
             "stored for status"
         );
-        d.rig.chef.enable(false).await;
-        let off = d
-            .hands
-            .act("cancel", json!({"task": task, "reason": "x"}))
-            .await;
-        assert!(off.refused && off.text.contains("Chef is off"), "{off:?}");
         d.close().await;
     }
 }

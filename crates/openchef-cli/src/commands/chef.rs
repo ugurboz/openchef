@@ -1,21 +1,18 @@
-//! `openchef chef [on|off]` (R7.C1, D-046): Chef's state, or turning it on or off.
+//! `openchef chef` (R7.C1, D-046): Chef's state. Chef cannot be switched off (D-062).
 
 use std::io::Write;
 
 use openchef_api::{ChefWire, friendly};
 use openchef_config::Paths;
 
-use crate::cli::{ChefArgs, OnOff};
+use crate::cli::ChefArgs;
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, report};
 use crate::exit;
 
 pub(crate) fn run(out: &mut dyn Write, paths: &Paths, args: &ChefArgs) -> anyhow::Result<i32> {
     client_runtime()?.block_on(async {
         let c = openchef_api::Client::dial(&paths.socket, CLIENT_NAME).await?;
-        let result = match args.state {
-            Some(s) => c.set_chef(s == OnOff::On).await,
-            None => c.chef().await,
-        };
+        let result = c.chef().await;
         c.close();
         let chef = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
         report(out, args.json, &chef, &shown(&chef))?;
@@ -60,7 +57,6 @@ mod tests {
     #[test]
     fn shown_names_state_agent_and_note() {
         let c = ChefWire {
-            enabled: true,
             state: "idle".into(),
             agent: Some("opus".into()),
             model: Some("claude-opus".into()),
