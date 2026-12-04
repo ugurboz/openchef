@@ -39,8 +39,8 @@ subscription runs out, the work moves to another; when all of them are out, it w
 the reset and carries on.
 
 <p align="center">
-  <img src="docs/assets/tui-agents.png" width="900" alt="The OpenChef terminal UI: Codex implements a step while Claude reviews it; quotas, tasks and the stage tree on the right">
-  <br><sub>Codex implements a step while Claude (Opus) reviews it. Quotas, tasks and the stage tree are on the right. A real run, not a mock-up.</sub>
+  <img src="docs/assets/tui-agents.png" width="900" alt="The OpenChef terminal UI: Codex implements a step while Antigravity reviews it; Chef on Claude Opus; quotas, tasks and the stage tree on the right">
+  <br><sub>Codex implements a step while Antigravity (Gemini) reviews it, and Chef runs on Claude Opus. Quotas, tasks and the stage tree are on the right. A real run, not a mock-up.</sub>
 </p>
 
 ## Why OpenChef
@@ -124,7 +124,7 @@ openchef projects myapp             # find a project by name
 
 <p align="center">
   <img src="docs/assets/tui-done.png" width="900" alt="A finished pipeline in the TUI: implementation, verification, cross-provider review and the completed stage tree">
-  <br><sub>A finished pipeline: the implementation, its verification and Opus's review are all in the task's events.</sub>
+  <br><sub>A finished pipeline: Codex's change, the passing verification and Gemini's review, all in the task's events.</sub>
 </p>
 
 ## How it works

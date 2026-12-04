@@ -40,8 +40,8 @@ abonelik bittiğinde iş diğerine geçer; hepsi bittiğinde sıfırlanmayı bek
 yerden devam eder.
 
 <p align="center">
-  <img src="docs/assets/tui-agents.png" width="900" alt="OpenChef terminal arayüzü: Codex bir adımı uygularken Claude inceliyor; sağda kotalar, görevler ve aşama ağacı">
-  <br><sub>Codex bir adımı uygularken Claude (Opus) aynı adımı inceliyor. Sağda kotalar, görevler ve aşama ağacı. Gerçek bir çalıştırma, taslak değil.</sub>
+  <img src="docs/assets/tui-agents.png" width="900" alt="OpenChef terminal arayüzü: Codex bir adımı uygularken Antigravity inceliyor; Chef Claude Opus'ta; sağda kotalar, görevler ve aşama ağacı">
+  <br><sub>Codex bir adımı uygularken Antigravity (Gemini) aynı adımı inceliyor, Chef Claude Opus'ta çalışıyor. Sağda kotalar, görevler ve aşama ağacı. Gerçek bir çalıştırma, taslak değil.</sub>
 </p>
 
 ## Neden OpenChef
@@ -124,7 +124,7 @@ openchef projects myapp             # bir projeyi adıyla bul
 
 <p align="center">
   <img src="docs/assets/tui-done.png" width="900" alt="TUI'de biten bir pipeline: uygulama, doğrulama, sağlayıcılar arası inceleme ve tamamlanmış aşama ağacı">
-  <br><sub>Biten bir pipeline: uygulama, doğrulaması ve Opus'un incelemesi görevin olaylarında.</sub>
+  <br><sub>Biten bir pipeline: Codex'in değişikliği, geçen doğrulama ve Gemini'nin incelemesi, hepsi görevin olaylarında.</sub>
 </p>
 
 ## Nasıl çalışır
