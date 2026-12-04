@@ -428,6 +428,19 @@ impl Sink for ChefTap {
     }
 }
 
+/// Counts the sessions on each pool for `max_concurrent` (D-064).
+pub(crate) struct CapacityTap(pub(crate) Arc<crate::router::QuotaRouter>);
+
+impl Sink for CapacityTap {
+    fn publish(&self, ev: Event) {
+        match (ev.kind, ev.attempt, ev.agent.as_deref()) {
+            (EventKind::AttemptStarted, Some(a), Some(agent)) => self.0.attempt_started(a, agent),
+            (EventKind::AttemptEnded, Some(a), _) => self.0.attempt_ended(a),
+            _ => {}
+        }
+    }
+}
+
 /// Whether Chef needs to see `ev` itself (the rest only updates activity).
 fn triggers(ev: &Event) -> bool {
     match ev.kind {
@@ -1247,6 +1260,7 @@ impl Kitchen for DaemonKitchen {
     fn digest(&self, why: Vec<String>, tools: Recent) -> BoxFuture<'static, String> {
         let service = self.service.get().cloned();
         let quota = self.quota.clone();
+        let router = Arc::clone(&self.router);
         Box::pin(async move {
             let now = time::OffsetDateTime::now_utc();
             let mut tasks = Vec::new();
@@ -1281,10 +1295,24 @@ impl Kitchen for DaemonKitchen {
                     })
                     .collect();
             }
-            let pools = quota
-                .report(false)
-                .await
-                .map_or_else(|_| Vec::new(), |r| r.pools.iter().map(pool_view).collect());
+            let pools = quota.report(false).await.map_or_else(
+                |_| Vec::new(),
+                |r| {
+                    r.pools
+                        .iter()
+                        .map(|p| {
+                            let mut v = pool_view(p);
+                            // D-064: what Chef may still start there.
+                            v["sessions"] = serde_json::json!(format!(
+                                "{}/{}",
+                                router.busy(&p.state.pool),
+                                router.capacity(&p.state.pool)
+                            ));
+                            v
+                        })
+                        .collect()
+                },
+            );
             digest(&why, &tasks, &pools, &pending)
         })
     }
