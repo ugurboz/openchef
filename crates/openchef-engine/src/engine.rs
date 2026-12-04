@@ -67,13 +67,14 @@ impl Default for Limits {
 /// gets `plan` mode (§7.5). The engine sets dir, model, effort, log path and `on_spawn`
 /// itself. A deferred turn's session also gets the request the user approved (R7.2):
 /// the approver allows exactly that request without asking, and decides every other
-/// one as usual.
+/// one as usual. It comes as the queued [`openchef_store::Resume`], which keeps the
+/// request as recorded, input included (#130).
 pub type SpecFor = Arc<
     dyn Fn(
             &Task,
             &Agent,
             openchef_core::AttemptRole,
-            Option<&openchef_core::Approval>,
+            Option<&openchef_store::Resume>,
         ) -> Result<SessionSpec, String>
         + Send
         + Sync,
@@ -333,7 +334,7 @@ pub(crate) struct Run<'e> {
     pub(crate) worker: Option<Worker>,
     /// The request the user approved, during a deferred turn (R7.2): its sessions may
     /// run exactly that without asking.
-    pub(crate) grant: Option<openchef_core::Approval>,
+    pub(crate) grant: Option<openchef_store::Resume>,
 }
 
 /// Why a run stopped short of finishing: the task's next state.

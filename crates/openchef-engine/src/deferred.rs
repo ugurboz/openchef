@@ -89,7 +89,7 @@ impl Run<'_> {
             Some(a) => self.resumable(&agent, a, &attempts).await?,
             None => None,
         };
-        self.grant = Some(r.approval.clone());
+        self.grant = Some(r.clone());
         let (mut exclude, mut earliest): (Vec<String>, Option<OffsetDateTime>) = (Vec::new(), None);
         loop {
             match self.deferred_attempt(&r, i, &agent, source.take()).await? {
