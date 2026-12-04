@@ -50,6 +50,9 @@ tempfile.workspace = true
 nix = { workspace = true, features = ["term"] }
 vt100.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+vt100.workspace = true
+
 [lints]
 workspace = true
 

@@ -11,8 +11,8 @@ use toml::de::{DeTable, DeValue};
 
 use crate::Error;
 use crate::model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Layout, Phase, PhaseRouting,
-    PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
+    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, GlyphChoice, Layout, Phase,
+    PhaseRouting, PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
 use crate::models::{Column, Models, Pin, Target};
 
@@ -52,6 +52,10 @@ struct RawChef {
     decide_within: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reserve: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_start: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge: Option<String>,
 }
 
 impl RawChef {
@@ -61,6 +65,8 @@ impl RawChef {
             && self.stall_after.is_none()
             && self.decide_within.is_none()
             && self.reserve.is_none()
+            && self.auto_start.is_none()
+            && self.merge.is_none()
     }
 }
 
@@ -137,6 +143,8 @@ struct RawTui {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    glyphs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     statusline: Option<RawStatusLine>,
 }
 
@@ -148,7 +156,7 @@ struct RawStatusLine {
 
 impl RawTui {
     const fn is_empty(&self) -> bool {
-        self.layout.is_none() && self.statusline.is_none()
+        self.layout.is_none() && self.glyphs.is_none() && self.statusline.is_none()
     }
 }
 
@@ -319,7 +327,11 @@ const MODELS: Schema = Schema::Keys(&[
     ("balanced", Schema::Named(&PIN)),
     ("quality", Schema::Named(&PIN)),
 ]);
-const TUI: Schema = Schema::Keys(&[("layout", Schema::Leaf), ("statusline", STATUS_LINE)]);
+const TUI: Schema = Schema::Keys(&[
+    ("layout", Schema::Leaf),
+    ("glyphs", Schema::Leaf),
+    ("statusline", STATUS_LINE),
+]);
 const UNATTENDED: Schema = Schema::Keys(&[
     ("routine", Schema::Leaf),
     ("critical", Schema::Leaf),
@@ -343,6 +355,8 @@ const ROOT: Schema = Schema::Keys(&[
             ("stall_after", Schema::Leaf),
             ("decide_within", Schema::Leaf),
             ("reserve", Schema::Leaf),
+            ("auto_start", Schema::Leaf),
+            ("merge", Schema::Leaf),
         ]),
     ),
 ]);
@@ -832,6 +846,13 @@ fn validate_tui(raw: &RawTui, p: &mut Problems) -> Tui {
     {
         tui.layout = layout;
     }
+    if let Some(glyphs) = raw
+        .glyphs
+        .as_deref()
+        .and_then(|v| p.one_of("tui.glyphs", v, GlyphChoice::ALL))
+    {
+        tui.glyphs = glyphs;
+    }
     if let Some(s) = &raw.statusline {
         if s.command.trim().is_empty() {
             p.add("tui.statusline.command: must not be empty");
@@ -873,8 +894,9 @@ fn count(key: &str, value: Option<i64>, p: &mut Problems) -> Option<u32> {
 
 fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
     let mut chef = crate::model::Chef::default();
-    if let Some(on) = raw.enabled {
-        chef.enabled = on;
+    if raw.enabled.is_some() {
+        // Kept readable so an old file gets this message, not "unknown key" (D-062).
+        p.add("chef.enabled: Chef cannot be switched off any more (D-062); delete this line");
     }
     for (key, value, field) in [
         ("chef.heartbeat", raw.heartbeat, &mut chef.heartbeat),
@@ -905,6 +927,15 @@ fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
         } else {
             p.add("chef.reserve: must be a share from 0 to below 0.5");
         }
+    }
+    if let Some(on) = raw.auto_start {
+        chef.auto_start = on;
+    }
+    match raw.merge.as_deref() {
+        None => {}
+        Some("auto") => chef.merge = crate::model::MergePolicy::Auto,
+        Some("ask") => chef.merge = crate::model::MergePolicy::Ask,
+        Some(other) => p.add(format!("chef.merge: must be auto or ask, not {other:?}")),
     }
     chef
 }
@@ -1031,12 +1062,14 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         chef: {
             let (c, d) = (&config.chef, crate::model::Chef::default());
             RawChef {
-                enabled: (c.enabled != d.enabled).then_some(c.enabled),
+                enabled: None,
                 heartbeat: (c.heartbeat != d.heartbeat).then_some(i64::from(c.heartbeat)),
                 stall_after: (c.stall_after != d.stall_after).then_some(i64::from(c.stall_after)),
                 decide_within: (c.decide_within != d.decide_within)
                     .then_some(i64::from(c.decide_within)),
                 reserve: ((c.reserve - d.reserve).abs() > f64::EPSILON).then_some(c.reserve),
+                auto_start: (c.auto_start != d.auto_start).then_some(c.auto_start),
+                merge: (c.merge != d.merge).then(|| c.merge.as_str().to_owned()),
             }
         },
         workspace: RawWorkspace {
@@ -1045,6 +1078,8 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         },
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
+            glyphs: (config.tui.glyphs != GlyphChoice::default())
+                .then(|| config.tui.glyphs.to_string()),
             statusline: config
                 .tui
                 .statusline

@@ -1,0 +1,238 @@
+//! "Yes, and don't ask again" (D-056): the allow rules a person's answer adds to a
+//! settings file, in the Claude Code syntax Claude Code itself writes.
+
+use std::path::{Path, PathBuf};
+
+use crate::rule::{is_edit, is_read};
+use crate::shell::split;
+use crate::{Error, Request, Rule};
+
+/// "Never ask again": every tool a person can be asked about. Deny rules, the user's
+/// ask rules and OpenChef's invariants still decide first.
+pub const EVERYTHING: &[&str] = &["Bash", "Read", "Edit", "WebFetch", "WebSearch", "mcp__*"];
+
+/// Programs whose first word says what they do (`git push`, `npm install`): their
+/// rule keeps that word, so allowing `npm test` does not allow `npm publish`.
+const SUBCOMMANDS: &[&str] = &[
+    "git", "cargo", "npm", "pnpm", "yarn", "bun", "go", "docker", "kubectl", "pip", "pip3", "uv",
+    "poetry", "brew", "gh", "dotnet", "swift", "rustup", "deno",
+];
+
+/// The allow rules that cover `req` and requests like it: `Bash(npm install:*)` for
+/// each command of a line that needs one, `Edit` for file changes, `Read(//dir/**)`
+/// for each folder read, `WebFetch(domain:host)`, or the tool itself. Commands only
+/// known at run time get none; an empty list means there is nothing to remember.
+#[must_use]
+pub fn rules_for(req: &Request) -> Vec<String> {
+    let found = match req.tool.as_str() {
+        "Bash" => bash_rules(req.command.as_deref().unwrap_or("")),
+        t if is_edit(t) => vec!["Edit".to_owned()],
+        t if is_read(t) => req.paths.iter().filter_map(|p| folder_rule(p)).collect(),
+        "WebFetch" => req
+            .url
+            .as_deref()
+            .and_then(host)
+            .map(|h| format!("WebFetch(domain:{h})"))
+            .into_iter()
+            .collect(),
+        "" => Vec::new(),
+        t => vec![t.to_owned()],
+    };
+    let mut out: Vec<String> = Vec::new();
+    for r in found {
+        if Rule::parse(&r).is_ok() && !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// One prefix rule per command of the line that does not already run freely.
+fn bash_rules(command: &str) -> Vec<String> {
+    let Ok(cmds) = split(command) else {
+        return Vec::new();
+    };
+    cmds.iter()
+        .filter(|s| !s.dynamic && crate::risk::read_only(s).is_none())
+        .filter_map(|s| {
+            let (program, rest) = s.args.split_first()?;
+            let sub = rest
+                .first()
+                .filter(|w| SUBCOMMANDS.contains(&program.as_str()) && !w.starts_with('-'));
+            Some(match sub {
+                Some(sub) => format!("Bash({program} {sub}:*)"),
+                None => format!("Bash({program}:*)"),
+            })
+        })
+        .collect()
+}
+
+/// `Read(//folder/**)` for the folder holding `p` (`//` marks an absolute path).
+fn folder_rule(p: &Path) -> Option<String> {
+    let folder = p.parent()?.to_str()?;
+    let folder = folder.trim_start_matches('/');
+    (!folder.is_empty()).then(|| format!("Read(//{folder}/**)"))
+}
+
+/// The host of an `http(s)://host[:port]/…` address.
+fn host(url: &str) -> Option<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next()?;
+    (!host.is_empty()).then_some(host)
+}
+
+fn settings_error(path: &Path, problem: String) -> Error {
+    Error::Settings {
+        path: path.to_path_buf(),
+        problems: vec![problem],
+    }
+}
+
+/// Adds `rules` to `permissions.allow` of the settings file at `path`, creating the
+/// file and its folder when missing. The rest of the file, comments included, stays
+/// as it was; rules already there are not repeated. The new file replaces the old one
+/// in one step, so a reader never sees half of it.
+///
+/// # Errors
+///
+/// [`Error::BadRule`] for a malformed rule; [`Error::Settings`] when the file cannot
+/// be read, parsed or written, or its `permissions.allow` is not a list.
+pub fn allow(path: &Path, rules: &[String]) -> Result<(), Error> {
+    for r in rules {
+        Rule::parse(r)?;
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(settings_error(path, format!("read: {e}"))),
+    };
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| settings_error(path, e.to_string()))?;
+    let permissions = doc
+        .entry("permissions")
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| settings_error(path, "permissions is not a table".into()))?;
+    let list = permissions
+        .entry("allow")
+        .or_insert(toml_edit::value(toml_edit::Array::new()))
+        .as_array_mut()
+        .ok_or_else(|| settings_error(path, "permissions.allow is not a list".into()))?;
+    for r in rules {
+        if !list.iter().any(|v| v.as_str() == Some(r.as_str())) {
+            list.push(r.as_str());
+        }
+    }
+    write_whole(path, &doc.to_string())
+}
+
+/// Writes `text` beside `path` and renames it over `path`.
+fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
+    let io = |what: &str, e: std::io::Error| settings_error(path, format!("{what}: {e}"));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io("create folder", e))?;
+    }
+    let mut tmp: PathBuf = path.to_path_buf().into_os_string().into();
+    tmp.as_mut_os_string().push(".tmp");
+    std::fs::write(&tmp, text).map_err(|e| io("write", e))?;
+    std::fs::rename(&tmp, path).map_err(|e| io("replace", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bash(c: &str) -> Request {
+        Request {
+            tool: "Bash".into(),
+            command: Some(c.into()),
+            ..Request::default()
+        }
+    }
+
+    #[test]
+    fn rules_name_the_command_and_its_subcommand() {
+        assert_eq!(
+            rules_for(&bash("npm install left-pad")),
+            ["Bash(npm install:*)"]
+        );
+        assert_eq!(rules_for(&bash("make -j4 deploy")), ["Bash(make:*)"]);
+        assert_eq!(rules_for(&bash("git --no-pager fetch")), ["Bash(git:*)"]);
+        assert_eq!(
+            rules_for(&bash("/bin/zsh -lc \"ls && npm test && curl -s x\"")),
+            ["Bash(npm test:*)", "Bash(curl:*)"],
+            "read-only commands need no rule; wrappers are unwrapped"
+        );
+        assert_eq!(rules_for(&bash("npm test; npm test")), ["Bash(npm test:*)"]);
+        assert!(rules_for(&bash("$CMD --x")).is_empty(), "run-time commands");
+        assert!(rules_for(&bash("echo 'oops")).is_empty(), "unparsable");
+    }
+
+    #[test]
+    fn rules_for_other_tools() {
+        let tool = |t: &str, paths: &[&str], url: Option<&str>| Request {
+            tool: t.into(),
+            paths: paths.iter().map(PathBuf::from).collect(),
+            url: url.map(Into::into),
+            ..Request::default()
+        };
+        assert_eq!(rules_for(&tool("Write", &["/w/a.rs"], None)), ["Edit"]);
+        assert_eq!(
+            rules_for(&tool("Read", &["/etc/hosts", "/etc/passwd"], None)),
+            ["Read(//etc/**)"]
+        );
+        assert_eq!(
+            rules_for(&tool("WebFetch", &[], Some("https://u:p@docs.rs:443/a?b"))),
+            ["WebFetch(domain:docs.rs)"]
+        );
+        assert_eq!(
+            rules_for(&tool("mcp__github__create_issue", &[], None)),
+            ["mcp__github__create_issue"]
+        );
+    }
+
+    #[test]
+    fn allow_keeps_the_file_and_adds_each_rule_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".openchef/settings.local.toml");
+        allow(&path, &["Bash(npm test:*)".into()]).unwrap();
+        std::fs::write(
+            &path,
+            "# mine\n[permissions]\ndefaultMode = \"manual\" # keep\nallow = [\"Bash(npm test:*)\"]\ndeny = [\"Bash(rm:*)\"]\n",
+        )
+        .unwrap();
+        allow(&path, &["Bash(npm test:*)".into(), "Edit".into()]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# mine") && text.contains("# keep"), "{text}");
+        let policy = crate::load(None, Some(dir.path())).unwrap();
+        let raw: Vec<&str> = policy.allow.iter().map(|r| r.raw.as_str()).collect();
+        assert_eq!(raw, ["Bash(npm test:*)", "Edit"]);
+        assert_eq!(policy.deny.len(), 1);
+    }
+
+    #[test]
+    fn allow_refuses_bad_rules_and_bad_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        assert!(matches!(
+            allow(&path, &["Bash(".into()]),
+            Err(Error::BadRule { .. })
+        ));
+        assert!(!path.exists(), "nothing written for a bad rule");
+        std::fs::write(&path, "[permissions]\nallow = \"Bash\"\n").unwrap();
+        assert!(matches!(
+            allow(&path, &["Edit".into()]),
+            Err(Error::Settings { .. })
+        ));
+    }
+
+    #[test]
+    fn everything_parses() {
+        for r in EVERYTHING {
+            Rule::parse(r).unwrap();
+        }
+    }
+}

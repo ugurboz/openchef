@@ -4,6 +4,7 @@
 //! internal in v1: documented, not promised stable.
 
 mod approvals;
+mod chat;
 mod chef;
 mod client;
 pub mod mcp;
@@ -18,6 +19,7 @@ pub mod transport;
 use std::path::PathBuf;
 
 pub use approvals::*;
+pub use chat::*;
 pub use chef::*;
 pub use client::Client;
 use openchef_runtime::linerpc::RpcError;

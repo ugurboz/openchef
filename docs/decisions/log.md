@@ -1393,3 +1393,233 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   rules beside it are a configuration error; the daemon log and `doctor` warn.
 - **Consequences:** the README's unattended section (R8) documents it with the
   responsibility notice.
+
+## D-056 — Approvals answer like Claude Code: read-only commands pass, "don't ask again"
+*2026-12-03 · maintainer request*
+
+- **Context:** a real run asked the maintainer about every `ls`, `cat` and `rg` Codex
+  ran, the box took only `1` allow and `2` deny, and nothing could be remembered. The
+  maintainer asked for Claude Code's behaviour exactly: people should not have to
+  unlearn their habits.
+- **Options:** read-only commands: (a) keep asking and leave it to Chef; (b) allow
+  them in the evaluator when every file they name may be read. Remembering: (c) per
+  session in memory; (d) as allow rules in the settings files Claude Code would write.
+  Who picks the rules: (e) the client; (f) the daemon, when it asks.
+- **Challenge:** (a) costs a Chef turn per `ls` and still shows the user requests
+  Claude Code never shows. (c) is lost on restart and invisible to the user. (e) would
+  let any client with the user's token allow anything by naming a rule.
+- **Decision:** (b), with a closed list of programs and the risk tables' argument
+  specs, so an option that writes or runs another program falls back to asking; a
+  line that only reads is a read, in `plan` mode too. (d): "this project" writes the
+  project's `settings.local.toml` (kept out of `git status`), "never ask again"
+  writes every tool into the user's settings, and `init` offers that choice. (f): the
+  rules travel with the request in its `options`; `approval/decide` takes only
+  `remember: project|everything`. Esc on a permission request is "No", as in Claude
+  Code; typing a letter still steps the box aside (D-047). A bare `Bash` rule allows
+  run-time commands too, as in Claude Code.
+- **Consequences:** sessions reload the settings before asking, so an answer applies
+  at once. `cat .env` with a `Read(./.env)` deny rule is now refused outright rather
+  than asked. Rewriting a settings file keeps the user's comments (`toml_edit`, already
+  in the dependency tree).
+
+## D-057 — Chef decides out of sight; acceptEdits is the default mode
+*2026-12-03 · maintainer request*
+
+- **Context:** the maintainer saw requests Chef was deciding counted as "waiting" and
+  marked on the agent, and expected their lead to settle routine requests without
+  them. File edits asked in `manual`, the old default, although every task edits a
+  worktree or a shadow-tracked folder.
+- **Options:** (a) show Chef's requests as the user's; (b) keep them out of the
+  user's counts and marks until Chef hands them over, with a quiet "Chef deciding N".
+  Default mode: (c) `manual`, Claude Code's default; (d) `acceptEdits`.
+- **Challenge:** (a) invites the user to answer what Chef was about to settle, which
+  is what happened. (d) departs from Claude Code's default; but Claude Code edits the
+  user's working tree, OpenChef edits a copy the user merges (`openchef merge`) or
+  undoes (`openchef undo`).
+- **Decision:** (b): Chef's requests open no box, send no notification and count
+  nowhere until handed over; `/approvals` still lists them so the user can overrule.
+  Chef's decisions are in the task's events only. (d): with no `defaultMode` set a
+  task runs in `acceptEdits`; `manual` stays one `shift+tab` away and can be set in
+  any settings file.
+- **Consequences:** a fresh install asks only about commands that are neither
+  read-only (D-056) nor allowed, and Chef answers the routine ones of those.
+
+## D-058 — Windows terminals: console glyphs, pastes as bursts, no TUI without a console
+*2026-12-03 · R6.6 (#120) · amends D-045, D-047 for Windows*
+
+- **Context:** the R6.7 TUI was built and tested on unix terminals. On Windows,
+  crossterm reports `AltGr` as `ctrl+alt` and a release for every key, cannot mark a
+  paste, sizes a resize by the console buffer, and conhost's Consolas lacks many of
+  R6.7's state glyphs. Under Git Bash's mintty the TUI reads a hidden console and never
+  gets a key. Details and file references: `docs/plan/tasks/R6.6-windows-terminal.md`.
+- **Options:** glyphs: (a) one Unicode set everywhere; (b) a second set from code points
+  Consolas has, chosen by `[tui] glyphs`. Pastes: (c) leave them as keys; (d) treat
+  a burst of keys already waiting together as a paste. mintty: (e) run anyway; (f)
+  refuse with what to run instead.
+- **Challenge:** (a) draws boxes in conhost, where states then differ by colour only.
+  (c) submits a task for every pasted line. A burst rule could take fast typing for a
+  paste: a person sends one key per read, and the rule needs at least 8 characters, a
+  character after an `enter`, or a burst right after a paste. (e) looks alive and
+  ignores every key.
+- **Decision:** (b), (d), (f). `Glyphs { Unicode, Console }` swaps each glyph Consolas
+  lacks after the screen is drawn; `auto` is Unicode on unix, in Windows Terminal
+  (`WT_SESSION`) and VS Code, and the console set elsewhere on Windows. Windows pastes
+  become one `Msg::Paste`; unix asks for bracketed paste. A console writes a paste
+  line by line (a pasted LF arrives as `ctrl+enter`), so a burst of characters ending a
+  line waits 30 ms for the rest before it is judged. A paste is one line in the
+  input or a question's answer and never submits or picks a choice. Keys pass one
+  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). On Windows
+  every `ctrl+alt` character is typed, letters too: conhost pastes a Turkish `i` as
+  `ctrl+alt+i`. A lone release of a letter or digit is the console's own shortcut
+  (`ctrl+v`), not an Alt code. conhost in raw mode passes `ctrl+v` on as a key; the
+  TUI then pastes the clipboard's text itself. A standard
+  input that is not a console is refused before raw mode; a console without VT draws
+  without colours and with the console glyphs and says so. `ctrl+break` and closing the
+  window end the session like `/quit`. Every `ctrl` key has a slash command.
+- **Consequences:** multi-line input stays out of scope (pasted newlines become
+  spaces). The Windows real-terminal test runs the binary on a pseudo console
+  (`crates/openchef-cli/tests/conpty.rs`). A glyph that overlaps its neighbour in a
+  Windows terminal is replaced in both sets.
+
+## D-059 — The office's conversations: stored per project, one message stream, the user first
+*2026-12-03 · lead decision (R7.O1; design in `docs/plan/2026-12-03-chef-office-design.md`)*
+
+- **Context:** R7.O makes the TUI's input a conversation with Chef. The daemon must keep
+  conversations per project folder (Claude Code's `/resume`, `--continue`), stream new
+  messages to viewers and make a user message Chef's first concern.
+- **Options:** (a) messages as task events in `events.jsonl`; (b) `conversations` and
+  `messages` tables, a `chat/watch` that returns the history then streams; (c) a
+  daemon-wide notification every connection receives.
+- **Challenge:** (a) a conversation outlives and spans tasks; it has no task to hang
+  on. (c) sends every project's chat to every client and leaves the replay/live gap
+  to the client.
+- **Decision:** (b). A conversation's folder is the project as tasks record it (a
+  repository's root, else the folder resolved), so a message from `src/` lands in the
+  repository's conversation. `chat/watch` subscribes before it reads, then forwards
+  only messages newer than the last one it returned: no gap, no duplicate. One
+  notification, `chat/message`, carries both sides; `role` (`user` or `chef`) tells
+  them apart instead of two event kinds. `chat/list` orders by the last message's id,
+  not its time, since two messages can share a clock tick. The user's message is
+  stored first, then handed to Chef; Chef's next turn starts with every message said
+  since its last turn, before the digest, and no heartbeat starts while one waits. A
+  turn under way is not interrupted: Chef answers right after it.
+- **Consequences:** Chef answers with `say` from R7.O2, which records through
+  `Service::chef_said` and the same stream. The TUI (R7.O4) and `openchef chat`
+  (R7.O6) build on `chat/*`.
+
+## D-060 — Chef's office tools, part one: say, start_task, task_status
+*2026-12-04 · lead decision (R7.O2)*
+
+- **Context:** with conversations in (D-059), Chef must answer the user, start work and
+  read it back. The card splits consent (approve_plan, merge_task) from these.
+- **Options:** (a) Chef answers in its turn's text and the daemon copies it into the
+  chat; (b) an explicit `say` tool with the conversation and the task it is about.
+- **Challenge:** (a) mixes Chef's digest notes with what the user should read, and a
+  turn that handles two conversations cannot say which answer goes where.
+- **Decision:** (b). `say(conversation, text, about?)` records a `chef` message
+  (at most 8 000 characters) through the same stream the TUI watches; `about` must name
+  an existing task and becomes a `chef_action` on it, which is how R7.O2's consent check
+  will find a plan's presentation. `start_task(conversation, prompt, kind, agent?,
+  importance?, mode?)` starts a run or a pipeline (never pre-approved) in the
+  conversation's project; the service and the router check it as they check the user's
+  and their refusal goes back to Chef as text. `task_status(task)` returns the digest
+  view plus steps, attempts and findings, never diffs. `[chef] auto_start = false` and
+  `merge = "auto"` are added now (read by the consent tools). One `Chat` handle owns
+  the live stream, shared by `chat/*` and Chef.
+- **Consequences:** changed files with line counts in `task_status` arrive with
+  `merge_task` (both need the task branch's numstat). Chef's role prompt now starts
+  from the office: it talks to the user only through `say`.
+
+## D-061 — Consent is a recorded user message, not Chef's reading of the mood
+*2026-12-04 · lead decision (R7.O2)*
+
+- **Context:** Chef approves plans and merges work for the user (R7.O). The design asks
+  that consent be recorded, never inferred from wording alone.
+- **Options:** (a) Chef decides from the conversation and only reports; (b) Chef names
+  the user message that agreed and the daemon checks it; (c) an explicit button or
+  command for every approval.
+- **Challenge:** (a) cannot be audited: a misread "looks fine, but…" approves a plan.
+  (c) brings back the per-step approvals the office removes.
+- **Decision:** (b). A task's presentation is Chef's latest message `about` it
+  (`say(…, about: task)`). `approve_plan(task, consent)` and, with `merge = "ask"`,
+  `merge_task(task, consent)` accept only a `user` message in that presentation's
+  conversation that is newer than it; anything else is refused with the reason.
+  `auto_start = true` lifts it for plans, `merge = "auto"` (default) for merging. The
+  user's words are quoted in the `chef_action` on the task, so the report and
+  `status` show which words Chef took as a yes. `merge_task` also refuses a task with
+  open blocker or major findings; a merge conflict starts a run task that resolves it
+  in the same repository. `task_status` now lists changed files with line counts
+  (`git diff --numstat`, never content).
+- **Consequences:** Chef cannot approve work nobody saw: an unpresented task has no
+  consent to name. The TUI (R7.O4) can mark the quoted message.
+
+## D-062 — Chef never switches off: a successor takes over, or Chef waits and says when
+*2026-12-04 · lead decision (R7.O3; maintainer: "Chef can never be off")*
+
+- **Context:** in the office the user talks only to Chef, so Chef being off or stuck
+  leaves the user talking to nobody. D-046 let the user turn Chef off and fell back to
+  "requests go to the user" when it could not work.
+- **Decision:** `/chef on|off`, `openchef chef on|off`, `chef/set` and `[chef] enabled`
+  are removed; an old config naming `enabled` gets a clear error. Before each turn Chef
+  leaves its agent when the last turn failed or its pool ran out. The successor is the
+  nominated agent when it qualifies, else the standard-tier-or-better agent with the
+  most quota, never one of the leaving pool (`QuotaRouter::chef_successor`); the old
+  session writes its summary when it can, else the last note carries on. The
+  conversations the user spoke in lately get one line: "<agent> (<model>) took over as
+  Chef: <why>." With nobody else and its own pool still open, a failed session is
+  opened again on the same agent. With every pool empty, Chef waits for the first
+  reset (or a recheck), says once when it continues, and answers then.
+- **Bugs found on the way:** messages were lost when no agent could be Chef (`begin`
+  took them and returned) or when a turn failed; they now wait for the next turn. A
+  session failing at once was retried in a tight loop; failed turns now pause 2 s,
+  4 s, … up to 60 s.
+- **Consequences:** requests routed to Chef still go to the user while Chef waits
+  (`release`), so nothing blocks. Economy steps 3–4 and `chef_returned` follow in
+  R7.O3b.
+
+## D-063 — Chef's economy ladder, steps 3 and 4, and coming back home
+*2026-12-04 · lead decision (R7.O3b; #107 C1b)*
+
+- **Context:** R7.C1b gave the ladder two steps (slow heartbeat, triggers only). Chef
+  should also spend less per turn before its pool runs out, and return to its own model
+  when the pool recovers.
+- **Decision:** on Chef's pool: yellow → slow heartbeat; red → triggers only; at the
+  reserve → triggers only and one effort level lower (`Effort::lowered`); below half
+  the reserve → the strongest admitted agent of a lower tier on the same pool, at that
+  effort (`QuotaRouter::chef_cheaper`), or the lower effort when there is none; empty →
+  the successor (D-062). Chef's wanted agent is its home agent on the current step, so
+  a red pool no longer undoes a lower effort at the next recheck; a model or effort
+  change is a session move with a summary. When Chef moves back to its home agent
+  after a successor or a ladder step, recent conversations hear "<agent> is back as
+  Chef."
+- **Default reserve 0.20** (maintainer, 2026-12-04; was 0.15): workers leave Chef's
+  pool at 80 % used; Chef lowers its effort there and takes a cheaper model at 90 %.
+  With this reserve the red step (85 %) falls inside the reserve, so the ladder reads
+  normal → slow heartbeat (60 %) → lower effort (80 %) → cheaper model (90 %) →
+  successor (99 %).
+- **The stakes in Chef's role prompt:** a fixed quota budget, all work stops when it is
+  spent, so give each task to the cheapest agent that does it well and keep every CLI
+  busy. Stated as a concrete cost, not a threat: threats make a model timid (it avoids
+  starting work or routes everything to the cheapest model), which costs quality.
+- **Consequences:** the unattended report does not list Chef's moves yet (follow-up).
+
+## D-064 — `max_concurrent` is enforced: a full pool takes no more workers
+*2026-12-04 · lead decision (R7.O5)*
+
+- **Context:** `[pools.*] max_concurrent` was parsed but never enforced: any number of
+  sessions could run on one subscription at once. The office promises the user's
+  per-CLI limits ("3 claude, 5 agy, 2 codex").
+- **Options:** (a) a per-pool semaphore that a step waits on; (b) the router refuses a
+  full pool, so a step goes to another pool or parks and routes again.
+- **Challenge:** (a) waits on one pool while another has room and adds a lock across
+  `.await`; routing already knows the alternatives.
+- **Decision:** (b). The daemon's router counts running attempts per pool from
+  `attempt_started` / `attempt_ended` events (`CapacityTap`), plus Chef's session on
+  its pool. A worker candidate at `busy ≥ max_concurrent` is refused ("<pool> is full
+  (n/m sessions)") with a retry in 30 s, so with every pool full the step parks as
+  `waiting_quota` and routes again. Chef itself is never refused for capacity (D-062).
+  Chef's digest shows `sessions: n/m` per pool. Shortcut: two steps routed in the same
+  instant may both take the last slot (counts follow attempt events); a per-pool lease
+  would close it.
+- **Consequences:** with the default `max_concurrent = 2`, Chef's pool runs Chef and
+  one worker; `init` will suggest more by plan tier (R7.O5b).

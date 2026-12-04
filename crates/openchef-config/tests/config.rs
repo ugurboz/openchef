@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use openchef_config::{
-    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, HOME_ENV, Layout, Paths, Phase, PlanTier,
-    Provider, Runtime, Strategy, default_config,
+    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, GlyphChoice, HOME_ENV, Layout,
+    MergePolicy, Paths, Phase, PlanTier, Provider, Runtime, Strategy, default_config,
 };
 
 const VALID: &str = r#"
@@ -419,6 +419,29 @@ fn tui_layout_defaults_to_grid_and_is_validated() {
     assert!(problems(unknown)[0].contains("unknown key \"tui.theme\""));
 }
 
+/// D-058: `[tui] glyphs` chooses the glyph set; `auto` (the default) is not written.
+#[test]
+fn tui_glyphs_default_to_auto_and_are_validated() {
+    let cfg = Config::parse(VALID).unwrap();
+    assert_eq!(cfg.tui.glyphs, GlyphChoice::Auto);
+    let cfg = Config::parse(&format!("{VALID}[tui]\nglyphs = \"console\"\n")).unwrap();
+    assert_eq!(cfg.tui.glyphs, GlyphChoice::Console);
+    let toml = cfg.to_toml().unwrap();
+    assert!(toml.contains("glyphs = \"console\""), "{toml}");
+    assert_eq!(
+        Config::parse(&toml).unwrap().tui.glyphs,
+        GlyphChoice::Console,
+        "round trip"
+    );
+    let unicode = Config::parse(&format!("{VALID}[tui]\nglyphs = \"unicode\"\n")).unwrap();
+    assert_eq!(unicode.tui.glyphs, GlyphChoice::Unicode);
+    let bad = Config::parse(&format!("{VALID}[tui]\nglyphs = \"emoji\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["tui.glyphs: \"emoji\" is not one of auto, unicode, console"]
+    );
+}
+
 #[test]
 fn tui_statusline_command() {
     let cfg = Config::parse(&format!(
@@ -452,17 +475,15 @@ fn unattended_rules_parse_and_round_trip() {
 #[test]
 fn chef_settings() {
     let plain = Config::parse(VALID).unwrap();
-    assert!(plain.chef.enabled);
     assert_eq!((plain.chef.heartbeat, plain.chef.stall_after), (300, 180));
     assert!(
-        (plain.chef.reserve - 0.15).abs() < f64::EPSILON,
-        "R7.C1b default"
+        (plain.chef.reserve - 0.20).abs() < f64::EPSILON,
+        "the last fifth is Chef's (D-063)"
     );
     let cfg = Config::parse(&format!(
-        "{VALID}[chef]\nenabled = false\nheartbeat = 600\nstall_after = 60\nreserve = 0.25\n"
+        "{VALID}[chef]\nheartbeat = 600\nstall_after = 60\nreserve = 0.25\n"
     ))
     .unwrap();
-    assert!(!cfg.chef.enabled);
     assert_eq!((cfg.chef.heartbeat, cfg.chef.stall_after), (600, 60));
     assert!((cfg.chef.reserve - 0.25).abs() < f64::EPSILON);
     let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
@@ -470,6 +491,11 @@ fn chef_settings() {
     assert!(
         !plain.to_toml().unwrap().contains("reserve"),
         "the default is not written"
+    );
+    let off = Config::parse(&format!("{VALID}[chef]\nenabled = false\n")).unwrap_err();
+    assert_eq!(
+        problems(off),
+        ["chef.enabled: Chef cannot be switched off any more (D-062); delete this line"]
     );
     let bad = Config::parse(&format!("{VALID}[chef]\nheartbeat = 0\n")).unwrap_err();
     assert_eq!(
@@ -489,6 +515,32 @@ fn chef_settings() {
             "{share}"
         );
     }
+}
+
+/// R7.O2: `[chef] auto_start` and `merge`: defaults, overrides, validation, round trip.
+#[test]
+fn chef_office_settings() {
+    let plain = Config::parse(VALID).unwrap();
+    assert!(!plain.chef.auto_start, "work waits for the user's yes");
+    assert_eq!(plain.chef.merge, MergePolicy::Auto, "Chef merges by itself");
+    let cfg = Config::parse(&format!(
+        "{VALID}[chef]\nauto_start = true\nmerge = \"ask\"\n"
+    ))
+    .unwrap();
+    assert!(cfg.chef.auto_start);
+    assert_eq!(cfg.chef.merge, MergePolicy::Ask);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.chef, cfg.chef, "round trip");
+    let written = plain.to_toml().unwrap();
+    assert!(
+        !written.contains("auto_start") && !written.contains("merge"),
+        "defaults not written"
+    );
+    let bad = Config::parse(&format!("{VALID}[chef]\nmerge = \"never\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["chef.merge: must be auto or ask, not \"never\""]
+    );
 }
 
 /// D-049: `[workspace] roots` replaces the default project folders and round-trips.
@@ -620,4 +672,22 @@ fn with_models_replaces_only_the_models_tables() {
     assert_eq!(cfg.tui.layout, Layout::Tabs);
     let cleared = with_models(&out, &Models::default()).unwrap();
     assert!(!cleared.contains("[models"));
+}
+
+/// R7.O5: a generated pool runs as many sessions at once as its plan suggests.
+#[test]
+fn generated_pools_follow_the_plan() {
+    let plans = std::collections::BTreeMap::from([(Runtime::Claude, PlanTier::Max)]);
+    let cfg = default_config(&[Runtime::Claude, Runtime::Codex], &plans);
+    let sessions: Vec<(String, u32)> = cfg
+        .pools
+        .iter()
+        .map(|(name, p)| (name.clone(), p.max_concurrent))
+        .collect();
+    assert_eq!(
+        sessions,
+        [("chatgpt".to_owned(), 2), ("claude".to_owned(), 4)],
+        "Max suggests 4, Plus 2"
+    );
+    assert_eq!(PlanTier::Ultra.suggested_sessions(), 6);
 }

@@ -37,6 +37,7 @@ time = { version = "0.3.55", features = ["serde", "formatting", "parsing", "macr
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "net", "signal", "fs"] }
 tokio-util = "0.7.20"
 toml = "1.2.3"
+toml_edit = "0.25.21"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 uds_windows = "1.2.1"

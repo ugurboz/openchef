@@ -79,6 +79,22 @@ fn rule(width: u16) -> Line<'static> {
     Line::styled("─".repeat(usize::from(width)), dim())
 }
 
+/// Draws `app` on `terminal` and takes the page size from the height drawn: on Windows
+/// a resize event carries the console buffer's size, thousands of rows in conhost,
+/// not the window's (R6.6).
+///
+/// # Errors
+///
+/// When the terminal cannot be drawn on.
+pub fn draw<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+    app: &mut App,
+) -> Result<(), B::Error> {
+    let area = terminal.draw(|f| view(app, f))?.area;
+    app.rows = area.height;
+    Ok(())
+}
+
 /// Draws `app`: header, centre and right column, notice line, input between two rules,
 /// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
@@ -131,6 +147,7 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
             cell.bg = Color::Reset;
         }
     }
+    app.glyphs.apply(f.buffer_mut());
 }
 
 /// `◉ OpenChef · <dir>` on the left, the daemon and the counts on the right; the
@@ -481,8 +498,7 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     let since = &elapsed(app, &a.attempt.started_at);
     // A request of this agent waits: a warn stripe and the question at the bottom.
     let asks = app
-        .approvals
-        .iter()
+        .waiting_for_user()
         .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
     let area = if asks.is_some() {
         let block = Block::new()
@@ -583,32 +599,46 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     use crate::app::Modal;
     let (title, lines) = match m {
-        Modal::Approvals { index, answer } => {
+        Modal::Approvals {
+            index,
+            answer,
+            choice,
+        } => {
             let Some(a) = app.approvals.get(*index) else {
                 return;
             };
-            let question = a.kind == openchef_core::ApprovalKind::Question;
-            let keys = if question {
-                "1-9 choose · type an answer · enter send"
-            } else {
-                "1 allow · 2 deny"
-            };
-            let mut lines = crate::approving::request_lines(a);
-            if question {
-                lines.push(format!("› {}", answer.text()));
-            }
-            (
+            let lines = crate::approving::request_lines(a, *choice, answer.text());
+            let title = if app.approvals.len() > 1 {
                 format!(
-                    "request {} of {} — {keys} · tab next · esc later",
+                    "request {} of {} · tab next",
                     index + 1,
                     app.approvals.len()
-                ),
-                // Wrapped, never cut: the user must see all of what they allow.
-                wrapped(&lines, inner_width(area))
-                    .into_iter()
-                    .map(Line::raw)
-                    .collect::<Vec<_>>(),
-            )
+                )
+            } else {
+                format!("request {}", a.id)
+            };
+            // Wrapped, never cut: the user must see all of what they allow. Every row of
+            // the chosen option stays highlighted.
+            let width = inner_width(area);
+            let styled = lines
+                .iter()
+                .flat_map(|l| {
+                    let chosen = l.starts_with('❯');
+                    wrapped(std::slice::from_ref(l), width)
+                        .into_iter()
+                        .map(move |row| {
+                            if chosen {
+                                Line::styled(
+                                    row,
+                                    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+                                )
+                            } else {
+                                Line::raw(row)
+                            }
+                        })
+                })
+                .collect::<Vec<_>>();
+            (title, styled)
         }
         Modal::Model {
             settings,
@@ -832,9 +862,10 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
 fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let mut heading = title("Tasks", app.focus == Focus::List);
-    if !app.approvals.is_empty() {
+    let waiting = app.waiting_for_user().count();
+    if waiting > 0 {
         heading.spans.push(Span::styled(
-            format!("  ⚠ {} waiting · /approvals", app.approvals.len()),
+            format!("  ⚠ {waiting} waiting · /approvals"),
             Style::new().fg(Color::Yellow),
         ));
     }

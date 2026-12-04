@@ -135,6 +135,25 @@ impl Store {
         .await
     }
 
+    /// Whether `agent` has a request on `task` still waiting for a decision: the
+    /// agent is waiting, not stalled (#171).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn waiting_on(&self, task: &TaskId, agent: &str) -> Result<bool, Error> {
+        let (task, agent) = (task.clone(), agent.to_owned());
+        self.read(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM approvals WHERE task_id = ?1 AND agent = ?2 \
+                 AND status = 'pending')",
+                rusqlite::params![task.as_str(), agent],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+        .await
+    }
+
     /// Records a request OpenChef settled at once, as unattended mode does (D-044):
     /// an allowed routine request, an answered question, or a deferred critical one
     /// with the attempt that asked. It never waits, so it is never pending.
