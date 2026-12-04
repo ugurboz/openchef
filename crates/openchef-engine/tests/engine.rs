@@ -749,6 +749,76 @@ async fn different_tool_calls_are_not_a_loop() {
 /// same limit, so it must leave room for a loaded CI machine to schedule it.
 const TRIPPED_LIMIT: Duration = Duration::from_secs(5);
 
+/// #171: a turn whose agent waits for a person's decision is not a stall; once the
+/// request is settled, silence counts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_a_decision_is_not_a_stall() {
+    let mut h = harness().await;
+    h.cfg.limits = Limits {
+        idle_timeout: TRIPPED_LIMIT,
+        ..Limits::default()
+    };
+    h.claude.push([
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+        Turn::editing("", write_done),
+    ]);
+    let id = h.run_task().await;
+    let engine = h.engine();
+    let run = {
+        let id = id.clone();
+        tokio::spawn(async move { engine.run(&id, &CancellationToken::new()).await })
+    };
+    let started = Instant::now();
+    while h.claude.turns().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no turn started"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let asked = h
+        .store
+        .create_approval(openchef_store::NewApproval {
+            task_id: id.clone(),
+            agent: "opus".into(),
+            kind: openchef_core::ApprovalKind::Command,
+            tool: Some("Bash".into()),
+            summary: "cargo test".into(),
+            options: Vec::new(),
+            request: None,
+            expires_at: None,
+            chef: false,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(TRIPPED_LIMIT * 2).await;
+    assert_eq!(
+        h.claude.turns().len(),
+        1,
+        "no stall while the person decides"
+    );
+    h.store
+        .decide_approval(
+            asked.id,
+            openchef_core::Decision {
+                status: openchef_core::ApprovalStatus::Allowed,
+                answer: None,
+                decided_by: openchef_core::DecidedBy::User,
+            },
+        )
+        .await
+        .unwrap();
+    run.await.unwrap().unwrap();
+    let turns = h.claude.turns();
+    assert!(
+        turns.len() == 2 && turns[1].contains("no activity for 5s"),
+        "silence counts again once decided: {turns:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_turn_is_interrupted() {
     let mut h = harness().await;
