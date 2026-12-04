@@ -354,6 +354,7 @@ fn build(
         tap: Some(Arc::new(Tee(vec![
             Arc::new(tap),
             Arc::new(ChefTap(chef.clone())),
+            Arc::new(crate::chef::CapacityTap(Arc::clone(&router))),
             Arc::new(awake.tap()),
         ]))),
         sandbox_check: Some(Arc::new(|| {
