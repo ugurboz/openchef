@@ -176,6 +176,17 @@ impl Run<'_> {
                     }
                 }
                 () = &mut idle, if stopped.is_none() => {
+                    // Waiting for a person's decision is not a stall: the request's own
+                    // expiry ends that wait (#171). A store error falls back to the stall.
+                    if self
+                        .store()
+                        .waiting_on(&self.task.id, &agent.name)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        idle.as_mut().reset(tokio::time::Instant::now() + lim.idle_timeout);
+                        continue;
+                    }
                     let why = TurnEnd::Stall(format!("no activity for {:?}", lim.idle_timeout));
                     if let Some(f) = interrupt(why, &mut stopped, &mut stop_by) {
                         interrupting = Some(f);
