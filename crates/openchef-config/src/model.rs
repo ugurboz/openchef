@@ -405,7 +405,13 @@ impl Config {
 
     /// [`Config::save`] with a comment block (or any text) written before the TOML.
     pub fn save_with_header(&self, path: &Path, header: &str) -> Result<(), Error> {
-        let text = format!("{header}{}", self.to_toml()?);
+        self.save_framed(path, header, "")
+    }
+
+    /// [`Config::save`] with text before and after the TOML, e.g. a commented table
+    /// for the user to fill in. The caller makes sure the whole still parses.
+    pub fn save_framed(&self, path: &Path, header: &str, footer: &str) -> Result<(), Error> {
+        let text = format!("{header}{}{footer}", self.to_toml()?);
         crate::paths::write_private_atomic(path, text.as_bytes())
     }
 }
