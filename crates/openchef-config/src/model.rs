@@ -57,6 +57,19 @@ openchef_core::string_enum! {
     }
 }
 
+impl PlanTier {
+    /// Sessions at once `init` suggests for a plan (R7.O5, D-064): entry plans 2, Max and
+    /// team plans 4, Ultra, enterprise and API 6.
+    #[must_use]
+    pub const fn suggested_sessions(self) -> u32 {
+        match self {
+            Self::Free | Self::Pro | Self::Plus => 2,
+            Self::Max | Self::Team => 4,
+            Self::Ultra | Self::Enterprise | Self::Api => 6,
+        }
+    }
+}
+
 openchef_core::string_enum! {
     /// How effort adapts to quota (§7.4).
     pub enum EffortProfile: "effort profile" {
