@@ -115,7 +115,11 @@ async fn services(
         service.clone(),
         Some(paths.settings.clone()),
     ));
-    methods.extend(quota_methods(quota.clone()));
+    let reserve_of = Arc::clone(&router);
+    methods.extend(quota_methods(
+        quota.clone(),
+        Arc::new(move |pool| reserve_of.chef_reserve(pool)),
+    ));
     let hands = crate::chef::Hands {
         chat: Some(chat.clone()),
         auto_start: cfg.chef.auto_start,
