@@ -825,7 +825,10 @@ impl Service {
         let saved = wt
             .snapshot(
                 &format!("OpenChef: the folder before undoing task {id}"),
-                "refs/openchef/before-undo",
+                // Not under the older single `refs/openchef/before-undo` ref, which a
+                // shadow made before #132 may still hold: git keeps a ref and a
+                // directory of refs of the same name apart.
+                "refs/openchef/undo",
             )
             .await
             .map_err(git)?;

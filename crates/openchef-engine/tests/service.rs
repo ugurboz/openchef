@@ -3144,6 +3144,31 @@ async fn undo_after_a_cancelled_task_keeps_a_copy() {
         undone.recover.contains(&undone.saved) && undone.recover.contains("checkout"),
         "{undone:?}"
     );
+    // A second undo keeps its own copy and leaves the first one reachable (#132).
+    std::fs::write(dir.join("later.txt"), "later\n").unwrap();
+    let again = s.undo(&t.id).await.unwrap();
+    assert!(!dir.join("later.txt").exists());
+    assert_ne!(again.saved, undone.saved);
+    let git_dir = undone
+        .recover
+        .split('"')
+        .nth(1)
+        .expect("the recover command names the shadow");
+    let out = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            git_dir,
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/openchef/undo",
+        ])
+        .output()
+        .unwrap();
+    let kept = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        kept.contains(&undone.saved) && kept.contains(&again.saved),
+        "{kept}"
+    );
     stop(&s).await;
 }
 
