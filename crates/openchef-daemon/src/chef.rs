@@ -69,7 +69,12 @@ tool calls, open findings, quota and pending requests; notice stalls, loops and 
 early. Your other tools approve or deny a pending permission request marked yours, \
 message, restart or reassign a running implementer attempt, cancel a task, edit a \
 plan awaiting approval, notify the user, and nominate your successor; use them only \
-when clearly needed and give a one-sentence reason. You cannot change permissions, \
+when clearly needed and give a one-sentence reason. The office runs on a fixed quota \
+budget: when it is spent all work stops, and every wasted turn is time taken from the \
+user's work. Use quota perfectly: give each task to the cheapest agent that can do it \
+well, keep strong models for hard work, keep every CLI with quota busy in parallel \
+within its limits, stop a looping or stalled attempt early, and keep your own turns \
+short. You cannot change permissions, \
 rules or budgets. Answer a digest without user messages in at most three short \
 lines: what you see and what you did. Be brief.";
 
@@ -98,6 +103,8 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// The next cheaper model on `agent`'s pool that may be Chef (D-063).
+    fn cheaper(&self, agent: &Agent) -> Option<Agent>;
 }
 
 /// The last tool calls per task, oldest first.
@@ -135,15 +142,22 @@ pub(crate) enum Economy {
     Normal,
     /// The pool is yellow: the heartbeat comes three times less often.
     SlowHeartbeat,
-    /// The pool is red or at the reserve: digests only on triggers.
+    /// The pool is red: digests only on triggers.
     TriggersOnly,
+    /// At the reserve: triggers only, and Chef thinks one effort level lower.
+    LowerEffort,
+    /// Below half the reserve: triggers only, on the next cheaper model of its pool.
+    CheaperModel,
 }
 
 impl Economy {
     /// The ladder's step for a pool with `health` and `free` share left.
     fn of(health: Health, free: f64, reserve: f64) -> Self {
+        if free <= reserve / 2.0 {
+            return Self::CheaperModel;
+        }
         if free <= reserve {
-            return Self::TriggersOnly;
+            return Self::LowerEffort;
         }
         match health {
             Health::Green | Health::Unknown => Self::Normal,
@@ -157,7 +171,7 @@ impl Economy {
         match self {
             Self::Normal => Some(normal),
             Self::SlowHeartbeat => Some(normal * SLOW_HEARTBEAT),
-            Self::TriggersOnly => None,
+            Self::TriggersOnly | Self::LowerEffort | Self::CheaperModel => None,
         }
     }
 
@@ -167,6 +181,8 @@ impl Economy {
             Self::Normal => "normal",
             Self::SlowHeartbeat => "slow heartbeat",
             Self::TriggersOnly => "triggers only",
+            Self::LowerEffort => "lower effort",
+            Self::CheaperModel => "cheaper model",
         }
     }
 }
@@ -323,6 +339,7 @@ impl Chef {
             wait_until: None,
             told_waiting: false,
             failures: 0,
+            away: false,
             talked: Vec::new(),
             summary: None,
             tools: BTreeMap::new(),
@@ -471,6 +488,9 @@ struct Actor {
     told_waiting: bool,
     /// Failed turns in a row; each doubles the pause before the next (D-062).
     failures: u32,
+    /// Chef works away from its home agent (a successor or a ladder step); the
+    /// conversations hear when it is back (D-063).
+    away: bool,
     /// The conversations the user spoke in lately, newest last: where Chef's own lines
     /// (who took over, when it continues) go.
     talked: Vec<i64>,
@@ -794,6 +814,7 @@ impl Actor {
                 self.successor_open = Some(open);
                 self.switch(agent);
                 self.status.successor = None;
+                self.away = true;
                 self.tell(&line);
                 true
             }
@@ -866,15 +887,39 @@ impl Actor {
             return None;
         }
         self.rechecked = Some(now);
-        let agent = self.kitchen.agent().ok()?;
+        let home = self.kitchen.agent().ok()?;
+        let agent = self.desired(&home);
         if self.agent.as_ref() == Some(&agent) {
             return None;
         }
+        let same_pool = self.agent.as_ref().is_some_and(|a| a.pool == agent.pool);
         let (_, free) = self.kitchen.room(&agent.pool);
-        if free <= self.settings.reserve {
+        if !same_pool && free <= self.settings.reserve {
             return None;
         }
+        if agent == home && self.away {
+            self.away = false;
+            self.tell(&format!("{} is back as Chef.", agent.name));
+        } else if agent != home {
+            self.away = true;
+        }
         self.opener(agent).ok()
+    }
+
+    /// Chef's agent on the economy ladder's current step (D-063): `home` itself, one
+    /// effort level lower at the reserve, the next cheaper model of the pool below half
+    /// of it (or the lower effort when there is none).
+    fn desired(&mut self, home: &Agent) -> Agent {
+        let lowered = Agent {
+            effort: home.effort.map(openchef_core::Effort::lowered),
+            ..home.clone()
+        };
+        let (health, free) = self.kitchen.room(&home.pool);
+        match Economy::of(health, free, self.settings.reserve) {
+            Economy::Normal | Economy::SlowHeartbeat | Economy::TriggersOnly => home.clone(),
+            Economy::LowerEffort => lowered,
+            Economy::CheaperModel => self.kitchen.cheaper(home).unwrap_or(lowered),
+        }
     }
 
     /// Chef works on `agent` from this turn on; the router keeps its pool's reserve.
@@ -1260,6 +1305,10 @@ impl Kitchen for DaemonKitchen {
         self.router
             .chef_successor(leaving_pool, preferred)
             .map_err(|e| (e.reason, e.resume_at))
+    }
+
+    fn cheaper(&self, agent: &Agent) -> Option<Agent> {
+        self.router.chef_cheaper(agent)
     }
 
     fn announce(&self, conversation: i64, text: String) {
@@ -1898,6 +1947,14 @@ pub(crate) mod tests {
             self.told.lock().unwrap().push((conversation, text));
         }
 
+        fn cheaper(&self, agent: &Agent) -> Option<Agent> {
+            Some(Agent {
+                name: "cheap".into(),
+                model: Some("sonnet".into()),
+                ..agent.clone()
+            })
+        }
+
         fn spec(&self, a: &Agent) -> Result<SessionSpec, String> {
             Ok(SessionSpec {
                 dir: self.dir.path().to_path_buf(),
@@ -2126,6 +2183,47 @@ pub(crate) mod tests {
         r.chef.stop().await;
     }
 
+    /// D-063: down the ladder Chef thinks one level lower, then moves to a cheaper
+    /// model of its pool; when the pool recovers it is back home and says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_ladder_lowers_effort_then_model_and_comes_back() {
+        let r = rig(settings(600, 600));
+        r.fake
+            .push((0..12).map(|i| Turn::completed(format!("t{i}"))));
+        let say = |text: &str| crate::chat::Said {
+            conversation: 4,
+            folder: "/p".into(),
+            text: text.into(),
+        };
+        let agent_after = async |text: &str, turns: u32| {
+            r.chef.said(say(text)).await;
+            r.until(text, |s| s.turns >= turns && s.state == "idle")
+                .await
+                .agent
+                .unwrap()
+        };
+        let home = agent_after("one", 1).await;
+        assert_eq!(
+            (home.name.as_str(), home.effort),
+            ("chef", Some(Effort::Medium))
+        );
+        *r.room.lock().unwrap() = (Health::Green, 0.10);
+        let low = agent_after("two", 2).await;
+        assert_eq!((low.name.as_str(), low.effort), ("chef", Some(Effort::Low)));
+        *r.room.lock().unwrap() = (Health::Green, 0.05);
+        let cheap = agent_after("three", 3).await;
+        assert_eq!(cheap.name, "cheap");
+        *r.room.lock().unwrap() = (Health::Green, 0.9);
+        let back = agent_after("four", 4).await;
+        assert_eq!(
+            (back.name.as_str(), back.effort),
+            ("chef", Some(Effort::Medium))
+        );
+        let told = r.told.lock().unwrap().clone();
+        assert_eq!(told, [(4, "chef is back as Chef.".to_owned())]);
+        r.chef.stop().await;
+    }
+
     /// D-062: with every pool empty Chef waits, says so once, and keeps the message.
     #[tokio::test(flavor = "multi_thread")]
     async fn with_no_agent_left_chef_waits_and_says_so() {
@@ -2298,8 +2396,8 @@ pub(crate) mod tests {
         assert_eq!(wire.economy.as_deref(), Some("slow heartbeat"));
 
         *r.room.lock().unwrap() = (Health::Green, 0.10);
-        r.until("triggers only", |s| {
-            s.economy == Economy::TriggersOnly && s.state == "idle"
+        r.until("lower effort", |s| {
+            s.economy == Economy::LowerEffort && s.state == "idle"
         })
         .await;
         let before = beats();

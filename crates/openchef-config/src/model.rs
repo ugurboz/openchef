@@ -220,7 +220,7 @@ impl Default for Chef {
             heartbeat: 300,
             stall_after: 180,
             decide_within: 60,
-            reserve: 0.15,
+            reserve: 0.20,
             auto_start: false,
             merge: MergePolicy::Auto,
         }
