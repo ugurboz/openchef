@@ -3372,7 +3372,8 @@ async fn deferred_approve_resumes_verifies_and_commits() {
     assert!(
         approved.status == ApprovalStatus::Allowed
             && approved.decided_by == Some(DecidedBy::User)
-            && approved.answer.as_deref() == Some("critical: network\nApproved by the user."),
+            && approved.answer.as_deref() == Some("critical: network\nApproved by the user.")
+            && approved.resumed,
         "{approved:?}"
     );
     wait_for(async || {
