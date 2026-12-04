@@ -9,7 +9,9 @@ use std::sync::Arc;
 use openchef_config::Paths;
 use openchef_core::Task;
 use openchef_procs::Confine;
-use openchef_sandbox::{AgentCli, Policy, agent_state, private_dir, sandbox_env, wrap};
+use openchef_sandbox::{
+    AgentCli, Policy, agent_env, agent_state, private_dir, runtime_support, sandbox_env, wrap,
+};
 
 /// Builds sandbox policies for one daemon.
 #[derive(Debug, Clone)]
@@ -120,16 +122,18 @@ impl Sandboxes {
     }
 
     /// The confinement of an agent session of `t` on `runtime`: the task's policy plus
-    /// the CLI's own state, which `--resume` needs.
+    /// the CLI's own state, which `--resume` needs, and the variables it needs to find
+    /// that state. A CLI that cannot run confined on this OS (agy on Windows) is refused.
     pub(crate) fn session(&self, t: &Task, runtime: &str) -> Result<Confinement, String> {
         let (mut policy, env) = self.base(t)?;
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
         };
+        runtime_support(cli).map_err(|e| e.to_string())?;
         policy
             .writable
             .extend(agent_state(cli, &self.home, uid_of(&self.home)));
-        self.confinement(&policy, env)
+        self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))
     }
 
     /// The confinement of `t`'s verification commands.
@@ -196,9 +200,15 @@ mod tests {
         let cache = paths.home.join("sandbox").join("cache").join("repo-1");
         assert!(policy.writable.contains(&cache), "per-repository cache");
         assert!(env.contains(&("TMPDIR".to_owned(), temp.to_string_lossy().into_owned())));
-        // Agent state includes Claude's Unix temp directory; Windows has no sandbox yet.
-        #[cfg(unix)]
         assert!(s.session(&t, "claude").is_ok());
+        // agy keeps its login in Credential Manager, out of an AppContainer's reach.
+        assert_eq!(s.session(&t, "agy").is_err(), cfg!(windows));
+        let codex = s.session(&t, "codex").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            codex.env.iter().any(|(k, _)| k == "CODEX_HOME"),
+            cfg!(windows),
+            "Codex finds its home through CODEX_HOME on Windows"
+        );
         assert!(s.session(&t, "fake").is_err(), "unknown CLIs fail closed");
         let mut none = t.clone();
         none.worktree = None;
