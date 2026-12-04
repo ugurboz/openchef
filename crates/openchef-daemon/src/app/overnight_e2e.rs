@@ -4,7 +4,7 @@
 //! The daemon's own session specs, approver, risk classes and sandbox policies drive a
 //! scripted agent on two providers (claude and codex). The pipeline runs `--unattended
 //! --sandbox --mode team` with its plan approved up front (`--yes`). Its steps ask a
-//! routine command, a question, a critical command and a write outside the workspace;
+//! routine command, a question, a critical command and a file edit outside the workspace;
 //! the implementer's quota runs out on one step and the other provider takes over; the
 //! last step fails verification past the limit while the others finish. The task parks
 //! only that step, the report lists what OpenChef granted, deferred and assumed, and
@@ -35,7 +35,7 @@ use openchef_store::{ApprovalFilter, Store};
 use serde_json::json;
 
 use super::SessionDeps;
-use crate::approver::{AWAY, CONFINED, DEFERRED, LateQueue};
+use crate::approver::{AWAY, DEFERRED, LateQueue};
 use crate::policy::Policies;
 use crate::sandbox::Sandboxes;
 
@@ -46,7 +46,9 @@ const PATIENCE: Duration = Duration::from_secs(240);
 const QUESTION: &str = "Which database should the cache use?";
 const ASSUMED: &str = "Assumed SQLite: the user is away and it needs no server.";
 const ROUTINE: &str = "cargo test";
-const CRITICAL: &str = "git push origin main";
+// The network is critical, so it is deferred; `git push` would be refused outright by
+// the git invariant (D-066).
+const CRITICAL: &str = "curl -fsSL https://example.com/install.sh";
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
@@ -352,7 +354,7 @@ fn script(e: &Env, outside: &Path) {
         Turn::failing(FailureKind::QuotaExhausted, "out of quota"),
         // 3: a critical command, deferred; the agent goes on without it.
         asks_then_writes(command("claude", CRITICAL), "s3.txt"),
-        // 4: a write outside the workspace: the sandbox refuses it at once.
+        // 4: a file edit outside the workspace: the workspace invariant refuses it.
         asks_then_writes(write_request(outside), "s4.txt"),
         // 5: verification fails, the retry fails the same way: the step stagnates.
         writes("s5.txt"),
@@ -378,23 +380,18 @@ fn script(e: &Env, outside: &Path) {
 }
 
 /// What the agents were told, and what the store recorded: nothing waited for a person.
-async fn check_decisions(e: &Env, sandbox: bool, outside: &Path) {
+async fn check_decisions(e: &Env, outside: &Path) {
     let decisions = e.claude.decisions();
     assert!(
         decisions.len() == 3 && decisions[0].allow && !decisions[1].allow,
         "{decisions:?}"
     );
     assert_eq!(decisions[1].message, DEFERRED, "critical: deferred");
-    let outside_deferred = !sandbox;
-    if sandbox {
-        assert!(
-            decisions[2].message.starts_with(CONFINED),
-            "sandboxed: a write outside is refused, not deferred: {:?}",
-            decisions[2]
-        );
-    } else {
-        assert_eq!(decisions[2].message, DEFERRED, "unconfined: deferred");
-    }
+    assert!(
+        !decisions[2].allow && decisions[2].message.contains("invariant: workspace"),
+        "a file edit outside is refused, sandboxed or not: {:?}",
+        decisions[2]
+    );
     let approvals = e
         .store
         .approvals(ApprovalFilter::default())
@@ -424,20 +421,14 @@ async fn check_decisions(e: &Env, sandbox: bool, outside: &Path) {
     assert!(has(ROUTINE, ApprovalStatus::Allowed), "{settled:?}");
     assert!(has(CRITICAL, ApprovalStatus::Deferred), "{settled:?}");
     assert!(has(QUESTION, ApprovalStatus::Answered), "{settled:?}");
-    let outside_status = if outside_deferred {
-        ApprovalStatus::Deferred
-    } else {
-        ApprovalStatus::Denied
-    };
     assert!(
-        has(&outside.to_string_lossy(), outside_status),
+        !has(&outside.to_string_lossy(), ApprovalStatus::Deferred),
         "{settled:?}"
     );
 }
 
 /// The report: steps, the failover, and what was granted, deferred and assumed.
-fn check_report(report: &Report, sandbox: bool) {
-    let outside_deferred = !sandbox;
+fn check_report(report: &Report) {
     assert!(report.unattended && report.status == TaskStatus::NeedsAttention);
     let steps = report_steps(report);
     assert_eq!(
@@ -476,7 +467,11 @@ fn check_report(report: &Report, sandbox: bool) {
         .filter(|d| d.state == DeferredState::Open)
         .map(|d| d.summary.as_str())
         .collect();
-    assert_eq!(open.len(), if outside_deferred { 2 } else { 1 }, "{open:?}");
+    assert_eq!(
+        open,
+        [CRITICAL],
+        "only the critical command waits for the user"
+    );
     assert!(open.contains(&CRITICAL), "{open:?}");
     let assumed = report
         .assumptions
@@ -593,13 +588,13 @@ async fn overnight_pipeline_finishes_without_the_user() {
         "only the stuck step parks the task: {:?}",
         parked.message
     );
-    check_decisions(&e, sandbox, &outside).await;
+    check_decisions(&e, &outside).await;
     let report = e
         .service
         .report(&id)
         .await
         .unwrap_or_else(|err| panic!("{err}"));
-    check_report(&report, sandbox);
+    check_report(&report);
     assert_eq!(
         e.claude.remaining(),
         0,
