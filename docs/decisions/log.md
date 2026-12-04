@@ -1623,3 +1623,17 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   would close it.
 - **Consequences:** with the default `max_concurrent = 2`, Chef's pool runs Chef and
   one worker; `init` will suggest more by plan tier (R7.O5b).
+
+## D-065 — Workers leave Chef's pool gradually (`spare_below`)
+*2026-12-04 · lead decision (R7.O5)*
+
+- **Context:** the reserve (D-063) closes Chef's pool to workers at a fixed point, so
+  until then workers use it as freely as any other pool and then hit a wall.
+- **Decision:** `[chef] spare_below = 0.40`. On Chef's pool, below that share left, a
+  worker candidate's headroom is multiplied by `(free − reserve) / (spare_below −
+  reserve)`: 1 at 40 %, 0.5 at 30 %, 0 at the reserve (20 %), where the reserve closes
+  it as before. It changes the `auto` strategy's score (the default); `ordered` and
+  `weighted` keep their order and only the reserve applies. Chef's digest shows the
+  factor (`spared_for_you`). `spare_below` must not be below `reserve`.
+- **Consequences:** with other CLIs configured, workers drift to them before Chef's
+  pool runs low; with Chef's CLI alone nothing changes until the reserve.
