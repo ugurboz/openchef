@@ -1308,6 +1308,14 @@ impl Kitchen for DaemonKitchen {
                                 router.busy(&p.state.pool),
                                 router.capacity(&p.state.pool)
                             ));
+                            // D-065: how much workers still lean on Chef's own pool.
+                            let spare = router.spare_factor(&p.state.pool);
+                            if spare < 1.0 {
+                                v["spared_for_you"] = serde_json::json!(format!(
+                                    "workers weighed down to {:.0} %",
+                                    spare * 100.0
+                                ));
+                            }
                             v
                         })
                         .collect()

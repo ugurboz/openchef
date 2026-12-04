@@ -53,6 +53,8 @@ struct RawChef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reserve: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    spare_below: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_start: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     merge: Option<String>,
@@ -65,6 +67,7 @@ impl RawChef {
             && self.stall_after.is_none()
             && self.decide_within.is_none()
             && self.reserve.is_none()
+            && self.spare_below.is_none()
             && self.auto_start.is_none()
             && self.merge.is_none()
     }
@@ -355,6 +358,7 @@ const ROOT: Schema = Schema::Keys(&[
             ("stall_after", Schema::Leaf),
             ("decide_within", Schema::Leaf),
             ("reserve", Schema::Leaf),
+            ("spare_below", Schema::Leaf),
             ("auto_start", Schema::Leaf),
             ("merge", Schema::Leaf),
         ]),
@@ -928,6 +932,16 @@ fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
             p.add("chef.reserve: must be a share from 0 to below 0.5");
         }
     }
+    if let Some(s) = raw.spare_below {
+        if (0.0..=1.0).contains(&s) {
+            chef.spare_below = s;
+        } else {
+            p.add("chef.spare_below: must be a share from 0 to 1");
+        }
+    }
+    if chef.spare_below < chef.reserve {
+        p.add("chef.spare_below: must not be below chef.reserve");
+    }
     if let Some(on) = raw.auto_start {
         chef.auto_start = on;
     }
@@ -1068,6 +1082,8 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 decide_within: (c.decide_within != d.decide_within)
                     .then_some(i64::from(c.decide_within)),
                 reserve: ((c.reserve - d.reserve).abs() > f64::EPSILON).then_some(c.reserve),
+                spare_below: ((c.spare_below - d.spare_below).abs() > f64::EPSILON)
+                    .then_some(c.spare_below),
                 auto_start: (c.auto_start != d.auto_start).then_some(c.auto_start),
                 merge: (c.merge != d.merge).then(|| c.merge.as_str().to_owned()),
             }
