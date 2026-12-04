@@ -37,6 +37,12 @@ for the reset and carries on.
 You can start it in a project, or from anywhere: say "continue openchef" in your home
 folder and it finds the project for you.
 
+You talk to one lead, **Chef**. Chef never does the coding itself: it plans with you,
+hands each task to the right CLI and model, runs several sessions at once within your
+limits, checks every result and reports back. It keeps the last 20 % of its own CLI's
+quota for itself, steps down to cheaper settings as that runs low, and hands over to
+another agent when it runs out, so it never goes silent.
+
 <p align="center">
   <img src="docs/assets/tui-agents.png" width="900" alt="The OpenChef terminal UI: Codex implements a step while Claude reviews it; quotas, tasks and the stage tree on the right">
   <br><sub>Codex implements a step while Claude (Opus) reviews it. Quotas, tasks and the stage tree are on the right. A real run, not a mock-up.</sub>
@@ -58,6 +64,8 @@ folder and it finds the project for you.
   change in a private shadow repository, so `openchef undo` can put things back.
 - **Walk away.** With `--unattended`, routine requests are approved by rules, critical
   ones wait for you, and you get a report of what happened while you were gone.
+- **Your limits, respected.** You choose how many sessions each CLI runs at once
+  (`init` suggests it from your plan); a full CLI takes no more work until a slot frees.
 
 ## What works today
 
@@ -66,18 +74,18 @@ folder and it finds the project for you.
 | Agents | Claude Code, Codex, Antigravity (agy): live sessions, resume, interrupts |
 | Workflow | `pipeline` (plan → approve → implement → review → integrate) and single-step `run` |
 | Modes | **isolated** (steps one after another) and **team** (independent steps in parallel, merged through a queue) |
-| Quota | per-pool windows and resets, routing by importance, failover, waiting for resets |
+| Quota | per-pool windows and resets, routing by importance, failover, waiting for resets, sessions at once per CLI |
 | Review | plan council, cross-provider review and fix rounds, arbitration, circuit breakers |
 | Permissions | the same modes and rule syntax as Claude Code; requests come to you in the TUI or CLI |
-| Chef | an optional supervising agent that answers routine requests and steers stuck agents |
+| Chef | the lead, always on: talks with you in per-project conversations, starts and merges work with your recorded consent, answers routine requests, steers stuck agents, keeps a quota reserve and hands over when its quota ends (the TUI chat screen is in progress) |
 | Unattended | risk classes, deferred requests (`openchef deferred`), keep-awake, `openchef report` |
 | Sandbox | `--sandbox`: the OS confines agents and checks (Seatbelt on macOS, Landlock on Linux) |
 | Folders | works in any folder, not only git repositories; `openchef undo` |
 | Projects | remembers where you worked and finds a project by name from anywhere |
 | Interfaces | a terminal UI (`openchef`) and a scriptable CLI, both clients of a local daemon |
 
-**Platforms:** macOS and Linux. Windows runs and is tested on CI; its sandbox and
-terminal parity are still being finished.
+**Platforms:** macOS and Linux. Windows runs, is tested on CI and has terminal parity
+(console glyphs, pastes, `AltGr`); its sandbox is still being finished.
 
 ## Quick start
 
@@ -91,7 +99,7 @@ git clone https://github.com/ugurboz/openchef
 cd openchef
 cargo install --path crates/openchef-cli --locked
 
-openchef init      # finds your agent CLIs and writes ~/.openchef/config.toml
+openchef init      # finds your agent CLIs, asks sessions per CLI and Chef's reserve, writes ~/.openchef/config.toml
 openchef doctor    # checks CLIs, logins, configuration and the sandbox
 openchef           # opens the terminal UI
 ```
@@ -144,8 +152,11 @@ tree directly in a git project: each task gets a worktree and a branch, and
 - [x] Agents, pipeline, quota routing and failover, cross-provider review
 - [x] Terminal UI, permissions, Chef, unattended mode, report
 - [x] macOS and Linux sandbox, any-folder tasks, project memory
+- [x] The office, core: conversations with Chef, Chef's tools and recorded consent, Chef never switches off, per-CLI session limits
+- [ ] The office in the TUI: the chat screen, `/settings`, `openchef chat`
 - [ ] The overnight end-to-end run (sandbox defaults)
-- [ ] Windows sandbox and terminal parity
+- [x] Windows terminal parity
+- [ ] Windows sandbox
 - [ ] Release: Homebrew tap, prebuilt binaries, documentation site
 
 **v0.2**

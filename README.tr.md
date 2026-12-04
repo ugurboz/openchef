@@ -35,6 +35,12 @@ diğerine geçer; hepsi bittiğinde sıfırlanmayı bekler ve kaldığı yerden 
 Bir projenin içinde de başlatabilirsin, herhangi bir yerden de: ev klasöründe
 "openchef'e devam" demen yeterli, projeyi kendisi bulur.
 
+Tek bir liderle konuşursun: **Chef**. Chef kodu kendisi yazmaz: seninle planlar, her
+işi doğru CLI'a ve modele verir, senin sınırların içinde birden çok oturumu aynı anda
+yürütür, her sonucu kontrol eder ve sana raporlar. Kendi CLI'ının kotasının son
+%20'sini kendine ayırır, bu pay azaldıkça daha ucuz ayarlara geçer, bittiğinde işi
+başka bir ajana devreder; böylece hiç susmaz.
+
 <p align="center">
   <img src="docs/assets/tui-agents.png" width="900" alt="OpenChef terminal arayüzü: Codex bir adımı uygularken Claude inceliyor; sağda kotalar, görevler ve aşama ağacı">
   <br><sub>Codex bir adımı uygularken Claude (Opus) aynı adımı inceliyor. Sağda kotalar, görevler ve aşama ağacı. Gerçek bir çalıştırma, taslak değil.</sub>
@@ -55,6 +61,8 @@ Bir projenin içinde de başlatabilirsin, herhangi bir yerden de: ev klasöründ
   değişikliği gizli bir gölge depoda takip eder; `openchef undo` her şeyi geri alır.
 - **Bırak ve git.** `--unattended` ile rutin istekler kurallarla onaylanır, kritik
   olanlar seni bekler; döndüğünde neler olduğunu anlatan bir rapor bulursun.
+- **Senin sınırların geçerli.** Her CLI'ın aynı anda kaç oturum açacağını sen seçersin
+  (`init` paketine göre önerir); dolu bir CLI, yer açılana kadar yeni iş almaz.
 
 ## Bugün neler çalışıyor
 
@@ -63,18 +71,18 @@ Bir projenin içinde de başlatabilirsin, herhangi bir yerden de: ev klasöründ
 | Ajanlar | Claude Code, Codex, Antigravity (agy): canlı oturum, devam ettirme, araya girme |
 | Akış | `pipeline` (plan → onay → uygulama → inceleme → birleştirme) ve tek adımlık `run` |
 | Modlar | **izole** (adımlar sırayla) ve **ekip** (bağımsız adımlar paralel, kuyrukla birleştirilir) |
-| Kota | havuz başına pencereler ve sıfırlanma, öneme göre yönlendirme, devretme, sıfırlanmayı bekleme |
+| Kota | havuz başına pencereler ve sıfırlanma, öneme göre yönlendirme, devretme, sıfırlanmayı bekleme, CLI başına eşzamanlı oturum sınırı |
 | İnceleme | plan konseyi, sağlayıcılar arası inceleme ve düzeltme turları, hakemlik, devre kesiciler |
 | İzinler | Claude Code ile aynı modlar ve kural yazımı; istekler TUI'de ya da CLI'da sana gelir |
-| Chef | rutin istekleri yanıtlayan ve takılan ajanları yönlendiren isteğe bağlı bir gözetmen ajan |
+| Chef | her zaman açık lider: proje başına sohbetlerde seninle konuşur, işleri kayda geçen onayınla başlatır ve birleştirir, rutin istekleri yanıtlar, takılan ajanları yönlendirir, kendine kota ayırır ve kotası bitince devreder (TUI sohbet ekranı yapım aşamasında) |
 | Gözetimsiz | risk sınıfları, ertelenen istekler (`openchef deferred`), bilgisayarı uyanık tutma, `openchef report` |
 | Sandbox | `--sandbox`: ajanları ve doğrulamaları işletim sistemi kısıtlar (macOS'ta Seatbelt, Linux'ta Landlock) |
 | Klasörler | sadece git depolarında değil, her klasörde çalışır; `openchef undo` |
 | Projeler | nerede çalıştığını hatırlar, bir projeyi her yerden adıyla bulur |
 | Arayüzler | terminal arayüzü (`openchef`) ve betiklenebilir CLI; ikisi de yerel bir daemon'un istemcisi |
 
-**Platformlar:** macOS ve Linux. Windows'ta çalışıyor ve CI'da test ediliyor; sandbox'ı
-ve terminal uyumu hâlâ tamamlanıyor.
+**Platformlar:** macOS ve Linux. Windows'ta çalışıyor, CI'da test ediliyor ve terminal
+uyumu tamam (konsol karakterleri, yapıştırma, `AltGr`); sandbox'ı hâlâ tamamlanıyor.
 
 ## Hızlı başlangıç
 
@@ -88,7 +96,7 @@ git clone https://github.com/ugurboz/openchef
 cd openchef
 cargo install --path crates/openchef-cli --locked
 
-openchef init      # ajan CLI'larını bulur, ~/.openchef/config.toml dosyasını yazar
+openchef init      # ajan CLI'larını bulur, CLI başına oturum sayısını ve Chef'in payını sorar, ~/.openchef/config.toml dosyasını yazar
 openchef doctor    # CLI'ları, girişleri, yapılandırmayı ve sandbox'ı kontrol eder
 openchef           # terminal arayüzünü açar
 ```
@@ -142,8 +150,11 @@ CLI yerel bir soket üzerinden onun istemcileridir. Git projesinde ajanlar senin
 - [x] Ajanlar, pipeline, kota yönlendirme ve devretme, sağlayıcılar arası inceleme
 - [x] Terminal arayüzü, izinler, Chef, gözetimsiz mod, rapor
 - [x] macOS ve Linux sandbox'ı, her klasörde görev, proje hafızası
+- [x] Ofisin çekirdeği: Chef'le sohbetler, Chef'in araçları ve kayda geçen onay, Chef hiç kapanmaz, CLI başına oturum sınırı
+- [ ] Ofis TUI'de: sohbet ekranı, `/settings`, `openchef chat`
 - [ ] Gece boyu uçtan uca çalıştırma (sandbox varsayılanları)
-- [ ] Windows sandbox'ı ve terminal uyumu
+- [x] Windows terminal uyumu
+- [ ] Windows sandbox'ı
 - [ ] Yayın: Homebrew, hazır derlenmiş dosyalar, dokümantasyon sitesi
 
 **v0.2**
