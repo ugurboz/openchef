@@ -136,7 +136,7 @@ Each call is a `chef_action` event.
 
 - New setting `[chef] spare_below = 0.40`: while Chef's pool has less than this share
   left in its 5-hour or weekly window, the router weighs that pool down for workers
-  in proportion to how little is left (at `reserve` = 0.15 it is closed, as today).
+  in proportion to how little is left (at `reserve` = 0.20 it is closed, as today).
   Chef's digest says so, so its own choices follow.
 
 ### Settings (all user choices)
@@ -149,7 +149,7 @@ max_concurrent = 3          # sessions of this CLI at once; init suggests by pla
 
 [chef]
 spare_below = 0.40          # start sparing Chef's pool for workers
-reserve = 0.15              # close Chef's pool for workers
+reserve = 0.20              # close Chef's pool for workers
 auto_start = false          # start work when a plan is approved, without "başla"
 merge = "auto"              # auto: Chef merges finished, verified, reviewed work; ask: Chef asks first
 ```

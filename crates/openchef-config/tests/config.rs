@@ -477,8 +477,8 @@ fn chef_settings() {
     let plain = Config::parse(VALID).unwrap();
     assert_eq!((plain.chef.heartbeat, plain.chef.stall_after), (300, 180));
     assert!(
-        (plain.chef.reserve - 0.15).abs() < f64::EPSILON,
-        "R7.C1b default"
+        (plain.chef.reserve - 0.20).abs() < f64::EPSILON,
+        "the last fifth is Chef's (D-063)"
     );
     let cfg = Config::parse(&format!(
         "{VALID}[chef]\nheartbeat = 600\nstall_after = 60\nreserve = 0.25\n"

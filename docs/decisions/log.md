@@ -1592,4 +1592,13 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   change is a session move with a summary. When Chef moves back to its home agent
   after a successor or a ladder step, recent conversations hear "<agent> is back as
   Chef."
+- **Default reserve 0.20** (maintainer, 2026-12-04; was 0.15): workers leave Chef's
+  pool at 80 % used; Chef lowers its effort there and takes a cheaper model at 90 %.
+  With this reserve the red step (85 %) falls inside the reserve, so the ladder reads
+  normal → slow heartbeat (60 %) → lower effort (80 %) → cheaper model (90 %) →
+  successor (99 %).
+- **The stakes in Chef's role prompt:** a fixed quota budget, all work stops when it is
+  spent, so give each task to the cheapest agent that does it well and keep every CLI
+  busy. Stated as a concrete cost, not a threat: threats make a model timid (it avoids
+  starting work or routes everything to the cheapest model), which costs quality.
 - **Consequences:** the unattended report does not list Chef's moves yet (follow-up).
