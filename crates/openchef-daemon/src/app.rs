@@ -544,6 +544,9 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
 }
 
 #[cfg(test)]
+mod overnight_e2e;
+
+#[cfg(test)]
 mod unattended_e2e;
 
 #[cfg(test)]
