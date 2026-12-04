@@ -14,6 +14,17 @@ pub enum Rebased {
     Conflict(Vec<String>),
 }
 
+/// One file a branch changed, from `git diff --numstat` (R7.O2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    /// The path, relative to the repository.
+    pub path: String,
+    /// Lines added; 0 for a binary file.
+    pub added: u32,
+    /// Lines removed; 0 for a binary file.
+    pub removed: u32,
+}
+
 /// How `openchef merge` went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Merged {
@@ -76,6 +87,32 @@ impl Worktree {
 }
 
 impl Repo {
+    /// The files changed from `base` to `branch`, with line counts, never their content.
+    ///
+    /// # Errors
+    ///
+    /// Git failures, an unknown commit or branch.
+    pub async fn changed_files(&self, base: &str, branch: &str) -> Result<Vec<FileChange>, Error> {
+        let range = format!("{base}..{branch}");
+        let out = self
+            .git
+            .line(&self.root, &["diff", "--numstat", "--no-renames", &range])
+            .await?;
+        Ok(out
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.splitn(3, '\t');
+                let (added, removed, path) = (parts.next()?, parts.next()?, parts.next()?);
+                Some(FileChange {
+                    path: path.to_owned(),
+                    // `-` marks a binary file.
+                    added: added.parse().unwrap_or(0),
+                    removed: removed.parse().unwrap_or(0),
+                })
+            })
+            .collect())
+    }
+
     /// Brings `branch` into the user's current branch (`openchef merge`): a
     /// fast-forward when possible, else a merge commit; a conflict is aborted. The one
     /// operation that writes the user's working tree (§8.2).

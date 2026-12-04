@@ -2,7 +2,7 @@
 //! task, and the lines under each task in the list. Pure functions of the state.
 
 use openchef_api::{PoolQuota, TaskDetail, TaskWire};
-use openchef_quota::{Health, Source};
+use openchef_quota::{Health, Source, headroom};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use time::OffsetDateTime;
@@ -54,22 +54,31 @@ fn usage_style(used: f64) -> Style {
     }
 }
 
-/// A 10-cell bar of `used` in `[0, 1]`.
-fn bar(used: f64) -> Vec<Span<'static>> {
+/// A 10-cell bar of `used` in `[0, 1]`; free cells in the last `reserve` share are `▒`.
+fn bar(used: f64, reserve: f64) -> Vec<Span<'static>> {
     let tenths = used.clamp(0.0, 1.0) * 10.0;
     let filled = (0..10u8).filter(|i| f64::from(*i) + 0.5 <= tenths).count();
+    let kept_from = (1.0 - reserve.clamp(0.0, 1.0)) * 10.0;
+    let kept = (0..10u8)
+        .filter(|i| f64::from(*i) + 0.5 > kept_from)
+        .count();
+    let free = 10 - filled.min(10);
+    let reserved = kept.min(free);
     vec![
         Span::styled("█".repeat(filled), usage_style(used)),
-        Span::styled("░".repeat(10 - filled.min(10)), Style::new().fg(DIM)),
+        Span::styled("░".repeat(free - reserved), Style::new().fg(DIM)),
+        Span::styled("▒".repeat(reserved), Style::new().fg(ACCENT)),
     ]
 }
 
 /// Lines of one pool: one per window, the pool name on the first; `◉` marks the pool
-/// Chef works on (D-046).
+/// Chef works on (D-046). Its reserve (R7.C1b) ends the bar in `▒` cells, and a line
+/// says so once the pool is down to it (#145).
 #[must_use]
 pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>, chef: bool) -> Vec<Line<'static>> {
     let name: String = p.state.pool.chars().take(7).collect();
     let mark = if chef { "◉" } else { " " };
+    let reserve = p.reserve.unwrap_or(0.0);
     // Only cost estimates (L3) behind the numbers: they are approximate.
     let estimated =
         !p.state.sources.is_empty() && p.state.sources.iter().all(|s| *s == Source::Estimate);
@@ -84,7 +93,8 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>, chef: bool) -> Ve
             Span::styled(what, Style::new().fg(DIM)),
         ])];
     }
-    p.state
+    let mut lines = p
+        .state
         .windows
         .iter()
         .enumerate()
@@ -107,7 +117,7 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>, chef: bool) -> Ve
                     Style::new().fg(DIM),
                 ),
             ];
-            spans.extend(bar(w.utilization));
+            spans.extend(bar(w.utilization, reserve));
             spans.push(Span::styled(percent, usage_style(w.utilization)));
             let reset = countdown(now, w.resets_at);
             if !reset.is_empty() {
@@ -115,7 +125,16 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>, chef: bool) -> Ve
             }
             Line::from(spans)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // The router's test (R7.C1b); only the share is read, so the clock does not matter.
+    let free = headroom(&p.state, now.unwrap_or(OffsetDateTime::UNIX_EPOCH)).0;
+    if reserve > 0.0 && free <= reserve {
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(9)),
+            Span::styled("reserved for Chef", Style::new().fg(ACCENT)),
+        ]));
+    }
+    lines
 }
 
 /// The lines under a task in the list: one per running attempt, or the quota wait.

@@ -580,6 +580,31 @@ async fn rebase_conflict_is_aborted_and_reported() {
 }
 
 #[tokio::test]
+async fn changed_files_have_line_counts_only() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    write(&wt.path.join("feature.txt"), "a\nb\n");
+    write(&wt.path.join("README.md"), "changed\n");
+    std::fs::write(wt.path.join("logo.bin"), [0_u8, 159, 146, 150]).unwrap();
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    let mut files = f.repo.changed_files(&base, &wt.branch).await.unwrap();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let got: Vec<_> = files
+        .iter()
+        .map(|c| (c.path.as_str(), c.added, c.removed))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("README.md", 1, 1),
+            ("feature.txt", 2, 0),
+            ("logo.bin", 0, 0)
+        ]
+    );
+    assert!(f.repo.changed_files(&base, "no-such-branch").await.is_err());
+}
+
+#[tokio::test]
 async fn merge_into_the_users_branch() {
     let mut f = new_repo().await;
     let (wt, base) = new_worktree(&mut f).await;

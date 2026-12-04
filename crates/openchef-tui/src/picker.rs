@@ -2,7 +2,7 @@
 //! and Chef or runtime (rows), with the active profile and the selection strategy on
 //! top. Every cell starts `auto` and shows what the router would choose.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use openchef_api::{PinWire, SettingsWire};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -171,7 +171,8 @@ impl App {
                 });
                 self.notice = Some("models: applied until the daemon stops".to_owned());
             }
-            KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+            // `s` too: some terminals keep ctrl+s for themselves (R6.6).
+            KeyCode::Char('s') => {
                 cmds.push(Cmd::SetSettings {
                     settings: s.clone(),
                     persist: true,
@@ -341,7 +342,7 @@ pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'s
         Span::raw(" = your pin"),
     ]));
     out.push(Line::styled(
-        "   ↑↓ row · ←→ column · m model · e effort · enter apply · ctrl+s save · esc close",
+        "   ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close",
         dim(),
     ));
     out

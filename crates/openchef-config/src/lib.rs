@@ -7,6 +7,7 @@
 
 mod defaults;
 mod doctor;
+mod edit;
 mod error;
 mod model;
 mod models;
@@ -15,11 +16,12 @@ mod raw;
 
 pub use defaults::default_config;
 pub use doctor::{CommandOutput, Detector, Login, Runner, RuntimeStatus, SystemRunner};
+pub use edit::with_value;
 pub use error::Error;
 pub use model::{
     Agent, Billing, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,
-    FULL_RESPONSIBILITY_WARNING, Layout, Phase, PhaseRouting, PlanTier, Pool, Provider, Quota,
-    Runtime, Strategy, Tui, Unattended, Workspace,
+    FULL_RESPONSIBILITY_WARNING, GlyphChoice, Layout, MergePolicy, Phase, PhaseRouting, PlanTier,
+    Pool, Provider, Quota, Runtime, Strategy, Tui, Unattended, Workspace,
 };
 pub use models::{Column, Models, Pin, Target, column};
 pub use paths::{HOME_ENV, Paths};

@@ -6,7 +6,7 @@ use std::io::{BufRead as _, Write};
 use anyhow::{Context as _, bail};
 use openchef_config::{Config, Paths, PlanTier, Runtime, RuntimeStatus, default_config};
 
-use crate::cli::{InitArgs, OnOff};
+use crate::cli::{Approvals, InitArgs, OnOff};
 use crate::commands::doctor::state;
 use crate::{Deps, exit};
 
@@ -79,6 +79,121 @@ fn probe_consent(
     ))
 }
 
+/// Shown before asking how agents ask (D-056).
+const APPROVALS_EXPLAINED: &str =
+    "Agents ask before they change files outside their task or run commands that do more
+than read, as in Claude Code. You can also let them work without asking: your deny
+rules and OpenChef's own protections still apply.
+  1. Ask me (recommended)
+  2. Never ask";
+
+/// The flag, else the user's answer on a terminal (default ask), else ask.
+fn approvals_choice(
+    out: &mut dyn Write,
+    deps: &Deps,
+    flag: Option<Approvals>,
+    dry_run: bool,
+) -> anyhow::Result<Approvals> {
+    if let Some(choice) = flag {
+        return Ok(choice);
+    }
+    if dry_run || !deps.interactive {
+        return Ok(Approvals::Ask);
+    }
+    write!(out, "\n{APPROVALS_EXPLAINED}\nChoose [1]: ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    let _bytes = std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .context("read answer")?;
+    Ok(match answer.trim().to_lowercase().as_str() {
+        "2" | "never" => Approvals::Never,
+        _ => Approvals::Ask,
+    })
+}
+
+/// One line the user typed after `prompt`.
+fn ask(out: &mut dyn Write, prompt: &str) -> anyhow::Result<String> {
+    write!(out, "{prompt}")?;
+    out.flush()?;
+    let mut answer = String::new();
+    let _bytes = std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .context("read answer")?;
+    Ok(answer.trim().to_owned())
+}
+
+/// Shown before asking how many sessions each CLI runs at once (R7.O5, D-064).
+const SESSIONS_EXPLAINED: &str =
+    "\nHow many sessions may each CLI run at once? Chef's session counts too. More is
+faster but spends the plan's quota sooner; the suggestion follows your plan.";
+
+/// Shown before asking Chef's reserve (D-063).
+const RESERVE_EXPLAINED: &str =
+    "\nChef's reserve — the share of Chef's CLI quota kept for Chef. Workers stop using
+that CLI there, so Chef can always answer you and steer the work.";
+
+/// A sessions answer: empty keeps `suggested`; otherwise 1 to 32.
+fn sessions_answer(answer: &str, suggested: u32) -> Result<u32, String> {
+    if answer.is_empty() {
+        return Ok(suggested);
+    }
+    match answer.parse::<u32>() {
+        Ok(n) if (1..=32).contains(&n) => Ok(n),
+        _ => Err(format!("{answer:?} is not a number from 1 to 32")),
+    }
+}
+
+/// A reserve answer in percent (`20`, `20%`): empty keeps the default; 0 to 49.
+fn reserve_answer(answer: &str, default: f64) -> Result<f64, String> {
+    let digits = answer.trim_end_matches('%').trim();
+    if digits.is_empty() {
+        return Ok(default);
+    }
+    match digits.parse::<u32>() {
+        Ok(n) if n < 50 => Ok(f64::from(n) / 100.0),
+        _ => Err(format!("{answer:?} is not a percentage from 0 to 49")),
+    }
+}
+
+/// Asks each pool's sessions at once and Chef's reserve on a terminal; elsewhere the
+/// suggestions stay. A bad answer keeps the suggestion and says so.
+fn capacity_choices(
+    out: &mut dyn Write,
+    deps: &Deps,
+    config: &mut Config,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    if dry_run || !deps.interactive {
+        return Ok(());
+    }
+    writeln!(out, "{SESSIONS_EXPLAINED}")?;
+    for (name, pool) in &mut config.pools {
+        let plan = pool
+            .plan_tier
+            .map_or_else(|| "-".to_owned(), |t| t.to_string());
+        let answer = ask(
+            out,
+            &format!("  {name} ({plan} plan) [{}]: ", pool.max_concurrent),
+        )?;
+        match sessions_answer(&answer, pool.max_concurrent) {
+            Ok(n) => pool.max_concurrent = n,
+            Err(e) => writeln!(out, "  {e}; keeping {}", pool.max_concurrent)?,
+        }
+    }
+    writeln!(out, "{RESERVE_EXPLAINED}")?;
+    let default = config.chef.reserve;
+    let pct = (default * 100.0).round();
+    let answer = ask(out, &format!("Chef's reserve in % [{pct}]: "))?;
+    match reserve_answer(&answer, default) {
+        Ok(r) => config.chef.reserve = r,
+        Err(e) => writeln!(out, "{e}; keeping {pct} %")?,
+    }
+    Ok(())
+}
+
 pub(crate) fn run(
     out: &mut dyn Write,
     deps: &Deps,
@@ -100,6 +215,8 @@ pub(crate) fn run(
     let mut config = default_config(&runtimes, &plans);
     let probes = probe_consent(out, deps, args.quota_probes, args.dry_run)?;
     config.quota.probes = Some(probes);
+    let approvals = approvals_choice(out, deps, args.approvals, args.dry_run)?;
+    capacity_choices(out, deps, &mut config, args.dry_run)?;
     let text = format!("{HEADER}{}", config.to_toml()?);
     let _check = Config::parse(&text).context("generated configuration is invalid (bug)")?;
 
@@ -115,6 +232,13 @@ pub(crate) fn run(
     }
     paths.ensure_dirs()?;
     config.save_with_header(&paths.config, HEADER)?;
+    if approvals == Approvals::Never {
+        let rules: Vec<String> = openchef_permissions::remember::EVERYTHING
+            .iter()
+            .map(|r| (*r).to_owned())
+            .collect();
+        openchef_permissions::remember::allow(&paths.settings, &rules)?;
+    }
 
     let names: Vec<&str> = runtimes.iter().map(|r| r.as_str()).collect();
     writeln!(out, "Wrote {}", paths.config.display())?;
@@ -127,9 +251,10 @@ pub(crate) fn run(
         .iter()
         .map(|(name, pool)| {
             format!(
-                "{name}={}",
+                "{name}={} ({} at once)",
                 pool.plan_tier
-                    .map_or_else(|| "-".to_owned(), |t| t.to_string())
+                    .map_or_else(|| "-".to_owned(), |t| t.to_string()),
+                pool.max_concurrent
             )
         })
         .collect();
@@ -142,6 +267,20 @@ pub(crate) fn run(
         out,
         "Probes:   {} (change with: openchef quota probes on|off)",
         if probes { "on" } else { "off" }
+    )?;
+    writeln!(
+        out,
+        "Approvals: {} (change in {})",
+        match approvals {
+            Approvals::Ask => "ask",
+            Approvals::Never => "never ask",
+        },
+        paths.settings.display()
+    )?;
+    writeln!(
+        out,
+        "Chef:     {:.0} % of its CLI's quota kept for Chef ([chef] reserve)",
+        config.chef.reserve * 100.0
     )?;
     writeln!(out, "Next:     openchef doctor")?;
     Ok(exit::OK)
@@ -191,6 +330,20 @@ mod offer_tests {
         let dir = tempfile::tempdir().unwrap();
         let p = openchef_config::Paths::in_home(dir.path()).unwrap();
         (dir, p)
+    }
+
+    #[test]
+    fn capacity_answers() {
+        use super::{reserve_answer, sessions_answer};
+        assert_eq!(sessions_answer("", 4), Ok(4));
+        assert_eq!(sessions_answer("3", 4), Ok(3));
+        assert!(sessions_answer("0", 4).is_err());
+        assert!(sessions_answer("many", 4).is_err());
+        assert_eq!(reserve_answer("", 0.2), Ok(0.2));
+        assert_eq!(reserve_answer("25%", 0.2), Ok(0.25));
+        assert_eq!(reserve_answer(" 0 ", 0.2), Ok(0.0));
+        assert!(reserve_answer("50", 0.2).is_err());
+        assert!(reserve_answer("lots", 0.2).is_err());
     }
 
     #[test]

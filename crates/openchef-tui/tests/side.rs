@@ -181,6 +181,15 @@ fn right_column() {
     insta::assert_snapshot!(screen(&app, 140, 34));
 }
 
+/// R6.6 (D-058): the right column with the console glyph set and no colours.
+#[test]
+fn right_column_console() {
+    let mut app = column_app(&["verified", "running", "pending"]);
+    app.glyphs = openchef_tui::glyphs::Glyphs::Console;
+    app.no_color = true;
+    insta::assert_snapshot!(screen(&app, 140, 34));
+}
+
 #[test]
 fn quota_popup_only_when_asked() {
     let mut app = column_app(&["running"]);
@@ -246,4 +255,33 @@ fn countdowns() {
         openchef_tui::side::countdown(None, Some(datetime!(2026-11-30 12:42 UTC))),
         ""
     );
+}
+
+fn pool(utilization: f64, reserve: Option<f64>) -> openchef_api::PoolQuota {
+    let mut p: openchef_api::PoolQuota = serde_json::from_value(json!({
+        "pool": "claude", "windows": [
+            {"name": "five_hour", "utilization": utilization, "resetsAt": "2026-11-30T13:42:00Z"}],
+        "exhausted": false, "sources": ["L1"], "health": "yellow"
+    }))
+    .unwrap();
+    p.reserve = reserve;
+    p
+}
+
+/// #145: Chef's pool shows the share kept for Chef as `▒` cells at the end of its bar,
+/// and `reserved for Chef` once workers may no longer use it; other pools are unchanged.
+#[test]
+fn chef_reserve_on_its_pool() {
+    let now = Some(datetime!(2026-11-30 12:00 UTC));
+    let lines = |used, reserve, chef| {
+        openchef_tui::side::quota_lines(&pool(used, reserve), now, chef)
+            .iter()
+            .map(|l| l.to_string().trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    insta::assert_snapshot!("reserve_above", lines(0.5, Some(0.25), true));
+    insta::assert_snapshot!("reserve_at", lines(0.75, Some(0.25), true));
+    insta::assert_snapshot!("reserve_below", lines(0.9, Some(0.25), true));
+    insta::assert_snapshot!("reserve_none", lines(0.9, None, false));
 }

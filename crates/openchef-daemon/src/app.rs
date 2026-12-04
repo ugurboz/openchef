@@ -84,7 +84,7 @@ async fn services(
     };
     // Holds the machine awake while an unattended task is active (§21.1).
     let awake = KeepAwake::start(store_count(store.clone()), system_hold());
-    let (service, router, chef) =
+    let (service, router, chef, chat) =
         match build(&cfg, &paths, &version, &store, &quota, tokens, &awake) {
             Ok(s) => s,
             Err(e) => {
@@ -110,14 +110,34 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
-    methods.extend(quota_methods(quota.clone()));
+    // "Never ask again" writes the user's settings file (D-056).
+    methods.extend(crate::approvals::approval_methods_with(
+        service.clone(),
+        Some(paths.settings.clone()),
+    ));
+    let reserve_of = Arc::clone(&router);
+    methods.extend(quota_methods(
+        quota.clone(),
+        Arc::new(move |pool| reserve_of.chef_reserve(pool)),
+    ));
     let hands = crate::chef::Hands {
+        chat: Some(chat.clone()),
+        auto_start: cfg.chef.auto_start,
+        merge: cfg.chef.merge,
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
         agents: cfg.agents.keys().cloned().collect(),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    let on_said: crate::chat::OnSaid = {
+        let chef = chef.clone();
+        Arc::new(move |said| {
+            let chef = chef.clone();
+            Box::pin(async move { chef.said(said).await })
+        })
+    };
+    methods.extend(crate::chat::chat_methods(chat, on_said));
     methods.extend(crate::projects::project_methods(
         service.clone(),
         &cfg.workspace.roots,
@@ -201,13 +221,17 @@ fn start_chef(
     quota: &Quota,
     runtimes: Runtimes,
     (exe, token): (PathBuf, String),
-    cell: &Arc<std::sync::OnceLock<Service>>,
+    (cell, chat): (
+        &Arc<std::sync::OnceLock<Service>>,
+        &Arc<std::sync::OnceLock<crate::chat::Chat>>,
+    ),
 ) -> Chef {
     Chef::start(
         Arc::new(DaemonKitchen {
             router: Arc::clone(router),
             quota: quota.clone(),
             service: Arc::clone(cell),
+            chat: Arc::clone(chat),
             dir: paths.home.join("chef"),
             env: std::env::vars().collect(),
             pools: cfg.pools.clone(),
@@ -249,7 +273,7 @@ fn build(
     quota: &Quota,
     tokens: crate::auth::Tokens,
     awake: &KeepAwake,
-) -> Result<(Service, Arc<QuotaRouter>, Chef), String> {
+) -> Result<(Service, Arc<QuotaRouter>, Chef, crate::chat::Chat), String> {
     let runtimes = runtimes(version);
     let chef_runtimes = runtimes.clone();
 
@@ -266,6 +290,7 @@ fn build(
         private: policies.private.clone(),
     };
     let cell = Arc::new(std::sync::OnceLock::new());
+    let chat_cell = Arc::new(std::sync::OnceLock::new());
     let chef = start_chef(
         cfg,
         paths,
@@ -273,7 +298,7 @@ fn build(
         quota,
         chef_runtimes,
         (exe.clone(), tokens.chef()),
-        &cell,
+        (&cell, &chat_cell),
     );
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
@@ -333,6 +358,7 @@ fn build(
         tap: Some(Arc::new(Tee(vec![
             Arc::new(tap),
             Arc::new(ChefTap(chef.clone())),
+            Arc::new(crate::chef::CapacityTap(Arc::clone(&router))),
             Arc::new(awake.tap()),
         ]))),
         sandbox_check: Some(Arc::new(|| {
@@ -345,7 +371,10 @@ fn build(
     queue.set(service.clone());
     // Only this composition root sets the cell, once.
     let _first = cell.set(service.clone());
-    Ok((service, router, chef))
+    // One stream for the chat methods and Chef's own lines (D-062).
+    let chat = crate::chat::Chat::new(service.clone());
+    let _first_chat = chat_cell.set(chat.clone());
+    Ok((service, router, chef, chat))
 }
 
 /// What every session spec is built from.
@@ -411,6 +440,7 @@ impl SessionDeps {
                     sandboxed: t.backend == Backend::Sandbox,
                     ready: Arc::clone(&self.chef_ready),
                 }),
+                reload: Some(self.reload(t, role)),
                 granted: granted.and_then(Granted::of),
             }),
             ask_user: Some(self.ask_user(t, a)),
@@ -418,6 +448,13 @@ impl SessionDeps {
             on_spawn: None,
             confine,
         })
+    }
+
+    /// Builds the session's policy again from the settings files (D-056).
+    fn reload(&self, t: &Task, role: AttemptRole) -> crate::approver::Reload {
+        let policies = self.policies.clone();
+        let task = t.clone();
+        Arc::new(move || policies.session(&task, role).map(|p| p.eval))
     }
 
     /// An unattended task's classifier over its worktree (D-044), for the roles that

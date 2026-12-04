@@ -3,6 +3,7 @@
 //! reset; admission excludes pools that cannot take the step; the implement phase's
 //! strategy picks; the effort is resolved for the chosen pool.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -57,7 +58,13 @@ pub(crate) struct QuotaRouter {
     /// The pool Chef works on now, whose last `[chef] reserve` workers may not use
     /// (D-046). A small leaf value, never held across `.await` (D-030).
     chef_pool: Mutex<Option<String>>,
+    /// Running attempts and their pools, for `max_concurrent` (D-064). A small leaf
+    /// value, never held across `.await` (D-030).
+    running: Mutex<HashMap<i64, String>>,
 }
+
+/// How long a step waits before routing again when every pool it may use is full.
+const FULL_RETRY: time::Duration = time::Duration::seconds(30);
 
 impl std::fmt::Debug for QuotaRouter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -83,7 +90,77 @@ impl QuotaRouter {
             review_counters: Mutex::new(Counters::new()),
             models: Mutex::new(cfg.models.clone()),
             chef_pool: Mutex::new(None),
+            running: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Counts `attempt` on `agent`'s pool until it ends (D-064).
+    pub(crate) fn attempt_started(&self, attempt: i64, agent: &str) {
+        if let Some(a) = self.agents.iter().find(|a| a.name == agent) {
+            drop(
+                self.running
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(attempt, a.pool.clone()),
+            );
+        }
+    }
+
+    /// `attempt` ended: its slot is free.
+    pub(crate) fn attempt_ended(&self, attempt: i64) {
+        drop(
+            self.running
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&attempt),
+        );
+    }
+
+    /// Sessions on `pool` now: running attempts, and Chef's when it works there.
+    pub(crate) fn busy(&self, pool: &str) -> u32 {
+        let attempts = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|p| *p == pool)
+            .count();
+        let chef = self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            == Some(pool);
+        u32::try_from(attempts)
+            .unwrap_or(u32::MAX)
+            .saturating_add(u32::from(chef))
+    }
+
+    /// How much a worker on `pool` counts against the others now (D-065): 1 off Chef's
+    /// pool or above `[chef] spare_below`, falling in proportion to 0 at the reserve.
+    pub(crate) fn spare_factor(&self, pool: &str) -> f64 {
+        let chefs = self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            == Some(pool);
+        let (spare, reserve) = (self.cfg.chef.spare_below, self.cfg.chef.reserve);
+        if !chefs || spare <= reserve {
+            return 1.0;
+        }
+        let free = self.room(pool).1;
+        ((free - reserve) / (spare - reserve)).clamp(0.0, 1.0)
+    }
+
+    /// `pool`'s `max_concurrent`.
+    pub(crate) fn capacity(&self, pool: &str) -> u32 {
+        self.cfg
+            .pools
+            .get(pool)
+            .map_or(openchef_config::DEFAULT_MAX_CONCURRENT, |p| {
+                p.max_concurrent
+            })
     }
 
     /// Records the pool Chef works on, so workers leave its reserve alone (D-046).
@@ -92,6 +169,15 @@ impl QuotaRouter {
             .chef_pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = pool;
+    }
+
+    /// The share of `pool` kept for Chef, when Chef works on it (R7.C1b, #145).
+    pub(crate) fn chef_reserve(&self, pool: &str) -> Option<f64> {
+        let chef = self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (chef.as_deref() == Some(pool)).then_some(self.cfg.chef.reserve)
     }
 
     /// How much room Chef's `pool` has left: its health and the tightest window's free
@@ -184,6 +270,89 @@ impl QuotaRouter {
                     .unwrap_or(openchef_core::Effort::Medium),
             ),
             ..a
+        })
+    }
+
+    /// Who takes over as Chef (R7.O3, D-062): not an agent of `leaving_pool`, standard
+    /// tier or better, admitted now; `preferred` (the nominated successor) when it
+    /// qualifies, else the one with the most quota left. The effort is the `/model`
+    /// pin or `medium`, as for [`Self::chef`].
+    ///
+    /// # Errors
+    ///
+    /// [`NoAgent`] when no agent qualifies; `resume_at` is the first reset.
+    pub(crate) fn chef_successor(
+        &self,
+        leaving_pool: &str,
+        preferred: Option<&str>,
+    ) -> Result<Agent, NoAgent> {
+        let models = self.models();
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let exclude = [leaving_pool.to_owned()];
+        let mut refused = Vec::new();
+        let mut best: Option<(bool, f64, Agent, Option<openchef_config::Pin>)> = None;
+        for a in &self.agents {
+            if a.pool == leaving_pool {
+                continue;
+            }
+            let pin = self
+                .column(a, &models)
+                .and_then(|c| models.pin(c, openchef_config::Target::Chef))
+                .cloned();
+            let (c, r) = self.candidate(a, &view, now, &exclude, true);
+            refused.extend(r);
+            if c.excluded || c.tier < openchef_core::Tier::Standard {
+                continue;
+            }
+            let named = preferred == Some(a.name.as_str());
+            let free = self.room(&a.pool).1;
+            let better = best
+                .as_ref()
+                .is_none_or(|(n, f, _, _)| (named, free) > (*n, *f));
+            if better {
+                best = Some((named, free, a.clone(), pin));
+            }
+        }
+        let Some((_, _, a, pin)) = best else {
+            return Err(no_agent(
+                "no other agent can be Chef now".into(),
+                &refused,
+                true,
+            ));
+        };
+        Ok(Agent {
+            effort: Some(
+                pin.and_then(|p| p.effort)
+                    .unwrap_or(openchef_core::Effort::Medium),
+            ),
+            ..a
+        })
+    }
+
+    /// The next cheaper model for Chef on `current`'s pool (D-063): the strongest
+    /// admitted agent there of a lower tier than `current`, at `current`'s effort.
+    pub(crate) fn chef_cheaper(&self, current: &Agent) -> Option<Agent> {
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let tier_of = |a: &Agent| self.candidate(a, &view, now, &[], true).0;
+        let own = self.agents.iter().find(|a| a.name == current.name)?;
+        let ceiling = tier_of(own).tier;
+        let mut best: Option<(openchef_core::Tier, &Agent)> = None;
+        for a in self
+            .agents
+            .iter()
+            .filter(|a| a.pool == current.pool && a.name != current.name)
+        {
+            let c = tier_of(a);
+            if c.excluded || c.tier >= ceiling || best.is_some_and(|(t, _)| t >= c.tier) {
+                continue;
+            }
+            best = Some((c.tier, a));
+        }
+        best.map(|(_, a)| Agent {
+            effort: current.effort,
+            ..a.clone()
         })
     }
 
@@ -283,8 +452,13 @@ impl QuotaRouter {
                 .as_deref()
                 == Some(a.pool.as_str())
             && headroom(&state, now).0 <= self.cfg.chef.reserve;
+        // Chef is never refused for capacity: it must always be able to work (D-062).
+        let (busy, cap) = (self.busy(&a.pool), self.capacity(&a.pool));
+        let full = !for_chef && busy >= cap;
         let refusal = if exclude.contains(&a.pool) {
             Some("ran out on this step".to_owned())
+        } else if full {
+            Some(format!("{} is full ({busy}/{cap} sessions)", a.pool))
         } else if reserved {
             Some("reserved for Chef".to_owned())
         } else {
@@ -317,10 +491,19 @@ impl QuotaRouter {
                 .and_then(|p| p.weights.get(&a.name).copied())
                 .unwrap_or(0),
         };
+        // A full pool frees a slot when an attempt ends; route again shortly.
+        // shortcut: counts come from attempt events, so two steps routed in the same
+        // instant may both take the last slot; a per-pool lease would close it.
+        let reset = if full { Some(now + FULL_RETRY) } else { reset };
         let refusal = refusal.map(|r| Refusal {
             reason: format!("{}: {r}", a.name),
             reset,
         });
+        let mut cand = cand;
+        if !for_chef {
+            // Workers leave Chef's pool gradually before the reserve closes it (D-065).
+            cand.headroom *= self.spare_factor(&a.pool);
+        }
         (cand, refusal)
     }
 
@@ -608,7 +791,7 @@ mod tests {
             provider,
             billing: Billing::Subscription,
             plan_tier: Some(plan),
-            max_concurrent: 1,
+            max_concurrent: 4,
             effort_profile: EffortProfile::Auto,
             api_key_env: None,
             daily_budget_usd: None,
@@ -982,6 +1165,162 @@ mod tests {
         assert_eq!(pick(Importance::Normal).name, "sonnet");
     }
 
+    /// D-065: below `spare_below` workers lean on Chef's pool less and less, so with
+    /// more quota left there they still go elsewhere; off Chef's pool nothing changes.
+    #[test]
+    fn workers_spare_chefs_pool_below_spare_below() {
+        let cfg = config(Strategy::Auto);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.70, H4);
+        q.set("chatgpt", 0.75, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let worker = || route(&r, Importance::Normal, None, &[]).unwrap().pool;
+        assert_eq!(worker(), "claude-max", "more left there, and no Chef on it");
+        assert!((r.spare_factor("claude-max") - 1.0).abs() < 1e-9);
+
+        r.set_chef_pool(Some("claude-max".into()));
+        assert!(
+            (r.spare_factor("claude-max") - 0.5).abs() < 1e-9,
+            "30 % left: halfway"
+        );
+        assert_eq!(worker(), "chatgpt", "Chef's pool is spared");
+        assert!(
+            (r.spare_factor("chatgpt") - 1.0).abs() < 1e-9,
+            "other pools unchanged"
+        );
+        q.set("claude-max", 0.55, H4);
+        assert!(
+            (r.spare_factor("claude-max") - 1.0).abs() < 1e-9,
+            "45 % left: not yet"
+        );
+        q.set("claude-max", 0.80, H4);
+        assert!(
+            r.spare_factor("claude-max").abs() < 1e-9,
+            "at the reserve: closed"
+        );
+    }
+
+    /// D-064: a pool at its `max_concurrent` (Chef's session included) takes no more
+    /// workers; with every pool full the step routes again in 30 s; Chef itself is
+    /// never refused for capacity.
+    #[test]
+    fn a_full_pool_takes_no_more_workers() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let worker = || route(&r, Importance::Normal, None, &[]);
+        let first = worker().unwrap();
+        r.attempt_started(1, &first.name);
+        assert_eq!(r.busy(&first.pool), 1);
+        let second = worker().unwrap();
+        assert_ne!(second.pool, first.pool, "the full pool is skipped");
+        r.attempt_started(2, &second.name);
+        let none = worker().unwrap_err();
+        assert!(none.reason.contains("is full (1/1 sessions)"), "{none}");
+        let wait = none.resume_at.unwrap() - q.now();
+        assert!(
+            wait <= time::Duration::seconds(30) && wait > time::Duration::ZERO,
+            "{wait}"
+        );
+        assert!(r.chef().is_ok(), "Chef is never refused for capacity");
+        r.attempt_ended(1);
+        assert_eq!(worker().unwrap().pool, first.pool, "a slot freed");
+        // Chef's session counts on its pool.
+        r.set_chef_pool(Some(first.pool.clone()));
+        assert!(worker().is_err(), "Chef's session fills the last slot");
+    }
+
+    /// D-063: the next cheaper model for Chef stays on its pool and below its tier.
+    #[test]
+    fn chef_cheaper_stays_on_the_pool_below_the_tier() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "sonnet".to_owned(),
+            AgentConfig {
+                tier: Tier::Standard,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        cfg.agents.insert(
+            "haiku".to_owned(),
+            AgentConfig {
+                tier: Tier::Fast,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.5, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let opus = r.chef().unwrap();
+        assert_eq!(opus.name, "opus");
+        let next = r.chef_cheaper(&opus).unwrap();
+        assert_eq!((next.name.as_str(), next.effort), ("sonnet", opus.effort));
+        assert_eq!(r.chef_cheaper(&next).unwrap().name, "haiku");
+        let haiku = r.chef_cheaper(&next).unwrap();
+        assert!(
+            r.chef_cheaper(&haiku).is_none(),
+            "nothing below the fastest"
+        );
+    }
+
+    /// R7.O3: Chef's successor leaves its pool, takes the nominated agent when it
+    /// qualifies, else the most quota left among standard tier or better; a fast-tier
+    /// agent never takes over, and with nobody left the first reset is given.
+    #[test]
+    fn chef_successor_prefers_the_nominee_then_quota() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools
+            .insert("gemini".to_owned(), pool(Provider::Google, PlanTier::Pro));
+        cfg.agents.insert(
+            "gem".to_owned(),
+            AgentConfig {
+                tier: Tier::Standard,
+                ..agent(Runtime::Agy, "gemini")
+            },
+        );
+        cfg.pools
+            .insert("cheap".to_owned(), pool(Provider::Google, PlanTier::Pro));
+        cfg.agents.insert(
+            "flash".to_owned(),
+            AgentConfig {
+                tier: Tier::Fast,
+                ..agent(Runtime::Agy, "cheap")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.60, H4);
+        q.set("gemini", 0.20, H4);
+        q.set("cheap", 0.0, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let next = |pref: Option<&str>| r.chef_successor("claude-max", pref);
+        assert_eq!(
+            next(None).unwrap().name,
+            "gem",
+            "most quota, fast tier skipped"
+        );
+        assert_eq!(next(Some("gpt")).unwrap().name, "gpt", "the nominee first");
+        assert_eq!(
+            next(Some("opus")).unwrap().name,
+            "gem",
+            "not from the leaving pool"
+        );
+        assert_eq!(
+            next(None).unwrap().effort,
+            Some(openchef_core::Effort::Medium)
+        );
+        q.set("chatgpt", 1.0, H4);
+        q.set("gemini", 1.0, H4);
+        let none = next(None).unwrap_err();
+        assert!(none.resume_at.is_some(), "{none:?}");
+    }
+
     /// R7.C1b: with Chef's pool at the reserve, a worker step goes to another pool (or
     /// waits when pinned there), while Chef's own pick is still admitted; without a
     /// Chef pool, or above the reserve, nothing is reserved.
@@ -1005,8 +1344,19 @@ mod tests {
             chef.name,
             "no Chef pool: nothing reserved"
         );
+        assert_eq!(
+            r.chef_reserve(&chef.pool),
+            None,
+            "no Chef pool: no reserve shown"
+        );
 
         r.set_chef_pool(Some(chef.pool.clone()));
+        assert_eq!(
+            r.chef_reserve(&chef.pool),
+            Some(0.25),
+            "#145: shown on Chef's pool"
+        );
+        assert_eq!(r.chef_reserve(other.0), None, "#145: other pools unchanged");
         let err = worker(Some(&chef.name)).unwrap_err();
         assert!(err.reason.contains("reserved for Chef"), "{err:?}");
         assert_eq!(worker(None).unwrap().name, other.1, "routed elsewhere");

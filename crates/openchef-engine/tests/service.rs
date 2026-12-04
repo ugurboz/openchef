@@ -29,6 +29,12 @@ use openchef_store::{ApprovalFilter, Store};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
+/// How long a test waits for the service to reach a state before it fails. The bound
+/// only turns a hang into a failure: waits return as soon as the state is reached. A
+/// pipeline makes dozens of git and process calls, and a loaded runner (Windows CI, the
+/// stress job) ran them three times slower than usual and passed 10 s (#122).
+const WAIT: Duration = Duration::from_secs(60);
+
 struct AllowAll;
 
 impl Approver for AllowAll {
@@ -215,7 +221,7 @@ impl Env {
     }
 
     async fn wait_status(&self, id: &TaskId, status: TaskStatus) -> Task {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + WAIT;
         loop {
             let t = self.store.task(id).await.unwrap();
             if t.status == status {
@@ -245,7 +251,7 @@ async fn stop(s: &Service) {
 }
 
 async fn wait_for(mut cond: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
     while !cond().await {
         assert!(Instant::now() < deadline, "condition not met in time");
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -273,7 +279,7 @@ async fn run_and_watch() {
     let (past, mut sub) = s.watch(&t.id, true).await.unwrap();
     let mut seen = past;
     while !done(&seen) {
-        match tokio::time::timeout(Duration::from_secs(10), sub.rx.recv())
+        match tokio::time::timeout(WAIT, sub.rx.recv())
             .await
             .expect("no done event")
         {
@@ -579,7 +585,7 @@ fn ask(s: &Service, req: AskRequest, cancel: CancellationToken) -> Asked {
 
 /// The asker's result; a decided request wakes it at once, never by expiring.
 async fn asked(res: Asked) -> Approval {
-    tokio::time::timeout(Duration::from_secs(10), res)
+    tokio::time::timeout(WAIT, res)
         .await
         .expect("the asker missed the decision and waits for the request to expire")
         .unwrap()
@@ -685,7 +691,7 @@ async fn chef_decides_in_time_or_the_user_gets_it() {
     stop(&s).await;
 }
 
-/// D-046: `/chef off` hands every request waiting for Chef to the user at once.
+/// D-046: when Chef cannot work, every request waiting for it goes to the user at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_off_hands_its_requests_to_the_user_at_once() {
     let e = env().await;
@@ -770,7 +776,7 @@ async fn ask_and_decide() {
     // The viewer saw the request and its decision; it was watched, so no notification.
     let mut kinds = Vec::new();
     while kinds.len() < 2 {
-        let ev = tokio::time::timeout(Duration::from_secs(10), sub.rx.recv())
+        let ev = tokio::time::timeout(WAIT, sub.rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -3608,5 +3614,51 @@ async fn deferred_turn_committed_before_a_crash_is_not_run_again() {
     );
     assert_eq!(e.store.attempts(&id).await.unwrap().len(), 1);
     assert!(e.head_message(&id).contains(&trailer));
+    stop(&s).await;
+}
+
+/// R7.O1: a message opens a conversation of the project (a repository's root, from any
+/// folder in it); continuing it from another project is refused; Chef's answer is kept
+/// with its tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_belong_to_the_project() {
+    let e = env().await;
+    let s = e.service();
+    let sub = e.repo.join("src");
+    std::fs::create_dir_all(&sub).unwrap();
+    let (conv, said) = s
+        .user_said(&sub, None, "  add a dark mode\nplease ")
+        .await
+        .unwrap();
+    assert_eq!(conv.folder, s.project_of(&e.repo).await.unwrap());
+    assert_eq!(conv.title, "add a dark mode");
+    assert_eq!(said.text, "add a dark mode\nplease");
+    let (again, _) = s
+        .user_said(&e.repo, Some(conv.id), "and a light one")
+        .await
+        .unwrap();
+    assert_eq!(again.id, conv.id);
+    s.chef_said(conv.id, "plan ready", vec!["t-1".into()])
+        .await
+        .unwrap();
+    let (_, messages) = s.conversation(conv.id, 10).await.unwrap();
+    let roles: Vec<_> = messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["user", "user", "chef"]);
+    assert_eq!(messages[2].tasks, ["t-1"]);
+    assert_eq!(s.conversations(&sub, 10).await.unwrap().len(), 1);
+
+    let other = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        s.user_said(other.path(), Some(conv.id), "hi").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.user_said(&e.repo, None, " \n ").await,
+        Err(Error::Invalid(_))
+    ));
+    // A folder outside any repository is its own project.
+    let (outside, _) = s.user_said(other.path(), None, "hello").await.unwrap();
+    assert_eq!(outside.folder, s.project_of(other.path()).await.unwrap());
+    assert_ne!(outside.id, conv.id);
     stop(&s).await;
 }

@@ -119,6 +119,25 @@ daemon that answers permission requests rules leave open (critical ones stay wit
 user unless the task is sandboxed) and steers the other agents with full authority over
 plans and tasks. Order: R7.1 risk classes → R7.C1–C4 Chef → R7.2 onwards.
 
+## R7.O The office — the user talks only to Chef (part of v0.1)
+
+Design: [`2026-12-03-chef-office-design.md`](2026-12-03-chef-office-design.md); card:
+[`R7.O-office.md`](tasks/R7.O-office.md). Chef is the product: the user talks only to
+Chef, Chef plans with the user, prepares tasks, picks the CLI per task, runs several
+sessions within the user's limits, checks results, merges, and never switches off.
+
+| Card | Title | Owner |
+|---|---|---|
+| R7.O1 | Conversations: store, API, events | Lead |
+| R7.O2 | Chef's office tools (`say`, `start_task`, `task_status`, `approve_plan`, `merge_task`) and recorded consent | Lead |
+| R7.O3 | Chef never switches off: automatic successor, all-pools-exhausted wait (absorbs #107 C1b) | Lead |
+| R7.O4 | TUI: chat in the centre, agent strip, `/resume`, `/new`, `--continue` | Elif |
+| R7.O5 | Capacity line, Chef sparing its own pool (`spare_below`), `init` limit suggestions | Lead |
+| R7.O6 | `/settings` screen, `auto_start` / `merge` settings, `openchef chat` | Elif |
+
+Order: O1 → O2 → O3 (lead) while O4 waits for O1's API; O5 after O2; O6 last. R7.5's
+overnight e2e runs through the office.
+
 ## R8 Release — `cargo-dist` + Homebrew tap (Uğur), winget/Scoop + Windows signing (İbo), docs and examples (Elif), security notes and v1.0.0 (Lead)
 
 **R8.0 — Codebase hygiene audit (Lead), first in R8, before any release work.** The

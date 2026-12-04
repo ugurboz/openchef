@@ -1,0 +1,318 @@
+//! The office's conversations (R7.O1, D-059): what the user and Chef said, per project
+//! folder.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use rusqlite::{OptionalExtension as _, Row, params};
+use time::OffsetDateTime;
+
+use crate::sql::{format_time, parse_time};
+use crate::{Error, Store};
+
+/// Who said a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The user.
+    User,
+    /// Chef.
+    Chef,
+}
+
+impl Role {
+    /// The stored name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Chef => "chef",
+        }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Role {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "user" => Ok(Self::User),
+            "chef" => Ok(Self::Chef),
+            other => Err(Error::Invalid(format!("unknown role {other:?}"))),
+        }
+    }
+}
+
+/// One conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRow {
+    /// Its id.
+    pub id: i64,
+    /// The project folder it belongs to.
+    pub folder: PathBuf,
+    /// A short title: the start of the first message.
+    pub title: String,
+    /// When it was opened.
+    pub created_at: OffsetDateTime,
+    /// When its last message was said.
+    pub updated_at: OffsetDateTime,
+}
+
+/// One message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRow {
+    /// Its id, increasing in the order messages were said.
+    pub id: i64,
+    /// Its conversation.
+    pub conversation: i64,
+    /// Who said it.
+    pub role: Role,
+    /// What was said.
+    pub text: String,
+    /// The tasks it is about (a plan, a result).
+    pub tasks: Vec<String>,
+    /// When.
+    pub at: OffsetDateTime,
+}
+
+const CONVERSATION_COLUMNS: &str = "id, folder, title, created_at, updated_at";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, role, text, tasks, at";
+
+fn conversation_row(r: &Row<'_>) -> rusqlite::Result<(i64, String, String, String, String)> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+}
+
+fn conversation_of(raw: (i64, String, String, String, String)) -> Result<ConversationRow, Error> {
+    let (id, folder, title, created, updated) = raw;
+    Ok(ConversationRow {
+        id,
+        folder: folder.into(),
+        title,
+        created_at: parse_time("conversations.created_at", &created)?,
+        updated_at: parse_time("conversations.updated_at", &updated)?,
+    })
+}
+
+type RawMessage = (i64, i64, String, String, String, String);
+
+fn message_row(r: &Row<'_>) -> rusqlite::Result<RawMessage> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+    ))
+}
+
+fn message_of(raw: RawMessage) -> Result<MessageRow, Error> {
+    let (id, conversation, role, text, tasks, at) = raw;
+    let tasks = serde_json::from_str(&tasks).map_err(|_| Error::Corrupt {
+        column: "messages.tasks",
+        value: tasks.clone(),
+    })?;
+    Ok(MessageRow {
+        id,
+        conversation,
+        role: role.parse()?,
+        text,
+        tasks,
+        at: parse_time("messages.at", &at)?,
+    })
+}
+
+fn path_text(p: &Path) -> Result<String, Error> {
+    p.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Invalid(format!("folder {} is not valid UTF-8", p.display())))
+}
+
+impl Store {
+    /// Opens a conversation in `folder`.
+    ///
+    /// # Errors
+    ///
+    /// Store failures, a folder that is not UTF-8.
+    pub async fn create_conversation(
+        &self,
+        folder: &Path,
+        title: &str,
+    ) -> Result<ConversationRow, Error> {
+        let folder_text = path_text(folder)?;
+        let (folder, title, now) = (folder.to_path_buf(), title.to_owned(), self.now());
+        self.write(move |tx| {
+            let _ = tx.execute(
+                "INSERT INTO conversations (folder, title, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?3)",
+                params![folder_text, title, format_time(now)],
+            )?;
+            Ok(ConversationRow {
+                id: tx.last_insert_rowid(),
+                folder,
+                title,
+                created_at: now,
+                updated_at: now,
+            })
+        })
+        .await
+    }
+
+    /// The conversation `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for an unknown id, store failures.
+    pub async fn conversation(&self, id: i64) -> Result<ConversationRow, Error> {
+        self.read(move |c| {
+            let raw = c
+                .query_row(
+                    &format!("SELECT {CONVERSATION_COLUMNS} FROM conversations WHERE id = ?1"),
+                    [id],
+                    conversation_row,
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound(format!("conversation {id}")))?;
+            conversation_of(raw)
+        })
+        .await
+    }
+
+    /// `folder`'s conversations, the one spoken in last first (by message order, not
+    /// time: two messages may share a clock tick).
+    ///
+    /// # Errors
+    ///
+    /// Store failures, a folder that is not UTF-8.
+    pub async fn conversations(
+        &self,
+        folder: &Path,
+        limit: u32,
+    ) -> Result<Vec<ConversationRow>, Error> {
+        let folder = path_text(folder)?;
+        self.read(move |c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE folder = ?1 \
+                 ORDER BY (SELECT MAX(m.id) FROM messages m WHERE m.conversation_id = c.id) DESC, \
+                 id DESC LIMIT ?2"
+            ))?;
+            let rows = stmt.query_map(params![folder, limit], conversation_row)?;
+            rows.map(|r| conversation_of(r?)).collect()
+        })
+        .await
+    }
+
+    /// Records a message in `conversation` and marks the conversation spoken in.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for an unknown conversation, store failures.
+    pub async fn add_message(
+        &self,
+        conversation: i64,
+        role: Role,
+        text: &str,
+        tasks: Vec<String>,
+    ) -> Result<MessageRow, Error> {
+        let tasks_json = serde_json::to_string(&tasks)
+            .map_err(|e| Error::Invalid(format!("message tasks: {e}")))?;
+        let (text, now) = (text.to_owned(), self.now());
+        self.write(move |tx| {
+            let changed = tx.execute(
+                "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
+                params![conversation, format_time(now)],
+            )?;
+            if changed == 0 {
+                return Err(Error::NotFound(format!("conversation {conversation}")));
+            }
+            let _ = tx.execute(
+                "INSERT INTO messages (conversation_id, role, text, tasks, at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    conversation,
+                    role.as_str(),
+                    text,
+                    tasks_json,
+                    format_time(now)
+                ],
+            )?;
+            Ok(MessageRow {
+                id: tx.last_insert_rowid(),
+                conversation,
+                role,
+                text,
+                tasks,
+                at: now,
+            })
+        })
+        .await
+    }
+
+    /// The last `limit` messages of `conversation`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn messages(&self, conversation: i64, limit: u32) -> Result<Vec<MessageRow>, Error> {
+        self.read(move |c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM (SELECT {MESSAGE_COLUMNS} FROM messages \
+                 WHERE conversation_id = ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id"
+            ))?;
+            let rows = stmt.query_map(params![conversation, limit], message_row)?;
+            rows.map(|r| message_of(r?)).collect()
+        })
+        .await
+    }
+
+    /// Message `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for an unknown id, store failures.
+    pub async fn message(&self, id: i64) -> Result<MessageRow, Error> {
+        self.read(move |c| {
+            let raw = c
+                .query_row(
+                    &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
+                    [id],
+                    message_row,
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound(format!("message {id}")))?;
+            message_of(raw)
+        })
+        .await
+    }
+
+    /// Chef's latest message about `task`: where it presented the task's plan or
+    /// result (R7.O2, D-061).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn presented(&self, task: &str) -> Result<Option<MessageRow>, Error> {
+        let task = task.to_owned();
+        self.read(move |c| {
+            let raw = c
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE role = 'chef' AND \
+                         EXISTS (SELECT 1 FROM json_each(messages.tasks) WHERE value = ?1) \
+                         ORDER BY id DESC LIMIT 1"
+                    ),
+                    [task],
+                    message_row,
+                )
+                .optional()?;
+            raw.map(message_of).transpose()
+        })
+        .await
+    }
+}

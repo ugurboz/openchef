@@ -57,6 +57,19 @@ openchef_core::string_enum! {
     }
 }
 
+impl PlanTier {
+    /// Sessions at once `init` suggests for a plan (R7.O5, D-064): entry plans 2, Max and
+    /// team plans 4, Ultra, enterprise and API 6.
+    #[must_use]
+    pub const fn suggested_sessions(self) -> u32 {
+        match self {
+            Self::Free | Self::Pro | Self::Plus => 2,
+            Self::Max | Self::Team => 4,
+            Self::Ultra | Self::Enterprise | Self::Api => 6,
+        }
+    }
+}
+
 openchef_core::string_enum! {
     /// How effort adapts to quota (§7.4).
     pub enum EffortProfile: "effort profile" {
@@ -125,11 +138,27 @@ openchef_core::string_enum! {
     }
 }
 
+openchef_core::string_enum! {
+    /// Which glyphs the TUI draws states with (D-058).
+    #[derive(Default)]
+    pub enum GlyphChoice: "tui glyphs" {
+        /// Unicode glyphs, except in a Windows console whose font may lack them.
+        #[default]
+        Auto => "auto",
+        /// Unicode glyphs everywhere (R6.7's look).
+        Unicode => "unicode",
+        /// Only glyphs that Consolas, the Windows console font, has.
+        Console => "console",
+    }
+}
+
 /// Terminal UI preferences (`[tui]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tui {
     /// The layout the TUI opens with.
     pub layout: Layout,
+    /// The glyph set the TUI draws with (`[tui] glyphs`).
+    pub glyphs: GlyphChoice,
     /// A command whose output is shown under the status line, as Claude Code's
     /// `statusLine` (`[tui.statusline] command`).
     pub statusline: Option<String>,
@@ -163,8 +192,6 @@ pub struct Config {
 /// `[chef]`: the supervising agent (D-046). Durations are seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chef {
-    /// Chef runs.
-    pub enabled: bool,
     /// At most one digest this often while any attempt runs; none while idle.
     pub heartbeat: u32,
     /// An attempt with no event for this long is reported to Chef as stalled.
@@ -173,16 +200,46 @@ pub struct Chef {
     pub decide_within: u32,
     /// The share of Chef's pool kept for Chef: workers stop using it there.
     pub reserve: f64,
+    /// Below this share left on Chef's pool, workers are weighed away from it in
+    /// proportion, until `reserve` closes it (R7.O5, D-065).
+    pub spare_below: f64,
+    /// Chef starts work once a plan is approved, without the user saying so (R7.O2).
+    pub auto_start: bool,
+    /// Whether Chef merges finished work by itself or asks first (R7.O2).
+    pub merge: MergePolicy,
+}
+
+/// `[chef] merge` (R7.O2): who agrees to merging a finished task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MergePolicy {
+    /// Chef merges finished, verified and reviewed work by itself.
+    #[default]
+    Auto,
+    /// Chef merges only with a user message that agrees.
+    Ask,
+}
+
+impl MergePolicy {
+    /// The configuration value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ask => "ask",
+        }
+    }
 }
 
 impl Default for Chef {
     fn default() -> Self {
         Self {
-            enabled: true,
             heartbeat: 300,
             stall_after: 180,
             decide_within: 60,
-            reserve: 0.15,
+            reserve: 0.20,
+            spare_below: 0.40,
+            auto_start: false,
+            merge: MergePolicy::Auto,
         }
     }
 }
