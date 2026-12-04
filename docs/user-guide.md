@@ -40,8 +40,8 @@ openchef pipeline --unattended --sandbox --yes "add a cache for the report endpo
 | What an agent does | Decision |
 |---|---|
 | Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
-| Network (`curl`, `git push`, web fetches), package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
-| Writes outside the workspace, with `--sandbox` | **Refused**: the sandbox would block them anyway, so they are not deferred |
+| Network (`curl`, web fetches), package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
+| File edits outside the workspace; `git push` and other changes to git history | **Refused**: OpenChef's built-in protections, away or not |
 | Asks you a question | Answered at once: you are away, make the most reasonable assumption and say which |
 
 Your deny rules and OpenChef's built-in protections still decide first. Other things
