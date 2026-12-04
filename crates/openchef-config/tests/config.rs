@@ -673,3 +673,21 @@ fn with_models_replaces_only_the_models_tables() {
     let cleared = with_models(&out, &Models::default()).unwrap();
     assert!(!cleared.contains("[models"));
 }
+
+/// R7.O5: a generated pool runs as many sessions at once as its plan suggests.
+#[test]
+fn generated_pools_follow_the_plan() {
+    let plans = std::collections::BTreeMap::from([(Runtime::Claude, PlanTier::Max)]);
+    let cfg = default_config(&[Runtime::Claude, Runtime::Codex], &plans);
+    let sessions: Vec<(String, u32)> = cfg
+        .pools
+        .iter()
+        .map(|(name, p)| (name.clone(), p.max_concurrent))
+        .collect();
+    assert_eq!(
+        sessions,
+        [("chatgpt".to_owned(), 2), ("claude".to_owned(), 4)],
+        "Max suggests 4, Plus 2"
+    );
+    assert_eq!(PlanTier::Ultra.suggested_sessions(), 6);
+}
