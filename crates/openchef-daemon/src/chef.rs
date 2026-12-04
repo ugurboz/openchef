@@ -56,7 +56,10 @@ orchestrator of AI coding agents. The user talks only to you, in conversations; 
 never do the coding yourself. Answer the user with say(conversation, text); present a \
 plan or a result with `about` set to its task. Start work with start_task: kind run \
 for a small request, pipeline when it needs a plan; pick the agent by difficulty and \
-quota, or leave it to the router. Read a task back with task_status. You also read \
+quota, or leave it to the router. Read a task back with task_status. Approve a plan \
+with approve_plan only after you presented it with say(about: task) and the user \
+agreed: pass that user message's id as consent. Merge finished work with merge_task \
+and tell the user. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \
@@ -1182,6 +1185,10 @@ pub(crate) struct Hands {
     pub(crate) agents: Vec<String>,
     /// The conversations Chef speaks in (R7.O2); `None` where the daemon serves none.
     pub(crate) chat: Option<crate::chat::Chat>,
+    /// `[chef] auto_start`: a plan is approved without the user's yes (R7.O2).
+    pub(crate) auto_start: bool,
+    /// `[chef] merge`: whether merging needs the user's yes (R7.O2).
+    pub(crate) merge: openchef_config::MergePolicy,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1196,6 +1203,7 @@ struct Args {
     reason: Option<String>,
     conversation: Option<i64>,
     about: Option<String>,
+    consent: Option<i64>,
     prompt: Option<String>,
     kind: Option<String>,
     importance: Option<String>,
@@ -1295,6 +1303,8 @@ impl Hands {
             "say" => self.say(&s, &me, &a).await,
             "start_task" => start_task(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
+            "approve_plan" => self.approve_plan(&s, &me, &a).await,
+            "merge_task" => self.merge_task(&s, &me, &a).await,
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
@@ -1344,6 +1354,121 @@ impl Hands {
         }
         Ok(format!("said (message {})", msg.id))
     }
+}
+
+impl Hands {
+    /// `approve_plan`: the plan goes ahead with the user's recorded yes, or by itself
+    /// with `auto_start`.
+    async fn approve_plan(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "approve_plan";
+        let id = task_of(TOOL, a)?;
+        let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+        let yes = if self.auto_start {
+            "auto_start".to_owned()
+        } else {
+            consent(s, &id, a.consent).await?
+        };
+        s.approve(&id).await.map_err(|e| e.to_string())?;
+        record(s.chef_action(&id, me, TOOL, &format!("{why}; {yes}")).await);
+        Ok(format!("plan of {id} approved ({yes})"))
+    }
+
+    /// `merge_task`: a done task with no open blocking finding goes into the user's
+    /// branch; a conflict becomes a task that resolves it.
+    async fn merge_task(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "merge_task";
+        let id = task_of(TOOL, a)?;
+        let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+        let detail = s.get(&id).await.map_err(|e| e.to_string())?;
+        let blocking: Vec<&str> = detail
+            .findings
+            .iter()
+            .filter(|f| f.status == "open" && matches!(f.severity.as_str(), "blocker" | "major"))
+            .map(|f| f.finding.as_str())
+            .collect();
+        if !blocking.is_empty() {
+            return Err(format!(
+                "{id} has open review findings: {}; fix them first",
+                blocking.join(", ")
+            ));
+        }
+        let yes = match self.merge {
+            openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
+            openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
+        };
+        let (merged_task, merged) = s.merge(&id).await.map_err(|e| e.to_string())?;
+        let outcome = match merged {
+            None => "nothing to merge: the task changed the folder in place".to_owned(),
+            Some(
+                openchef_engine::service::Merged::FastForward(commit)
+                | openchef_engine::service::Merged::Merge(commit),
+            ) => {
+                format!("merged at {}", commit.chars().take(12).collect::<String>())
+            }
+            Some(openchef_engine::service::Merged::Conflict(files)) => {
+                let fix = s
+                    .run(openchef_engine::service::RunRequest {
+                        prompt: format!(
+                            "Merge branch {} (task {id}) into the current branch and resolve the conflicts in: {}. Keep the intent of both sides.",
+                            merged_task.branch.as_deref().unwrap_or_default(),
+                            files.join(", ")
+                        ),
+                        dir: merged_task.repo_root.clone(),
+                        ..openchef_engine::service::RunRequest::default()
+                    })
+                    .await
+                    .map_err(|e| format!("{id} conflicts in {}; {e}", files.join(", ")))?;
+                record(
+                    s.chef_action(&fix.id, me, TOOL, &format!("resolves the conflict of {id}"))
+                        .await,
+                );
+                format!(
+                    "conflict in {}; started {} to resolve it",
+                    files.join(", "),
+                    fix.id
+                )
+            }
+        };
+        record(
+            s.chef_action(&id, me, TOOL, &format!("{why}; {yes}; {outcome}"))
+                .await,
+        );
+        Ok(outcome)
+    }
+}
+
+/// The user's recorded yes for `task` (D-061): message `consent` must be the user's, in
+/// the conversation where Chef last presented the task, and newer than that
+/// presentation. Returns how it is recorded: the message and its words.
+async fn consent(
+    s: &Service,
+    task: &openchef_core::TaskId,
+    consent: Option<i64>,
+) -> Result<String, String> {
+    let shown = s
+        .presented(task)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "present {task} to the user with say(about: {task}) and wait for their answer first"
+            )
+        })?;
+    let id = consent.ok_or("name the user's message that agreed as consent")?;
+    let m = s.message(id).await.map_err(|e| e.to_string())?;
+    if m.role != openchef_store::Role::User {
+        return Err(format!("message {id} is not the user's"));
+    }
+    if m.conversation != shown.conversation || m.id <= shown.id {
+        return Err(format!(
+            "message {id} does not answer your presentation of {task} (message {} in conversation {})",
+            shown.id, shown.conversation
+        ));
+    }
+    Ok(format!(
+        "the user said (message {id}): \"{}\"",
+        one_line(&m.text)
+    ))
 }
 
 /// `start_task`: a task in the conversation's project; the service and the router check
@@ -1419,8 +1544,16 @@ async fn task_status(s: &Service, a: &Args) -> Result<String, String> {
         .iter()
         .map(|f| one_line(&format!("[{} {}] {}", f.severity, f.status, f.finding)))
         .collect();
+    let files: Vec<String> = s
+        .changed_files(&id)
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|f| format!("{} +{} -{}", f.path, f.added, f.removed))
+        .collect();
     let mut view = task_view(&d, &[], time::OffsetDateTime::now_utc());
     if let Some(o) = view.as_object_mut() {
+        drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));
         drop(o.insert("attempt_list".into(), serde_json::json!(attempts)));
         drop(o.insert("findings".into(), serde_json::json!(findings)));
@@ -2137,6 +2270,8 @@ pub(crate) mod tests {
                 notify: None,
                 agents: vec!["opus".into(), "gpt".into()],
                 chat: Some(crate::chat::Chat::new(s.clone())),
+                auto_start: false,
+                merge: openchef_config::MergePolicy::Auto,
             };
             Self {
                 _dir: dir,
@@ -2325,6 +2460,75 @@ pub(crate) mod tests {
 
     /// No tool beyond Chef's list; plans are validated; `cancel` stops the task and is
     /// recorded with its reason.
+    /// D-061: approving needs the user's yes said after Chef presented the task in the
+    /// same conversation; `auto_start` and `merge = ask` change who must agree.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn consent_is_a_newer_user_message_in_the_same_conversation() {
+        use serde_json::json;
+        let mut d = Desk::open().await;
+        let task = d.task.id.to_string();
+        let folder = d.s.get(&d.task.id).await.unwrap().task.repo_root.clone();
+        let approve = |consent: Option<i64>| json!({"task": task, "consent": consent, "reason": "the user agreed"});
+        let (conv, early) = d.s.user_said(&folder, None, "go ahead").await.unwrap();
+        let none = d.hands.act("approve_plan", approve(Some(early.id))).await;
+        assert!(none.refused && none.text.contains("present"), "{none:?}");
+
+        let shown =
+            d.s.chef_said(conv.id, "the plan", vec![task.clone()])
+                .await
+                .unwrap();
+        let older = d.hands.act("approve_plan", approve(Some(early.id))).await;
+        assert!(
+            older.refused && older.text.contains("does not answer"),
+            "{older:?}"
+        );
+        let missing = d.hands.act("approve_plan", approve(None)).await;
+        assert!(
+            missing.refused && missing.text.contains("consent"),
+            "{missing:?}"
+        );
+        let chefs = d.hands.act("approve_plan", approve(Some(shown.id))).await;
+        assert!(
+            chefs.refused && chefs.text.contains("not the user's"),
+            "{chefs:?}"
+        );
+        let (_, elsewhere) = d.s.user_said(&folder, None, "yes").await.unwrap();
+        let other = d
+            .hands
+            .act("approve_plan", approve(Some(elsewhere.id)))
+            .await;
+        assert!(
+            other.refused && other.text.contains("does not answer"),
+            "{other:?}"
+        );
+
+        // A valid yes passes the check; the service then refuses: the task is no plan.
+        let (_, yes) =
+            d.s.user_said(&folder, Some(conv.id), "yes, go")
+                .await
+                .unwrap();
+        let passed = d.hands.act("approve_plan", approve(Some(yes.id))).await;
+        assert!(
+            passed.refused && !passed.text.contains("consent"),
+            "{passed:?}"
+        );
+        d.hands.auto_start = true;
+        let auto = d.hands.act("approve_plan", approve(None)).await;
+        assert!(auto.refused && !auto.text.contains("consent"), "{auto:?}");
+
+        let merge =
+            |consent: Option<i64>| json!({"task": task, "consent": consent, "reason": "done"});
+        let running = d.hands.act("merge_task", merge(None)).await;
+        assert!(
+            running.refused && running.text.contains("done"),
+            "{running:?}"
+        );
+        d.hands.merge = openchef_config::MergePolicy::Ask;
+        let ask = d.hands.act("merge_task", merge(None)).await;
+        assert!(ask.refused && ask.text.contains("consent"), "{ask:?}");
+        d.close().await;
+    }
+
     /// R7.O2: `task_status` reads a task back as JSON, steps included.
     #[tokio::test(flavor = "multi_thread")]
     async fn chef_reads_a_task_back() {

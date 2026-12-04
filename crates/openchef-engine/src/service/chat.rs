@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use openchef_core::{TaskId, Workspace};
+use openchef_gitws::FileChange;
 use openchef_gitws::Repo;
 use openchef_store::{ConversationRow, MessageRow, Role};
 
@@ -117,6 +119,48 @@ impl Service {
         let conv = store.conversation(id).await?;
         let messages = store.messages(id, limit).await?;
         Ok((conv, messages))
+    }
+}
+
+impl Service {
+    /// Message `id`.
+    ///
+    /// # Errors
+    ///
+    /// An unknown message, store failures.
+    pub async fn message(&self, id: i64) -> Result<MessageRow, Error> {
+        Ok(self.inner.store.message(id).await?)
+    }
+
+    /// Chef's latest message about `task`: where it presented the plan or the result
+    /// the user may agree to (D-061).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn presented(&self, task: &TaskId) -> Result<Option<MessageRow>, Error> {
+        Ok(self.inner.store.presented(task.as_str()).await?)
+    }
+
+    /// The files a git task changed on its branch, with line counts; empty for a task
+    /// outside a repository or one that committed nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// An unknown task, git failures.
+    pub async fn changed_files(&self, id: &TaskId) -> Result<Vec<FileChange>, Error> {
+        let t = self.inner.store.task(id).await?;
+        let (Workspace::Git, Some(base), Some(branch)) =
+            (t.workspace, t.base_commit.as_deref(), t.branch.as_deref())
+        else {
+            return Ok(Vec::new());
+        };
+        let repo = Repo::open(&t.repo_root)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        repo.changed_files(base, branch)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))
     }
 }
 

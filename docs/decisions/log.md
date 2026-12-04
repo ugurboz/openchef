@@ -1529,3 +1529,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** changed files with line counts in `task_status` arrive with
   `merge_task` (both need the task branch's numstat). Chef's role prompt now starts
   from the office: it talks to the user only through `say`.
+
+## D-061 — Consent is a recorded user message, not Chef's reading of the mood
+*2026-12-04 · lead decision (R7.O2)*
+
+- **Context:** Chef approves plans and merges work for the user (R7.O). The design asks
+  that consent be recorded, never inferred from wording alone.
+- **Options:** (a) Chef decides from the conversation and only reports; (b) Chef names
+  the user message that agreed and the daemon checks it; (c) an explicit button or
+  command for every approval.
+- **Challenge:** (a) cannot be audited: a misread "looks fine, but…" approves a plan.
+  (c) brings back the per-step approvals the office removes.
+- **Decision:** (b). A task's presentation is Chef's latest message `about` it
+  (`say(…, about: task)`). `approve_plan(task, consent)` and, with `merge = "ask"`,
+  `merge_task(task, consent)` accept only a `user` message in that presentation's
+  conversation that is newer than it; anything else is refused with the reason.
+  `auto_start = true` lifts it for plans, `merge = "auto"` (default) for merging. The
+  user's words are quoted in the `chef_action` on the task, so the report and
+  `status` show which words Chef took as a yes. `merge_task` also refuses a task with
+  open blocker or major findings; a merge conflict starts a run task that resolves it
+  in the same repository. `task_status` now lists changed files with line counts
+  (`git diff --numstat`, never content).
+- **Consequences:** Chef cannot approve work nobody saw: an unpresented task has no
+  consent to name. The TUI (R7.O4) can mark the quoted message.
