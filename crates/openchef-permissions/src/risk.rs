@@ -443,7 +443,7 @@ impl Access {
 /// Programs that only read and print once their arguments parse: no option they accept
 /// writes a file or runs another program (D-056).
 const READ_ONLY: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "find", "sed", "git",
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "printf", "find", "sed", "git",
 ];
 
 /// The files a simple command reads when all it does is read and print (D-056), as in
@@ -477,7 +477,8 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "git" => return git(rest).map(|()| args::Parsed::default()),
         "find" => return find(rest),
         "sed" => return sed(rest),
-        "echo" => return Ok(args::Parsed::default()),
+        // Both only print; a redirect is checked as a write on its own.
+        "echo" | "printf" => return Ok(args::Parsed::default()),
         "rm" if recursive(rest) => return Err("deletes recursively".into()),
         _ => {}
     }

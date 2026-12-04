@@ -717,6 +717,9 @@ fn read_only_commands_never_ask() {
             "git status",
             "git log --oneline -5",
             "pwd && rg --files -g 'AGENTS.md' -g 'README*'",
+            // Seen from Codex in a real run (2026-12-04): printf only prints.
+            "sed -n '1,200p' shop.py && printf '\\n--- tests ---\\n' && sed -n '1,200p' test_shop.py",
+            "printf '%s\\n' done",
             // Codex wraps every command in a login shell.
             "/bin/zsh -lc \"ls -la && cat README.md && rg -ni 'deneme' . --glob '\"'!'\"\\\\.git/**'\"",
         ] {
@@ -750,6 +753,8 @@ fn read_only_commands_still_ask_or_deny_by_path_and_rule() {
         ("find . -delete", Decision::Ask),
         ("find . -exec rm {} ;", Decision::Ask),
         ("cat a > b", Decision::Ask),
+        ("printf x > b", Decision::Ask),
+        ("printf x | sh", Decision::Ask),
         ("ls && touch x", Decision::Ask),
         ("git fetch origin", Decision::Ask),
         ("cat $FILE", Decision::Ask),
