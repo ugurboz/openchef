@@ -252,6 +252,34 @@ fn init_dry_run_writes_nothing() {
     assert!(!env.paths.config.exists(), "dry run wrote a file");
 }
 
+/// R7.5: init recommends the sandbox for unattended work and writes an `[unattended]`
+/// table whose commented examples parse once uncommented.
+#[test]
+fn init_recommends_the_sandbox_and_writes_unattended_examples() {
+    let env = fake_env(&["claude"], &["claude"]);
+    let (code, out, err) = run_with(&env, &["init"]);
+    assert_eq!(code, exit::OK, "{out}{err}");
+    assert!(out.contains("--unattended --sandbox"), "{out}");
+    let text = std::fs::read_to_string(&env.paths.config).unwrap();
+    assert!(
+        text.contains(
+            "
+[unattended]
+"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("# routine  = [\"Bash(make *)\""), "{text}");
+    let cfg = Config::load(&env.paths.config).unwrap();
+    assert!(cfg.unattended.routine.is_empty() && cfg.unattended.critical.is_empty());
+    let uncommented = text
+        .replace("# routine  = ", "routine  = ")
+        .replace("# critical = ", "critical = ");
+    let cfg = Config::parse(&uncommented).unwrap();
+    assert_eq!(cfg.unattended.routine, ["Bash(make *)", "Bash(npm run *)"]);
+    assert_eq!(cfg.unattended.critical, ["Bash(docker *)"]);
+}
+
 /// D-049: `--dir` picks the TUI's folder only; with another command it is refused,
 /// not ignored (the task would run in the current directory instead).
 #[test]

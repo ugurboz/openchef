@@ -211,6 +211,7 @@ not.
 
 ## Documentation
 
+- User guide: [`docs/user-guide.md`](docs/user-guide.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
 - Decisions and their reasons: [`docs/decisions/log.md`](docs/decisions/log.md)
 - Roadmap and task cards: [`docs/plan/`](docs/plan/roadmap.md)
