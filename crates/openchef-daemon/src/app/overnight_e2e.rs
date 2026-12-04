@@ -65,15 +65,15 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Whether this run confines verification: always on macOS and Windows, on Linux
-/// when the kernel enforces Landlock (CI's does).
+/// Whether this run confines verification: always on macOS; on Linux when the kernel
+/// enforces Landlock (CI's does); on Windows once R4.7 (#117) lands.
 fn sandboxed() -> bool {
     if !cfg!(any(target_os = "macos", target_os = "linux", windows)) {
         return false;
     }
     match openchef_sandbox::check() {
         Ok(_) => true,
-        Err(e) if cfg!(target_os = "linux") => {
+        Err(e) if !cfg!(target_os = "macos") => {
             eprintln!("sandbox skipped: {e}");
             false
         }
@@ -81,24 +81,25 @@ fn sandboxed() -> bool {
     }
 }
 
-/// `daemon-sandbox-helper` next to this test binary (`target/<profile>/deps/…`); macOS
+/// `daemon-sandbox-helper`, built into the profile directory above this test binary
+/// (`target/<profile>/deps/…`, or deeper with Cargo's newer build-dir layout); macOS
 /// needs none (`sandbox-exec` applies the profile).
 fn sandbox_helper() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    let profile = exe
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or_else(|| panic!("no target directory above {}", exe.display()));
-    let helper = profile.join(format!(
-        "daemon-sandbox-helper{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        cfg!(target_os = "macos") || helper.is_file(),
-        "{} is missing: build the workspace's targets first",
-        helper.display()
-    );
-    helper
+    let name = format!("daemon-sandbox-helper{}", std::env::consts::EXE_SUFFIX);
+    let found = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&name))
+        .find(|p| p.is_file());
+    match found {
+        Some(helper) => helper,
+        None if cfg!(target_os = "macos") => PathBuf::from(name),
+        None => panic!(
+            "{name} not found above {}: build the workspace's targets first",
+            exe.display()
+        ),
+    }
 }
 
 fn command(runtime: &str, cmd: &str) -> ApprovalRequest {
