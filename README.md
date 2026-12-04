@@ -76,7 +76,7 @@ another agent when it runs out, so it never goes silent.
 | Modes | **isolated** (steps one after another) and **team** (independent steps in parallel, merged through a queue) |
 | Quota | per-pool windows and resets, routing by importance, failover, waiting for resets, sessions at once per CLI |
 | Review | plan council, cross-provider review and fix rounds, arbitration, circuit breakers |
-| Permissions | the same modes and rule syntax as Claude Code; requests come to you in the TUI or CLI |
+| Permissions | the same modes and rule syntax as Claude Code, `acceptEdits` by default; read-only commands never ask, "don't ask again" is remembered per project, Chef settles routine requests first and the rest come to you |
 | Chef | the lead, always on: talks with you in per-project conversations, starts and merges work with your recorded consent, answers routine requests, steers stuck agents, keeps a quota reserve and hands over when its quota ends (the TUI chat screen is in progress) |
 | Unattended | risk classes, deferred requests (`openchef deferred`), keep-awake, `openchef report` |
 | Sandbox | `--sandbox`: the OS confines agents and checks (Seatbelt on macOS, Landlock on Linux) |

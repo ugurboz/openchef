@@ -73,7 +73,7 @@ başka bir ajana devreder; böylece hiç susmaz.
 | Modlar | **izole** (adımlar sırayla) ve **ekip** (bağımsız adımlar paralel, kuyrukla birleştirilir) |
 | Kota | havuz başına pencereler ve sıfırlanma, öneme göre yönlendirme, devretme, sıfırlanmayı bekleme, CLI başına eşzamanlı oturum sınırı |
 | İnceleme | plan konseyi, sağlayıcılar arası inceleme ve düzeltme turları, hakemlik, devre kesiciler |
-| İzinler | Claude Code ile aynı modlar ve kural yazımı; istekler TUI'de ya da CLI'da sana gelir |
+| İzinler | Claude Code ile aynı modlar ve kural sözdizimi, varsayılan `acceptEdits`; sadece okuyan komutlar hiç sormaz, "bir daha sorma" proje bazında hatırlanır, rutin istekleri önce Chef karşılar, gerisi sana gelir |
 | Chef | her zaman açık lider: proje başına sohbetlerde seninle konuşur, işleri kayda geçen onayınla başlatır ve birleştirir, rutin istekleri yanıtlar, takılan ajanları yönlendirir, kendine kota ayırır ve kotası bitince devreder (TUI sohbet ekranı yapım aşamasında) |
 | Gözetimsiz | risk sınıfları, ertelenen istekler (`openchef deferred`), bilgisayarı uyanık tutma, `openchef report` |
 | Sandbox | `--sandbox`: ajanları ve doğrulamaları işletim sistemi kısıtlar (macOS'ta Seatbelt, Linux'ta Landlock) |
