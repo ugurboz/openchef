@@ -305,6 +305,7 @@ impl Chef {
             busy: false,
             pending: BTreeSet::new(),
             said: Vec::new(),
+            in_flight: Vec::new(),
             summary: None,
             tools: BTreeMap::new(),
             attempts: BTreeMap::new(),
@@ -439,6 +440,9 @@ struct Actor {
     /// What the user said since Chef's last turn, oldest first; handled before anything
     /// else (R7.O1).
     said: Vec<crate::chat::Said>,
+    /// The messages of the turn under way: back in `said` if the turn fails, so a
+    /// message is never lost to a failed session.
+    in_flight: Vec<crate::chat::Said>,
     /// The state summary a rotated session starts from.
     summary: Option<String>,
     tools: BTreeMap<String, VecDeque<String>>,
@@ -658,11 +662,14 @@ impl Actor {
                 Err(e) => {
                     self.status.state = format!("cannot work: {e}");
                     self.set_ready(false);
+                    // Nothing was told: the messages wait for an agent.
+                    self.said = said;
                     return;
                 }
             },
         };
         self.busy = true;
+        self.in_flight.clone_from(&said);
         self.status.state = "thinking".into();
         self.status.why.clone_from(&why);
         let tools: Recent = self
@@ -767,9 +774,15 @@ impl Actor {
         self.set_ready(done.note.is_ok() || done.session.is_some());
         self.session = done.session;
         self.status.turns += 1;
+        let delivered = std::mem::take(&mut self.in_flight);
         match done.note {
             Ok(note) => self.status.note = Some(note),
-            Err(e) => self.status.note = Some(format!("turn failed: {e}")),
+            Err(e) => {
+                self.status.note = Some(format!("turn failed: {e}"));
+                // Older first, then what arrived meanwhile: Chef may answer twice
+                // rather than never.
+                self.said.splice(0..0, delivered);
+            }
         }
         if let Some(s) = done.summary {
             self.status.rotations += 1;
@@ -1847,6 +1860,41 @@ pub(crate) mod tests {
         let before = r.until("settled", |s| s.state == "idle").await.turns;
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(r.chef.status().await.turns, before, "idle again: no turns");
+        r.chef.stop().await;
+    }
+
+    /// R7.O3: a message whose turn fails is not lost; the next turn has it again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_turn_keeps_the_users_message() {
+        let r = rig(settings(60, 60));
+        r.fake.push([
+            Turn {
+                fail: Some(openchef_runtime::Failure::new(
+                    openchef_runtime::FailureKind::Crashed,
+                    "boom",
+                )),
+                ..Turn::default()
+            },
+            Turn::completed("answered"),
+        ]);
+        r.chef
+            .said(crate::chat::Said {
+                conversation: 5,
+                folder: "/p/app".into(),
+                text: "fix the login".into(),
+            })
+            .await;
+        r.until("answered after the failure", |s| {
+            s.note.as_deref() == Some("answered")
+        })
+        .await;
+        let with_message = r
+            .fake
+            .turns()
+            .iter()
+            .filter(|t| t.contains("fix the login"))
+            .count();
+        assert_eq!(with_message, 2, "the failed turn's message came again");
         r.chef.stop().await;
     }
 
