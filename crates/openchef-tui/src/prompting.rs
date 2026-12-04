@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use openchef_api::{QuotaResult, RunParams};
 
-use crate::app::{App, Cmd, Popup};
+use crate::app::{App, Cmd, Focus, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
 
 impl App {
@@ -20,7 +20,7 @@ impl App {
             KeyCode::Esc => self.zoom = false,
             KeyCode::Enter if !menu.is_empty() => {
                 let (name, arg, _) = *menu[self.completion.min(menu.len() - 1)];
-                // An optional argument (`/chef [on|off]`) runs the bare command, as a
+                // An optional argument (`[…]`) runs the bare command, as a
                 // missing one does; a required one is completed for typing.
                 if arg.is_empty() || arg.starts_with('[') {
                     self.input.set(name);
@@ -55,6 +55,22 @@ impl App {
             KeyCode::Down => self.input.recall(false),
             _ => {}
         }
+        Vec::new()
+    }
+
+    /// A paste (R6.6): one line, into a question's answer box when one is open,
+    /// otherwise into the input. It never submits and never picks a choice.
+    pub(crate) fn paste(&mut self, text: &str) -> Vec<Cmd> {
+        let line = crate::keys::one_line(text);
+        if line.is_empty() || self.popup.is_some() {
+            return Vec::new();
+        }
+        if self.modal.is_some() {
+            self.paste_answer(&line);
+            return Vec::new();
+        }
+        self.focus = Focus::Input;
+        self.edited_with(|l| line.chars().for_each(|c| l.insert(c)));
         Vec::new()
     }
 
@@ -197,13 +213,9 @@ impl App {
             format!("{what} for new tasks: {}", v.unwrap_or("default"))
         };
         match c {
-            Command::Chef(None) => {
+            Command::Chef => {
                 self.chef_popup = true;
-                return vec![Cmd::Chef(None)];
-            }
-            Command::Chef(Some(on)) => {
-                self.notice = Some(format!("chef {}", if on { "on" } else { "off" }));
-                return vec![Cmd::Chef(Some(on))];
+                return vec![Cmd::Chef];
             }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
@@ -247,6 +259,9 @@ impl App {
             }
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
+            Command::Side => self.side = !self.side,
+            Command::Events => self.show_happenings(),
+            Command::Debate => self.toggle_debate(),
             Command::Approvals => self.open_approvals(),
             Command::Plan => return self.open_plan(),
             Command::Help => self.popup = Some(help_popup()),
@@ -298,8 +313,10 @@ fn help_popup() -> Popup {
     lines.extend([
         String::new(),
         "Keys: ↑↓ history · / commands · tab agents and tasks · esc back".to_owned(),
-        "      shift+tab permissions · ctrl+t isolated/team · ctrl+l layout".to_owned(),
-        "      ctrl+o debate · ctrl+e events · ctrl+c twice to leave".to_owned(),
+        "      shift+tab /permissions · ctrl+t /mode · ctrl+l /layout · ctrl+b /side".to_owned(),
+        "      ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
+        "A terminal may keep a ctrl key (VS Code: terminal.integrated".to_owned(),
+        ".sendKeybindingsToShell); its command always works.".to_owned(),
     ]);
     Popup {
         title: "help".into(),

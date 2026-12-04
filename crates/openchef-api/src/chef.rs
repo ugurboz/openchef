@@ -1,5 +1,5 @@
-//! `chef/*` (R7.C1, D-046): the supervising agent's state, and turning it on or off for
-//! the daemon's life.
+//! `chef/*` (R7.C1, D-046): the supervising agent's state. Chef cannot be switched off
+//! (D-062).
 
 use serde::{Deserialize, Serialize};
 
@@ -7,15 +7,11 @@ use crate::{Client, Error};
 
 /// Chef's state.
 pub const METHOD_CHEF_STATUS: &str = "chef/status";
-/// Turns Chef on or off until the daemon restarts.
-pub const METHOD_CHEF_SET: &str = "chef/set";
 
 /// Chef as `chef status` and the TUI show it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChefWire {
-    /// Chef runs.
-    pub enabled: bool,
-    /// `off`, `idle`, `thinking`, or why Chef cannot work.
+    /// `idle`, `thinking`, or why Chef cannot work.
     pub state: String,
     /// The agent of the current session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,13 +41,6 @@ pub struct ChefWire {
     pub economy: Option<String>,
 }
 
-/// `chef/set`'s parameters.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChefSetParams {
-    /// On or off.
-    pub on: bool,
-}
-
 impl Client {
     /// Chef's state.
     ///
@@ -60,15 +49,6 @@ impl Client {
     /// When the call fails.
     pub async fn chef(&self) -> Result<ChefWire, Error> {
         self.call(METHOD_CHEF_STATUS, &serde_json::json!({})).await
-    }
-
-    /// Turns Chef on or off until the daemon restarts.
-    ///
-    /// # Errors
-    ///
-    /// When the call fails.
-    pub async fn set_chef(&self, on: bool) -> Result<ChefWire, Error> {
-        self.call(METHOD_CHEF_SET, &ChefSetParams { on }).await
     }
 }
 
@@ -114,20 +94,8 @@ impl Client {
 #[must_use]
 pub fn chef_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
-    let reason = json!({ "type": "string", "description": "Why, in one sentence; recorded." });
-    let tool = |name: &str, description: &str, props: serde_json::Value, required: &[&str]| {
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": props,
-                "required": required,
-                "additionalProperties": false,
-            },
-        })
-    };
-    vec![
+    let reason = reason();
+    let mut tools = vec![
         tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
@@ -181,6 +149,75 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             "Name the agent that should take over as Chef if your quota runs out.",
             json!({ "agent": { "type": "string" }, "reason": reason }),
             &["agent", "reason"],
+        ),
+    ];
+    tools.extend(office_tools());
+    tools
+}
+
+/// A tool's MCP spec.
+fn tool(
+    name: &str,
+    description: &str,
+    props: serde_json::Value,
+    required: &[&str],
+) -> serde_json::Value {
+    let mut schema = serde_json::json!({
+        "type": "object",
+        "required": required,
+        "additionalProperties": false,
+    });
+    schema["properties"] = props;
+    serde_json::json!({ "name": name, "description": description, "inputSchema": schema })
+}
+
+/// Every call names its reason; the daemon records it with the action.
+fn reason() -> serde_json::Value {
+    serde_json::json!({ "type": "string", "description": "Why, in one sentence; recorded." })
+}
+
+/// The office's tools (R7.O2): the conversation and the work it asks for.
+fn office_tools() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let reason = reason();
+    vec![
+        tool(
+            "say",
+            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it.",
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" } }),
+            &["conversation", "text"],
+        ),
+        tool(
+            "start_task",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI/model you chose; the router may refuse it. importance: low|normal|high|critical. mode: isolated|team.",
+            json!({
+                "conversation": { "type": "integer" },
+                "prompt": { "type": "string" },
+                "kind": { "type": "string", "enum": ["run", "pipeline"] },
+                "agent": { "type": "string" },
+                "importance": { "type": "string" },
+                "mode": { "type": "string" },
+                "reason": reason,
+            }),
+            &["conversation", "prompt", "kind", "reason"],
+        ),
+        tool(
+            "task_status",
+            "A task's steps, attempts, verification, review findings and changed files with line counts (no diffs).",
+            json!({ "task": { "type": "string" } }),
+            &["task"],
+        ),
+        tool(
+            "approve_plan",
+            "Approve a plan awaiting approval. consent: the id of the user's message that agreed, said after you presented the plan with say(about: task); not needed when auto_start is on.",
+            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
+            "merge_task",
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. A conflict starts a task that resolves it.",
+            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["task", "reason"],
         ),
     ]
 }

@@ -109,12 +109,18 @@ pub fn status_line(app: &App) -> Line<'static> {
         spans.push(sep());
         spans.push(Span::styled(extra.to_owned(), dim));
     }
-    if !app.approvals.is_empty() {
+    let waiting = app.waiting_for_user().count();
+    if waiting > 0 {
         spans.push(sep());
         spans.push(Span::styled(
-            format!("⚠ {} waiting · /approvals", app.approvals.len()),
+            format!("⚠ {waiting} waiting · /approvals"),
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         ));
+    }
+    let deciding = app.chef_deciding();
+    if deciding > 0 {
+        spans.push(sep());
+        spans.push(Span::styled(format!("Chef deciding {deciding}"), dim));
     }
     Line::from(spans)
 }

@@ -151,6 +151,12 @@ pub enum Command {
     Quit,
     /// `/layout grid|tabs|list`.
     Layout(openchef_config::Layout),
+    /// `/side`: shows or hides the right column, as `ctrl+b` does.
+    Side,
+    /// `/events`: notable events of every task, as `ctrl+e` does.
+    Events,
+    /// `/debate`: the opened task's debate or its events, as `ctrl+o` does.
+    Debate,
     /// `/model`.
     Model,
     /// `/approvals`: the requests waiting for the user.
@@ -159,8 +165,8 @@ pub enum Command {
     Plan,
     /// `/cd <path>`: the folder new tasks run in.
     Cd(String),
-    /// `/chef`: Chef's state; `/chef on|off` turns it on or off (D-046).
-    Chef(Option<bool>),
+    /// `/chef`: Chef's state (D-046); Chef cannot be switched off (D-062).
+    Chef,
 }
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
@@ -188,15 +194,18 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "grid|tabs|list",
         "how the running agents are arranged",
     ),
+    ("/side", "", "show or hide the right column (ctrl+b)"),
+    ("/events", "", "notable events of every task (ctrl+e)"),
+    (
+        "/debate",
+        "",
+        "the opened task's debate, or its events (ctrl+o)",
+    ),
     ("/model", "", "model and effort per profile and CLI"),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
-    (
-        "/chef",
-        "[on|off]",
-        "Chef, the supervising agent: its state, or on/off",
-    ),
+    ("/chef", "", "Chef, the lead: its state and agent"),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
@@ -269,6 +278,9 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
         "model" | "models" => Ok(Command::Model),
+        "side" => Ok(Command::Side),
+        "events" => Ok(Command::Events),
+        "debate" => Ok(Command::Debate),
         "approvals" => Ok(Command::Approvals),
         "plan" => Ok(Command::Plan),
         "layout" => arg.parse().map(Command::Layout).map_err(|_| {
@@ -284,8 +296,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "merge" => Ok(Command::Merge),
         "report" => Ok(Command::Report),
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
-        "chef" if arg.is_empty() => Ok(Command::Chef(None)),
-        "chef" => one_of(arg, &["on", "off"], "/chef").map(|a| Command::Chef(Some(a == "on"))),
+        "chef" if arg.is_empty() => Ok(Command::Chef),
+        "chef" => Err("/chef takes no argument: Chef cannot be switched off".to_owned()),
         "quit" | "exit" => Ok(Command::Quit),
         other => Err(format!("unknown command /{other}; /help lists them")),
     }

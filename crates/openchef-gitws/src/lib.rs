@@ -20,7 +20,7 @@ pub use commit::{
     StepCommit, TRAILER_AGENT, TRAILER_DEFERRED, TRAILER_POOL, TRAILER_STEP, TRAILER_TASK,
 };
 pub use git::Repo;
-pub use integrate::{Merged, Rebased};
+pub use integrate::{FileChange, Merged, Rebased};
 pub use shadow::{
     DEFAULT_EXCLUDES, MAX_BYTES, MAX_FILES, Tracked, is_root, open_folder, track_folder,
 };
