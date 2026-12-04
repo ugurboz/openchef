@@ -84,7 +84,7 @@ async fn services(
     };
     // Holds the machine awake while an unattended task is active (§21.1).
     let awake = KeepAwake::start(store_count(store.clone()), system_hold());
-    let (service, router, chef) =
+    let (service, router, chef, chat) =
         match build(&cfg, &paths, &version, &store, &quota, tokens, &awake) {
             Ok(s) => s,
             Err(e) => {
@@ -116,7 +116,6 @@ async fn services(
         Some(paths.settings.clone()),
     ));
     methods.extend(quota_methods(quota.clone()));
-    let chat = crate::chat::Chat::new(service.clone());
     let hands = crate::chef::Hands {
         chat: Some(chat.clone()),
         auto_start: cfg.chef.auto_start,
@@ -218,13 +217,17 @@ fn start_chef(
     quota: &Quota,
     runtimes: Runtimes,
     (exe, token): (PathBuf, String),
-    cell: &Arc<std::sync::OnceLock<Service>>,
+    (cell, chat): (
+        &Arc<std::sync::OnceLock<Service>>,
+        &Arc<std::sync::OnceLock<crate::chat::Chat>>,
+    ),
 ) -> Chef {
     Chef::start(
         Arc::new(DaemonKitchen {
             router: Arc::clone(router),
             quota: quota.clone(),
             service: Arc::clone(cell),
+            chat: Arc::clone(chat),
             dir: paths.home.join("chef"),
             env: std::env::vars().collect(),
             pools: cfg.pools.clone(),
@@ -266,7 +269,7 @@ fn build(
     quota: &Quota,
     tokens: crate::auth::Tokens,
     awake: &KeepAwake,
-) -> Result<(Service, Arc<QuotaRouter>, Chef), String> {
+) -> Result<(Service, Arc<QuotaRouter>, Chef, crate::chat::Chat), String> {
     let runtimes = runtimes(version);
     let chef_runtimes = runtimes.clone();
 
@@ -283,6 +286,7 @@ fn build(
         private: policies.private.clone(),
     };
     let cell = Arc::new(std::sync::OnceLock::new());
+    let chat_cell = Arc::new(std::sync::OnceLock::new());
     let chef = start_chef(
         cfg,
         paths,
@@ -290,7 +294,7 @@ fn build(
         quota,
         chef_runtimes,
         (exe.clone(), tokens.chef()),
-        &cell,
+        (&cell, &chat_cell),
     );
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
@@ -362,7 +366,10 @@ fn build(
     queue.set(service.clone());
     // Only this composition root sets the cell, once.
     let _first = cell.set(service.clone());
-    Ok((service, router, chef))
+    // One stream for the chat methods and Chef's own lines (D-062).
+    let chat = crate::chat::Chat::new(service.clone());
+    let _first_chat = chat_cell.set(chat.clone());
+    Ok((service, router, chef, chat))
 }
 
 /// What every session spec is built from.

@@ -239,7 +239,7 @@ struct Inner {
     /// request from Chef to the user takes it too, so Chef never decides one that is
     /// the user's already (D-046).
     announce: tokio::sync::Mutex<()>,
-    /// Bumped when Chef stops deciding (`/chef off`, or it cannot work): every request
+    /// Bumped when Chef stops deciding (it cannot work): every request
     /// waiting for Chef goes to the user at once (D-046).
     chef_gone: tokio::sync::watch::Sender<u64>,
 }

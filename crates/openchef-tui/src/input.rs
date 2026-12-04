@@ -165,8 +165,8 @@ pub enum Command {
     Plan,
     /// `/cd <path>`: the folder new tasks run in.
     Cd(String),
-    /// `/chef`: Chef's state; `/chef on|off` turns it on or off (D-046).
-    Chef(Option<bool>),
+    /// `/chef`: Chef's state (D-046); Chef cannot be switched off (D-062).
+    Chef,
 }
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
@@ -205,11 +205,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
-    (
-        "/chef",
-        "[on|off]",
-        "Chef, the supervising agent: its state, or on/off",
-    ),
+    ("/chef", "", "Chef, the lead: its state and agent"),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
@@ -300,8 +296,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "merge" => Ok(Command::Merge),
         "report" => Ok(Command::Report),
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
-        "chef" if arg.is_empty() => Ok(Command::Chef(None)),
-        "chef" => one_of(arg, &["on", "off"], "/chef").map(|a| Command::Chef(Some(a == "on"))),
+        "chef" if arg.is_empty() => Ok(Command::Chef),
+        "chef" => Err("/chef takes no argument: Chef cannot be switched off".to_owned()),
         "quit" | "exit" => Ok(Command::Quit),
         other => Err(format!("unknown command /{other}; /help lists them")),
     }

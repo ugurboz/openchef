@@ -691,7 +691,7 @@ async fn chef_decides_in_time_or_the_user_gets_it() {
     stop(&s).await;
 }
 
-/// D-046: `/chef off` hands every request waiting for Chef to the user at once.
+/// D-046: when Chef cannot work, every request waiting for it goes to the user at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_off_hands_its_requests_to_the_user_at_once() {
     let e = env().await;

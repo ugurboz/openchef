@@ -141,8 +141,8 @@ pub enum Cmd {
     Report(String),
     /// Read the pools' quota.
     Quota,
-    /// Read Chef's state, or turn Chef on or off first.
-    Chef(Option<bool>),
+    /// Read Chef's state.
+    Chef,
     /// List the pending requests.
     RefreshApprovals,
     /// Settle a request.
@@ -545,7 +545,7 @@ impl App {
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
             Cmd::Quota,
-            Cmd::Chef(None),
+            Cmd::Chef,
         ];
         if let Some(o) = &self.opened {
             self.watching.insert(o.id.clone());
@@ -1075,7 +1075,7 @@ impl App {
         };
         if !cmds.is_empty() && self.ticks.is_multiple_of(every) {
             cmds.push(Cmd::Quota);
-            cmds.push(Cmd::Chef(None));
+            cmds.push(Cmd::Chef);
         }
         cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {

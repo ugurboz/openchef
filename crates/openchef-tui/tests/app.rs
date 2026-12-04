@@ -65,7 +65,7 @@ fn connected() -> App {
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
             Cmd::Quota,
-            Cmd::Chef(None)
+            Cmd::Chef
         ]
     );
     assert_eq!(
@@ -188,7 +188,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
             Cmd::Quota,
-            Cmd::Chef(None),
+            Cmd::Chef,
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
         ]
@@ -480,7 +480,7 @@ fn history_and_completion_in_the_input_line() {
     type_only(&mut app, "/chef");
     assert_eq!(
         app.update(key(KeyCode::Enter)),
-        [Cmd::Remember("/chef".into()), Cmd::Chef(None)],
+        [Cmd::Remember("/chef".into()), Cmd::Chef],
         "an optional argument runs the bare command"
     );
     assert_eq!(app.input.text(), "", "and clears the line");
