@@ -3616,3 +3616,49 @@ async fn deferred_turn_committed_before_a_crash_is_not_run_again() {
     assert!(e.head_message(&id).contains(&trailer));
     stop(&s).await;
 }
+
+/// R7.O1: a message opens a conversation of the project (a repository's root, from any
+/// folder in it); continuing it from another project is refused; Chef's answer is kept
+/// with its tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_belong_to_the_project() {
+    let e = env().await;
+    let s = e.service();
+    let sub = e.repo.join("src");
+    std::fs::create_dir_all(&sub).unwrap();
+    let (conv, said) = s
+        .user_said(&sub, None, "  add a dark mode\nplease ")
+        .await
+        .unwrap();
+    assert_eq!(conv.folder, s.project_of(&e.repo).await.unwrap());
+    assert_eq!(conv.title, "add a dark mode");
+    assert_eq!(said.text, "add a dark mode\nplease");
+    let (again, _) = s
+        .user_said(&e.repo, Some(conv.id), "and a light one")
+        .await
+        .unwrap();
+    assert_eq!(again.id, conv.id);
+    s.chef_said(conv.id, "plan ready", vec!["t-1".into()])
+        .await
+        .unwrap();
+    let (_, messages) = s.conversation(conv.id, 10).await.unwrap();
+    let roles: Vec<_> = messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["user", "user", "chef"]);
+    assert_eq!(messages[2].tasks, ["t-1"]);
+    assert_eq!(s.conversations(&sub, 10).await.unwrap().len(), 1);
+
+    let other = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        s.user_said(other.path(), Some(conv.id), "hi").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.user_said(&e.repo, None, " \n ").await,
+        Err(Error::Invalid(_))
+    ));
+    // A folder outside any repository is its own project.
+    let (outside, _) = s.user_said(other.path(), None, "hello").await.unwrap();
+    assert_eq!(outside.folder, s.project_of(other.path()).await.unwrap());
+    assert_ne!(outside.id, conv.id);
+    stop(&s).await;
+}

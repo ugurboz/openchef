@@ -1468,7 +1468,11 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   line by line (a pasted LF arrives as `ctrl+enter`), so a burst of characters ending a
   line waits 30 ms for the rest before it is judged. A paste is one line in the
   input or a question's answer and never submits or picks a choice. Keys pass one
-  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). A standard
+  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). On Windows
+  every `ctrl+alt` character is typed, letters too: conhost pastes a Turkish `i` as
+  `ctrl+alt+i`. A lone release of a letter or digit is the console's own shortcut
+  (`ctrl+v`), not an Alt code. conhost in raw mode passes `ctrl+v` on as a key; the
+  TUI then pastes the clipboard's text itself. A standard
   input that is not a console is refused before raw mode; a console without VT draws
   without colours and with the console glyphs and says so. `ctrl+break` and closing the
   window end the session like `/quit`. Every `ctrl` key has a slash command.
@@ -1476,3 +1480,52 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   spaces). The Windows real-terminal test runs the binary on a pseudo console
   (`crates/openchef-cli/tests/conpty.rs`). A glyph that overlaps its neighbour in a
   Windows terminal is replaced in both sets.
+
+## D-059 — The office's conversations: stored per project, one message stream, the user first
+*2026-12-03 · lead decision (R7.O1; design in `docs/plan/2026-12-03-chef-office-design.md`)*
+
+- **Context:** R7.O makes the TUI's input a conversation with Chef. The daemon must keep
+  conversations per project folder (Claude Code's `/resume`, `--continue`), stream new
+  messages to viewers and make a user message Chef's first concern.
+- **Options:** (a) messages as task events in `events.jsonl`; (b) `conversations` and
+  `messages` tables, a `chat/watch` that returns the history then streams; (c) a
+  daemon-wide notification every connection receives.
+- **Challenge:** (a) a conversation outlives and spans tasks; it has no task to hang
+  on. (c) sends every project's chat to every client and leaves the replay/live gap
+  to the client.
+- **Decision:** (b). A conversation's folder is the project as tasks record it (a
+  repository's root, else the folder resolved), so a message from `src/` lands in the
+  repository's conversation. `chat/watch` subscribes before it reads, then forwards
+  only messages newer than the last one it returned: no gap, no duplicate. One
+  notification, `chat/message`, carries both sides; `role` (`user` or `chef`) tells
+  them apart instead of two event kinds. `chat/list` orders by the last message's id,
+  not its time, since two messages can share a clock tick. The user's message is
+  stored first, then handed to Chef; Chef's next turn starts with every message said
+  since its last turn, before the digest, and no heartbeat starts while one waits. A
+  turn under way is not interrupted: Chef answers right after it.
+- **Consequences:** Chef answers with `say` from R7.O2, which records through
+  `Service::chef_said` and the same stream. The TUI (R7.O4) and `openchef chat`
+  (R7.O6) build on `chat/*`.
+
+## D-060 — Chef's office tools, part one: say, start_task, task_status
+*2026-12-04 · lead decision (R7.O2)*
+
+- **Context:** with conversations in (D-059), Chef must answer the user, start work and
+  read it back. The card splits consent (approve_plan, merge_task) from these.
+- **Options:** (a) Chef answers in its turn's text and the daemon copies it into the
+  chat; (b) an explicit `say` tool with the conversation and the task it is about.
+- **Challenge:** (a) mixes Chef's digest notes with what the user should read, and a
+  turn that handles two conversations cannot say which answer goes where.
+- **Decision:** (b). `say(conversation, text, about?)` records a `chef` message
+  (at most 8 000 characters) through the same stream the TUI watches; `about` must name
+  an existing task and becomes a `chef_action` on it, which is how R7.O2's consent check
+  will find a plan's presentation. `start_task(conversation, prompt, kind, agent?,
+  importance?, mode?)` starts a run or a pipeline (never pre-approved) in the
+  conversation's project; the service and the router check it as they check the user's
+  and their refusal goes back to Chef as text. `task_status(task)` returns the digest
+  view plus steps, attempts and findings, never diffs. `[chef] auto_start = false` and
+  `merge = "auto"` are added now (read by the consent tools). One `Chat` handle owns
+  the live stream, shared by `chat/*` and Chef.
+- **Consequences:** changed files with line counts in `task_status` arrive with
+  `merge_task` (both need the task branch's numstat). Chef's role prompt now starts
+  from the office: it talks to the user only through `say`.

@@ -52,6 +52,10 @@ struct RawChef {
     decide_within: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reserve: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_start: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge: Option<String>,
 }
 
 impl RawChef {
@@ -61,6 +65,8 @@ impl RawChef {
             && self.stall_after.is_none()
             && self.decide_within.is_none()
             && self.reserve.is_none()
+            && self.auto_start.is_none()
+            && self.merge.is_none()
     }
 }
 
@@ -349,6 +355,8 @@ const ROOT: Schema = Schema::Keys(&[
             ("stall_after", Schema::Leaf),
             ("decide_within", Schema::Leaf),
             ("reserve", Schema::Leaf),
+            ("auto_start", Schema::Leaf),
+            ("merge", Schema::Leaf),
         ]),
     ),
 ]);
@@ -919,6 +927,15 @@ fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
             p.add("chef.reserve: must be a share from 0 to below 0.5");
         }
     }
+    if let Some(on) = raw.auto_start {
+        chef.auto_start = on;
+    }
+    match raw.merge.as_deref() {
+        None => {}
+        Some("auto") => chef.merge = crate::model::MergePolicy::Auto,
+        Some("ask") => chef.merge = crate::model::MergePolicy::Ask,
+        Some(other) => p.add(format!("chef.merge: must be auto or ask, not {other:?}")),
+    }
     chef
 }
 
@@ -1050,6 +1067,8 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 decide_within: (c.decide_within != d.decide_within)
                     .then_some(i64::from(c.decide_within)),
                 reserve: ((c.reserve - d.reserve).abs() > f64::EPSILON).then_some(c.reserve),
+                auto_start: (c.auto_start != d.auto_start).then_some(c.auto_start),
+                merge: (c.merge != d.merge).then(|| c.merge.as_str().to_owned()),
             }
         },
         workspace: RawWorkspace {
