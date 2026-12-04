@@ -171,6 +171,15 @@ impl QuotaRouter {
             .unwrap_or_else(PoisonError::into_inner) = pool;
     }
 
+    /// The share of `pool` kept for Chef, when Chef works on it (R7.C1b, #145).
+    pub(crate) fn chef_reserve(&self, pool: &str) -> Option<f64> {
+        let chef = self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (chef.as_deref() == Some(pool)).then_some(self.cfg.chef.reserve)
+    }
+
     /// How much room Chef's `pool` has left: its health and the tightest window's free
     /// share (1 when nothing is known).
     pub(crate) fn room(&self, pool: &str) -> (Health, f64) {
@@ -1335,8 +1344,19 @@ mod tests {
             chef.name,
             "no Chef pool: nothing reserved"
         );
+        assert_eq!(
+            r.chef_reserve(&chef.pool),
+            None,
+            "no Chef pool: no reserve shown"
+        );
 
         r.set_chef_pool(Some(chef.pool.clone()));
+        assert_eq!(
+            r.chef_reserve(&chef.pool),
+            Some(0.25),
+            "#145: shown on Chef's pool"
+        );
+        assert_eq!(r.chef_reserve(other.0), None, "#145: other pools unchanged");
         let err = worker(Some(&chef.name)).unwrap_err();
         assert!(err.reason.contains("reserved for Chef"), "{err:?}");
         assert_eq!(worker(None).unwrap().name, other.1, "routed elsewhere");

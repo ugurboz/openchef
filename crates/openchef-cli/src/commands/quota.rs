@@ -169,6 +169,7 @@ mod tests {
                 },
                 health: Health::Yellow,
                 reset_at: None,
+                reserve: None,
             }],
             probes: vec![ProbeStatus {
                 name: "claude".into(),
