@@ -244,6 +244,32 @@ impl QuotaRouter {
         })
     }
 
+    /// The next cheaper model for Chef on `current`'s pool (D-063): the strongest
+    /// admitted agent there of a lower tier than `current`, at `current`'s effort.
+    pub(crate) fn chef_cheaper(&self, current: &Agent) -> Option<Agent> {
+        let view = self.quota.view();
+        let now = self.quota.now();
+        let tier_of = |a: &Agent| self.candidate(a, &view, now, &[], true).0;
+        let own = self.agents.iter().find(|a| a.name == current.name)?;
+        let ceiling = tier_of(own).tier;
+        let mut best: Option<(openchef_core::Tier, &Agent)> = None;
+        for a in self
+            .agents
+            .iter()
+            .filter(|a| a.pool == current.pool && a.name != current.name)
+        {
+            let c = tier_of(a);
+            if c.excluded || c.tier >= ceiling || best.is_some_and(|(t, _)| t >= c.tier) {
+                continue;
+            }
+            best = Some((c.tier, a));
+        }
+        best.map(|(_, a)| Agent {
+            effort: current.effort,
+            ..a.clone()
+        })
+    }
+
     /// What every cell of the matrix resolves to now, without quota: for a runtime the
     /// first configured agent of it a normal step may use (a pinned model narrows it),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
@@ -1037,6 +1063,40 @@ mod tests {
         models.profile = Some(EffortProfile::Economy);
         r.set_models(models);
         assert_eq!(pick(Importance::Normal).name, "sonnet");
+    }
+
+    /// D-063: the next cheaper model for Chef stays on its pool and below its tier.
+    #[test]
+    fn chef_cheaper_stays_on_the_pool_below_the_tier() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "sonnet".to_owned(),
+            AgentConfig {
+                tier: Tier::Standard,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        cfg.agents.insert(
+            "haiku".to_owned(),
+            AgentConfig {
+                tier: Tier::Fast,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.5, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let opus = r.chef().unwrap();
+        assert_eq!(opus.name, "opus");
+        let next = r.chef_cheaper(&opus).unwrap();
+        assert_eq!((next.name.as_str(), next.effort), ("sonnet", opus.effort));
+        assert_eq!(r.chef_cheaper(&next).unwrap().name, "haiku");
+        let haiku = r.chef_cheaper(&next).unwrap();
+        assert!(
+            r.chef_cheaper(&haiku).is_none(),
+            "nothing below the fastest"
+        );
     }
 
     /// R7.O3: Chef's successor leaves its pool, takes the nominated agent when it

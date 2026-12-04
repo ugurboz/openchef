@@ -1576,3 +1576,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** requests routed to Chef still go to the user while Chef waits
   (`release`), so nothing blocks. Economy steps 3–4 and `chef_returned` follow in
   R7.O3b.
+
+## D-063 — Chef's economy ladder, steps 3 and 4, and coming back home
+*2026-12-04 · lead decision (R7.O3b; #107 C1b)*
+
+- **Context:** R7.C1b gave the ladder two steps (slow heartbeat, triggers only). Chef
+  should also spend less per turn before its pool runs out, and return to its own model
+  when the pool recovers.
+- **Decision:** on Chef's pool: yellow → slow heartbeat; red → triggers only; at the
+  reserve → triggers only and one effort level lower (`Effort::lowered`); below half
+  the reserve → the strongest admitted agent of a lower tier on the same pool, at that
+  effort (`QuotaRouter::chef_cheaper`), or the lower effort when there is none; empty →
+  the successor (D-062). Chef's wanted agent is its home agent on the current step, so
+  a red pool no longer undoes a lower effort at the next recheck; a model or effort
+  change is a session move with a summary. When Chef moves back to its home agent
+  after a successor or a ladder step, recent conversations hear "<agent> is back as
+  Chef."
+- **Consequences:** the unattended report does not list Chef's moves yet (follow-up).
