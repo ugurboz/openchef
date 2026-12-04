@@ -35,8 +35,8 @@ const HELD_MAX: usize = 16;
 
 /// Turns key events into the keys the TUI acts on: presses and repeats pass, releases
 /// are dropped, except the release that is the only event of a character typed as an
-/// Alt+numpad code; on Windows `AltGr` (`ctrl+alt` with a character that is not an ASCII
-/// letter or digit) becomes the plain character.
+/// Alt+numpad code; on Windows `AltGr` (`ctrl+alt` with a character) becomes the plain
+/// character.
 #[derive(Debug, Clone)]
 pub struct Normaliser {
     platform: Platform,
@@ -69,6 +69,12 @@ impl Normaliser {
                     return None;
                 };
                 if self.held.is_empty() {
+                    // The console kept the press of its own shortcut (`ctrl+v` pastes):
+                    // its release is not a character. An Alt code types what the
+                    // keyboard lacks, never a plain letter or digit.
+                    if c.is_ascii_alphanumeric() {
+                        return None;
+                    }
                     // No key is down: a character typed as an Alt code (Windows sends
                     // it only as the release of Alt).
                     let mut typed =
@@ -100,17 +106,41 @@ impl Normaliser {
     }
 
     /// Windows reports `AltGr` as `ctrl+alt`; no binding uses `ctrl+alt`, so a character
-    /// that is not an ASCII letter or digit with both is a typed character.
+    /// with both is a typed character. Letters too: a Turkish Q keyboard has `i` on
+    /// `AltGr`, and conhost pastes every `i` as `ctrl+alt+i`.
     fn altgr(&self, mut k: KeyEvent) -> KeyEvent {
         let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
         if self.platform == Platform::Windows
             && k.modifiers.contains(both)
-            && matches!(k.code, KeyCode::Char(c) if !c.is_ascii_alphanumeric())
+            && matches!(k.code, KeyCode::Char(_))
         {
             k.modifiers.remove(both);
         }
         k
     }
+}
+
+/// Whether `k` is the paste shortcut a console passed on instead of pasting: conhost
+/// in raw mode sends `ctrl+v` as a key. Windows Terminal and VS Code paste it
+/// themselves and never send it.
+#[must_use]
+pub fn is_paste_shortcut(k: &KeyEvent) -> bool {
+    k.kind != KeyEventKind::Release
+        && k.modifiers - KeyModifiers::SHIFT == KeyModifiers::CONTROL
+        && matches!(k.code, KeyCode::Char('v' | 'V'))
+}
+
+/// `msgs` with each paste shortcut replaced by a paste of `clipboard`'s text; with no
+/// text the shortcut does nothing.
+pub fn paste_shortcuts(msgs: Vec<Msg>, mut clipboard: impl FnMut() -> Option<String>) -> Vec<Msg> {
+    msgs.into_iter()
+        .filter_map(|m| {
+            if matches!(&m, Msg::Key(k) if is_paste_shortcut(k)) {
+                return clipboard().filter(|t| !t.is_empty()).map(Msg::Paste);
+            }
+            Some(m)
+        })
+        .collect()
 }
 
 /// A burst with at least this many printable characters is a paste.
@@ -250,7 +280,9 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
 
-    use super::{Normaliser, PASTE_TAIL, Paster, Platform, may_continue, one_line};
+    use super::{
+        Normaliser, PASTE_TAIL, Paster, Platform, may_continue, one_line, paste_shortcuts,
+    };
     use crate::app::Msg;
 
     fn press(code: KeyCode, m: KeyModifiers) -> KeyEvent {
@@ -305,15 +337,67 @@ mod tests {
         assert_eq!(n.key(release(KeyCode::Char('x'), KeyModifiers::NONE)), None);
         assert_eq!(n.key(release(KeyCode::Char('y'), KeyModifiers::NONE)), None);
         assert!(
-            n.key(release(KeyCode::Char('z'), KeyModifiers::NONE))
+            n.key(release(KeyCode::Char('§'), KeyModifiers::NONE))
                 .is_some()
+        );
+    }
+
+    /// conhost in raw mode sends `ctrl+v` as a key: it pastes the clipboard; an empty
+    /// clipboard does nothing, and other keys pass.
+    #[test]
+    fn a_console_ctrl_v_pastes_the_clipboard() {
+        let v = press(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        let a = press(KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(
+            paste_shortcuts(vec![Msg::Key(a), Msg::Key(v)], || Some("bir\r\niki".into())),
+            [Msg::Key(a), Msg::Paste("bir\r\niki".into())]
+        );
+        assert_eq!(paste_shortcuts(vec![Msg::Key(v)], || None), []);
+        assert_eq!(
+            paste_shortcuts(vec![Msg::Key(v)], || Some(String::new())),
+            []
+        );
+        let up = release(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(
+            paste_shortcuts(vec![Msg::Key(up)], || Some("x".into())),
+            [Msg::Key(up)]
+        );
+    }
+
+    /// conhost keeps the press of `ctrl+v` and sends only its release, after the
+    /// pasted keys; with `ctrl` let go first it has no modifier at all.
+    #[test]
+    fn the_release_of_the_paste_shortcut_types_nothing() {
+        let mut n = Normaliser::new(Platform::Windows);
+        assert_eq!(
+            n.key(release(KeyCode::Char('v'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(n.key(release(KeyCode::Char('v'), KeyModifiers::NONE)), None);
+    }
+
+    /// conhost pastes on a Turkish Q keyboard: `i` comes as `ctrl+alt+i`, and the
+    /// release of `ctrl+v` ends it. Recorded in a Windows 11 console.
+    #[test]
+    fn a_turkish_console_paste_keeps_every_i() {
+        let mut n = Normaliser::new(Platform::Windows);
+        let mut keys = Vec::new();
+        for c in "birinci satir".chars() {
+            let m = if c == 'i' { ALTGR } else { KeyModifiers::NONE };
+            keys.extend(n.key(press(KeyCode::Char(c), m)));
+            keys.extend(n.key(release(KeyCode::Char(c), m)));
+        }
+        keys.extend(n.key(release(KeyCode::Char('v'), KeyModifiers::CONTROL)));
+        assert_eq!(
+            Paster::default().burst(keys, Instant::now()),
+            [Msg::Paste("birinci satir".into())]
         );
     }
 
     /// Risk 1: the `AltGr` characters of a Turkish Q keyboard.
     #[test]
     fn altgr_characters_are_typed_on_windows_and_untouched_on_unix() {
-        for c in ['@', '\\', '{', '}', '[', ']', '|', '~', '#', '$', '€'] {
+        for c in ['@', '\\', '{', '}', '[', ']', '|', '~', '#', '$', '€', 'i'] {
             let mut win = Normaliser::new(Platform::Windows);
             assert_eq!(
                 win.key(press(KeyCode::Char(c), ALTGR)),
@@ -336,8 +420,6 @@ mod tests {
                 let mut n = Normaliser::new(platform);
                 let k = press(KeyCode::Char(c), KeyModifiers::CONTROL);
                 assert_eq!(n.key(k), Some(k), "ctrl+{c}");
-                let both = press(KeyCode::Char(c), ALTGR);
-                assert_eq!(n.key(both), Some(both), "ctrl+alt+{c} is not AltGr");
             }
         }
     }
