@@ -648,6 +648,33 @@ fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
     })
 }
 
+/// #107 item 2: the status line names Chef's model and effort, as `openchef chef
+/// status` does, and the economy step while Chef saves quota.
+#[test]
+fn status_line_shows_chefs_model_and_economy_step() {
+    let mut app = connected();
+    let chef = openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        model: Some("claude-opus".into()),
+        effort: Some("medium".into()),
+        ..openchef_api::ChefWire::default()
+    };
+    app.update(Msg::Chef(Box::new(chef.clone())));
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("◉ Chef claude-opus·medium idle"), "{shown}");
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        economy: Some("lower effort".into()),
+        effort: Some("low".into()),
+        ..chef
+    })));
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("◉ Chef claude-opus·low idle · saving quota: lower effort"),
+        "{shown}"
+    );
+}
+
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
 /// (no longer Chef's), it does.
 #[test]
@@ -669,6 +696,34 @@ fn chef_requests_do_not_open_a_box() {
     app.update(Msg::Approvals(vec![chefs]));
     app.update(Msg::Tick);
     assert!(app.modal.is_some(), "handed to the user");
+}
+
+/// #107 item 1: with one request Chef decides and one for the user, every count the
+/// user sees (footer, task list, the notice when the box steps aside) is 1.
+#[test]
+fn waiting_counts_only_the_users_requests() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let mut chefs = request(7, "command", "cargo test", &[]);
+    chefs.chef = true;
+    let users = request(8, "command", "npm ci", &[]);
+    app.update(Msg::Approvals(vec![chefs, users]));
+    app.now = Some(t0 + time::Duration::seconds(5));
+    app.update(Msg::Tick);
+    let shown = screen(&app, 120, 24);
+    assert_eq!(shown.matches("⚠ 1 waiting").count(), 2, "{shown}");
+    assert!(shown.contains("Chef deciding 1"), "{shown}");
+    assert!(app.modal.is_some(), "the user's request opens its box");
+    // A letter steps the box aside (D-047) and leaves a notice with the count.
+    app.now = Some(t0 + time::Duration::seconds(7));
+    app.update(key(KeyCode::Char('x')));
+    assert!(app.modal.is_none(), "stepped aside");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("1 waiting · /approvals to open"),
+        "Chef's request is not the user's to open"
+    );
 }
 
 /// R6.3 + D-047: a waiting request opens its box by itself only on an empty input left

@@ -69,20 +69,26 @@ pub fn mode_line(app: &App) -> Line<'static> {
     ])
 }
 
-/// ` opus·medium idle`, ` off`, or ` —` before the daemon answered (D-046).
+/// ` claude-opus·medium idle`, with ` · saving quota: <step>` down the economy ladder
+/// (D-063), ` off`, or ` —` before the daemon answered (D-046). The model is what
+/// `openchef chef` shows; the agent's name stands in when the model is unknown.
 fn chef(app: &App) -> String {
     let Some(c) = &app.chef else {
         return " —".to_owned();
     };
-    let who = match (&c.agent, &c.effort) {
-        (Some(a), Some(e)) => format!(" {a}·{e}"),
-        (Some(a), None) => format!(" {a}"),
+    let who = match (c.model.as_ref().or(c.agent.as_ref()), &c.effort) {
+        (Some(m), Some(e)) => format!(" {m}·{e}"),
+        (Some(m), None) => format!(" {m}"),
         (None, _) => String::new(),
     };
-    format!("{who} {}", c.state)
+    let economy = c
+        .economy
+        .as_ref()
+        .map_or_else(String::new, |e| format!(" · saving quota: {e}"));
+    format!("{who} {}{economy}", c.state)
 }
 
-/// `◉ Chef <agent·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046).
+/// `◉ Chef <model·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046).
 #[must_use]
 pub fn status_line(app: &App) -> Line<'static> {
     let dim = Style::new().fg(DIM);
