@@ -185,3 +185,15 @@ string_enum! {
         Frontier => "frontier",
     }
 }
+
+string_enum! {
+    /// How Chef changed agent (D-062, D-063), as the report lists it (#167).
+    pub enum ChefMoveKind: "chef move" {
+        /// Chef left an agent that failed or ran out; a successor took over.
+        Successor => "successor",
+        /// A step down the economy ladder: lower effort or a cheaper model.
+        LadderStep => "ladder_step",
+        /// Chef came back to its home agent.
+        BackHome => "back_home",
+    }
+}
