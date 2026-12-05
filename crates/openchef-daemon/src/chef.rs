@@ -1902,7 +1902,9 @@ async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, St
     let (order, note) = match tool {
         "message" => {
             let text = text_of(tool, "text", a.text.as_deref())?;
-            (openchef_engine::Order::Message(text.clone()), text)
+            let why = text_of(tool, "reason", a.reason.as_deref())?;
+            let note = format!("{text} (reason: {why})");
+            (openchef_engine::Order::Message(text), note)
         }
         "restart" => {
             let why = text_of(tool, "reason", a.reason.as_deref())?;
@@ -3154,11 +3156,20 @@ pub(crate) mod tests {
             )
             .await;
         assert!(ghost.refused && ghost.text.contains("ghost"), "{ghost:?}");
-        let told = d
+        // #107: a message needs a reason, as Chef's other tools do.
+        let bare = d
             .hands
             .act(
                 "message",
                 json!({"task": task, "attempt": attempt, "text": "run the tests first"}),
+            )
+            .await;
+        assert!(bare.refused && bare.text.contains("reason"), "{bare:?}");
+        let told = d
+            .hands
+            .act(
+                "message",
+                json!({"task": task, "attempt": attempt, "text": "run the tests first", "reason": "it skipped them"}),
             )
             .await;
         assert!(!told.refused, "{told:?}");
@@ -3179,16 +3190,19 @@ pub(crate) mod tests {
         assert!(ghost_heir.refused, "{ghost_heir:?}");
         let actions = d.actions().await;
         assert_eq!(
-            actions[3..],
+            actions[4..],
             [
-                format!("message: attempt {attempt}: run the tests first"),
+                format!(
+                    "message: attempt {attempt}: run the tests first (reason: it skipped them)"
+                ),
                 "cancel: loops forever".to_owned()
             ]
         );
         assert!(
             actions[0].starts_with("edit_plan: refused: ")
                 && actions[1] == "set_mode: refused: unknown tool set_mode"
-                && actions[2].starts_with("reassign: refused: "),
+                && actions[2].starts_with("reassign: refused: ")
+                && actions[3].starts_with("message: refused: "),
             "refused calls are recorded too: {actions:?}"
         );
         let kept: Vec<String> =
@@ -3205,6 +3219,7 @@ pub(crate) mod tests {
                 "chef edit_plan",
                 "chef set_mode",
                 "chef reassign",
+                "chef message",
                 "chef message",
                 "chef cancel"
             ],
