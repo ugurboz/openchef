@@ -588,6 +588,57 @@ fn approval_events_name_the_request() {
     );
 }
 
+/// #175: a request Chef hands to the user is one request, shown as handed over, not
+/// asked twice; a reviewer's structured answer is summed up by the review line, not
+/// printed raw.
+#[test]
+fn a_handed_over_request_and_a_reviewers_answer_are_shown_once() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(detail(A))));
+    let pytest = "/bin/zsh -lc 'pytest -q'";
+    let asked = |chef: bool| {
+        let mut e = ev(A, EventKind::ApprovalRequested);
+        e.agent = Some("gpt".into());
+        let mut r = request(4, "command", pytest, &[]);
+        r.chef = chef;
+        e.approval = Some(r);
+        e
+    };
+    let mut settled = request(4, "command", pytest, &[]);
+    settled.status = openchef_core::ApprovalStatus::Allowed;
+    settled.decided_by = Some(openchef_core::DecidedBy::User);
+    let mut decided = ev(A, EventKind::ApprovalDecided);
+    decided.approval = Some(settled);
+    let mut review = ev(A, EventKind::ReviewStarted);
+    (review.attempt, review.agent, review.message) =
+        (Some(9), Some("gpt".into()), Some("round 1".into()));
+    let mut answer = ev(A, EventKind::Agent);
+    answer.attempt = Some(9);
+    answer.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::Text(
+            r#"{"findings":[{"id":"F1","severity":"nit","title":"name"}]}"#.into(),
+        ),
+    });
+    let mut reviewed = ev(A, EventKind::ReviewFinished);
+    (reviewed.attempt, reviewed.status, reviewed.message) =
+        (Some(9), Some("clean".into()), Some("1 nit(s)".into()));
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![asked(true), asked(false), decided, review, answer, reviewed],
+        omitted: 0,
+    });
+    let shown = screen(&app, 100, 16);
+    assert_eq!(shown.matches("gpt asks").count(), 2, "{shown}");
+    assert!(
+        shown.contains("gpt asks you (Chef passed it on)"),
+        "{shown}"
+    );
+    assert!(!shown.contains("findings"), "{shown}");
+    insta::assert_snapshot!(shown);
+}
+
 fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
     Cmd::Decide(openchef_api::DecideParams {
         id,
