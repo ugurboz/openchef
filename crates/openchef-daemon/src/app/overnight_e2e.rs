@@ -521,6 +521,17 @@ async fn approve_later(e: &Env, id: &TaskId, report: &Report) {
         "{:?}",
         finished.message
     );
+    // `deferred_finished` comes before the task's status is restored; the status
+    // event follows the restore (#192).
+    let restored = format!("request {deferred} done");
+    let _status = wait_for(&e.service, id, "the restored status", |ev| {
+        ev.kind == EventKind::TaskStatus
+            && ev
+                .message
+                .as_deref()
+                .is_some_and(|m| m.starts_with(&restored))
+    })
+    .await;
     let last = e.claude.decisions();
     assert!(
         last.len() == 4 && last[3].allow,
