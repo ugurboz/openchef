@@ -93,6 +93,7 @@ mod tests {
             answer: None,
             decided_by: None,
             chef,
+            resumed: false,
             created_at: wall,
             expires_at: wall + expires_in,
             decided_at: None,
