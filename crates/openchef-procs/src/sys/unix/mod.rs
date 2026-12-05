@@ -94,8 +94,15 @@ fn signal_group(pid: u32, sig: libc::c_int, name: &'static str) -> Result<(), Er
 /// Sends SIGTERM to the single process `pid` if this user owns it (#137).
 pub(crate) fn terminate_own(pid: u32) -> Result<crate::Terminate, Error> {
     let target = to_pid(pid, "SIGTERM")?;
-    let Some(owner) = os::owner(pid).map_err(|source| Error::Inspect { pid, source })? else {
-        return Ok(crate::Terminate::NotRunning);
+    let owner = match os::owner(pid) {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return Ok(crate::Terminate::NotRunning),
+        // macOS refuses to describe another user's process at all (EPERM), which
+        // already answers the question.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(crate::Terminate::OtherUser);
+        }
+        Err(source) => return Err(Error::Inspect { pid, source }),
     };
     // SAFETY: geteuid(2) cannot fail and touches no memory.
     let me = unsafe { libc::geteuid() };
