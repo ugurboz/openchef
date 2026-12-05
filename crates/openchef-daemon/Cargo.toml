@@ -33,6 +33,8 @@ openchef-api.workspace = true
 openchef-config.workspace = true
 openchef-core.workspace = true
 openchef-engine.workspace = true
+# The task worktree's git directories, from the repository (sandbox policy).
+openchef-gitws.workspace = true
 openchef-permissions.workspace = true
 openchef-procs.workspace = true
 openchef-quota.workspace = true
