@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use openchef_config::Paths;
 use openchef_core::{
-    Approval, ApprovalKind, ApprovalStatus, AttemptRole, DecidedBy, Importance, Mode, StepStatus,
-    Task, TaskId, TaskStatus,
+    ApprovalKind, ApprovalStatus, AttemptRole, DecidedBy, Importance, Mode, StepStatus, Task,
+    TaskId, TaskStatus,
 };
 use openchef_engine::service::{DeferredState, Deps, Report, RunRequest, Service};
 use openchef_engine::{
@@ -240,7 +240,7 @@ async fn env() -> Env {
         sandboxes.clone(),
     ));
     let spec_for: SpecFor = Arc::new(
-        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&Approval>| {
+        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&openchef_store::Resume>| {
             session.spec(t, a, role, granted)
         },
     );

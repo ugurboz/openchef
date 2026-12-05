@@ -475,19 +475,14 @@ fn granted(a: &Approval) -> Option<Granted> {
 
 /// Where a request stands as a deferred item, if it is one.
 ///
-/// A deferred request is recorded settled at once (its expiry is its creation, D-044);
-/// approving it later (R7.2) makes it `allowed` by the user. No request the user
-/// allows while it waits has that shape: those expire after the approval timeout.
+/// A deferred request is recorded settled at once (D-044); approving it later (R7.2)
+/// makes it `allowed` and queues a deferred turn, which the store marks as `resumed`.
 #[must_use]
 pub fn deferred_state(a: &Approval) -> Option<DeferredState> {
     match a.status {
         ApprovalStatus::Deferred => Some(DeferredState::Open),
         ApprovalStatus::Rejected => Some(DeferredState::Rejected),
-        ApprovalStatus::Allowed
-            if a.decided_by == Some(DecidedBy::User) && a.expires_at == a.created_at =>
-        {
-            Some(DeferredState::Approved)
-        }
+        ApprovalStatus::Allowed if a.resumed => Some(DeferredState::Approved),
         ApprovalStatus::Pending
         | ApprovalStatus::Allowed
         | ApprovalStatus::Denied

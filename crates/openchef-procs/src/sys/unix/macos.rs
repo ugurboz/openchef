@@ -79,6 +79,36 @@ pub(crate) fn start_token(pid: u32) -> Result<u64, Error> {
     }
 }
 
+/// The effective user owning `pid`, from `proc_pidinfo(PROC_PIDTBSDINFO)`, or `None`
+/// when no such process exists.
+pub(crate) fn owner(pid: u32) -> io::Result<Option<libc::uid_t>> {
+    let Ok(raw_pid) = libc::c_int::try_from(pid) else {
+        return Ok(None);
+    };
+    // SAFETY: an all-zero proc_bsdinfo is a valid value; the kernel fills it below.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>())
+        .map_err(|_| io::Error::other("proc_bsdinfo size"))?;
+    // SAFETY: `info` is writable for `size` bytes; proc_pidinfo writes at most that.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            raw_pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if n == size {
+        return Ok(Some(info.pbi_uid));
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::ESRCH | 0) | None => Ok(None),
+        Some(_) => Err(err),
+    }
+}
+
 pub(crate) fn probe(pid: u32) -> Result<Option<Probe>, Error> {
     kinfo(pid).map_err(|source| Error::Inspect { pid, source })
 }

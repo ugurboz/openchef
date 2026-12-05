@@ -268,13 +268,13 @@ fn start_daemon(
                             move |t: &Task,
                                   a: &Agent,
                                   _: openchef_core::AttemptRole,
-                                  granted: Option<&Approval>| {
+                                  granted: Option<&openchef_store::Resume>| {
                                 Ok(spec(Arc::new(Queued {
                                     service: Arc::clone(&late),
                                     task: t.id.clone(),
                                     agent: a.name.clone(),
                                     unattended: t.unattended,
-                                    granted: granted.map(|g| (g.tool.clone(), g.summary.clone())),
+                                    granted: granted.map(|g| (g.approval.tool.clone(), g.approval.summary.clone())),
                                 })))
                             },
                         )
@@ -820,6 +820,40 @@ fn daemon_status_and_stop() {
         "stop: {err}\n{out}"
     );
     thread.join().unwrap(); // the daemon ended by itself
+}
+
+/// #137: a daemon that answers but wrote no user token is named as an older OpenChef,
+/// with the way out; `daemon stop` then never signals a process it must not.
+#[test]
+fn a_daemon_without_a_token_is_named_as_older() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    let (shutdown, thread) = start_daemon(
+        &paths,
+        &FakeRuntime::new("claude", []),
+        None,
+        &QuotaSlot::default(),
+    );
+    wait_for_socket(&paths);
+    std::fs::remove_file(&paths.token).unwrap();
+    let (code, _, err) = cli_with(&deps, &["daemon", "status"]);
+    assert!(
+        code != exit::OK
+            && err.contains("from an older OpenChef")
+            && err.contains("openchef daemon stop"),
+        "status: {err}"
+    );
+    // This daemon wants a token and runs in the test's own process: stop refuses
+    // rather than signal it.
+    let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+    assert!(
+        code != exit::OK && err.contains("from an older OpenChef"),
+        "stop: {err}"
+    );
+    shutdown.cancel();
+    thread.join().unwrap();
 }
 
 impl CliEnv {
