@@ -19,8 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use openchef_core::{
-    ApprovalKind, ApprovalStatus, AttemptRole, AttemptStatus, Backend, DecidedBy, Decision,
-    Importance, Kind, Mode, PermissionMode, Step, StepStatus, Task, TaskId, TaskStatus, Workspace,
+    ApprovalKind, ApprovalStatus, AttemptRole, AttemptStatus, Backend, ChefMoveKind, DecidedBy,
+    Decision, Importance, Kind, Mode, PermissionMode, Step, StepStatus, Task, TaskId, TaskStatus,
+    Workspace,
 };
 use openchef_engine::service::{
     DeferredState, Deps, Merge, Report, RunRequest, Service, Verification,
@@ -580,8 +581,59 @@ async fn eventful(e: &Env) -> TaskId {
 async fn report_covers_every_section() {
     let e = env().await;
     let id = eventful(&e).await;
+    // #167: Chef's moves while the task ran are listed, in order; one from before it
+    // is not.
+    let t = e.store.task(&id).await.unwrap();
+    let second = time::Duration::seconds(1);
+    for (at, kind, from, to, why) in [
+        (
+            t.created_at - time::Duration::hours(1),
+            ChefMoveKind::BackHome,
+            "gem (opus)",
+            "chef (opus, medium)",
+            "before",
+        ),
+        (
+            t.created_at + second,
+            ChefMoveKind::Successor,
+            "chef (opus, medium)",
+            "gem (opus)",
+            "claude-max ran out of quota",
+        ),
+        (
+            t.created_at + second * 2,
+            ChefMoveKind::LadderStep,
+            "gem (opus)",
+            "gem (opus, low)",
+            "gemini has 12 % left",
+        ),
+    ] {
+        let m = openchef_store::ChefMove {
+            at,
+            kind,
+            from: from.into(),
+            to: to.into(),
+            why: why.into(),
+        };
+        e.store.record_chef_move(m).await.unwrap();
+    }
     let s = e.service(None);
     let r = s.report(&id).await.unwrap();
+    let moves: Vec<(ChefMoveKind, &str, &str)> = r
+        .chef_moves
+        .iter()
+        .map(|m| (m.kind, m.from.as_str(), m.to.as_str()))
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            (ChefMoveKind::Successor, "chef (opus, medium)", "gem (opus)"),
+            (ChefMoveKind::LadderStep, "gem (opus)", "gem (opus, low)"),
+        ]
+    );
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(json["chefMoves"][0]["kind"], "successor", "{json}");
+    assert_eq!(json["chefMoves"][1]["kind"], "ladder_step", "{json}");
     assert_eq!(
         (r.title.as_str(), r.status, r.unattended),
         ("Add rate limiting", TaskStatus::Done, true)
@@ -694,6 +746,7 @@ async fn report_covers_every_section() {
         "\nSteps\n",
         "\nFailovers\n",
         "\nQuota waits\n",
+        "\nChef's moves\n",
         "\nApproved by OpenChef\n",
         "\nDeferred\n",
         "\nAssumptions (questions answered while you were away)\n",
@@ -706,6 +759,10 @@ async fn report_covers_every_section() {
         !text.contains("\"ls\"") && !text.contains(": ls"),
         "a request the user allowed is not OpenChef's:\n{text}"
     );
+    let took =
+        text.find("took over: chef (opus, medium) → gem (opus) (claude-max ran out of quota)");
+    let less = text.find("spent less: gem (opus) → gem (opus, low) (gemini has 12 % left)");
+    assert!(took.is_some_and(|a| less.is_some_and(|b| a < b)), "{text}");
     // The wire form reads back as the same report.
     let back: Report = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
     assert_eq!(back, r);

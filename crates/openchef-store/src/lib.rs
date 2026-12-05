@@ -23,7 +23,7 @@ mod tasks;
 pub use approvals::{ApprovalFilter, NewApproval};
 pub use attempts::{NewAttempt, NewSession};
 pub use chat::{ConversationRow, MessageRow, Role};
-pub use chef::ChefActionRow;
+pub use chef::{ChefActionRow, ChefMove};
 pub use db::{Clock, OpenOptions, Store};
 pub use error::Error;
 pub use findings::FindingRow;

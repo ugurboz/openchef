@@ -33,6 +33,6 @@ pub use task::{
     Attempt, MAX_STEPS, MAX_STEPS_WITH_AUDIT, Session, Step, Task, Turn, validate_plan,
 };
 pub use vocab::{
-    AttemptRole, Audit, Backend, Effort, Importance, Kind, Mode, PermissionMode, Tier, TurnKind,
-    Workspace,
+    AttemptRole, Audit, Backend, ChefMoveKind, Effort, Importance, Kind, Mode, PermissionMode,
+    Tier, TurnKind, Workspace,
 };
