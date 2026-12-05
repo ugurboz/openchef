@@ -44,8 +44,8 @@ pub enum Control {
 
 /// Messages waiting for the loop at most.
 const QUEUE: usize = 1024;
-/// Daemon calls waiting for the actor at most; the session waits for room rather than
-/// drop one (#206). Refreshes queue apart, see [`Outbox`].
+/// Daemon calls waiting for the actor at most; more wait in the session, never dropped
+/// (#206). Refreshes queue apart, see [`Outbox`].
 const CMD_QUEUE: usize = 64;
 /// The slowest redial.
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -74,7 +74,7 @@ where
     let (calls, call_rx) = mpsc::channel(CMD_QUEUE);
     // One refresh waits at most: a slow daemon skips ticks instead of piling them up.
     let (refreshes, refresh_rx) = mpsc::channel(1);
-    let outbox = Outbox { calls, refreshes };
+    let mut outbox = Outbox::new(calls, refreshes);
     let sender_for_observer = sender.clone();
     let actor = tokio::spawn(connection(
         connect,
@@ -88,11 +88,22 @@ where
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = async {
+        // Waits for room apart from `outbox`, which the loop changes meanwhile.
+        let room_for = outbox.calls.clone();
         loop {
             crate::view::draw(terminal, &mut app).map_err(|e| Error::Terminal(e.to_string()))?;
             let first = tokio::select! {
-                m = messages.recv() => m,
-                _ = tick.tick() => Some(Msg::Tick),
+                m = messages.recv() => Some(m),
+                _ = tick.tick() => Some(Some(Msg::Tick)),
+                // Never `send().await`: the actor may itself wait for this loop to take
+                // its messages, and both would wait for ever (#206).
+                room = room_for.reserve(), if outbox.waiting() => {
+                    outbox.room(room);
+                    None
+                }
+            };
+            let Some(first) = first else {
+                continue;
             };
             let Some(first) = first else {
                 return Ok(());
@@ -143,7 +154,7 @@ where
                     }
                     calls.push(c);
                 }
-                outbox.send(tick, calls).await;
+                outbox.send(tick, calls);
             }
             if app.quit {
                 return Ok(());
@@ -164,30 +175,81 @@ where
     result.map(|()| app)
 }
 
-/// Where the session sends daemon calls (#206). A user's action waits for room and is
-/// never dropped; a tick's refresh goes as one batch, skipped while another one still
-/// waits, so a daemon slower than the tick cannot fill the queue.
+/// Where the session sends daemon calls (#206). Sending never waits: the actor may be
+/// waiting for the session to take its messages. A user's action that finds the
+/// actor's queue full waits in `queued`, in order, and is never dropped; a tick's
+/// refresh goes as one batch, skipped while another one still waits, so a daemon
+/// slower than the tick cannot fill the queue.
 struct Outbox {
     calls: mpsc::Sender<Cmd>,
     refreshes: mpsc::Sender<Vec<Cmd>>,
+    /// User calls the actor's queue had no room for yet; the session sends them as
+    /// room appears. Grows only with what the user does, not with the ticks.
+    queued: VecDeque<Cmd>,
 }
 
 impl Outbox {
+    fn new(calls: mpsc::Sender<Cmd>, refreshes: mpsc::Sender<Vec<Cmd>>) -> Self {
+        Self {
+            calls,
+            refreshes,
+            queued: VecDeque::new(),
+        }
+    }
+
     /// Sends the calls one message produced; `tick` when that was the one-second tick.
-    async fn send(&self, tick: bool, cmds: Vec<Cmd>) {
+    fn send(&mut self, tick: bool, cmds: Vec<Cmd>) {
         let mut refresh = Vec::new();
         for c in cmds {
             if tick && repeated(&c) {
                 refresh.push(c);
-            } else if self.calls.send(c).await.is_err() {
-                // The actor has ended, which it does only when the session ends.
-                return;
+            } else {
+                self.queued.push_back(c);
             }
         }
+        self.flush();
         if !refresh.is_empty() {
             // Full: the previous refresh has not started yet; the next tick catches up.
             drop(self.refreshes.try_send(refresh));
         }
+    }
+
+    /// Moves queued calls to the actor while its queue has room.
+    fn flush(&mut self) {
+        while let Some(c) = self.queued.pop_front() {
+            match self.calls.try_send(c) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(c)) => {
+                    self.queued.push_front(c);
+                    return;
+                }
+                // The actor has ended, which it does only when the session ends.
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.queued.clear();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Sends the first queued call with the room the actor's queue made, then as many
+    /// more as fit.
+    fn room(&mut self, room: Result<mpsc::Permit<'_, Cmd>, mpsc::error::SendError<()>>) {
+        match room {
+            Ok(permit) => {
+                if let Some(c) = self.queued.pop_front() {
+                    permit.send(c);
+                }
+                self.flush();
+            }
+            // The actor has ended, which it does only when the session ends.
+            Err(_) => self.queued.clear(),
+        }
+    }
+
+    /// Whether calls wait for room in the actor's queue.
+    fn waiting(&self) -> bool {
+        !self.queued.is_empty()
     }
 }
 
@@ -914,21 +976,21 @@ mod tests {
 
     /// #206: with a daemon too slow to keep up, a hundred ticks queue one refresh, and
     /// a user's action (or a plan a tick opens) still reaches the daemon.
-    #[tokio::test]
-    async fn a_slow_daemon_never_loses_a_user_action() {
+    #[test]
+    fn a_slow_daemon_never_loses_a_user_action() {
         let (calls, mut call_rx) = mpsc::channel(CMD_QUEUE);
         let (refreshes, mut refresh_rx) = mpsc::channel(1);
-        let outbox = Outbox { calls, refreshes };
+        let mut outbox = Outbox::new(calls, refreshes);
         for _ in 0..100 {
             let reads = vec![
                 Cmd::RefreshTasks,
                 Cmd::RefreshApprovals,
                 Cmd::Get("t1".into()),
             ];
-            outbox.send(true, reads).await;
+            outbox.send(true, reads);
         }
-        outbox.send(true, vec![Cmd::GetPlan("t2".into())]).await;
-        outbox.send(false, vec![Cmd::Cancel("t1".into())]).await;
+        outbox.send(true, vec![Cmd::GetPlan("t2".into())]);
+        outbox.send(false, vec![Cmd::Cancel("t1".into())]);
         assert_eq!(call_rx.try_recv().unwrap(), Cmd::GetPlan("t2".into()));
         assert_eq!(call_rx.try_recv().unwrap(), Cmd::Cancel("t1".into()));
         assert!(call_rx.try_recv().is_err(), "no refresh among the calls");
@@ -937,6 +999,33 @@ mod tests {
             refresh_rx.try_recv().is_err(),
             "the other ticks were skipped"
         );
+    }
+
+    /// #206: with the actor's queue full, sending never waits (the loop that drains the
+    /// actor's messages must not block on the actor), and the calls that did not fit go
+    /// later, in order, none lost.
+    #[test]
+    fn a_full_call_queue_never_blocks_and_keeps_the_order() {
+        let (calls, mut call_rx) = mpsc::channel(2);
+        let (refreshes, _refresh_rx) = mpsc::channel(1);
+        let mut outbox = Outbox::new(calls, refreshes);
+        let cancels: Vec<Cmd> = (0..5).map(|i| Cmd::Cancel(i.to_string())).collect();
+        outbox.send(false, cancels.clone());
+        assert!(outbox.waiting(), "three wait in the session");
+        let mut got = Vec::new();
+        while let Ok(c) = call_rx.try_recv() {
+            got.push(c);
+        }
+        outbox.flush();
+        while let Ok(c) = call_rx.try_recv() {
+            got.push(c);
+        }
+        outbox.flush();
+        while let Ok(c) = call_rx.try_recv() {
+            got.push(c);
+        }
+        assert_eq!(got, cancels);
+        assert!(!outbox.waiting());
     }
 
     #[cfg(unix)]
