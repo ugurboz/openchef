@@ -9,7 +9,7 @@ use crate::Error;
 
 /// What a confined process may touch. Everything under `home` is unreadable except
 /// `readable` and `writable`; nothing is writable except `writable` (and a few devices);
-/// `private` stays unreadable even inside an allowed directory.
+/// `protected` stays read-only and `private` unreadable even inside an allowed directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     /// The user's home directory.
@@ -21,6 +21,10 @@ pub struct Policy {
     pub readable: Vec<PathBuf>,
     /// Never readable or writable: OpenChef's own state and secrets.
     pub private: Vec<PathBuf>,
+    /// Read-only even inside a writable path, and never created there: the files of an
+    /// agent CLI's state home that make it run a command (see [`agent_state`]).
+    #[serde(default)]
+    pub protected: Vec<PathBuf>,
 }
 
 impl Policy {
@@ -48,11 +52,22 @@ impl Policy {
             out.dedup();
             Ok(out)
         };
+        // A protected path that is a symbolic link stays protected as a link too, so
+        // the link cannot be replaced, and its target cannot be written through it.
+        let mut protected = many(&self.protected)?;
+        for p in &self.protected {
+            if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
+                protected.push(resolve(parent).join(name));
+            }
+        }
+        protected.sort();
+        protected.dedup();
         Ok(Self {
             home: one(&self.home)?,
             writable: many(&self.writable)?,
             readable: many(&self.readable)?,
             private: many(&self.private)?,
+            protected,
         })
     }
 
@@ -109,10 +124,111 @@ pub enum AgentCli {
     Agy,
 }
 
-/// The paths an agent CLI writes for its sessions and logins (S1 §4): without them
-/// `--resume` cannot find a session. `uid` names Claude's per-user temp directory.
+/// What a sandboxed agent CLI may write of its own state (S1 §4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentState {
+    /// Read-write: the CLI's state home, where it keeps its transcripts (`--resume`
+    /// needs them), logins, caches and logs.
+    pub writable: Vec<PathBuf>,
+    /// Read-only inside `writable`: what makes the CLI run a command, or changes its
+    /// rules, in every later session, including the unconfined ones (Chef, a task
+    /// without `--sandbox`, the user's own terminal). An agent that could edit these
+    /// would escape the sandbox the next time the CLI starts outside it.
+    pub protected: Vec<PathBuf>,
+    /// The session-state directories, created before the session starts: on Linux a
+    /// directory that holds a protected path is split into its existing entries, so
+    /// the CLI could not create these there.
+    pub dirs: Vec<PathBuf>,
+}
+
+/// Claude Code: its settings (hooks, status line, permissions), instructions, and the
+/// directories of hooks, agents, commands, skills, plugins and output styles.
+const CLAUDE_PROTECTED: &[&str] = &[
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/CLAUDE.md",
+    ".claude/hooks",
+    ".claude/agents",
+    ".claude/commands",
+    ".claude/skills",
+    ".claude/plugins",
+    ".claude/output-styles",
+];
+/// Claude Code's session state: transcripts (`--resume`), todos, shell snapshots,
+/// plans, checkpoints, logs and caches (the state Claude Code keeps apart from its
+/// configuration).
+const CLAUDE_DIRS: &[&str] = &[
+    ".claude/projects",
+    ".claude/sessions",
+    ".claude/todos",
+    ".claude/shell-snapshots",
+    ".claude/statsig",
+    ".claude/plans",
+    ".claude/file-history",
+    ".claude/session-env",
+    ".claude/backups",
+    ".claude/logs",
+    ".claude/debug",
+    ".claude/cache",
+    ".claude/paste-cache",
+    ".claude/telemetry",
+];
+/// Codex: `config.toml` (`notify`, MCP servers, profiles), instructions, execution
+/// policy rules, prompts, skills and plugins.
+const CODEX_PROTECTED: &[&str] = &[
+    ".codex/config.toml",
+    ".codex/AGENTS.md",
+    ".codex/AGENTS.override.md",
+    ".codex/rules",
+    ".codex/prompts",
+    ".codex/skills",
+    ".codex/plugins",
+];
+/// Codex's session state: rollouts (`thread/resume`), shell snapshots, logs, caches.
+const CODEX_DIRS: &[&str] = &[
+    ".codex/sessions",
+    ".codex/archived_sessions",
+    ".codex/shell_snapshots",
+    ".codex/log",
+    ".codex/tmp",
+    ".codex/cache",
+];
+/// agy: its settings (MCP servers, tool permissions), instructions, trusted folders,
+/// commands, extensions, skills, its own binaries, and OpenChef's agy settings under
+/// the default `cli_dir_name` (D-015).
+const AGY_PROTECTED: &[&str] = &[
+    ".gemini/settings.json",
+    ".gemini/GEMINI.md",
+    ".gemini/trustedFolders.json",
+    ".gemini/commands",
+    ".gemini/extensions",
+    ".gemini/skills",
+    ".gemini/antigravity-cli/settings.json",
+    ".gemini/antigravity-cli/bin",
+    ".gemini/antigravity-cli/openchef/settings.json",
+];
+/// agy's session state: plans and artifacts (`brain`, m1-findings `m18-plan`) and
+/// conversations.
+const AGY_DIRS: &[&str] = &[
+    ".gemini/antigravity-cli/brain",
+    ".gemini/antigravity-cli/conversations",
+];
+
+/// `rel` paths under `home`.
+fn under(home: &Path, rel: &[&str]) -> Vec<PathBuf> {
+    rel.iter().map(|r| home.join(r)).collect()
+}
+
+/// The state an agent CLI writes for its sessions and logins, and the files in it that
+/// stay read-only. `uid` names Claude's per-user temp directory. The state homes are
+/// those S1 and S3 §A.5 found each CLI needs; the protected paths are those that define
+/// commands, hooks, MCP servers, rules or instructions.
+///
+/// Known gap: `~/.claude.json` stays writable. Claude Code rewrites that one file during
+/// a session, and it holds both its state and user-scope MCP servers, so it cannot be
+/// split.
 #[must_use]
-pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> Vec<PathBuf> {
+pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
     match cli {
         AgentCli::Claude => {
             let tmp = if cfg!(target_os = "macos") {
@@ -120,14 +236,26 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> Vec<PathBuf> {
             } else {
                 "/tmp"
             };
-            vec![
-                home.join(".claude"),
-                home.join(".claude.json"),
-                PathBuf::from(tmp).join(format!("claude-{uid}")),
-            ]
+            AgentState {
+                writable: vec![
+                    home.join(".claude"),
+                    home.join(".claude.json"),
+                    PathBuf::from(tmp).join(format!("claude-{uid}")),
+                ],
+                protected: under(home, CLAUDE_PROTECTED),
+                dirs: under(home, CLAUDE_DIRS),
+            }
         }
-        AgentCli::Codex => vec![home.join(".codex")],
-        AgentCli::Agy => vec![home.join(".gemini")],
+        AgentCli::Codex => AgentState {
+            writable: vec![home.join(".codex")],
+            protected: under(home, CODEX_PROTECTED),
+            dirs: under(home, CODEX_DIRS),
+        },
+        AgentCli::Agy => AgentState {
+            writable: vec![home.join(".gemini")],
+            protected: under(home, AGY_PROTECTED),
+            dirs: under(home, AGY_DIRS),
+        },
     }
 }
 
@@ -147,6 +275,7 @@ mod tests {
             writable: vec![real.clone(), real.join("not-yet"), real.clone()],
             readable: Vec::new(),
             private: Vec::new(),
+            protected: Vec::new(),
         };
         let c = p.canonical().unwrap_or_else(|e| panic!("{e}"));
         let real = std::fs::canonicalize(&real).unwrap_or_else(|e| panic!("{e}"));
@@ -177,14 +306,110 @@ mod tests {
     #[test]
     fn agent_state_paths() {
         let home = Path::new("/h");
-        assert!(agent_state(AgentCli::Claude, home, 501).contains(&home.join(".claude.json")));
-        assert!(
-            agent_state(AgentCli::Claude, home, 501)
-                .iter()
-                .any(|p| p.ends_with("claude-501"))
+        let claude = agent_state(AgentCli::Claude, home, 501);
+        assert!(claude.writable.contains(&home.join(".claude.json")));
+        assert!(claude.writable.iter().any(|p| p.ends_with("claude-501")));
+        assert_eq!(
+            agent_state(AgentCli::Codex, home, 0).writable,
+            [home.join(".codex")]
         );
-        assert_eq!(agent_state(AgentCli::Codex, home, 0), [home.join(".codex")]);
-        assert_eq!(agent_state(AgentCli::Agy, home, 0), [home.join(".gemini")]);
+        assert_eq!(
+            agent_state(AgentCli::Agy, home, 0).writable,
+            [home.join(".gemini")]
+        );
         assert!(Policy::toolchains(home).contains(&home.join(".rustup")));
+    }
+
+    /// What makes an unconfined CLI run a command stays read-only inside its writable
+    /// state home, and the session directories are writable.
+    #[test]
+    fn agent_config_that_runs_commands_is_protected() {
+        let home = Path::new("/h");
+        let cases = [
+            (
+                AgentCli::Claude,
+                &[
+                    ".claude/settings.json",
+                    ".claude/settings.local.json",
+                    ".claude/hooks",
+                    ".claude/agents",
+                    ".claude/commands",
+                    ".claude/plugins",
+                    ".claude/skills",
+                ][..],
+                &[
+                    ".claude/projects",
+                    ".claude/todos",
+                    ".claude/shell-snapshots",
+                    ".claude/statsig",
+                ][..],
+            ),
+            (
+                AgentCli::Codex,
+                &[
+                    ".codex/config.toml",
+                    ".codex/rules",
+                    ".codex/skills",
+                    ".codex/plugins",
+                ][..],
+                &[".codex/sessions"][..],
+            ),
+            (
+                AgentCli::Agy,
+                &[
+                    ".gemini/settings.json",
+                    ".gemini/antigravity-cli/openchef/settings.json",
+                ][..],
+                &[".gemini/antigravity-cli/brain"][..],
+            ),
+        ];
+        for (cli, protected, dirs) in cases {
+            let s = agent_state(cli, home, 0);
+            for rel in protected {
+                assert!(
+                    s.protected.contains(&home.join(rel)),
+                    "{cli:?}: {rel} not protected"
+                );
+            }
+            for rel in dirs {
+                assert!(s.dirs.contains(&home.join(rel)), "{cli:?}: no {rel}");
+            }
+            for p in s.protected.iter().chain(&s.dirs) {
+                assert!(
+                    s.writable.iter().any(|w| p.starts_with(w)),
+                    "{} outside the state",
+                    p.display()
+                );
+            }
+            for d in &s.dirs {
+                assert!(
+                    !s.protected
+                        .iter()
+                        .any(|p| d.starts_with(p) || p.starts_with(d)),
+                    "{} overlaps",
+                    d.display()
+                );
+            }
+        }
+    }
+
+    /// A protected symbolic link stays protected as a link and through its target.
+    #[cfg(unix)]
+    #[test]
+    fn protected_links_are_protected_both_ways() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let real = std::fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(real.join("target.json"), "{}").unwrap_or_else(|e| panic!("{e}"));
+        let link = real.join("settings.json");
+        std::os::unix::fs::symlink(real.join("target.json"), &link)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let c = Policy {
+            home: real.clone(),
+            protected: vec![link.clone()],
+            ..Policy::default()
+        }
+        .canonical()
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(c.protected, [link, real.join("target.json")]);
     }
 }

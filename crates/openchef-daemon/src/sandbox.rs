@@ -102,6 +102,7 @@ impl Sandboxes {
             writable,
             readable,
             private: self.private.clone(),
+            protected: Vec::new(),
         };
         Ok((policy, sandbox_env(&temp, &cache)))
     }
@@ -126,9 +127,14 @@ impl Sandboxes {
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
         };
-        policy
-            .writable
-            .extend(agent_state(cli, &self.home, uid_of(&self.home)));
+        let state = agent_state(cli, &self.home, uid_of(&self.home));
+        // The session directories must exist before the session: on Linux the CLI
+        // cannot create them itself inside a state home that holds protected files.
+        for dir in &state.dirs {
+            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        }
+        policy.writable.extend(state.writable);
+        policy.protected.extend(state.protected);
         self.confinement(&policy, env)
     }
 
