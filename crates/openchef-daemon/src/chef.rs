@@ -1493,6 +1493,9 @@ struct Args {
     kind: Option<String>,
     importance: Option<String>,
     mode: Option<String>,
+    /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
+    step: Option<serde_json::Value>,
+    after: Option<i64>,
 }
 
 /// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
@@ -1572,6 +1575,7 @@ impl Hands {
                 Ok(format!("task {id} cancelled"))
             }
             "edit_plan" => edit_plan(&s, &me, &a).await,
+            "add_step" | "remove_step" => change_step(&s, &me, tool, &a).await,
             "message" | "restart" | "reassign" => steer(&s, &me, tool, &a).await,
             "notify_user" => {
                 let text = text_of(tool, "text", a.text.as_deref())?;
@@ -1946,6 +1950,62 @@ async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String, String> {
             .await,
     );
     Ok(format!("task {id}: plan replaced, {} steps", steps.len()))
+}
+
+/// `add_step` / `remove_step`: one step of a plan awaiting approval, through
+/// `edit_plan`'s consent and validation. A verified step is never removed.
+async fn change_step(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
+    let (id, why) = (
+        task_of(tool, a)?,
+        text_of(tool, "reason", a.reason.as_deref())?,
+    );
+    let detail = s.get(&id).await.map_err(|e| e.to_string())?;
+    let mut plan = openchef_engine::plan::Plan::from_steps(
+        &openchef_engine::service::title(&detail.task.prompt),
+        &detail.steps,
+    );
+    let note = if tool == "add_step" {
+        let raw = a.step.clone().ok_or("add_step needs a step")?;
+        let step: openchef_engine::plan::PlanStep =
+            serde_json::from_value(raw).map_err(|e| format!("the step is not valid: {e}"))?;
+        let len = plan.steps.len();
+        let at = match a.after {
+            None => len,
+            Some(after) => usize::try_from(after)
+                .ok()
+                .filter(|at| *at <= len)
+                .ok_or_else(|| format!("no step {after} to add after"))?,
+        };
+        let title = step.title.trim().to_owned();
+        plan.steps.insert(at, step);
+        format!("step {} {title:?}", at + 1)
+    } else {
+        let number = a
+            .step
+            .as_ref()
+            .and_then(serde_json::Value::as_i64)
+            .ok_or("remove_step needs a step number")?;
+        let pos = usize::try_from(number)
+            .ok()
+            .and_then(|k| k.checked_sub(1))
+            .filter(|k| *k < plan.steps.len())
+            .ok_or_else(|| format!("no step {number}"))?;
+        if detail
+            .steps
+            .get(pos)
+            .is_some_and(|st| st.verified_commit.is_some())
+        {
+            return Err(format!("step {number} is verified"));
+        }
+        let gone = plan.steps.remove(pos);
+        format!("step {number} {:?}", gone.title)
+    };
+    let steps = s.edit_plan(&id, &plan).await.map_err(|e| e.to_string())?;
+    record(
+        s.chef_action(&id, me, tool, &format!("{note}: {why}"))
+            .await,
+    );
+    Ok(format!("task {id}: {} steps", steps.len()))
 }
 
 /// `chef/status`, `chef/set` and `chef/act`.
@@ -2697,11 +2757,12 @@ pub(crate) mod tests {
     /// A running folder task, Chef's hands on its service, and helpers to raise
     /// requests.
     struct Desk {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         s: openchef_engine::service::Service,
         task: openchef_core::Task,
         hands: super::Hands,
         rig: Rig,
+        fake: FakeRuntime,
     }
 
     impl Desk {
@@ -2733,11 +2794,12 @@ pub(crate) mod tests {
                 merge: openchef_config::MergePolicy::Auto,
             };
             Self {
-                _dir: dir,
+                dir,
                 s,
                 task,
                 hands,
                 rig,
+                fake,
             }
         }
 
@@ -2773,6 +2835,38 @@ pub(crate) mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             panic!("no pending request");
+        }
+
+        async fn step_titles(&self, id: &TaskId) -> Vec<String> {
+            let steps = self.s.get(id).await.unwrap().steps;
+            steps.into_iter().map(|s| s.title).collect()
+        }
+
+        /// A pipeline task in another folder, awaiting approval of `steps`.
+        async fn planned(&self, steps: Vec<serde_json::Value>) -> TaskId {
+            let plan = serde_json::json!({"title": "Build it", "steps": steps});
+            self.fake.push([Turn::completed(format!(
+                "```json
+{plan}
+```"
+            ))]);
+            // Another folder: the Desk's own task is working in its folder.
+            let folder = self.dir.path().join("plans");
+            std::fs::create_dir_all(&folder).unwrap();
+            let request = openchef_engine::service::RunRequest {
+                prompt: "plan it".into(),
+                dir: folder,
+                ..openchef_engine::service::RunRequest::default()
+            };
+            let id = self.s.pipeline(request, false).await.unwrap().id;
+            for _ in 0..500 {
+                let t = self.s.get(&id).await.unwrap().task;
+                if t.status == openchef_core::TaskStatus::AwaitingApproval {
+                    return id;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the plan never waited for approval");
         }
 
         /// Chef's actions recorded on the task, as `tool: message`.
@@ -3224,6 +3318,110 @@ pub(crate) mod tests {
                 "chef cancel"
             ],
             "stored for status"
+        );
+        d.close().await;
+    }
+
+    /// #107 (R7.C2): `add_step` and `remove_step` change a plan awaiting approval with
+    /// `edit_plan`'s validation, and are recorded with their reasons.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_adds_and_removes_steps_before_approval() {
+        use serde_json::json;
+        let d = Desk::open().await;
+        let _running = d.running_attempt().await;
+        let step = |title: &str| {
+            json!({"title": title, "prompt": format!("Do: {title}"), "files": ["out.txt"],
+                "verify": null, "size": "small", "importance": "normal", "reason": "needed"})
+        };
+        let id = d.planned(vec![step("a"), step("b")]).await;
+        let task = id.to_string();
+        let titles = || async { d.step_titles(&id).await };
+        assert_eq!(titles().await, ["a", "b"]);
+
+        let first = d
+            .hands
+            .act(
+                "add_step",
+                json!({"task": task, "step": step("tests"), "after": 0, "reason": "nothing tests it"}),
+            )
+            .await;
+        assert!(!first.refused, "{first:?}");
+        let last = d
+            .hands
+            .act(
+                "add_step",
+                json!({"task": task, "step": step("docs"), "reason": "the README is stale"}),
+            )
+            .await;
+        assert!(!last.refused, "{last:?}");
+        assert_eq!(titles().await, ["tests", "a", "b", "docs"]);
+        let gone = d
+            .hands
+            .act(
+                "remove_step",
+                json!({"task": task, "step": 3, "reason": "a already does it"}),
+            )
+            .await;
+        assert!(!gone.refused, "{gone:?}");
+        assert_eq!(titles().await, ["tests", "a", "docs"]);
+
+        for (tool, args, why) in [
+            (
+                "add_step",
+                json!({"task": task, "step": {"title": "x"}, "reason": "r"}),
+                "not valid",
+            ),
+            (
+                "add_step",
+                json!({"task": task, "step": step("x"), "after": 9, "reason": "r"}),
+                "no step 9",
+            ),
+            (
+                "add_step",
+                json!({"task": task, "step": {"title": "x", "prompt": "p", "files": ["../out"], "verify": null, "size": "small", "importance": "normal", "reason": "r"}, "reason": "r"}),
+                "not valid",
+            ),
+            (
+                "add_step",
+                json!({"task": task, "step": step("x")}),
+                "reason",
+            ),
+            (
+                "remove_step",
+                json!({"task": task, "step": 0, "reason": "r"}),
+                "no step 0",
+            ),
+            (
+                "remove_step",
+                json!({"task": d.task.id.to_string(), "step": 1, "reason": "r"}),
+                "approval",
+            ),
+        ] {
+            let r = d.hands.act(tool, args).await;
+            assert!(r.refused && r.text.contains(why), "{tool} {why}: {r:?}");
+        }
+        assert_eq!(
+            titles().await,
+            ["tests", "a", "docs"],
+            "refusals change nothing"
+        );
+
+        let moves: Vec<String> =
+            d.s.get(&id)
+                .await
+                .unwrap()
+                .chef
+                .iter()
+                .filter(|c| !c.message.starts_with("refused"))
+                .map(|c| format!("{}: {}", c.tool, c.message))
+                .collect();
+        assert_eq!(
+            moves,
+            [
+                "add_step: step 1 \"tests\": nothing tests it",
+                "add_step: step 4 \"docs\": the README is stale",
+                "remove_step: step 3 \"b\": a already does it",
+            ]
         );
         d.close().await;
     }
