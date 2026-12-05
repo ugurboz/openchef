@@ -91,6 +91,39 @@ fn signal_group(pid: u32, sig: libc::c_int, name: &'static str) -> Result<(), Er
     }
 }
 
+/// Sends SIGTERM to the single process `pid` if this user owns it (#137).
+pub(crate) fn terminate_own(pid: u32) -> Result<crate::Terminate, Error> {
+    let target = to_pid(pid, "SIGTERM")?;
+    let owner = match os::owner(pid) {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return Ok(crate::Terminate::NotRunning),
+        // macOS refuses to describe another user's process at all (EPERM), which
+        // already answers the question.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(crate::Terminate::OtherUser);
+        }
+        Err(source) => return Err(Error::Inspect { pid, source }),
+    };
+    // SAFETY: geteuid(2) cannot fail and touches no memory.
+    let me = unsafe { libc::geteuid() };
+    if owner != me {
+        return Ok(crate::Terminate::OtherUser);
+    }
+    // SAFETY: as in `signal_group`; a positive pid addresses one process.
+    if unsafe { libc::kill(target, libc::SIGTERM) } == 0 {
+        return Ok(crate::Terminate::Sent);
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        return Ok(crate::Terminate::NotRunning);
+    }
+    Err(Error::Signal {
+        pid,
+        signal: "SIGTERM",
+        source: err,
+    })
+}
+
 /// Kills the group of a process left behind by an earlier daemon, then the process
 /// itself in case it left its group.
 pub(crate) fn kill_orphan(pid: u32) -> Result<(), Error> {

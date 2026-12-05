@@ -18,6 +18,9 @@ pub struct Resume {
     pub approval: Approval,
     /// The attempt that asked, when it was known.
     pub attempt: Option<i64>,
+    /// The request as it was recorded (the `approvals.request` column): what the user
+    /// saw and approved, input included (#130).
+    pub request: Option<String>,
     /// The task's status before the turn, which it returns to.
     pub from: TaskStatus,
     /// The task's reason before the turn, restored with `from`.
@@ -72,20 +75,22 @@ pub(crate) fn finishing_deferred(tx: &Connection, task: &str) -> Result<bool, Er
 
 /// The queued deferred turn of `task`, if any.
 fn queued(tx: &Connection, task: &str) -> Result<Option<Resume>, Error> {
-    let row: Option<(i64, Option<i64>, String, Option<String>)> = tx
+    type Row = (i64, Option<i64>, Option<String>, String, Option<String>);
+    let row: Option<Row> = tx
         .query_row(
-            "SELECT id, attempt_id, resume_from, resume_reason FROM approvals \
+            "SELECT id, attempt_id, request, resume_from, resume_reason FROM approvals \
              WHERE task_id = ?1 AND resume = 'queued'",
             [task],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((id, attempt, from, reason)) = row else {
+    let Some((id, attempt, request, from, reason)) = row else {
         return Ok(None);
     };
     Ok(Some(Resume {
         approval: read_approval(tx, id)?,
         attempt,
+        request,
         from: parse_enum("approvals.resume_from", &from)?,
         reason,
     }))
@@ -158,18 +163,20 @@ impl Store {
                     [a.task_id.as_str()],
                 ));
             }
-            let attempt: Option<i64> = tx.query_row(
-                "SELECT attempt_id FROM approvals WHERE id = ?1",
+            let (attempt, request): (Option<i64>, Option<String>) = tx.query_row(
+                "SELECT attempt_id, request FROM approvals WHERE id = ?1",
                 [id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             a.status = ApprovalStatus::Allowed;
             a.answer = Some(answer);
             a.decided_by = Some(DecidedBy::User);
             a.decided_at = Some(at);
+            a.resumed = true;
             Ok(Resume {
                 approval: a,
                 attempt,
+                request,
                 from: task.status,
                 reason: task.reason,
             })
