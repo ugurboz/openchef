@@ -822,6 +822,40 @@ fn daemon_status_and_stop() {
     thread.join().unwrap(); // the daemon ended by itself
 }
 
+/// #137: a daemon that answers but wrote no user token is named as an older OpenChef,
+/// with the way out; `daemon stop` then never signals a process it must not.
+#[test]
+fn a_daemon_without_a_token_is_named_as_older() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    let (shutdown, thread) = start_daemon(
+        &paths,
+        &FakeRuntime::new("claude", []),
+        None,
+        &QuotaSlot::default(),
+    );
+    wait_for_socket(&paths);
+    std::fs::remove_file(&paths.token).unwrap();
+    let (code, _, err) = cli_with(&deps, &["daemon", "status"]);
+    assert!(
+        code != exit::OK
+            && err.contains("from an older OpenChef")
+            && err.contains("openchef daemon stop"),
+        "status: {err}"
+    );
+    // This daemon wants a token and runs in the test's own process: stop refuses
+    // rather than signal it.
+    let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+    assert!(
+        code != exit::OK && err.contains("from an older OpenChef"),
+        "stop: {err}"
+    );
+    shutdown.cancel();
+    thread.join().unwrap();
+}
+
 impl CliEnv {
     /// Polls `openchef approvals --json` until one request waits and returns it.
     fn wait_pending(&self) -> Approval {

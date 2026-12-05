@@ -286,3 +286,30 @@ async fn stdin_write_after_close_fails() {
     ));
     p.close().await.unwrap();
 }
+
+/// #137: `terminate_own` asks a process of this user to stop, and never signals a
+/// process of another user.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminate_own_signals_only_this_users_processes() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    use openchef_procs::{Exit, Terminate, terminate_own};
+
+    let p = start_helper("sleep");
+    let pid = p.identity().pid;
+    assert_eq!(terminate_own(pid).unwrap(), Terminate::Sent);
+    match wait_done(&p).await {
+        Exit::Status(s) => assert_eq!(s.signal(), Some(libc::SIGTERM), "{s:?}"),
+        Exit::WaitFailed(e) => panic!("{e}"),
+    }
+    assert_eq!(
+        terminate_own(2_000_000_000).unwrap(),
+        Terminate::NotRunning,
+        "no such process"
+    );
+    // pid 1 is the init process, owned by root: never signalled by another user.
+    if !std::env::var("USER").is_ok_and(|u| u == "root") {
+        assert_eq!(terminate_own(1).unwrap(), Terminate::OtherUser);
+    }
+}
