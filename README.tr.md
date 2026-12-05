@@ -210,6 +210,7 @@ OpenChef açık geliştiriliyor ve **yardımına çok seviniriz**; Rust bilsen d
 
 ## Dokümantasyon
 
+- Kullanım kılavuzu (İngilizce): [`docs/user-guide.md`](docs/user-guide.md)
 - Mimari: [`docs/architecture.md`](docs/architecture.md)
 - Kararlar ve gerekçeleri: [`docs/decisions/log.md`](docs/decisions/log.md)
 - Yol haritası ve görev kartları: [`docs/plan/`](docs/plan/roadmap.md)

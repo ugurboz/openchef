@@ -1,6 +1,8 @@
 //! A task's events as styled lines, the way `logs -f` prints them (§12.1): streamed text
 //! as it comes, one line per tool call, step and verification outcomes, the debate.
 
+use std::collections::BTreeSet;
+
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
 use ratatui::style::{Color, Modifier, Style};
@@ -15,6 +17,12 @@ pub struct Transcript {
     lines: Vec<Line<'static>>,
     /// The last line is agent text still being streamed.
     mid_text: bool,
+    /// The requests shown already: a second request event for one is Chef handing it
+    /// to the user (D-046), not a second request (#175).
+    asked: BTreeSet<i64>,
+    /// The attempts of reviewers, critics, arbiters and auditors: their text is the
+    /// structured answer the outcome line sums up, so it is not shown (#175).
+    debaters: BTreeSet<i64>,
 }
 
 fn dim() -> Style {
@@ -134,6 +142,12 @@ impl Transcript {
             }
             EventKind::AttemptStarted => self.text(&format!("  agent {agent}"), dim()),
             EventKind::Agent => match &ev.runtime {
+                Some(r)
+                    if matches!(r.body, EventBody::Text(_))
+                        && ev.attempt.is_some_and(|a| self.debaters.contains(&a)) =>
+                {
+                    0
+                }
                 Some(r) => self.agent(&r.body),
                 None => 0,
             },
@@ -164,25 +178,22 @@ impl Transcript {
             ),
             EventKind::Notice => self.text(&format!("  · {}", first_line(msg, 160)), dim()),
             // Approval events carry the request itself, not a message.
-            EventKind::ApprovalRequested => self.text(
-                &format!("  ? {agent} asks: {}", first_line(&asked(ev, msg), 120)),
-                bold(Color::Yellow),
-            ),
+            EventKind::ApprovalRequested => self.requested(ev, agent, msg),
             EventKind::ApprovalDecided => self.text(
                 &format!("  · decided: {}", first_line(&decided(ev, msg), 120)),
                 dim(),
             ),
-            EventKind::ReviewStarted => self.text(
+            EventKind::ReviewStarted => self.debater(ev).text(
                 &format!("  ◇ review by {agent} ({msg})"),
                 Style::new().fg(Color::Magenta),
             ),
             EventKind::ReviewFinished => self.debate("review", status, msg),
-            EventKind::CouncilStarted => self.text(
+            EventKind::CouncilStarted => self.debater(ev).text(
                 &format!("  ◇ plan critique by {agent} ({msg})"),
                 Style::new().fg(Color::Magenta),
             ),
             EventKind::CouncilFinished => self.debate("plan council", status, msg),
-            EventKind::ArbitrationStarted => self.text(
+            EventKind::ArbitrationStarted => self.debater(ev).text(
                 &format!("  ◇ arbiter {agent} rules on {msg}"),
                 Style::new().fg(Color::Magenta),
             ),
@@ -192,7 +203,7 @@ impl Transcript {
                 bold(Color::Yellow),
             ),
             EventKind::StepIntegrated => self.integrated(step, status, msg),
-            EventKind::AuditStarted => self.text(
+            EventKind::AuditStarted => self.debater(ev).text(
                 &format!("◇ integration audit by {agent}"),
                 Style::new().fg(Color::Magenta),
             ),
@@ -213,6 +224,28 @@ impl Transcript {
             ),
             EventKind::DeferredFinished => self.deferred(ev, status, msg),
         }
+    }
+
+    /// A request: to Chef first, to the user, or handed from Chef to the user.
+    fn requested(&mut self, ev: &Event, agent: &str, msg: &str) -> usize {
+        let first = ev.approval.as_ref().is_none_or(|a| self.asked.insert(a.id));
+        let to = match &ev.approval {
+            Some(a) if a.chef => "asks Chef",
+            Some(_) if !first => "asks you (Chef passed it on)",
+            Some(_) | None => "asks",
+        };
+        self.text(
+            &format!("  ? {agent} {to}: {}", first_line(&asked(ev, msg), 120)),
+            bold(Color::Yellow),
+        )
+    }
+
+    /// Notes that `ev` starts a reviewer's, critic's, arbiter's or auditor's attempt.
+    fn debater(&mut self, ev: &Event) -> &mut Self {
+        if let Some(a) = ev.attempt {
+            let _new = self.debaters.insert(a);
+        }
+        self
     }
 
     /// A deferred turn's outcome (R7.2).

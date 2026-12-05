@@ -268,13 +268,13 @@ fn start_daemon(
                             move |t: &Task,
                                   a: &Agent,
                                   _: openchef_core::AttemptRole,
-                                  granted: Option<&Approval>| {
+                                  granted: Option<&openchef_store::Resume>| {
                                 Ok(spec(Arc::new(Queued {
                                     service: Arc::clone(&late),
                                     task: t.id.clone(),
                                     agent: a.name.clone(),
                                     unattended: t.unattended,
-                                    granted: granted.map(|g| (g.tool.clone(), g.summary.clone())),
+                                    granted: granted.map(|g| (g.approval.tool.clone(), g.approval.summary.clone())),
                                 })))
                             },
                         )
@@ -585,6 +585,10 @@ fn deferred_lists_and_rejects() {
     }]);
     let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "hang"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(
+        err.lines().any(|l| l.starts_with("hint: add --sandbox")),
+        "R7.5: one line recommends the sandbox: {err}"
+    );
     let id = task_id_from(&out);
     let deadline = Instant::now() + Duration::from_secs(10);
     while e.claude.turns().is_empty() {

