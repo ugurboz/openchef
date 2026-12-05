@@ -810,6 +810,62 @@ fn requests_are_answered_in_their_box() {
     assert!(app.modal.is_none(), "nothing left to answer");
 }
 
+/// #206: when the shown request is settled elsewhere, the box shows the next one with
+/// the default choice highlighted, and an Enter pressed just then is dropped: it was
+/// meant for the request the user read.
+#[test]
+fn a_request_settled_elsewhere_resets_the_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    let at = |app: &mut App, ms: i64| app.now = Some(t0 + time::Duration::milliseconds(ms));
+    at(&mut app, 0);
+    app.update(Msg::Approvals(vec![
+        request(7, "command", "cargo test", &[]),
+        request(8, "command", "rm -rf target", &[]),
+    ]));
+    at(&mut app, 1_000);
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals {
+            index: 0,
+            choice: 2,
+            ..
+        })
+    ));
+    at(&mut app, 2_000);
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "command",
+        "rm -rf target",
+        &[],
+    )]));
+    assert!(
+        matches!(
+            app.modal,
+            Some(openchef_tui::Modal::Approvals {
+                index: 0,
+                choice: 0,
+                ..
+            })
+        ),
+        "{:?}",
+        app.modal
+    );
+    at(&mut app, 2_100);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        Vec::new(),
+        "too soon: dropped"
+    );
+    at(&mut app, 2_600);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(8, openchef_api::Verdict::Allow, None)]
+    );
+}
+
 #[test]
 fn request_box() {
     let mut app = connected();
