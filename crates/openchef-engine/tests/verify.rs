@@ -67,6 +67,21 @@ async fn shell_syntax() {
     );
 }
 
+/// Double quotes reach the shell as written: `cmd.exe` does not read `\"` as an escaped
+/// quote, so the Windows command line must not be built with the C runtime's quoting.
+#[tokio::test(flavor = "multi_thread")]
+async fn quotes_reach_the_shell_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec("exit:0", &dir);
+    s.command = format!("\"{}\" && echo \"x y\"", s.command);
+    let o = run(&s).await;
+    let expected = if cfg!(windows) { "\"x y\"" } else { "x y" };
+    assert!(
+        o.passed && o.output.lines().any(|l| l.trim_end() == expected),
+        "{o:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn output_keeps_head_and_tail() {
     let dir = tempfile::tempdir().unwrap();
