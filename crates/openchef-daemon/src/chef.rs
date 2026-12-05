@@ -1719,9 +1719,20 @@ impl Hands {
     }
 }
 
+/// How a spent consent is recorded in the task's `chef_action`; [`spent_consent`] reads
+/// it back.
+const CONSENT_MARK: &str = "the user said (message ";
+
+/// How many of a conversation's latest messages are searched for the presentation a
+/// consent answers; an older yes is stale and Chef must present the task again.
+const CONSENT_WINDOW: u32 = 200;
+
 /// The user's recorded yes for `task` (D-061): message `consent` must be the user's, in
 /// the conversation where Chef last presented the task, and newer than that
-/// presentation. Returns how it is recorded: the message and its words.
+/// presentation. It answers one task and one action: the presentation it answers is
+/// Chef's last one before it, which must be this task's, and a yes already spent on the
+/// task (a plan approval, a merge) does not count again: Chef presents the task anew
+/// and the user agrees anew. Returns how it is recorded: the message and its words.
 async fn consent(
     s: &Service,
     task: &openchef_core::TaskId,
@@ -1747,10 +1758,42 @@ async fn consent(
             shown.id, shown.conversation
         ));
     }
-    Ok(format!(
-        "the user said (message {id}): \"{}\"",
-        one_line(&m.text)
-    ))
+    let detail = s.get(task).await.map_err(|e| e.to_string())?;
+    if let Some(spent) = spent_consent(&detail.chef)
+        && shown.id <= spent
+    {
+        return Err(format!(
+            "the user's yes in message {spent} was already used for {task}; present what you ask for now with say(about: {task}) and wait for a new answer"
+        ));
+    }
+    let (_, recent) = s
+        .conversation(shown.conversation, CONSENT_WINDOW)
+        .await
+        .map_err(|e| e.to_string())?;
+    let answered = recent
+        .iter()
+        .filter(|r| r.role == openchef_store::Role::Chef && !r.tasks.is_empty() && r.id < id)
+        .map(|r| r.id)
+        .max();
+    if answered != Some(shown.id) {
+        return Err(format!(
+            "message {id} answers another presentation, not yours of {task} (message {}); present {task} again and wait for the user's answer",
+            shown.id
+        ));
+    }
+    Ok(format!("{CONSENT_MARK}{id}): \"{}\"", one_line(&m.text)))
+}
+
+/// The newest user message already spent as consent on a task, from its recorded
+/// `approve_plan` and `merge_task` actions. Text Chef wrote into a reason can only add
+/// ids here, which makes the check stricter, never looser.
+fn spent_consent(actions: &[openchef_store::ChefActionRow]) -> Option<i64> {
+    actions
+        .iter()
+        .filter(|a| matches!(a.tool.as_str(), "approve_plan" | "merge_task"))
+        .flat_map(|a| a.message.split(CONSENT_MARK).skip(1))
+        .filter_map(|rest| rest.split(')').next()?.parse::<i64>().ok())
+        .max()
 }
 
 /// `start_task`: a task in the conversation's project; the service and the router check
@@ -2993,6 +3036,79 @@ pub(crate) mod tests {
         d.hands.merge = openchef_config::MergePolicy::Ask;
         let ask = d.hands.act("merge_task", merge(None)).await;
         assert!(ask.refused && ask.text.contains("consent"), "{ask:?}");
+        d.close().await;
+    }
+
+    /// D-061: a yes answers one presentation of one task and is spent by the action it
+    /// allowed. The plan's yes does not also merge, and a yes to another task's
+    /// presentation does not count for this one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn consent_is_spent_once_on_one_task() {
+        use serde_json::json;
+        let mut d = Desk::open().await;
+        d.hands.merge = openchef_config::MergePolicy::Ask;
+        let id = d.task.id.clone();
+        let task = id.to_string();
+        let folder = d.s.get(&id).await.unwrap().task.repo_root.clone();
+        let merge = |consent: i64| json!({"task": task, "consent": consent, "reason": "done"});
+        let (conv, _) = d.s.user_said(&folder, None, "hi").await.unwrap();
+        d.s.chef_said(conv.id, "the plan", vec![task.clone()])
+            .await
+            .unwrap();
+        let (_, plan_yes) =
+            d.s.user_said(&folder, Some(conv.id), "yes, go")
+                .await
+                .unwrap();
+        // What approve_plan records when it spends that yes.
+        let yes = super::consent(&d.s, &id, Some(plan_yes.id)).await.unwrap();
+        d.s.chef_action(&id, "chef", "approve_plan", &format!("agreed; {yes}"))
+            .await
+            .unwrap();
+
+        let reused = d.hands.act("merge_task", merge(plan_yes.id)).await;
+        assert!(
+            reused.refused && reused.text.contains("already used"),
+            "{reused:?}"
+        );
+        // A later user message is no yes to a merge Chef never presented.
+        let (_, chatter) =
+            d.s.user_said(&folder, Some(conv.id), "how is it going?")
+                .await
+                .unwrap();
+        let unasked = d.hands.act("merge_task", merge(chatter.id)).await;
+        assert!(
+            unasked.refused && unasked.text.contains("already used"),
+            "{unasked:?}"
+        );
+
+        // A yes that answers another task's presentation is not this task's.
+        d.s.chef_said(conv.id, "the result, merge?", vec![task.clone()])
+            .await
+            .unwrap();
+        d.s.chef_said(conv.id, "another plan", vec!["t-other".into()])
+            .await
+            .unwrap();
+        let (_, other_yes) = d.s.user_said(&folder, Some(conv.id), "yes").await.unwrap();
+        let crossed = d.hands.act("merge_task", merge(other_yes.id)).await;
+        assert!(
+            crossed.refused && crossed.text.contains("another presentation"),
+            "{crossed:?}"
+        );
+
+        // Presented anew and agreed anew: the consent passes; the service then refuses
+        // because the task is not done.
+        d.s.chef_said(conv.id, "the result, merge?", vec![task.clone()])
+            .await
+            .unwrap();
+        let (_, merge_yes) =
+            d.s.user_said(&folder, Some(conv.id), "merge it")
+                .await
+                .unwrap();
+        let passed = d.hands.act("merge_task", merge(merge_yes.id)).await;
+        assert!(
+            passed.refused && !passed.text.contains("consent") && !passed.text.contains("used"),
+            "{passed:?}"
+        );
         d.close().await;
     }
 

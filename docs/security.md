@@ -104,7 +104,9 @@ steer Chef with text (prompt injection). This is bounded:
   refused ones included, is recorded on the task with its reason.
 - **Consent is a recorded message** (D-061): Chef can approve a plan or merge work
   (with `merge = "ask"`) only by naming a message *you* wrote after Chef presented that
-  task. Agent text cannot stand in for it. The report quotes the words Chef took as a
+  task. Agent text cannot stand in for it. A yes counts once, for the one task Chef
+  presented last before it: your yes to the plan does not also merge the result, and
+  your yes to another task does not count. The report quotes the words Chef took as a
   yes.
 - **Out of sight, not out of reach** (D-057): requests Chef is deciding do not open a
   box, but `/approvals` and `openchef approvals` list them, and you can decide them
