@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use openchef_core::{
-    Approval, ApprovalKind, ApprovalStatus, Attempt, AttemptRole, AttemptStatus, DecidedBy, Step,
-    StepStatus, Task, TaskId, TaskStatus, Workspace,
+    Approval, ApprovalKind, ApprovalStatus, Attempt, AttemptRole, AttemptStatus, ChefMoveKind,
+    DecidedBy, Step, StepStatus, Task, TaskId, TaskStatus, Workspace,
 };
 use openchef_runtime::EventBody;
 use openchef_store::FindingRow;
@@ -46,6 +46,9 @@ pub struct Report {
     /// Times the task waited for a quota reset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota_waits: Vec<QuotaWait>,
+    /// How Chef moved between agents while the task ran (D-062, D-063).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chef_moves: Vec<ChefMoveLine>,
     /// Requests OpenChef allowed without the user: routine ones while away (D-044) and
     /// Chef's (D-046).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -118,6 +121,22 @@ pub struct Failover {
     /// When.
     #[serde(with = "time::serde::rfc3339")]
     pub at: OffsetDateTime,
+}
+
+/// One of Chef's moves while the task ran (#167).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefMoveLine {
+    /// When.
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    /// A successor, a ladder step or back home.
+    pub kind: ChefMoveKind,
+    /// The agent Chef left.
+    pub from: String,
+    /// The agent Chef moved to.
+    pub to: String,
+    /// Why.
+    pub why: String,
 }
 
 /// A time the task waited in `waiting_quota`.
@@ -279,6 +298,7 @@ pub(crate) struct Facts<'a> {
     pub approvals: &'a [Approval],
     pub findings: &'a [FindingRow],
     pub events: &'a [Event],
+    pub chef_moves: &'a [openchef_store::ChefMove],
 }
 
 /// The events a report reads: task statuses (quota waits), verifications and
@@ -337,6 +357,17 @@ pub(crate) fn assemble(f: Facts<'_>) -> Report {
             .collect(),
         failovers: failovers(f.attempts),
         quota_waits: quota_waits(f.events),
+        chef_moves: f
+            .chef_moves
+            .iter()
+            .map(|m| ChefMoveLine {
+                at: m.at,
+                kind: m.kind,
+                from: m.from.clone(),
+                to: m.to.clone(),
+                why: m.why.clone(),
+            })
+            .collect(),
         granted: f.approvals.iter().filter_map(granted).collect(),
         deferred: f.approvals.iter().filter_map(deferred).collect(),
         assumptions: assumptions(f),
@@ -686,6 +717,7 @@ impl Report {
         self.steps_section(&mut out);
         self.failovers_section(&mut out);
         self.quota_section(&mut out);
+        self.chef_section(&mut out);
         self.granted_section(&mut out);
         self.deferred_section(&mut out);
         self.assumptions_section(&mut out);
@@ -762,6 +794,27 @@ impl Report {
                 .as_deref()
                 .map_or_else(String::new, |r| format!(": {r}"));
             out.push(format!("  from {} {until}{why}", when(w.from)));
+        }
+    }
+
+    fn chef_section(&self, out: &mut Vec<String>) {
+        if self.chef_moves.is_empty() {
+            return;
+        }
+        section(out, "Chef's moves");
+        for m in &self.chef_moves {
+            let what = match m.kind {
+                ChefMoveKind::Successor => "took over",
+                ChefMoveKind::LadderStep => "spent less",
+                ChefMoveKind::BackHome => "back home",
+            };
+            out.push(format!(
+                "  {} {what}: {} → {} ({})",
+                when(m.at),
+                m.from,
+                m.to,
+                m.why
+            ));
         }
     }
 

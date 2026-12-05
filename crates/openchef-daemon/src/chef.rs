@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use openchef_core::ChefMoveKind;
 use openchef_engine::{Agent, DynSession, Event, EventKind, Runtimes, Sink};
 use openchef_quota::Health;
 use openchef_runtime::{BoxFuture, EventBody, SessionSpec, TurnInput};
@@ -105,6 +106,8 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// Records that Chef moved from `from` to `to`, for the reports (#167).
+    fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str);
     /// The next cheaper model on `agent`'s pool that may be Chef (D-063).
     fn cheaper(&self, agent: &Agent) -> Option<Agent>;
 }
@@ -840,6 +843,10 @@ impl Actor {
                     agent.name,
                     agent.model.as_deref().unwrap_or(&agent.runtime)
                 );
+                if let Some(from) = &self.agent {
+                    self.kitchen
+                        .moved(ChefMoveKind::Successor, from, &agent, why);
+                }
                 if self.summary.is_none() {
                     self.summary = self.status.note.clone();
                 }
@@ -929,11 +936,20 @@ impl Actor {
         if !same_pool && free <= self.settings.reserve {
             return None;
         }
+        let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
         if agent == home && self.away {
             self.away = false;
             self.tell(&format!("{} is back as Chef.", agent.name));
+            if let Some(from) = &self.agent {
+                self.kitchen
+                    .moved(ChefMoveKind::BackHome, from, &agent, &why);
+            }
         } else if agent != home {
             self.away = true;
+            if let Some(from) = &self.agent {
+                self.kitchen
+                    .moved(ChefMoveKind::LadderStep, from, &agent, &why);
+            }
         }
         self.opener(agent).ok()
     }
@@ -1380,6 +1396,29 @@ impl Kitchen for DaemonKitchen {
         if let Some(s) = self.service.get() {
             s.release_chef_all();
         }
+    }
+
+    fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str) {
+        let Some(service) = self.service.get().cloned() else {
+            return;
+        };
+        let (from, to, why) = (label(from), label(to), why.to_owned());
+        drop(tokio::spawn(async move {
+            if let Err(e) = service.chef_moved(kind, &from, &to, &why).await {
+                use std::io::Write as _;
+                // The daemon log is best effort; the conversations heard the move.
+                let _logged = writeln!(std::io::stderr(), "chef: move not recorded: {e}");
+            }
+        }));
+    }
+}
+
+/// An agent as a report names it: `name (model, effort)`.
+fn label(a: &Agent) -> String {
+    let model = a.model.as_deref().unwrap_or(&a.runtime);
+    match a.effort {
+        Some(e) => format!("{} ({model}, {e})", a.name),
+        None => format!("{} ({model})", a.name),
     }
 }
 
@@ -1942,7 +1981,7 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use openchef_core::{Effort, TaskId};
+    use openchef_core::{ChefMoveKind, Effort, TaskId};
     use openchef_engine::{Agent, DynRuntime, Event, EventKind, Runtimes, Sink};
     use openchef_fake::{FakeRuntime, Turn};
     use openchef_quota::Health;
@@ -1969,6 +2008,8 @@ pub(crate) mod tests {
         told: Arc<Mutex<Vec<(i64, String)>>>,
         /// A pool that ran out, whatever `room` says for the others.
         empty: Arc<Mutex<Option<String>>>,
+        /// Chef's moves: kind, from, to.
+        moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
     }
 
     fn chef_agent(name: &str, pool: &str) -> Agent {
@@ -2000,6 +2041,13 @@ pub(crate) mod tests {
 
         fn announce(&self, conversation: i64, text: String) {
             self.told.lock().unwrap().push((conversation, text));
+        }
+
+        fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, _why: &str) {
+            self.moves
+                .lock()
+                .unwrap()
+                .push((kind, from.name.clone(), to.name.clone()));
         }
 
         fn cheaper(&self, agent: &Agent) -> Option<Agent> {
@@ -2057,6 +2105,7 @@ pub(crate) mod tests {
         heir: Arc<Mutex<Result<Agent, String>>>,
         told: Arc<Mutex<Vec<(i64, String)>>>,
         empty: Arc<Mutex<Option<String>>>,
+        moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
         task: TaskId,
     }
 
@@ -2074,6 +2123,7 @@ pub(crate) mod tests {
         let heir = Arc::new(Mutex::new(Err("no successor configured".to_owned())));
         let told = Arc::new(Mutex::new(Vec::new()));
         let empty = Arc::new(Mutex::new(None));
+        let moves = Arc::new(Mutex::new(Vec::new()));
         let kitchen = TestKitchen {
             dir: tempfile::tempdir().unwrap(),
             whys: Arc::clone(&whys),
@@ -2083,6 +2133,7 @@ pub(crate) mod tests {
             heir: Arc::clone(&heir),
             told: Arc::clone(&told),
             empty: Arc::clone(&empty),
+            moves: Arc::clone(&moves),
         };
         Rig {
             chef: Chef::start(Arc::new(kitchen), runtimes, settings),
@@ -2094,6 +2145,7 @@ pub(crate) mod tests {
             heir,
             told,
             empty,
+            moves,
             task: TaskId::generate().unwrap(),
         }
     }
@@ -2214,6 +2266,11 @@ pub(crate) mod tests {
                 .starts_with("gem (opus) took over as Chef: claude-max ran out"),
             "{told:?}"
         );
+        // #167: the move is recorded for the reports too.
+        assert_eq!(
+            *r.moves.lock().unwrap(),
+            [(ChefMoveKind::Successor, "chef".into(), "gem".into())]
+        );
         r.chef.stop().await;
     }
 
@@ -2276,6 +2333,22 @@ pub(crate) mod tests {
         );
         let told = r.told.lock().unwrap().clone();
         assert_eq!(told, [(4, "chef is back as Chef.".to_owned())]);
+        // #167: each step down and the way back are recorded for the reports.
+        let kinds: Vec<(ChefMoveKind, String)> = r
+            .moves
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, _, to)| (*k, to.clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (ChefMoveKind::LadderStep, "chef".into()),
+                (ChefMoveKind::LadderStep, "cheap".into()),
+                (ChefMoveKind::BackHome, "chef".into()),
+            ]
+        );
         r.chef.stop().await;
     }
 
