@@ -49,7 +49,7 @@ pub struct ApprovalFilter {
 }
 
 pub(crate) const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
-     decided_by, created_at, expires_at, decided_at, chef";
+     decided_by, created_at, expires_at, decided_at, chef, resume IS NOT NULL";
 
 pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
     let options: String = r.get(7)?;
@@ -76,6 +76,7 @@ pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
             r.get::<_, Option<String>>(12)?.as_deref(),
         )?,
         chef: r.get::<_, i64>(13)? != 0,
+        resumed: r.get::<_, i64>(14)? != 0,
     })
 }
 
@@ -130,6 +131,7 @@ impl Store {
                 expires_at: expires,
                 decided_at: None,
                 chef: a.chef,
+                resumed: false,
             })
         })
         .await
@@ -217,6 +219,7 @@ impl Store {
                 expires_at: now,
                 decided_at: Some(now),
                 chef: false,
+                resumed: false,
             })
         })
         .await

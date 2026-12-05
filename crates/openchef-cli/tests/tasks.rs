@@ -268,13 +268,13 @@ fn start_daemon(
                             move |t: &Task,
                                   a: &Agent,
                                   _: openchef_core::AttemptRole,
-                                  granted: Option<&Approval>| {
+                                  granted: Option<&openchef_store::Resume>| {
                                 Ok(spec(Arc::new(Queued {
                                     service: Arc::clone(&late),
                                     task: t.id.clone(),
                                     agent: a.name.clone(),
                                     unattended: t.unattended,
-                                    granted: granted.map(|g| (g.tool.clone(), g.summary.clone())),
+                                    granted: granted.map(|g| (g.approval.tool.clone(), g.approval.summary.clone())),
                                 })))
                             },
                         )

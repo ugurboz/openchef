@@ -136,7 +136,7 @@ impl Env {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor = Arc::new(
-            |_: &Task, _: &Agent, _: AttemptRole, _: Option<&openchef_core::Approval>| {
+            |_: &Task, _: &Agent, _: AttemptRole, _: Option<&openchef_store::Resume>| {
                 Ok(SessionSpec {
                     dir: PathBuf::new(),
                     model: None,
@@ -475,24 +475,30 @@ async fn eventful(e: &Env) -> TaskId {
     s.reject_deferred(rejected, Some("not tonight".into()))
         .await
         .unwrap();
-    // As approving a deferred request later (R7.2) leaves it: allowed by the user.
+    // Settled by the user the moment it was recorded: it has a deferred request's
+    // timestamps but was never deferred, so the report does not list it (#131).
     s.record_approval(
-        ask(
-            &id,
-            "gpt",
-            ApprovalKind::Command,
-            Some("Bash"),
-            "npm install left-pad",
-        ),
-        decision(
-            ApprovalStatus::Allowed,
-            DecidedBy::User,
-            Some("approved later"),
-        ),
+        ask(&id, "gpt", ApprovalKind::Command, Some("Bash"), "npm ci"),
+        decision(ApprovalStatus::Allowed, DecidedBy::User, None),
         Some(gpt.id),
     )
     .await
     .unwrap();
+    // Approved later (R7.2) once the task has stopped, below.
+    let left_pad = s
+        .record_approval(
+            ask(
+                &id,
+                "gpt",
+                ApprovalKind::Command,
+                Some("Bash"),
+                "npm install left-pad",
+            ),
+            decision(ApprovalStatus::Deferred, DecidedBy::Unattended, network),
+            Some(gpt.id),
+        )
+        .await
+        .unwrap();
     s.record_findings(vec![
         finding(&id, "review", 1, 1, "F1", "blocker", "open", None),
         finding(
@@ -556,6 +562,14 @@ async fn eventful(e: &Env) -> TaskId {
         .await
         .unwrap();
     to(TaskStatus::Running, TaskStatus::Done).await.unwrap();
+    s.approve_deferred(left_pad.id).await.unwrap();
+    s.end_resume(
+        &id,
+        TaskStatus::Running,
+        openchef_store::ResumeEnd::Finished,
+    )
+    .await
+    .unwrap();
     e.write_events(
         &id,
         &[
