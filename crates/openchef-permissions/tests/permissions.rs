@@ -781,3 +781,55 @@ fn bare_bash_rule_allows_every_command() {
         assert_eq!(e.evaluate(&bash(c)).decision, Decision::Deny, "{c:?}");
     }
 }
+
+/// Read-only git still reads only what the evaluator checked: the files its operands
+/// and file-valued options name are judged like `cat`'s.
+#[test]
+fn read_only_git_checks_the_files_it_reads() {
+    let token = format!("{}/.openchef/token", home());
+    for mode in [PermissionMode::Manual, PermissionMode::Plan] {
+        let e = evaluator(policy(mode, &[], &[], &["Read(./.env)"]));
+        for (c, want) in [
+            (
+                format!("git diff --no-index {token} /dev/null"),
+                Decision::Deny,
+            ),
+            (
+                format!("git blame --contents {token} README.md"),
+                Decision::Deny,
+            ),
+            (
+                format!("git blame --contents={token} README.md"),
+                Decision::Deny,
+            ),
+            (format!("git diff -O{token}"), Decision::Deny),
+            (
+                "git diff --no-index .env README.md".to_owned(),
+                Decision::Deny,
+            ),
+            (
+                "git blame --contents /etc/passwd README.md".to_owned(),
+                Decision::Ask,
+            ),
+            ("git diff /etc/passwd README.md".to_owned(), Decision::Ask),
+        ] {
+            let v = e.evaluate(&bash(&c));
+            let want = if mode == PermissionMode::Plan && want == Decision::Ask {
+                Decision::Deny // plan refuses what it would ask
+            } else {
+                want
+            };
+            assert_eq!(v.decision, want, "{mode} {c:?}: {v:?}");
+        }
+        for c in [
+            "git diff HEAD~1",
+            "git show HEAD:src/main.rs",
+            "git log -S needle --oneline",
+            "git blame src/main.rs",
+            "git diff -- src",
+        ] {
+            let v = e.evaluate(&bash(c));
+            assert_eq!(v.decision, Decision::Allow, "{mode} {c:?}: {v:?}");
+        }
+    }
+}
