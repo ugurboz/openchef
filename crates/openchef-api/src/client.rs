@@ -17,6 +17,8 @@ use crate::{
 #[derive(Debug)]
 pub struct Client {
     connection: Connection,
+    /// Ends every call in flight when it fires (see [`Client::cancel_calls_with`]).
+    cancel: CancellationToken,
     /// The daemon, from the handshake.
     pub daemon: InitializeResult,
 }
@@ -96,7 +98,17 @@ impl Client {
                 return Err(e.into());
             }
         };
-        Ok(Self { connection, daemon })
+        Ok(Self {
+            connection,
+            cancel: CancellationToken::new(),
+            daemon,
+        })
+    }
+
+    /// Makes every call return [`Error::Rpc`] (`Cancelled`) once `token` fires, so a
+    /// caller that stops is not held by a call the daemon is slow to answer.
+    pub fn cancel_calls_with(&mut self, token: CancellationToken) {
+        self.cancel = token;
     }
 
     /// Invokes `method` and decodes its result.
@@ -112,7 +124,7 @@ impl Client {
         Ok(self
             .connection
             .peer
-            .call(method, params, &CancellationToken::new())
+            .call(method, params, &self.cancel)
             .await?)
     }
 
@@ -174,4 +186,89 @@ fn user_token(socket: &Path) -> Result<String, Error> {
                 path.display()
             ))
         })
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use openchef_runtime::linerpc::{self, Handler, Options};
+    use tokio_util::sync::CancellationToken;
+
+    use super::Client;
+    use crate::transport::from_stream;
+    use crate::{Error, InitializeResult, VERSION};
+
+    #[cfg(unix)]
+    use std::os::unix::net::UnixListener;
+    #[cfg(windows)]
+    use uds_windows::UnixListener;
+
+    /// A daemon that answers the handshake and never answers anything else.
+    fn silent_daemon(listener: UnixListener) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let handler: Handler = Arc::new(|method, _, _| {
+                Box::pin(async move {
+                    if method == crate::METHOD_INITIALIZE {
+                        Ok(serde_json::to_value(InitializeResult {
+                            version: VERSION.to_owned(),
+                            daemon_version: "test".to_owned(),
+                            pid: 1,
+                        })
+                        .unwrap())
+                    } else {
+                        std::future::pending().await
+                    }
+                })
+            });
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let connection = from_stream(
+                    stream,
+                    Options {
+                        handler: Some(handler),
+                        ..Options::default()
+                    },
+                )
+                .unwrap();
+                connection.peer.closed().cancelled().await;
+            });
+        })
+    }
+
+    /// #206: a caller that stops (the TUI quitting) is not held by a call the daemon
+    /// never answers.
+    #[tokio::test]
+    async fn a_call_returns_when_its_cancel_token_fires() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let daemon = silent_daemon(UnixListener::bind(&socket).unwrap());
+        let mut client = Client::dial_without_token(&socket, "test").await.unwrap();
+        let stop = CancellationToken::new();
+        client.cancel_calls_with(stop.clone());
+        let call = tokio::spawn(async move {
+            let got = client
+                .call::<serde_json::Value>("slow", serde_json::Value::Null)
+                .await;
+            client.close();
+            got
+        });
+        stop.cancel();
+        let got = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the call ended on cancel")
+            .unwrap();
+        assert!(
+            matches!(got, Err(Error::Rpc(linerpc::Error::Cancelled { .. }))),
+            "{got:?}"
+        );
+        daemon.join().unwrap();
+    }
 }

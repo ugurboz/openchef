@@ -25,6 +25,7 @@ tokio-util.workspace = true
 uds_windows.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 
 [lints]
