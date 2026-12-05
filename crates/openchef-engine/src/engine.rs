@@ -454,6 +454,14 @@ impl<'e> Run<'e> {
             )));
         }
         self.workspace().await?;
+        // The audit appends its fix step and moves the task back to running in two
+        // writes: a daemon stopped between them resumes with the fix step (#206).
+        if self.task.status == TaskStatus::Reviewing
+            && self.store().audit(&self.task.id).await? == Some(openchef_core::Audit::Fixing)
+        {
+            self.set_status(TaskStatus::Running, "fixing the audit's blockers", None)
+                .await?;
+        }
         loop {
             // A task stopped while reviewing resumes at its audit.
             if self.task.status == TaskStatus::Running && !self.run_steps().await? {
