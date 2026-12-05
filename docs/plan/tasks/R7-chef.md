@@ -66,7 +66,7 @@ host-critical actions.
 
 ### R7.C2 — Chef's tools (OpenChef MCP server, Chef session only)
 
-`approve(request, reason)`, `deny(request, reason)`, `message(attempt, text)`,
+`approve(request, reason)`, `deny(request, reason)`, `message(attempt, text, reason)`,
 `restart(attempt, reason)`, `reassign(step, runtime, reason)`, `edit_plan(task, plan,
 reason)` (same validation as `plan edit`), `add_step` / `remove_step(task, …, reason)`
 (not for verified steps), `cancel(task, reason)`, `notify_user(text)`, `nominate_successor(agent, reason)`. Each call is an
