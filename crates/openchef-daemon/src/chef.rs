@@ -28,6 +28,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Commands queued for the actor; events beyond this are dropped (they only trigger).
+mod waits;
+
 const QUEUE: usize = 1024;
 /// How often stalls and the heartbeat are checked.
 const TICK: Duration = Duration::from_secs(1);
@@ -348,6 +350,7 @@ impl Chef {
             tools: BTreeMap::new(),
             attempts: BTreeMap::new(),
             stalled: BTreeSet::new(),
+            user_waits: waits::UserWaits::default(),
             last_turn: None,
             rechecked: None,
             stop: CancellationToken::new(),
@@ -451,18 +454,19 @@ fn triggers(ev: &Event) -> bool {
         | EventKind::AttemptEnded
         | EventKind::StepStarted
         | EventKind::StepFinished
-        | EventKind::Stagnated => true,
+        | EventKind::Stagnated
+        // Requests and decisions: Chef decides its own (D-046) and tells the user
+        // about theirs (#172).
+        | EventKind::ApprovalRequested
+        | EventKind::ApprovalDecided => true,
         EventKind::Agent => matches!(
             ev.runtime.as_ref().map(|r| &r.body),
             Some(EventBody::ToolCall(_))
         ),
-        // A request routed to Chef (D-046) is a trigger of its own.
-        EventKind::ApprovalRequested => ev.approval.as_ref().is_some_and(|a| a.chef),
         EventKind::TaskStatus
         | EventKind::VerifyStarted
         | EventKind::VerifyFinished
         | EventKind::Notice
-        | EventKind::ApprovalDecided
         | EventKind::ReviewStarted
         | EventKind::ReviewFinished
         | EventKind::CouncilStarted
@@ -517,6 +521,8 @@ struct Actor {
     attempts: BTreeMap<i64, (String, String)>,
     /// Attempts already reported as stalled; cleared when they speak again.
     stalled: BTreeSet<i64>,
+    /// The user's open requests, told in the conversation (#172).
+    user_waits: waits::UserWaits,
     last_turn: Option<Instant>,
     /// When Chef last checked whether to move to another agent.
     rechecked: Option<Instant>,
@@ -622,6 +628,9 @@ impl Actor {
                 }
             }
             EventKind::ApprovalRequested => {
+                if let Some(a) = ev.approval.as_ref() {
+                    self.user_waits.requested(a, Instant::now());
+                }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
                     self.want(format!(
                         "request {} waits for your decision: task {} {} {}",
@@ -632,11 +641,15 @@ impl Actor {
                     ));
                 }
             }
+            EventKind::ApprovalDecided => {
+                if let Some(a) = ev.approval.as_ref() {
+                    self.user_waits.decided(a.id);
+                }
+            }
             EventKind::TaskStatus
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
             | EventKind::Notice
-            | EventKind::ApprovalDecided
             | EventKind::ReviewStarted
             | EventKind::ReviewFinished
             | EventKind::CouncilStarted
@@ -658,6 +671,12 @@ impl Actor {
 
     /// Stalls and the heartbeat; nothing while no attempt runs.
     fn tick(&mut self) {
+        for line in self
+            .user_waits
+            .due(Instant::now(), time::OffsetDateTime::now_utc())
+        {
+            self.tell(&line);
+        }
         if self.attempts.is_empty() {
             return;
         }
