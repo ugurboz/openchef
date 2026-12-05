@@ -648,6 +648,33 @@ fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
     })
 }
 
+/// #107 item 2: the status line names Chef's model and effort, as `openchef chef
+/// status` does, and the economy step while Chef saves quota.
+#[test]
+fn status_line_shows_chefs_model_and_economy_step() {
+    let mut app = connected();
+    let chef = openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        model: Some("claude-opus".into()),
+        effort: Some("medium".into()),
+        ..openchef_api::ChefWire::default()
+    };
+    app.update(Msg::Chef(Box::new(chef.clone())));
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("◉ Chef claude-opus·medium idle"), "{shown}");
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        economy: Some("lower effort".into()),
+        effort: Some("low".into()),
+        ..chef
+    })));
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("◉ Chef claude-opus·low idle · saving quota: lower effort"),
+        "{shown}"
+    );
+}
+
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
 /// (no longer Chef's), it does.
 #[test]
