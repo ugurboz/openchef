@@ -1,0 +1,148 @@
+# Security notes
+
+What OpenChef protects and what it does not. Read this before you leave it running
+overnight. The numbers in brackets (D-0xx) point to [`decisions/log.md`](decisions/log.md),
+where each choice and its reason are written down.
+
+## The short version
+
+- OpenChef drives the agent CLIs (Claude Code, Codex, Antigravity) on your machine, as
+  you, with your logins. Without `--sandbox`, an agent can do what you can. Your
+  permission mode and rules decide what it may do without asking.
+- A few protections apply always, in every mode: the built-in invariants and your deny
+  rules.
+- `--sandbox` confines files, not the network. An agent in the sandbox can still send
+  data out.
+- Chef, the supervising agent, reads text that other agents wrote. Treat it as an
+  agent that can be talked into things. Its powers are limited for that reason.
+
+## Built-in invariants
+
+These cannot be turned off by any mode, rule or setting (architecture §9.2):
+
+- **Workspace:** no writes outside the task's workspace (its worktree, or the folder of
+  a folder task, D-049).
+- **OpenChef's own files:** agents may not read OpenChef's state and secrets in
+  `~/.openchef` (the daemon token, the store), and may not edit `.openchef`, `.git` or
+  `.claude` directories.
+- **Git history:** agents may not commit, push, reset, rebase, check out, switch,
+  merge, tag or delete branches. OpenChef owns the task's git history: it commits each
+  verified step and merges finished work through `openchef merge`.
+
+Your `deny` rules come right after the invariants and win over everything else.
+
+A known limit: Claude Code is driven in `acceptEdits` mode, where it does not ask
+OpenChef about every file edit. There, "no writes outside the workspace" relies on
+Claude Code's own working-directory boundary (D-007, D-008). `bypassPermissions` is
+allowed only in a worktree or the sandbox for that reason.
+
+## The OS sandbox (`--sandbox`)
+
+`--sandbox` runs each agent session confined by the operating system (D-028, D-032,
+D-036):
+
+| Platform | How | State in v0.1 |
+|---|---|---|
+| macOS | Seatbelt profile per session (`sandbox-exec`) | Available |
+| Linux | Landlock (and a seccomp deny list) applied by a helper before the agent starts | Available where the kernel enforces Landlock |
+| Windows | AppContainer inside the task's Job Object | Not yet (#117): `--sandbox` is refused |
+
+- **Fail closed:** when the sandbox cannot be enforced (an old kernel, an unsupported
+  platform), a `--sandbox` task is refused, and `openchef doctor` says why. It never
+  runs unconfined in silence.
+- **Not covered in v0.1: the network.** A sandboxed agent can still open connections.
+  For that reason, network commands stay *critical* in unattended mode (they are
+  deferred, see below). A Docker backend (v0.2, D-054) and network allowlists later
+  address this.
+- The sandbox does not replace the permission rules: the invariants and your deny
+  rules still decide first.
+
+## Unattended mode
+
+`--unattended` lets a pipeline finish while you are away (D-044). After you approve
+the plan, nothing waits for a person. Each request falls in one class:
+
+| What an agent does | Decision |
+|---|---|
+| Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
+| Network, package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
+| File edits outside the workspace; `git push` and other history changes | **Refused**: the invariants, away or not |
+| Asks you a question | Answered at once with "assume the most reasonable option and say which" |
+
+When you come back, `openchef report <task>` lists what was allowed, deferred and
+assumed. `openchef deferred approve <id>` lets the agent that asked do the deferred
+part then (D-052). The [user guide](user-guide.md#unattended-mode-let-a-pipeline-finish-while-you-are-away)
+has the details and the `[unattended]` settings.
+
+**`i_take_full_responsibility`** (D-055): a hidden setting in `[unattended]` that stops
+deferring critical requests. They are allowed and recorded as "allowed because the user
+took full responsibility". It is meant for a server or a throwaway machine. Even with
+it, the invariants, your deny rules, your ask rules and mode changes still defer or
+refuse. It is not in `openchef init`'s template or `--help`; the daemon log and
+`openchef doctor` warn while it is on. If you set it, everything an agent can do on
+that machine is your responsibility.
+
+## Chef reads text that agents wrote
+
+Chef is the agent that answers the others' permission requests and steers them
+(D-046). It decides from digests that the daemon writes: task state, recent tool calls,
+findings, quota. Those include summaries and commands that worker agents wrote, and in
+the office Chef also reads your conversations. A worker agent can therefore try to
+steer Chef with text (prompt injection). This is bounded:
+
+- **What reaches Chef:** routine and medium requests on the host, and any request of a
+  `--sandbox` task. A *critical* request on the host goes to you, not to Chef; in
+  `--unattended` it is deferred (D-046).
+- **Order of authority:** invariants and deny rules, then `allow` rules, then the risk
+  class, then Chef, then you. Chef can never allow what an invariant or a deny rule
+  refuses.
+- **Only OpenChef's tools:** Chef acts through a fixed list of tools: approve or deny
+  a request routed to it, message, restart or reassign an attempt, cancel a task, edit
+  a plan awaiting approval, notify you and name its successor. In the office it can
+  also talk to you, start tasks, approve plans and merge work (D-060, D-061). It cannot change permissions,
+  rules, budgets or its own authority. The daemon checks every call. Every call,
+  refused ones included, is recorded on the task with its reason.
+- **Consent is a recorded message** (D-061): Chef can approve a plan or merge work
+  (with `merge = "ask"`) only by naming a message *you* wrote after Chef presented that
+  task. Agent text cannot stand in for it. The report quotes the words Chef took as a
+  yes.
+- **Out of sight, not out of reach** (D-057): requests Chef is deciding do not open a
+  box, but `/approvals` and `openchef approvals` list them, and you can decide them
+  first.
+
+## Capability tokens on the daemon socket
+
+Agents run as your user, so they could connect to the daemon's socket like any client
+(D-048). To stop an agent from approving its own requests or controlling the daemon:
+
+- At every start, the daemon makes a new secret and writes a **user token** to
+  `~/.openchef/user.token` (owner-only). Only clients that can read it, the CLI and
+  the TUI, get full access.
+- Each agent session gets an **ask-only token** for its own task. With it, the session
+  can only ask for an approval for that task. It cannot decide one, start tasks or stop
+  the daemon.
+- Inside the sandbox an agent cannot read `user.token`. A client without the token is
+  refused. `openchef daemon stop` keeps that refusal (#194): it stops a daemon by
+  signal only when the daemon wrote no token at all (an OpenChef from before tokens,
+  #137).
+- Limit: an agent that runs **unsandboxed** in `bypassPermissions` can read the token
+  file, as it can read anything you can.
+
+## Usage probes
+
+To route work by how much quota is left, OpenChef can ask the providers for your
+usage (architecture §10.2):
+
+- The probes read the logins that Claude Code and Codex stored on your machine. They
+  only read them: they never refresh, store or send them anywhere but the provider.
+- They call usage endpoints that are **undocumented**, which may change or be
+  disallowed at any time. A response with an unexpected shape switches that probe off.
+- `openchef init` explains this and asks before turning them on. Turn them off at any
+  time with `openchef quota probes off`, or `quota.probes = false` in `config.toml`.
+
+## Reporting a vulnerability
+
+Please do not open a public issue for a security problem. Use GitHub's private
+vulnerability report ("Report a vulnerability" on the repository's **Security** tab).
+If it is not available, write to **iletisim.ugurboz@gmail.com**. Say what you found,
+how to reproduce it, and which version (`openchef version`) you used.
