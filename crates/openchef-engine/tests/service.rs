@@ -3255,8 +3255,8 @@ impl Env {
                 move |t: &Task,
                       a: &Agent,
                       _: openchef_core::AttemptRole,
-                      granted: Option<&Approval>| {
-                    let granted = granted.map(|g| g.summary.clone());
+                      granted: Option<&openchef_store::Resume>| {
+                    let granted = granted.map(|g| g.approval.summary.clone());
                     grants.lock().unwrap().push(granted.clone());
                     Ok(SessionSpec {
                         dir: PathBuf::new(),
