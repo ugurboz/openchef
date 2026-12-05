@@ -24,7 +24,8 @@ These cannot be turned off by any mode, rule or setting (architecture §9.2):
   a folder task, D-049).
 - **OpenChef's own files:** agents may not read OpenChef's state and secrets in
   `~/.openchef` (the daemon token, the store), and may not edit `.openchef`, `.git` or
-  `.claude` directories.
+  `.claude` directories. A command that reads a folder holding those files (`grep -r
+  token ~`) never runs without your approval, whatever the mode or rules say.
 - **Git history:** agents may not commit, push, reset, rebase, check out, switch,
   merge, tag or delete branches. OpenChef owns the task's git history: it commits each
   verified step and merges finished work through `openchef merge`.
