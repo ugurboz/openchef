@@ -121,6 +121,10 @@ Agents run as your user, so they could connect to the daemon's socket like any c
 - Each agent session gets an **ask-only token** for its own task. With it, the session
   can only ask for an approval for that task. It cannot decide one, start tasks or stop
   the daemon.
+- A session's token reaches its CLI in a config file that only that session can
+  read: beside its log in `~/.openchef` (Chef's in `~/.openchef/chef`), or in its
+  own private temp folder when it runs in the sandbox. It is owner-only on Unix and
+  removed when the session closes; it never goes in the shared system temp folder.
 - Inside the sandbox an agent cannot read `user.token`. A client without the token is
   refused. `openchef daemon stop` keeps that refusal (#194): it stops a daemon by
   signal only when the daemon wrote no token at all (an OpenChef from before tokens,
