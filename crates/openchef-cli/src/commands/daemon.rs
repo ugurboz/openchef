@@ -170,10 +170,12 @@ async fn stop(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<
             report(out, json, &json!({"running": false}), "daemon not running")?;
             return Ok(exit::OK);
         }
-        Err(
-            refused
-            @ (openchef_api::Error::OldDaemon { .. } | openchef_api::Error::Unauthorized(_)),
-        ) => return stop_refusing(out, paths, json, &refused).await,
+        // Only a daemon that wrote no token is older than tokens. A token this client
+        // cannot read or that the daemon refuses (an agent in the sandbox) keeps its
+        // error: the tokens keep agents from controlling the daemon (D-048, #194).
+        Err(refused @ openchef_api::Error::OldDaemon { .. }) => {
+            return stop_refusing(out, paths, json, &refused).await;
+        }
         Err(e) => return Err(e.into()),
     };
     stop_through(out, json, c).await
@@ -198,7 +200,7 @@ async fn stop_through(out: &mut dyn Write, json: bool, c: Client) -> anyhow::Res
     Ok(exit::OK)
 }
 
-/// Stops a daemon that refuses this client (#137): one from before tokens still takes
+/// Stops a daemon that wrote no user token (#137): one from before tokens still takes
 /// a connection without a token; otherwise the daemon holding the lock is asked to
 /// stop by signal, and only when this user owns it.
 async fn stop_refusing(
