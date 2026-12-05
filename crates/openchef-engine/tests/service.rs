@@ -2523,6 +2523,8 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
         "majors and nits only go to the report"
     );
     assert_eq!(e.store.steps(&id).await.unwrap().len(), 2, "no fix step");
+    // The store has `done` before the event is published (#190).
+    wait_for(async || done(&events_of(&s, &id, EventKind::TaskStatus).await)).await;
     let statuses: Vec<String> = events_of(&s, &id, EventKind::TaskStatus)
         .await
         .into_iter()
