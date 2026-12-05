@@ -2801,16 +2801,24 @@ pub(crate) mod tests {
         theirs.await.unwrap();
 
         let (late, waiting) = d.ask(ApprovalKind::Command, true).await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        // Past Chef's 2 s window the request is handed to the user: wait for that, not
+        // for a fixed time a loaded runner may overrun (#187).
         let open = openchef_store::ApprovalFilter {
             pending: true,
             ..openchef_store::ApprovalFilter::default()
         };
-        let now = d.s.approvals(open).await.unwrap();
-        assert!(
-            now.iter().any(|a| a.id == late && !a.chef),
-            "handed to the user: {now:?}"
-        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let now = d.s.approvals(open.clone()).await.unwrap();
+            if now.iter().any(|a| a.id == late && !a.chef) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "handed to the user: {now:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let too_late = d
             .hands
             .act("approve", json!({"request": late, "reason": "fine"}))
