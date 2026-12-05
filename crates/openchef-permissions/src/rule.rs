@@ -126,6 +126,31 @@ impl Rule {
         self.specifier == s.line()
     }
 
+    /// Whether a deny, ask or critical rule covers one simple command: it matches the
+    /// words as written ([`Self::matches_command`]) or the command as the system runs
+    /// it, which takes more spellings: `/bin/rm` and `rm.exe` are `rm`, and `git -C dir
+    /// push` is `git push`. A git command whose subcommand cannot be told (an unknown
+    /// global option, or `-c`, which can define an alias) is covered by every `git`
+    /// rule. Allow rules never use this: a program elsewhere on disk is not the one
+    /// the user allowed.
+    pub(crate) fn guards_command(&self, s: &Simple) -> bool {
+        if self.matches_command(s) {
+            return true;
+        }
+        let want_program = self
+            .specifier
+            .split_whitespace()
+            .next()
+            .map(|w| program_name(w.trim_end_matches(":*")));
+        match command_words(&s.args) {
+            Some(words) => self.matches_command(&Simple {
+                args: words,
+                ..s.clone()
+            }),
+            None => want_program.as_deref() == Some("git"),
+        }
+    }
+
     /// Whether a file rule matches the absolute path `p`. Patterns follow Claude Code:
     /// `//abs` is absolute, `~/x` is under home, `/x` is relative to the project root and
     /// `x` or `./x` to the working directory; OpenChef agents work in a worktree with
@@ -287,6 +312,99 @@ fn segment_match(pattern: &str, name: &str) -> bool {
         }
     }
     p[pi..].iter().all(|c| *c == '*')
+}
+
+/// Where file names compare case-insensitively (macOS, Windows).
+const FOLD_CASE: bool = cfg!(any(target_os = "macos", windows));
+
+/// The program a command word runs, by name: without its folder, a leading `\`, or
+/// Windows' `.exe`, and lower-cased where file names ignore case.
+pub(crate) fn program_name(word: &str) -> String {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let base = if FOLD_CASE {
+        base.to_lowercase()
+    } else {
+        base.to_owned()
+    };
+    match base.strip_suffix(".exe") {
+        Some(stem) if !stem.is_empty() => stem.to_owned(),
+        Some(_) | None => base,
+    }
+}
+
+/// Git's options before the subcommand, and whether each takes a value.
+const GIT_GLOBAL: &[(&str, bool)] = &[
+    ("-C", true),
+    ("--git-dir", true),
+    ("--work-tree", true),
+    ("--namespace", true),
+    ("--super-prefix", true),
+    ("--attr-source", true),
+    ("--list-cmds", true),
+    ("-p", false),
+    ("--paginate", false),
+    ("-P", false),
+    ("--no-pager", false),
+    ("--bare", false),
+    ("--no-replace-objects", false),
+    ("--no-lazy-fetch", false),
+    ("--no-optional-locks", false),
+    ("--no-advice", false),
+    ("--literal-pathspecs", false),
+    ("--glob-pathspecs", false),
+    ("--noglob-pathspecs", false),
+    ("--icase-pathspecs", false),
+];
+
+/// Options that make git print something and stop: no subcommand runs.
+const GIT_INFO: &[&str] = &[
+    "--version",
+    "-v",
+    "--help",
+    "-h",
+    "--html-path",
+    "--man-path",
+    "--info-path",
+    "--exec-path",
+];
+
+/// A command's words as the system runs it: the program by name ([`program_name`]),
+/// and for git the subcommand right after it, its global options dropped. `None` for
+/// a git command whose subcommand cannot be told ([`git_subcommand`]).
+pub(crate) fn command_words(args: &[String]) -> Option<Vec<String>> {
+    let (first, rest) = args.split_first()?;
+    let program = program_name(first);
+    let from = if program == "git" {
+        git_subcommand(rest)?
+    } else {
+        0
+    };
+    let rest = rest.get(from..).unwrap_or_default();
+    Some(
+        std::iter::once(program)
+            .chain(rest.iter().cloned())
+            .collect(),
+    )
+}
+
+/// Where git's subcommand is among its arguments, after the global options (`-C dir`,
+/// `--no-pager` …); the end when an option such as `--version` stops git first. `None`
+/// when it cannot be told: an option git does not document, or `-c`/`--config-env`,
+/// which can turn any name into an alias.
+pub(crate) fn git_subcommand(args: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
+        if GIT_INFO.contains(&a.as_str()) {
+            return Some(args.len());
+        }
+        let (option, attached) = match a.split_once('=') {
+            Some((o, _)) if a.starts_with("--") => (o, true),
+            _ => (a.as_str(), false),
+        };
+        let takes_value = GIT_GLOBAL.iter().find(|(o, _)| *o == option)?.1;
+        i += if takes_value && !attached { 2 } else { 1 };
+    }
+    (i <= args.len()).then_some(i)
 }
 
 /// Whether `p` is `dir` or below it, lexically.

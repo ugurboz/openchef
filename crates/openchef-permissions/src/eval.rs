@@ -288,7 +288,9 @@ impl Evaluator {
     /// One simple command of a line.
     fn simple(&self, s: &Simple) -> Step {
         let matches = |r: &Rule| r.matches_tool("Bash") && r.matches_command(s);
-        if let Some(r) = first(&self.invariant, matches) {
+        // Refusing and asking rules also see the command as the system runs it.
+        let guards = |r: &Rule| r.matches_tool("Bash") && r.guards_command(s);
+        if let Some(r) = first(&self.invariant, guards) {
             return Step::Deny(Verdict::by(
                 Decision::Deny,
                 format!("invariant: {}", r.raw),
@@ -298,7 +300,7 @@ impl Evaluator {
                 ),
             ));
         }
-        if let Some(r) = first(&self.policy.deny, matches) {
+        if let Some(r) = first(&self.policy.deny, guards) {
             return Step::Deny(Verdict::by(
                 Decision::Deny,
                 r.raw.clone(),
@@ -319,7 +321,7 @@ impl Evaluator {
                 return Step::Deny(v);
             }
         }
-        if let Some(r) = first(&self.policy.ask, matches) {
+        if let Some(r) = first(&self.policy.ask, guards) {
             let v = Verdict::by(
                 Decision::Ask,
                 r.raw.clone(),
