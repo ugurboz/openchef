@@ -60,6 +60,17 @@ pub(crate) fn start_token(pid: u32) -> Result<u64, Error> {
         .map_err(|source| Error::StartToken { pid, source })
 }
 
+/// The effective user owning `pid` (the owner of `/proc/<pid>`), or `None` when no
+/// such process exists.
+pub(crate) fn owner(pid: u32) -> io::Result<Option<libc::uid_t>> {
+    use std::os::unix::fs::MetadataExt as _;
+    match std::fs::metadata(format!("/proc/{pid}")) {
+        Ok(m) => Ok(Some(m.uid())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn probe(pid: u32) -> Result<Option<Probe>, Error> {
     match read_stat(pid) {
         Ok((token, state)) => Ok(Some(Probe {

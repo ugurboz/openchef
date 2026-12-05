@@ -2523,6 +2523,8 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
         "majors and nits only go to the report"
     );
     assert_eq!(e.store.steps(&id).await.unwrap().len(), 2, "no fix step");
+    // The store has `done` before the event is published (#190).
+    wait_for(async || done(&events_of(&s, &id, EventKind::TaskStatus).await)).await;
     let statuses: Vec<String> = events_of(&s, &id, EventKind::TaskStatus)
         .await
         .into_iter()
@@ -3253,8 +3255,8 @@ impl Env {
                 move |t: &Task,
                       a: &Agent,
                       _: openchef_core::AttemptRole,
-                      granted: Option<&Approval>| {
-                    let granted = granted.map(|g| g.summary.clone());
+                      granted: Option<&openchef_store::Resume>| {
+                    let granted = granted.map(|g| g.approval.summary.clone());
                     grants.lock().unwrap().push(granted.clone());
                     Ok(SessionSpec {
                         dir: PathBuf::new(),
@@ -3372,7 +3374,8 @@ async fn deferred_approve_resumes_verifies_and_commits() {
     assert!(
         approved.status == ApprovalStatus::Allowed
             && approved.decided_by == Some(DecidedBy::User)
-            && approved.answer.as_deref() == Some("critical: network\nApproved by the user."),
+            && approved.answer.as_deref() == Some("critical: network\nApproved by the user.")
+            && approved.resumed,
         "{approved:?}"
     );
     wait_for(async || {
