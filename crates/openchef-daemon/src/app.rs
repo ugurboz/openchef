@@ -244,6 +244,16 @@ fn start_chef(
     )
 }
 
+/// Checks a pipeline's verification commands with the task's policy and the risk
+/// classes (#206).
+fn verify_check(
+    policies: &Policies,
+    classes: &openchef_permissions::Classes,
+) -> openchef_engine::CheckVerify {
+    let (policies, classes) = (policies.clone(), classes.clone());
+    Arc::new(move |t: &Task, command: &str| policies.check_verify(t, &classes, command))
+}
+
 /// The unattended risk classes, checked once at start: a bad rule must not surface
 /// only when a task is away. The daemon log warns while the user has taken full
 /// responsibility (D-055).
@@ -300,6 +310,7 @@ fn build(
         (exe.clone(), tokens.chef()),
         (&cell, &chat_cell),
     );
+    let check_verify = verify_check(&policies, &classes);
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
         exe: exe.clone(),
@@ -329,6 +340,7 @@ fn build(
     engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
+    engine.check_verify = Some(check_verify);
     engine.pool_exhausted = Some({
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
