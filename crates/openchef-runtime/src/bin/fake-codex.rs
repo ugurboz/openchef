@@ -140,6 +140,16 @@ impl Fake {
                     self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": before, "status": "interrupted"}}));
                     std::thread::sleep(std::time::Duration::from_millis(300));
                 }
+                if self.scenario == "slowstart" {
+                    // turn/start in flight until the test opens the gate (the request log
+                    // path with a `gate` extension), so it can cancel the turn meanwhile.
+                    let log = std::env::var("OPENCHEF_FAKE_LOG").unwrap_or_default();
+                    let gate = std::path::Path::new(&log).with_extension("gate");
+                    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                    while !gate.exists() && std::time::Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                }
                 self.reply(id, json!({"turn": {"id": turn, "status": "inProgress"}}));
                 if self.scenario == "fastfail" {
                     self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": turn, "status": "failed",
@@ -236,7 +246,7 @@ impl Fake {
                     self.notify("item/agentMessage/delta", json!({"threadId": thread, "turnId": turn, "itemId": "msg", "delta": i.to_string()}));
                 }
             }
-            // "hang": wait for turn/interrupt (handled in `handle`).
+            // "hang", "slowstart": wait for turn/interrupt (handled in `handle`).
             _ => {}
         }
     }
