@@ -131,6 +131,17 @@ pub enum Error {
     /// The daemon refused the connection's token (D-048).
     #[error("api: {0}")]
     Unauthorized(String),
+    /// A daemon answers on the socket but wrote no user token: it was started by an
+    /// OpenChef from before tokens (R7.0), typically still running after an upgrade
+    /// (#137).
+    #[error(
+        "api: the running daemon is from an older OpenChef (it wrote no {}); run `openchef daemon stop`",
+        token.display()
+    )]
+    OldDaemon {
+        /// The token file that is missing.
+        token: std::path::PathBuf,
+    },
     /// This platform has no daemon socket yet (Windows: R3.3).
     #[error("api: the daemon socket is not available on this platform yet")]
     Unsupported,

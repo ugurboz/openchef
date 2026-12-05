@@ -27,9 +27,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::NotRunning`], [`Error::VersionMismatch`], [`Error::Unauthorized`]
-    /// (the token file cannot be read, e.g. inside an agent's sandbox), or a failed
-    /// call.
+    /// [`Error::NotRunning`], [`Error::VersionMismatch`], [`Error::OldDaemon`] (a
+    /// daemon answers but there is no token file), [`Error::Unauthorized`] (the token
+    /// file cannot be read, e.g. inside an agent's sandbox), or a failed call.
     pub async fn dial(socket: &Path, client: &str) -> Result<Self, Error> {
         let connection = dial(socket, Options::default()).await?;
         let token = match user_token(socket) {
@@ -40,6 +40,17 @@ impl Client {
             }
         };
         Self::handshake(connection, client, Some(token)).await
+    }
+
+    /// Connects without a token. Only a daemon from before tokens (R7.0) accepts it:
+    /// `openchef daemon stop` uses it to stop one (#137).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::dial`]; [`Error::Unauthorized`] from a daemon that wants a token.
+    pub async fn dial_without_token(socket: &Path, client: &str) -> Result<Self, Error> {
+        let connection = dial(socket, Options::default()).await?;
+        Self::handshake(connection, client, None).await
     }
 
     /// Connects with a task's ask-only token (`mcp ask-user`, D-048).
@@ -153,6 +164,11 @@ fn user_token(socket: &Path) -> Result<String, Error> {
     std::fs::read_to_string(&path)
         .map(|t| t.trim().to_owned())
         .map_err(|e| {
+            // The socket answered, so a daemon runs: one that writes no token is older
+            // than tokens. A file that exists but cannot be read is another user's.
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return Error::OldDaemon { token: path.clone() };
+            }
             Error::Unauthorized(format!(
                 "cannot read the daemon token {}: {e} (only the user who started the daemon can use it)",
                 path.display()

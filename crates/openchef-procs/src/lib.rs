@@ -44,6 +44,28 @@ pub fn alive(id: &Identity) -> Result<bool, Error> {
     Ok(sys::probe(id.pid)?.is_some_and(|p| p.running && p.token == id.start_token))
 }
 
+/// What [`terminate_own`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Terminate {
+    /// SIGTERM was sent.
+    Sent,
+    /// No such process.
+    NotRunning,
+    /// Another user owns the process: nothing was sent.
+    OtherUser,
+}
+
+/// Asks the single process `pid` to stop (SIGTERM), only if the current user owns it.
+/// `openchef daemon stop` uses it on a daemon that refuses this client (#137).
+///
+/// # Errors
+///
+/// When the process cannot be inspected or the signal fails.
+#[cfg(unix)]
+pub fn terminate_own(pid: u32) -> Result<Terminate, Error> {
+    sys::terminate_own(pid)
+}
+
 /// Force-kills the kill domain of `id` if that exact instance is still running. The daemon
 /// uses it at startup to remove processes left behind by a crashed instance. Returns
 /// whether anything was killed.
