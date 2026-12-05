@@ -165,6 +165,11 @@ async fn remember(
         }
         Err(e) => return Err(rpc_err(&e)),
     };
+    // The rule outlives the request: one already settled (expired, withdrawn, decided)
+    // must not leave a permanent rule behind its "settled" error.
+    if a.status != ApprovalStatus::Pending {
+        return Err(invalid(format!("request {id} is already {}", a.status)));
+    }
     if a.kind == ApprovalKind::Question || a.kind == ApprovalKind::ModeChange {
         return Err(invalid(format!(
             "request {id} is a {}, which is never remembered",
@@ -423,6 +428,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(asked.await.unwrap().status, ApprovalStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn a_settled_request_is_not_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, task) = running(dir.path()).await;
+        let settings = dir.path().join("settings.toml");
+        let (id, asked) = ask(&s, &task, &["Bash(npm test:*)"]).await;
+        decide(&s, json!({"id": id, "verdict": "deny"}), None)
+            .await
+            .unwrap();
+        assert_eq!(asked.await.unwrap().status, ApprovalStatus::Denied);
+        for params in [
+            json!({"id": id, "verdict": "allow", "remember": "project"}),
+            json!({"id": id, "verdict": "allow", "remember": "everything"}),
+        ] {
+            assert!(
+                decide(&s, params.clone(), Some(&settings)).await.is_err(),
+                "{params}"
+            );
+        }
+        let file = task.repo_root.join(openchef_permissions::LOCAL_SETTINGS);
+        assert!(!file.exists(), "a project rule was written");
+        assert!(!settings.exists(), "a user rule was written");
     }
 
     #[test]
