@@ -48,15 +48,15 @@ async fn bounded<T>(paths: &Paths, what: &str, f: impl std::future::Future<Outpu
     match tokio::time::timeout(Duration::from_secs(20), f).await {
         Ok(v) => v,
         Err(elapsed) => panic!(
-            "{what} did not answer in 20 s ({elapsed})\ndaemon log:\n{}\ndaemon threads:\n{}",
+            "{what} did not answer in 20 s ({elapsed})\ndaemon log:\n{}\ndaemon threads:\n{}\nthis test's threads:\n{}",
             daemon_log(paths),
-            daemon_threads(paths)
+            daemon_threads(paths),
+            threads(std::process::id())
         ),
     }
 }
 
-/// The running daemon's thread stacks, found by the pid its lock file records:
-/// `sample` on macOS, `/proc` on Linux, the process line on Windows.
+/// The running daemon's thread stacks, found by the pid its lock file records.
 fn daemon_threads(paths: &Paths) -> String {
     let Some(pid) = std::fs::read_to_string(&paths.lock)
         .ok()
@@ -64,10 +64,30 @@ fn daemon_threads(paths: &Paths) -> String {
     else {
         return "no pid in the lock file".to_owned();
     };
+    threads(pid)
+}
+
+/// The thread stacks of `pid`: `sample` on macOS, `/proc` on Linux, the process line on
+/// Windows. The macOS runner refuses `sample` without root (#189), so it is retried
+/// through passwordless `sudo`, which CI runners have.
+fn threads(pid: u32) -> String {
     #[cfg(target_os = "macos")]
-    let out = std::process::Command::new("sample")
-        .args([&pid.to_string(), "2", "-mayDie"])
-        .output();
+    let out = {
+        let sample = |sudo: bool| {
+            let mut cmd = std::process::Command::new(if sudo { "sudo" } else { "sample" });
+            if sudo {
+                cmd.args(["-n", "sample"]);
+            }
+            cmd.args([&pid.to_string(), "2", "-mayDie"]).output()
+        };
+        match sample(false) {
+            // It may say "try running with `sudo`" and still exit 0.
+            Ok(o) if o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("sudo") => {
+                Ok(o)
+            }
+            _ => sample(true),
+        }
+    };
     #[cfg(target_os = "linux")]
     let out = std::process::Command::new("sh")
         .arg("-c")
