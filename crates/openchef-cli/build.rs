@@ -26,6 +26,15 @@ fn main() {
     println!("cargo:rustc-env=OPENCHEF_COMMIT_DATE={date}");
     println!("cargo:rustc-env=OPENCHEF_MODIFIED={modified}");
     println!("cargo:rustc-env=OPENCHEF_RUSTC={rustc_version}");
-    println!("cargo:rerun-if-changed=../../.git/HEAD");
-    println!("cargo:rerun-if-changed=../../.git/index");
+    // In a git worktree `.git` is a file, so ask git where HEAD and the index live;
+    // a fixed `../../.git/HEAD` never exists there and Cargo would rerun every build.
+    for file in ["HEAD", "index"] {
+        let path = output(
+            "git",
+            &["rev-parse", "--path-format=absolute", "--git-path", file],
+        );
+        if !path.is_empty() {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
 }
