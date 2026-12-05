@@ -306,11 +306,15 @@ impl Worktree {
     ///
     /// # Errors
     ///
-    /// When git fails.
+    /// [`Error::Invalid`] on the user's own folder (D-049): there a reset would also
+    /// revert the user's changes with no copy kept, so it is refused; undo takes a
+    /// snapshot and then restores. When git fails.
     pub async fn reset_to(&self, commit: &str) -> Result<(), Error> {
         if self.in_place {
-            // The user's folder: only what the task added goes (D-049).
-            return self.restore(commit).await;
+            return Err(Error::Invalid(format!(
+                "{} is the user's own folder: a reset there would lose changes, take a snapshot and restore instead",
+                self.path.display()
+            )));
         }
         let target = format!("{commit}^{{commit}}");
         self.git
