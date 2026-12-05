@@ -856,6 +856,44 @@ fn a_daemon_without_a_token_is_named_as_older() {
     thread.join().unwrap();
 }
 
+/// #194: a token this client cannot read (as for an agent in the sandbox) is refused,
+/// and `daemon stop` keeps that error instead of stopping the daemon another way.
+#[cfg(unix)]
+#[test]
+fn stop_with_an_unreadable_token_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    let (shutdown, thread) = start_daemon(
+        &paths,
+        &FakeRuntime::new("claude", []),
+        None,
+        &QuotaSlot::default(),
+    );
+    wait_for_socket(&paths);
+    let mode = |m: u32| {
+        std::fs::set_permissions(&paths.token, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o000);
+    // root reads any file: there is nothing to refuse then.
+    if std::fs::read(&paths.token).is_err() {
+        let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+        assert!(
+            code != exit::OK
+                && err.contains("cannot read the daemon token")
+                && !err.contains("signal"),
+            "stop: {err}"
+        );
+    }
+    mode(0o600);
+    let (code, out, err) = cli_with(&deps, &["daemon", "status"]);
+    assert_eq!(code, exit::OK, "the daemon still answers: {out}{err}");
+    shutdown.cancel();
+    thread.join().unwrap();
+}
+
 impl CliEnv {
     /// Polls `openchef approvals --json` until one request waits and returns it.
     fn wait_pending(&self) -> Approval {
