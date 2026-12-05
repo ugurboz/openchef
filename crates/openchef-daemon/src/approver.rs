@@ -643,6 +643,7 @@ mod tests {
                     expires_at: OffsetDateTime::UNIX_EPOCH,
                     decided_at: None,
                     chef: req.chef,
+                    resumed: false,
                 }),
             };
             self.asked
@@ -674,6 +675,7 @@ mod tests {
                     expires_at: OffsetDateTime::UNIX_EPOCH,
                     decided_at: Some(OffsetDateTime::UNIX_EPOCH),
                     chef: false,
+                    resumed: false,
                 }),
             };
             self.recorded
@@ -1094,6 +1096,7 @@ mod tests {
             expires_at: OffsetDateTime::UNIX_EPOCH,
             decided_at: None,
             chef: false,
+            resumed: false,
         }
     }
 

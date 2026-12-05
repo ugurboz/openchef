@@ -172,6 +172,7 @@ impl Store {
             a.answer = Some(answer);
             a.decided_by = Some(DecidedBy::User);
             a.decided_at = Some(at);
+            a.resumed = true;
             Ok(Resume {
                 approval: a,
                 attempt,
