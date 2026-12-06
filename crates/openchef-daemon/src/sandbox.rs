@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use openchef_config::Paths;
 use openchef_core::Task;
+use openchef_gitws::linked_git_dirs;
 use openchef_procs::Confine;
 use openchef_sandbox::{AgentCli, Policy, agent_state, private_dir, sandbox_env, wrap};
 
@@ -38,21 +39,6 @@ fn cli(runtime: &str) -> Option<AgentCli> {
         "agy" => Some(AgentCli::Agy),
         _ => None,
     }
-}
-
-/// The worktree's git directories: its own admin directory (index, HEAD; writable)
-/// and the repository's common directory (objects, refs, config; read-only). A linked
-/// worktree's `.git` is a file `gitdir: <common>/worktrees/<name>`.
-fn git_dirs(worktree: &Path) -> Option<(PathBuf, PathBuf)> {
-    let text = std::fs::read_to_string(worktree.join(".git")).ok()?;
-    let admin = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-    let admin = if admin.is_absolute() {
-        admin
-    } else {
-        worktree.join(admin)
-    };
-    let common = admin.parent()?.parent()?.to_path_buf();
-    Some((admin, common))
 }
 
 /// The owner of `home`: names Claude's per-user temp directory without `unsafe`.
@@ -93,9 +79,15 @@ impl Sandboxes {
         let cache = private_dir(&sandbox.join("cache").join(repo)).map_err(|e| e.to_string())?;
         let mut writable = vec![worktree.clone(), temp.clone(), cache.clone()];
         let mut readable = Policy::toolchains(&self.home);
-        if let Some((admin, common)) = git_dirs(worktree) {
-            writable.push(admin);
-            readable.push(common);
+        // The worktree's own admin directory (index, HEAD) is writable and the
+        // repository's common directory (objects, refs, config) readable. Both come
+        // from the user's repository, never from the worktree's `.git` file: the agent
+        // can rewrite that file, and the sandbox would then open whatever it names.
+        if t.workspace == openchef_core::Workspace::Git
+            && let Some(dirs) = linked_git_dirs(&t.repo_root, worktree)
+        {
+            writable.push(dirs.admin);
+            readable.push(dirs.common);
         }
         let policy = Policy {
             home: self.home.clone(),
@@ -192,21 +184,53 @@ pub fn check_methods(
 mod tests {
     use openchef_config::Paths;
 
-    use super::{Sandboxes, git_dirs, with_env};
+    use super::{Sandboxes, with_env};
     use crate::policy::tests::test_task;
 
+    /// The git directories come from the task's repository: a worktree whose `.git`
+    /// file names another directory does not get that directory.
     #[test]
-    fn git_dirs_of_a_linked_worktree() {
+    fn git_dirs_come_from_the_repository() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let ws = dir.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("{e}"));
-        let admin = dir.path().join("repo/.git/worktrees/t1");
-        std::fs::write(ws.join(".git"), format!("gitdir: {}\n", admin.display()))
-            .unwrap_or_else(|e| panic!("{e}"));
-        let (a, common) = git_dirs(&ws).unwrap_or_else(|| panic!("no git dirs"));
-        assert_eq!(a, admin);
-        assert_eq!(common, dir.path().join("repo/.git"));
-        assert!(git_dirs(dir.path()).is_none(), "not a worktree");
+        let paths = Paths::in_home(&dir.path().join("oc")).unwrap_or_else(|e| panic!("{e}"));
+        let repo = dir.path().join("repo");
+        let ws = paths.worktrees.join("repo-1").join("t");
+        let admin = repo.join(".git/worktrees/t");
+        for d in [&ws, &admin] {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let write = |p: std::path::PathBuf, s: String| {
+            std::fs::write(p, s).unwrap_or_else(|e| panic!("{e}"));
+        };
+        write(
+            admin.join("gitdir"),
+            format!("{}\n", ws.join(".git").display()),
+        );
+        let hostile = dir.path().join("startup/x/y");
+        write(ws.join(".git"), format!("gitdir: {}\n", hostile.display()));
+        let s = Sandboxes {
+            exe: "/bin/openchef".into(),
+            home: dir.path().to_path_buf(),
+            paths: paths.clone(),
+            private: vec![paths.state.clone()],
+        };
+        let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
+        t.repo_root = repo.clone();
+        let (policy, _) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
+        assert!(policy.writable.contains(&admin), "{:?}", policy.writable);
+        assert!(policy.readable.contains(&repo.join(".git")));
+        for p in policy.writable.iter().chain(&policy.readable) {
+            assert!(
+                !hostile.starts_with(p),
+                "{} opened from the .git file",
+                p.display()
+            );
+        }
+        // A worktree the repository does not record gets no git directory at all.
+        write(admin.join("gitdir"), "/elsewhere/.git\n".into());
+        let (policy, _) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!policy.writable.contains(&admin));
+        assert!(!policy.readable.contains(&repo.join(".git")));
     }
 
     #[test]
@@ -297,6 +321,7 @@ mod tests {
             private: vec![paths.state.clone()],
         };
         let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
+        t.repo_root = repo.clone();
         t.backend = openchef_core::Backend::Sandbox;
         let (confine, env) = s.verify(&t).unwrap_or_else(|e| panic!("{e}"));
         let sh = |script: &str| {

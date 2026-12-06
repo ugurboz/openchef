@@ -683,3 +683,94 @@ async fn diff_from_shows_the_committed_task() {
     assert!(d.contains("+first") && d.contains("+second"), "{d}");
     assert!(wt.diff_from(&base, 10).await.unwrap().len() <= 10);
 }
+
+/// A hook script at `dir/name` that writes `marker` when git runs it.
+fn hook(dir: &Path, name: &str, marker: &Path) {
+    let marker = marker.to_string_lossy().replace('\\', "/");
+    write(
+        &dir.join(name),
+        &format!("#!/bin/sh\necho ran > \"{marker}\"\n"),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// The admin directory comes from the repository, not from the worktree's `.git` file,
+/// which the agent can rewrite.
+#[tokio::test]
+async fn linked_git_dirs_come_from_the_repository() {
+    let mut f = new_repo().await;
+    let (wt, _) = new_worktree(&mut f).await;
+    let common = f.repo.root.join(".git");
+    let want = crate::linked_git_dirs(&f.repo.root, &wt.path).unwrap();
+    assert!(crate::worktree::same_path(&want.common, &common));
+    assert!(want.admin.starts_with(want.common.join("worktrees")));
+    let elsewhere = tempfile::tempdir().unwrap();
+    write(
+        &wt.path.join(".git"),
+        &format!("gitdir: {}\n", elsewhere.path().join("x/y").display()),
+    );
+    assert_eq!(
+        crate::linked_git_dirs(&f.repo.root, &wt.path),
+        Some(want),
+        "followed the .git file"
+    );
+    let plain = elsewhere.path().join("plain");
+    write(
+        &plain.join(".git"),
+        &format!("gitdir: {}\n", common.join("worktrees").display()),
+    );
+    assert_eq!(crate::linked_git_dirs(&f.repo.root, &plain), None);
+}
+
+/// The daemon's git in a task worktree follows neither a rewritten `.git` file nor any
+/// hook: the step commit lands on the task's branch in the user's repository, and no
+/// hook (the repository's own, or one the redirected git directory names) runs.
+#[tokio::test]
+async fn worktree_git_is_pinned_and_runs_no_hooks() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let marker = scratch.path().join("marker");
+    // The repository's own post-commit hook: `commit --no-verify` still runs it.
+    hook(
+        &f.repo.root.join(".git").join("hooks"),
+        "post-commit",
+        &marker,
+    );
+    write(&wt.path.join("first.txt"), "x\n");
+    wt.commit_step(&base, &step(1, "opus", "claude-max"))
+        .await
+        .unwrap();
+    assert!(!marker.exists(), "the repository's post-commit hook ran");
+    // A git directory the agent controls, with hooks of its own.
+    let evil = scratch.path().join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    must(&f.git, &evil, &["init", "--quiet"]).await;
+    let hooks = scratch.path().join("hooks");
+    hook(&hooks, "post-commit", &marker);
+    must(
+        &f.git,
+        &evil,
+        &["config", "core.hooksPath", &hooks.to_string_lossy()],
+    )
+    .await;
+    write(
+        &wt.path.join(".git"),
+        &format!("gitdir: {}\n", evil.join(".git").display()),
+    );
+    write(&wt.path.join("feature.txt"), "x\n");
+    let sha = wt
+        .commit_step(&base, &step(2, "opus", "claude-max"))
+        .await
+        .unwrap();
+    assert!(!marker.exists(), "the redirected git directory's hook ran");
+    assert_eq!(
+        must(&f.git, &f.repo.root, &["rev-parse", "openchef/k3m9x2q7ab"]).await,
+        sha,
+        "the commit did not land on the task's branch"
+    );
+}
