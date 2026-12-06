@@ -16,8 +16,9 @@ use time::format_description::well_known::Rfc3339;
 use crate::cli::{LogsArgs, PipelineArgs, RunArgs, StatusArgs, TaskArgs};
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, launch, report};
 use crate::output::table;
-use crate::render::{Renderer, first_line, short_sha, since};
+use crate::render::{Renderer, since};
 use crate::{Deps, exit};
+use openchef_core::text::{first_line, short_sha};
 
 /// A change to one task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
