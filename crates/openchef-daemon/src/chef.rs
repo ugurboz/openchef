@@ -1948,8 +1948,11 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
         .await;
     match decided {
         Ok(_) => {}
-        Err(openchef_engine::service::Error::Settled { .. }) => {
-            return superseded(s, me, tool, id, &why).await;
+        Err(e @ openchef_engine::service::Error::Settled { .. }) => {
+            // Not the user's: Chef's own decision, held for the user (D-068), is final.
+            return superseded(s, me, tool, id, &why)
+                .await
+                .map_err(|_| e.to_string());
         }
         Err(e) => return Err(e.to_string()),
     }
