@@ -654,14 +654,19 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
 }
 
 /// How the TUI dials the daemon: like the task commands, starting it when it is not
-/// running (§3); errors are the user-facing text.
+/// running (§3), but only on the first dial. A redial after the daemon went away does
+/// not start it again, so `openchef daemon stop` is not undone by an open TUI; the TUI
+/// keeps redialing and reconnects once the daemon is started. Errors are the
+/// user-facing text.
 pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
     let (start, paths) = (deps.start_daemon.clone(), paths.clone());
+    let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     std::sync::Arc::new(move || {
         let (start, paths) = (start.clone(), paths.clone());
+        let first = first.swap(false, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
             match Client::dial(&paths.socket, CLIENT_NAME).await {
-                Err(openchef_api::Error::NotRunning) => {}
+                Err(openchef_api::Error::NotRunning) if first => {}
                 other => return other.map_err(|e| friendly(&e)),
             }
             match start {
@@ -673,4 +678,37 @@ pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
                 .map_err(|e| friendly(&e))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// The TUI starts a daemon that is not running only when it opens: a daemon gone
+    /// later (`openchef daemon stop`) stays stopped, and the TUI says so.
+    #[tokio::test]
+    async fn tui_starts_the_daemon_only_when_it_opens() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::in_home(home.path()).unwrap();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut deps = Deps::system();
+        let counted = Arc::clone(&starts);
+        deps.start_daemon = Some(Arc::new(move |_: &Paths| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let connect = tui_connect(&deps, &paths);
+        assert!(connect().await.is_err(), "no daemon in the test");
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            1,
+            "started when the TUI opens"
+        );
+        let again = connect().await.err().unwrap_or_default();
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "not started on a redial");
+        assert!(again.contains("not running"), "{again}");
+    }
 }
