@@ -970,21 +970,73 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
         o.transcript.lines()
     };
     let height = usize::from(stream.height);
-    // `back` counts from the end; scrolled all the way back, the first page shows.
-    let end = lines
-        .len()
-        .saturating_sub(o.back.min(lines.len()))
-        .max(height.min(lines.len()));
-    let start = end.saturating_sub(height);
     let shown: Vec<Line<'_>> = if lines.is_empty() {
         vec![Line::styled(
             "waiting for events…",
             Style::new().fg(Color::DarkGray),
         )]
     } else {
-        lines[start..end].to_vec()
+        page_of_rows(lines, o.back, height, usize::from(stream.width))
     };
     f.render_widget(Paragraph::new(shown), stream);
+}
+
+/// The rows shown of `lines` wrapped to `width` (#248): those ending with the line
+/// `back` lines from the end; scrolled all the way back, the first page. Only the
+/// lines near the page are wrapped.
+fn page_of_rows(
+    lines: &[Line<'static>],
+    back: usize,
+    height: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let end = lines.len().saturating_sub(back.min(lines.len()));
+    let mut rows = std::collections::VecDeque::new();
+    for l in lines[..end].iter().rev() {
+        if rows.len() >= height {
+            break;
+        }
+        for r in wrap_line(l, width).into_iter().rev() {
+            rows.push_front(r);
+        }
+    }
+    // Near the top the page fills with the lines after it.
+    for l in &lines[end..] {
+        if rows.len() >= height {
+            break;
+        }
+        rows.extend(wrap_line(l, width));
+    }
+    let skip = rows.len().saturating_sub(height);
+    let mut rows: Vec<_> = rows.into_iter().skip(skip).collect();
+    rows.truncate(height);
+    rows
+}
+
+/// `line` in rows of at most `width` characters, each span keeping its style.
+// shortcut: counts characters, not display columns (as `wrapped` does); a wide glyph
+// may still lose a column at the edge; measure with unicode-width if that shows.
+fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let mut rows = vec![Vec::new()];
+    let mut used = 0;
+    for span in &line.spans {
+        let mut chars = span.content.chars().peekable();
+        while chars.peek().is_some() {
+            if used == width {
+                rows.push(Vec::new());
+                used = 0;
+            }
+            let piece: String = chars.by_ref().take(width - used).collect();
+            used += piece.chars().count();
+            if let Some(row) = rows.last_mut() {
+                row.push(Span::styled(piece, span.style));
+            }
+        }
+    }
+    rows.into_iter()
+        .map(|spans| Line::from(spans).style(line.style))
+        .collect()
 }
 
 /// The opened task's status, kind and mode, branch and debate spending.
