@@ -100,6 +100,9 @@ impl Client {
 pub const METHOD_CONFIG_GET: &str = "config/get";
 /// Writes changed `/settings` values into `config.toml`, keeping the rest of the file.
 pub const METHOD_CONFIG_SET: &str = "config/set";
+/// Re-reads `config.toml` and applies the values that can change while the daemon runs
+/// (#148, D-071).
+pub const METHOD_CONFIG_RELOAD: &str = "config/reload";
 
 /// One pool's session limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,8 +113,8 @@ pub struct PoolLimitWire {
     pub max_concurrent: u32,
 }
 
-/// `config/get`'s result and `config/set`'s parameters and answer. The daemon reads
-/// the file when it starts, so a saved value applies after `openchef daemon stop`.
+/// `config/get`'s result and `config/set`'s parameters and answer. `config/set` only
+/// writes the file; `config/reload` then applies every value here without a restart.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigWire {
     /// Every pool's limit, in name order.
@@ -136,6 +139,19 @@ pub struct ConfigWire {
     pub sandbox: bool,
 }
 
+/// `config/reload`'s answer: the keys that changed, as dotted `config.toml` paths
+/// (`pools.claude-max.max_concurrent`, `chef.merge`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadWire {
+    /// Keys now in force; new limits apply to the next routing decision, running tasks
+    /// keep going.
+    #[serde(default)]
+    pub live: Vec<String>,
+    /// Keys that differ from the file but apply only after `openchef daemon stop`.
+    #[serde(default)]
+    pub restart: Vec<String>,
+}
+
 impl Client {
     /// The `/settings` values in `config.toml`.
     ///
@@ -153,5 +169,15 @@ impl Client {
     /// When the call fails or the configuration refuses a value (nothing is written).
     pub async fn set_config(&self, values: &ConfigWire) -> Result<ConfigWire, Error> {
         self.call(METHOD_CONFIG_SET, values).await
+    }
+
+    /// Re-reads `config.toml` and applies what can change live.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails or the file does not load (nothing changes then).
+    pub async fn reload_config(&self) -> Result<ReloadWire, Error> {
+        self.call(METHOD_CONFIG_RELOAD, &serde_json::json!({}))
+            .await
     }
 }
