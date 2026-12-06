@@ -1684,3 +1684,17 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `run`/`pipeline` take it too, with `--sandbox` / `--no-sandbox` to override.
 - **Consequences:** the status line always shows the mode. A sandboxed task on a
   machine that cannot sandbox is still refused, never run on the host (§21.3).
+
+## D-069 — Chef's `reassign` takes an agent or a runtime
+*2026-12-06 · maintainer decision (#107 item 6)*
+
+- **Context:** card R7.C2 named `reassign(step, runtime, reason)`, while the tool took
+  `agent` only. An exact agent fixes model, effort and pool; a runtime leaves the choice
+  to the router, which knows quota and capacity better than Chef's last digest.
+- **Decision:** `reassign` takes `task`, `attempt`, `reason` and **exactly one** of
+  `agent` (a configured agent) or `runtime` (`claude` | `codex` | `agy`). With `runtime`
+  the router picks the best agent of that runtime for the step, under the same pin,
+  reserve and capacity rules as any routing; when none fits, the tool is refused with
+  the router's reason. Neither or both is refused with a clear message.
+- **Consequences:** the router gains `route_runtime`; the recorded `chef_action` names
+  the agent the router chose.
