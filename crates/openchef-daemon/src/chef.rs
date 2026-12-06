@@ -3005,6 +3005,19 @@ pub(crate) mod tests {
             panic!("no running attempt");
         }
 
+        /// Records Chef's `start_task` for the desk's task: it becomes Chef's (#246).
+        async fn chef_started(&self) {
+            self.s
+                .chef_action(
+                    &self.task.id,
+                    "opus",
+                    "start_task",
+                    "for conversation 1: test",
+                )
+                .await
+                .unwrap();
+        }
+
         async fn actions(&self) -> Vec<String> {
             let (past, sub) = self.s.watch(&self.task.id, true).await.unwrap();
             self.s.unwatch(&sub);
@@ -3069,6 +3082,27 @@ pub(crate) mod tests {
                     .text
                     .contains("\"claude\" is not configured; use one of: opus, gpt"),
             "{ghost:?}"
+        );
+        let task = d.task.id.to_string();
+        let users = d
+            .hands
+            .act("cancel", json!({"task": task, "reason": "loops"}))
+            .await;
+        assert!(
+            users.refused && users.text.contains("started by the user"),
+            "{users:?}"
+        );
+        d.chef_started().await;
+        let cancelled = d
+            .hands
+            .act("cancel", json!({"task": task, "reason": "loops"}))
+            .await;
+        assert!(!cancelled.refused, "{cancelled:?}");
+        let t = d.s.get(&d.task.id).await.unwrap().task;
+        assert_eq!(
+            t.reason.as_deref(),
+            Some("cancelled by Chef: loops"),
+            "a Chef cancel is not the user's"
         );
         d.close().await;
     }
@@ -3532,18 +3566,7 @@ pub(crate) mod tests {
             )
             .await;
         assert!(!told.refused, "{told:?}");
-        // #246: Chef cancels only a task it started.
-        let users = d
-            .hands
-            .act("cancel", json!({"task": task, "reason": "loops forever"}))
-            .await;
-        assert!(
-            users.refused && users.text.contains("started by the user"),
-            "{users:?}"
-        );
-        d.s.chef_action(&d.task.id, "opus", "start_task", "for conversation 1: test")
-            .await
-            .unwrap();
+        d.chef_started().await; // #246: Chef cancels only a task it started
         let cancelled = d
             .hands
             .act("cancel", json!({"task": task, "reason": "loops forever"}))
@@ -3551,11 +3574,6 @@ pub(crate) mod tests {
         assert!(!cancelled.refused, "{cancelled:?}");
         let t = d.s.get(&d.task.id).await.unwrap().task;
         assert_eq!(t.status, openchef_core::TaskStatus::Cancelled);
-        assert_eq!(
-            t.reason.as_deref(),
-            Some("cancelled by Chef: loops forever"),
-            "a Chef cancel is not the user's"
-        );
         let ghost_heir = d
             .hands
             .act(
@@ -3570,10 +3588,6 @@ pub(crate) mod tests {
             [
                 format!(
                     "message: attempt {attempt}: run the tests first (reason: it skipped them)"
-                ),
-                format!(
-                    "cancel: refused: task {task} was started by the user; only the user \
-                     cancels it: tell them with say or notify_user"
                 ),
                 "start_task: for conversation 1: test".to_owned(),
                 "cancel: loops forever".to_owned()
@@ -3602,7 +3616,6 @@ pub(crate) mod tests {
                 "chef reassign",
                 "chef message",
                 "chef message",
-                "chef cancel",
                 "opus start_task",
                 "chef cancel"
             ],
