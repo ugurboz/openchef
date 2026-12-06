@@ -398,6 +398,48 @@ async fn a_cancel_reaches_the_tap() {
     stop(&s).await;
 }
 
+/// Records the kinds of events a tap receives.
+#[derive(Default)]
+struct Kinds(std::sync::Mutex<Vec<EventKind>>);
+
+impl Sink for Kinds {
+    fn publish(&self, ev: Event) {
+        self.0.lock().unwrap().push(ev.kind);
+    }
+}
+
+/// #314: a permission request and its decision reach the daemon's taps, so Chef hears
+/// of the requests it must decide (D-046) and of the user's that wait (#172).
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_reach_the_tap() {
+    let e = env().await;
+    let seen = Arc::new(Kinds::default());
+    let tap = Arc::clone(&seen);
+    let s = e.service_deps(|d| d.tap = Some(tap));
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let t = s.run(e.run("hang")).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 1).await;
+    let res = ask(
+        &s,
+        chef_request(&t.id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let r = pending_one(&s, &t.id).await;
+    s.decide(r.id, ApprovalStatus::Allowed, None).await.unwrap();
+    asked(res).await;
+    let kinds = seen.0.lock().unwrap().clone();
+    assert!(
+        kinds.contains(&EventKind::ApprovalRequested)
+            && kinds.contains(&EventKind::ApprovalDecided),
+        "{kinds:?}"
+    );
+    s.cancel(&t.id).await.unwrap();
+    stop(&s).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn retry_after_attention() {
     let e = env().await;
