@@ -47,6 +47,8 @@ thiserror.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync"] }
 tokio-util.workspace = true
+# Values `/settings` writes into config.toml (R7.O6).
+toml.workspace = true
 
 # AF_UNIX listener for the daemon socket on Windows (R3.3): std and tokio have none.
 [target.'cfg(windows)'.dependencies]

@@ -3071,6 +3071,45 @@ async fn folder_admission_refusals_leave_nothing_behind() {
     stop(&s).await;
 }
 
+/// #206: two requests for one folder at once are admitted one at a time. The folder's
+/// shadow baseline takes a while, so both used to pass the "one active task per folder"
+/// check before either task was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_folder_requests_admit_one() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    for _ in 0..2 {
+        e.claude.push([Turn {
+            hang: true,
+            ..Turn::default()
+        }]);
+    }
+    let request = || RunRequest {
+        dir: dir.clone(),
+        ..e.run("work")
+    };
+    let (first, second) = tokio::join!(s.run(request()), s.run(request()));
+    let (admitted, refused) = match (first, second) {
+        (Ok(task), Err(err)) | (Err(err), Ok(task)) => (task, err.to_string()),
+        (first, second) => panic!("exactly one must be admitted: {first:?} {second:?}"),
+    };
+    assert!(refused.contains("is working in"), "{refused}");
+    assert_eq!(
+        e.store
+            .tasks(openchef_store::TaskFilter {
+                active: true,
+                limit: None,
+            })
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    s.cancel(&admitted.id).await.unwrap();
+    stop(&s).await;
+}
+
 /// Review of #102: a folder task that fails over continues in place. Nothing is
 /// reset: the first agent's unfinished work and what the user changed meanwhile stay,
 /// and the next agent is told so.

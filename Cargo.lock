@@ -1963,6 +1963,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "toml",
  "uds_windows",
 ]
 

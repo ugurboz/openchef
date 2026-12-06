@@ -35,7 +35,7 @@ fn api(e: &openchef_api::Error) -> anyhow::Error {
 
 /// Dials the daemon. With `deps` (commands that start work) a daemon that is not
 /// running is started first.
-async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
+pub(crate) async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
     match Client::dial(&paths.socket, CLIENT_NAME).await {
         Err(openchef_api::Error::NotRunning) if deps.is_some() => {}
         other => return other.map_err(Into::into),
@@ -45,6 +45,16 @@ async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
         None => drop(launch(paths).await?),
     }
     Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
+}
+
+/// Whether the task runs in the sandbox (D-067): `--sandbox` or `--no-sandbox`, else
+/// `[sandbox] default` (normal mode when the file does not load; the daemon reports
+/// that file's problems itself).
+pub(crate) fn sandbox_mode(paths: &Paths, args: &RunArgs) -> bool {
+    if args.sandbox || args.no_sandbox {
+        return args.sandbox;
+    }
+    openchef_config::Config::load(&paths.config).is_ok_and(|c| c.sandbox.default)
 }
 
 /// The one-line recommendation for `--unattended` without `--sandbox` (§21.3, R7.5),
