@@ -247,3 +247,10 @@ pub(crate) fn kill_orphan(pid: u32) -> Result<(), Error> {
         }),
     }
 }
+
+/// A dead leader leaves nothing behind on Windows: its job died with the earlier
+/// daemon's handle (`KILL_ON_JOB_CLOSE`).
+#[allow(clippy::unnecessary_wraps)] // the Unix version can fail
+pub(crate) fn kill_leaderless_group(_id: &crate::Identity) -> Result<bool, Error> {
+    Ok(false)
+}
