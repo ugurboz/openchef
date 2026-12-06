@@ -231,6 +231,11 @@ fn notification(method: &str, params: serde_json::Value) -> Option<Msg> {
         NOTIFY_EVENT => serde_json::from_value::<Event>(params)
             .ok()
             .map(|e| Msg::Event(Box::new(e))),
+        openchef_api::NOTIFY_CHAT_MESSAGE => {
+            serde_json::from_value::<openchef_api::MessageWire>(params)
+                .ok()
+                .map(|m| Msg::ChatMessage(Box::new(m)))
+        }
         NOTIFY_WATCH_ENDED => {
             serde_json::from_value::<WatchEnded>(params)
                 .ok()
@@ -333,6 +338,42 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             .await
         {
             Ok(s) => Msg::Settings(Box::new(s)),
+            Err(e) => failed(&e),
+        },
+        Cmd::ChatSend {
+            dir,
+            conversation,
+            text,
+        } => match client
+            .chat_send(&openchef_api::ChatSendParams {
+                dir,
+                conversation,
+                text,
+            })
+            .await
+        {
+            Ok(s) => Msg::ChatSent(Box::new(s)),
+            Err(e) => failed(&e),
+        },
+        Cmd::ChatWatch(id) => match client
+            .chat_watch(&openchef_api::ChatGetParams { id, limit: None })
+            .await
+        {
+            Ok(c) => Msg::Chat(Box::new(c)),
+            Err(e) => failed(&e),
+        },
+        Cmd::ChatUnwatch(id) => match client.chat_unwatch(id).await {
+            Ok(()) => Msg::Tick,
+            Err(e) => failed(&e),
+        },
+        Cmd::ChatList { dir, resume } => match client
+            .chat_list(&openchef_api::ChatListParams { dir, limit: None })
+            .await
+        {
+            Ok(l) => Msg::Conversations {
+                list: l.conversations,
+                resume,
+            },
             Err(e) => failed(&e),
         },
         Cmd::GetConfig => match client.config().await {
@@ -734,6 +775,8 @@ pub struct Start {
     pub permissions: String,
     /// The OpenChef home, for the input history; `None` keeps it in memory.
     pub home: Option<std::path::PathBuf>,
+    /// `openchef --continue`: reopen the folder's last conversation (R7.O4).
+    pub continue_last: bool,
 }
 
 /// Opens the TUI on this terminal until the user quits, set up from `start`.
@@ -775,6 +818,10 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
                 })
             },
             notice: legacy.then(|| LEGACY_CONSOLE.to_owned()),
+            chat: crate::chat::Chat {
+                continue_last: start.continue_last,
+                ..crate::chat::Chat::default()
+            },
             ..App::default()
         };
         if let Ok(size) = terminal.size() {

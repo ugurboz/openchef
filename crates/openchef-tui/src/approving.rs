@@ -156,7 +156,7 @@ impl App {
                 self.notice = Some(format!("plan of {id} waits · /plan to open"));
                 self.dismissed_plans.insert(id);
             }
-            Some(Modal::Model { .. } | Modal::Settings { .. }) | None => {}
+            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {}
         }
         self.modal_opened = None;
     }
@@ -225,6 +225,7 @@ impl App {
                 row,
                 column,
             }) => self.model_key(k, settings, row, column),
+            Some(Modal::Resume { list, at }) => self.resume_key(k.code, list, at),
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             None => Vec::new(),
         }
@@ -262,7 +263,9 @@ impl App {
                 })
             }
             Some(Modal::Plan { .. }) => true,
-            Some(Modal::Model { .. } | Modal::Settings { .. }) | None => false,
+            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {
+                false
+            }
         }
     }
 

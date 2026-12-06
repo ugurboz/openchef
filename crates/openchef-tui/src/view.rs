@@ -280,7 +280,103 @@ fn elapsed(app: &App, started: &str) -> String {
 }
 
 /// The running agents, arranged by the layout.
+/// The centre: the conversation with Chef and the running agents under it, or the
+/// agents' board once the user opened it from there (R7.O4).
 fn centre(app: &App, f: &mut Frame<'_>, area: Rect) {
+    if app.board && !app.agents().is_empty() {
+        board(app, f, area);
+    } else {
+        conversation(app, f, area);
+    }
+}
+
+/// The conversation, newest at the bottom, over one line per running agent.
+fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let agents = app.agents();
+    if app.chat.messages.is_empty() && !app.chat.sending && agents.is_empty() {
+        // Before anything is said, a task the user started or opened stays in view.
+        if app.opened.is_some() {
+            task(app, f, area);
+        } else {
+            welcome(app, f, area);
+        }
+        return;
+    }
+    let width = usize::from(area.width);
+    // The strip takes at most a third of the centre; the rest says how many more run.
+    let room = usize::from(area.height / 3).max(1);
+    let shown = agents.len().min(room);
+    let strip_rows = if agents.is_empty() { 0 } else { shown + 1 };
+    let [talk, strip] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(u16::try_from(strip_rows).unwrap_or(u16::MAX)),
+    ])
+    .areas(area);
+    let mut lines = crate::chat::lines(&app.chat, width);
+    if lines.is_empty() {
+        lines.push(Line::styled(
+            " say something to Chef below; tab watches an agent",
+            dim(),
+        ));
+    }
+    let skip = lines.len().saturating_sub(usize::from(talk.height));
+    let lines: Vec<Line<'_>> = lines.into_iter().skip(skip).collect();
+    let top = talk.y
+        + talk
+            .height
+            .saturating_sub(u16::try_from(lines.len()).unwrap_or(0));
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect::new(talk.x, top, talk.width, talk.bottom().saturating_sub(top)),
+    );
+    if strip_rows == 0 {
+        return;
+    }
+    let focused = app.focus == Focus::Agents;
+    let at = app.cell_index(agents.len());
+    let more = agents.len() - shown;
+    let title = if more > 0 {
+        format!(" watching · {more} more: tab ")
+    } else {
+        " watching ".to_owned()
+    };
+    let rule = format!(
+        "──{title}{}",
+        "─".repeat(width.saturating_sub(title.chars().count() + 2))
+    );
+    let mut rows = vec![Line::styled(rule, dim())];
+    // The selected agent stays in view as the arrows move past the last shown row.
+    let first = at.saturating_sub(shown.saturating_sub(1));
+    for (i, a) in agents.iter().enumerate().skip(first).take(shown) {
+        let (glyph, style) = runtime_mark(&a.attempt.runtime);
+        let selected = focused && i == at;
+        let mark = if selected { "›" } else { " " };
+        let text = format!(
+            "{}   {}   {}",
+            a.label(),
+            a.place(),
+            elapsed(app, &a.attempt.started_at)
+        );
+        let text_style = if selected {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        rows.push(Line::from(vec![
+            Span::styled(mark, Style::new().fg(ACCENT)),
+            Span::styled(glyph, style),
+            Span::raw(" "),
+            Span::styled(
+                crate::transcript::first_line(&text, width.saturating_sub(4)),
+                text_style,
+            ),
+        ]));
+    }
+    f.render_widget(Paragraph::new(rows), strip);
+}
+
+/// The running agents, as `/layout` arranges them (today's grid, tabs or list).
+fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
     let agents = app.agents();
     if agents.is_empty() {
         if app.tasks.is_empty() {
@@ -346,7 +442,7 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
     }
     lines.push(
         Line::styled(
-            "What should we build? Type it below; OpenChef plans it.",
+            "What should we build? Tell Chef below; it plans the work with you.",
             Style::new(),
         )
         .centered(),
@@ -596,6 +692,45 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
 }
 
 /// The focused box: a waiting request, or a plan awaiting approval.
+/// A waiting request's box: its title and lines, wrapped, never cut: the user must see
+/// all of what they allow. Every row of the chosen option stays highlighted.
+fn request_box(
+    app: &App,
+    index: usize,
+    choice: usize,
+    answer: &str,
+    area: Rect,
+) -> Option<(String, Vec<Line<'static>>)> {
+    let a = app.approvals.get(index)?;
+    let lines = crate::approving::request_lines(a, choice, answer);
+    let title = if app.approvals.len() > 1 {
+        format!(
+            "request {} of {} · tab next",
+            index + 1,
+            app.approvals.len()
+        )
+    } else {
+        format!("request {}", a.id)
+    };
+    let width = inner_width(area);
+    let styled = lines
+        .iter()
+        .flat_map(|l| {
+            let chosen = l.starts_with('❯');
+            wrapped(std::slice::from_ref(l), width)
+                .into_iter()
+                .map(move |row| {
+                    if chosen {
+                        Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+                    } else {
+                        Line::raw(row)
+                    }
+                })
+        })
+        .collect();
+    Some((title, styled))
+}
+
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     use crate::app::Modal;
     let (title, lines) = match m {
@@ -604,41 +739,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             answer,
             choice,
         } => {
-            let Some(a) = app.approvals.get(*index) else {
+            let Some(shown) = request_box(app, *index, *choice, answer.text(), area) else {
                 return;
             };
-            let lines = crate::approving::request_lines(a, *choice, answer.text());
-            let title = if app.approvals.len() > 1 {
-                format!(
-                    "request {} of {} · tab next",
-                    index + 1,
-                    app.approvals.len()
-                )
-            } else {
-                format!("request {}", a.id)
-            };
-            // Wrapped, never cut: the user must see all of what they allow. Every row of
-            // the chosen option stays highlighted.
-            let width = inner_width(area);
-            let styled = lines
-                .iter()
-                .flat_map(|l| {
-                    let chosen = l.starts_with('❯');
-                    wrapped(std::slice::from_ref(l), width)
-                        .into_iter()
-                        .map(move |row| {
-                            if chosen {
-                                Line::styled(
-                                    row,
-                                    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
-                                )
-                            } else {
-                                Line::raw(row)
-                            }
-                        })
-                })
-                .collect::<Vec<_>>();
-            (title, styled)
+            shown
         }
         Modal::Model {
             settings,
@@ -647,6 +751,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         } => (
             "/model — model and effort per profile and CLI".to_owned(),
             crate::picker::lines(settings.as_deref(), *row, *column),
+        ),
+        Modal::Resume { list, at } => (
+            "/resume — conversations of this folder".to_owned(),
+            crate::chat::resume_lines(list, *at),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
@@ -717,7 +825,7 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     let line = if text.is_empty() {
         Line::from(vec![
             Span::styled(" › ", Style::new().fg(ACCENT)),
-            Span::styled("type a request, or / for commands", dim()),
+            Span::styled("talk to Chef, or / for commands", dim()),
         ])
     } else {
         Line::from(vec![
@@ -877,7 +985,7 @@ fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     if app.tasks.is_empty() {
         let hint = Paragraph::new(vec![
             Line::styled(" no tasks yet", dim()),
-            Line::styled(" type a request below to start one", dim()),
+            Line::styled(" tell Chef below to start one", dim()),
         ]);
         f.render_widget(hint, rest);
         return;

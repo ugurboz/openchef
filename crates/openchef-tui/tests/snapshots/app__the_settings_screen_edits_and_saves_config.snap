@@ -4,15 +4,15 @@ expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
                                                                 │ Quota
- no┌ /settings — saved in config.toml ──────────────────────────────────────────────────────────┐
- ty│                                                                                            │
+   ┌ /settings — saved in config.toml ──────────────────────────────────────────────────────────┐
+   │                                                                                            │
    │  › claude: sessions at once                                       2                        │
    │    codex: sessions at once                                        1                        │
    │                                                                                            │
    │    Chef's model                                                   set in /model (enter)    │
    │    Chef starts work once you approve a plan                       off                      │
    │    Chef merges finished work                                      by itself                │
-   │    Chef's reserve — the share of Chef's CLI quota kept for Chef   20 %                     │
+Wha│    Chef's reserve — the share of Chef's CLI quota kept for Chef   20 %                     │
    │    Workers ease off Chef's CLI below                              40 % left                │
    │                                                                                            │
    │    ↑↓ row · ←→ change · enter save · esc close                                             │
@@ -22,7 +22,7 @@ expression: "screen(&app, 100, 24)"
                                                                 │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t)   / commands · ↑ history · tab agents and tasks
  ◉ Chef — · grid · 0 agents

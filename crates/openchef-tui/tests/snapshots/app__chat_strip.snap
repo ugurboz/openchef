@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 24)"
+---
+ ◉ OpenChef · /work/repo                                                                            ● 1 task · 3 agents
+                                                                                    │ Quota
+                                                                                    │ reading…
+                                                                                    │
+                                                                                    │ Tasks
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │ Stage tree · aaaaaaaaa1
+                                                                                    │                 ○
+                                                                                    │         ╭───────┴───────╮
+                                                                                    │         ●               ○
+ you  › add rate limiting                                                           │     ╭───┴───╮       ╭───┴───╮
+ chef › Started: three agents are on it.                                            │     ●       ●       ○       ○
+── watching ────────────────────────────────────────────────────────────────────────│   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                              │   ●   ●   ●   ●   ●   ◉   ○   ○
+ ◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review                                   │ ◉ delivery › implement › last ste…
+ ● agy · gemini   aaaaaaaaa1 › plan › plan                                          │ 8/15 stages
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ agent · enter board · tab tasks · esc chat
+ ◉ Chef — · grid · 3 agents

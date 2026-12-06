@@ -110,10 +110,11 @@ impl App {
     }
 
     /// The file's values: shown in the open screen.
-    pub(crate) fn got_config(&mut self, c: ConfigWire) {
+    pub(crate) fn got_config(&mut self, c: ConfigWire) -> Vec<Cmd> {
         if let Some(Modal::Settings { values, .. }) = self.modal.as_mut() {
             *values = Some(Box::new(c));
         }
+        Vec::new()
     }
 
     #[allow(
