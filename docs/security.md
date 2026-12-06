@@ -55,6 +55,12 @@ D-036):
   For that reason, network commands stay *critical* in unattended mode (they are
   deferred, see below). A Docker backend (v0.2, D-054) and network allowlists later
   address this.
+- **Git directories:** a sandboxed session may write its worktree's own git admin
+  directory and read the repository's objects and refs. OpenChef finds both from your
+  repository, never from the worktree's `.git` file, which the agent can rewrite.
+- **OpenChef's own git** in a task worktree (with or without `--sandbox`) is pinned to
+  those same directories and runs no git hooks and no file system monitor, so a
+  rewritten `.git` file or a hook does not make OpenChef run an agent's command.
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 

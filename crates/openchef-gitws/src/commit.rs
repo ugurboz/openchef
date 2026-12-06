@@ -229,6 +229,7 @@ impl Worktree {
                     "--binary",
                     "--no-color",
                     "--no-ext-diff",
+                    "--no-textconv",
                 ],
             )
             .await;
@@ -264,6 +265,7 @@ impl Worktree {
                     "--binary",
                     "--no-color",
                     "--no-ext-diff",
+                    "--no-textconv",
                     "HEAD^",
                     "HEAD",
                 ],

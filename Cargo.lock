@@ -1948,6 +1948,7 @@ dependencies = [
  "openchef-core",
  "openchef-engine",
  "openchef-fake",
+ "openchef-gitws",
  "openchef-permissions",
  "openchef-procs",
  "openchef-quota",
