@@ -882,14 +882,37 @@ async fn auth_failure_needs_attention() {
     );
 }
 
+/// #320: a routed step whose agent cannot start tries the next agent instead of
+/// stopping; the failed start stays on record.
 #[tokio::test(flavor = "multi_thread")]
-async fn open_failure_needs_attention() {
+async fn open_failure_tries_another_agent() {
     let h = harness().await;
     h.claude.fail_next_open(openchef_runtime::Error::Start {
         runtime: "claude",
         message: "version 1.0 is too old".into(),
     });
+    h.codex.push([Turn::editing("", write_done)]);
     let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    let a = h.attempts(&id).await;
+    assert!(
+        a.len() == 2
+            && (a[0].agent.as_str(), a[0].status) == ("opus", AttemptStatus::Failed)
+            && (a[1].agent.as_str(), a[1].status) == ("gpt", AttemptStatus::Succeeded),
+        "{a:?}"
+    );
+}
+
+/// An agent the user pinned that cannot start stops the task: the user asked for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_failure_of_a_pinned_agent_needs_attention() {
+    let h = harness().await;
+    h.claude.fail_next_open(openchef_runtime::Error::Start {
+        runtime: "claude",
+        message: "version 1.0 is too old".into(),
+    });
+    let id = h.task_with(Some(&h.verify.clone()), Some("opus")).await;
     h.run(&id).await.unwrap();
     let t = h.task(&id).await;
     assert!(

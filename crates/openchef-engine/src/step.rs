@@ -44,6 +44,13 @@ pub(crate) enum AttemptEnd {
     Restart,
     /// Chef restarted the step, on this agent when it named one (D-046).
     Steered(Option<String>),
+    /// The routed agent could not start (its CLI or environment, not the task): route
+    /// again without its pool (#320).
+    CouldNotStart {
+        pool: String,
+        from: String,
+        why: String,
+    },
 }
 
 /// An attempt left running by a daemon that stopped mid-step (§5.3).
@@ -135,6 +142,14 @@ impl Run<'_> {
                         step_prompt(&self.task, &self.steps[i], self.total()),
                     );
                 }
+                AttemptEnd::CouldNotStart { pool, from, why } => {
+                    exclude.push(pool);
+                    self.notice(
+                        index,
+                        None,
+                        format!("{from} could not start ({why}); trying another agent"),
+                    );
+                }
                 AttemptEnd::Failover {
                     pool,
                     resets_at,
@@ -146,23 +161,34 @@ impl Run<'_> {
                     if let Some(r) = resets_at {
                         earliest_reset = Some(earliest_reset.map_or(r, |e| e.min(r)));
                     }
-                    kind = TurnKind::Handoff;
-                    msg = handoff_prompt(
-                        &self.task,
-                        &self.steps[i],
-                        self.total(),
-                        &from,
-                        &self.last_verified(i),
-                        patch.as_deref(),
-                    );
-                    self.notice(
-                        index,
-                        None,
-                        format!("{from} ran out of quota on pool {pool}; failing over"),
-                    );
+                    (kind, msg) = self.hand_off(i, &from, &pool, patch.as_deref());
                 }
             }
         }
+    }
+
+    /// The next agent's turn after `from` ran out of quota on `pool`, told so.
+    fn hand_off(
+        &self,
+        i: usize,
+        from: &str,
+        pool: &str,
+        patch: Option<&str>,
+    ) -> (TurnKind, String) {
+        self.notice(
+            self.steps[i].index,
+            None,
+            format!("{from} ran out of quota on pool {pool}; failing over"),
+        );
+        let msg = handoff_prompt(
+            &self.task,
+            &self.steps[i],
+            self.total(),
+            from,
+            &self.last_verified(i),
+            patch,
+        );
+        (TurnKind::Handoff, msg)
     }
 
     /// The implementer's attempt at a step still recorded as running (left by a daemon
@@ -419,6 +445,19 @@ impl Run<'_> {
             match self.open_session(&a, agent, None, None, 1).await {
                 Ok(live) => (a, 1, live),
                 Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                // A routed step tries another agent; one the user pinned stops (#320).
+                Err(e) if self.task.agent_pin.is_none() => {
+                    let why = e.to_string();
+                    self.store()
+                        .end_attempt(a.id, AttemptStatus::Failed, &why)
+                        .await?;
+                    self.attempt_ended(index, &a, agent, AttemptStatus::Failed, &why);
+                    return Ok(AttemptEnd::CouldNotStart {
+                        pool: agent.pool.clone(),
+                        from: agent.name.clone(),
+                        why,
+                    });
+                }
                 Err(e) => {
                     return self
                         .give_up(
