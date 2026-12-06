@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::rule::{is_edit, is_read};
+use crate::rule::{git_subcommand, is_edit, is_read, program_name};
 use crate::shell::split;
 use crate::{Error, Request, Rule};
 
@@ -56,13 +56,22 @@ fn bash_rules(command: &str) -> Vec<String> {
         .filter(|s| !s.dynamic && crate::risk::read_only(s).is_none())
         .filter_map(|s| {
             let (program, rest) = s.args.split_first()?;
-            let sub = rest
-                .first()
-                .filter(|w| SUBCOMMANDS.contains(&program.as_str()) && !w.starts_with('-'));
-            Some(match sub {
-                Some(sub) => format!("Bash({program} {sub}:*)"),
-                None => format!("Bash({program}:*)"),
-            })
+            let name = program_name(program);
+            if !SUBCOMMANDS.contains(&name.as_str()) {
+                return Some(format!("Bash({program}:*)"));
+            }
+            // The rule keeps every word up to the subcommand: one for the program
+            // alone would allow every subcommand (`git --no-pager fetch` must not
+            // allow `git clean`). Options it cannot place get no rule.
+            let sub = match name.as_str() {
+                "git" => git_subcommand(rest)?,
+                _ => rest.iter().take_while(|w| w.starts_with('-')).count(),
+            };
+            if name != "git" && sub > 0 {
+                return None;
+            }
+            let words = rest.get(..=sub).unwrap_or(rest);
+            (!words.is_empty()).then(|| format!("Bash({program} {}:*)", words.join(" ")))
         })
         .collect()
 }
@@ -152,7 +161,27 @@ mod tests {
             ["Bash(npm install:*)"]
         );
         assert_eq!(rules_for(&bash("make -j4 deploy")), ["Bash(make:*)"]);
-        assert_eq!(rules_for(&bash("git --no-pager fetch")), ["Bash(git:*)"]);
+        assert_eq!(
+            rules_for(&bash("git --no-pager fetch")),
+            ["Bash(git --no-pager fetch:*)"],
+            "global options stay in the rule; the subcommand is never dropped"
+        );
+        assert_eq!(
+            rules_for(&bash("git -C sub fetch origin")),
+            ["Bash(git -C sub fetch:*)"]
+        );
+        assert_eq!(
+            rules_for(&bash("/usr/bin/git fetch origin")),
+            ["Bash(/usr/bin/git fetch:*)"]
+        );
+        assert!(
+            rules_for(&bash("git -c alias.x=y x")).is_empty(),
+            "an alias"
+        );
+        assert!(
+            rules_for(&bash("npm -g install x")).is_empty(),
+            "options first"
+        );
         assert_eq!(
             rules_for(&bash("/bin/zsh -lc \"ls && npm test && curl -s x\"")),
             ["Bash(npm test:*)", "Bash(curl:*)"],

@@ -583,15 +583,26 @@ fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
     }
 }
 
-impl Router for QuotaRouter {
-    fn route(&self, task: &Task, step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
+impl QuotaRouter {
+    /// [`Router::route`] among the agents of `runtime` (every agent when `None`).
+    fn route_among(
+        &self,
+        task: &Task,
+        step: &Step,
+        exclude: &[String],
+        runtime: Option<&str>,
+    ) -> Result<Agent, NoAgent> {
         let importance = step.importance.at_least(task.importance);
         let now = self.quota.now();
         let view = self.quota.view();
         let mut cands = Vec::new();
         let mut refused = Vec::new();
         let models = self.models();
-        for a in &self.agents {
+        for a in self
+            .agents
+            .iter()
+            .filter(|a| runtime.is_none_or(|r| r == a.runtime))
+        {
             if task.agent_pin.as_ref().is_some_and(|pin| *pin != a.name) {
                 continue;
             }
@@ -650,6 +661,37 @@ impl Router for QuotaRouter {
             ));
         };
         Ok(self.effort(a, importance, &view, now))
+    }
+}
+
+impl Router for QuotaRouter {
+    fn route(&self, task: &Task, step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
+        self.route_among(task, step, exclude, None)
+    }
+
+    fn route_runtime(&self, task: &Task, step: &Step, runtime: &str) -> Result<Agent, NoAgent> {
+        let pinned = task.agent_pin.as_deref();
+        if let Some(pin) =
+            pinned.filter(|p| self.agent_named(p).is_some_and(|a| a.runtime != runtime))
+        {
+            return Err(no_agent(
+                format!("no {runtime} agent: task {} is pinned to {pin}", task.id),
+                &[],
+                false,
+            ));
+        }
+        if !self.agents.iter().any(|a| a.runtime == runtime) {
+            return Err(no_agent(
+                format!("no {runtime} agent is configured"),
+                &[],
+                false,
+            ));
+        }
+        self.route_among(task, step, &[], Some(runtime))
+            .map_err(|e| NoAgent {
+                reason: format!("no {runtime} agent: {}", e.reason),
+                ..e
+            })
     }
 
     fn agent_named(&self, name: &str) -> Option<Agent> {
@@ -871,6 +913,13 @@ mod tests {
         pin: Option<&str>,
         exclude: &[&str],
     ) -> Result<openchef_engine::Agent, openchef_engine::NoAgent> {
+        let (task, step) = work(imp, pin);
+        let exclude: Vec<String> = exclude.iter().map(|p| (*p).to_owned()).collect();
+        r.route(&task, &step, &exclude)
+    }
+
+    /// A task (pinned to `pin`) and its step of importance `imp`.
+    fn work(imp: Importance, pin: Option<&str>) -> (openchef_core::Task, Step) {
         let mut task = crate::policy::tests::test_task(
             std::path::Path::new("/w"),
             openchef_core::PermissionMode::Manual,
@@ -889,8 +938,39 @@ mod tests {
             verified_commit: None,
             updated_at: NOW,
         };
-        let exclude: Vec<String> = exclude.iter().map(|p| (*p).to_owned()).collect();
-        r.route(&task, &step, &exclude)
+        (task, step)
+    }
+
+    /// D-069: Chef's `reassign` by runtime takes the router's pick among that runtime's
+    /// agents, under the same capacity and pin rules; when none fits, the router's reason.
+    #[test]
+    fn reassign_by_runtime_routes_within_the_runtime() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let (task, step) = work(Importance::Normal, None);
+        let gpt = r.route_runtime(&task, &step, "codex").unwrap();
+        assert_eq!(
+            gpt.name, "gpt",
+            "the ordered strategy alone would pick opus"
+        );
+        r.attempt_started(&task.id, 1, "gpt");
+        let full = r.route_runtime(&task, &step, "codex").unwrap_err();
+        assert!(full.reason.contains("is full (1/1 sessions)"), "{full}");
+        let none = r.route_runtime(&task, &step, "agy").unwrap_err();
+        assert!(none.reason.contains("agy"), "{none}");
+        let (pinned, step) = work(Importance::Normal, Some("opus"));
+        let away = r.route_runtime(&pinned, &step, "codex").unwrap_err();
+        assert!(away.reason.contains("pinned to opus"), "{away}");
+        assert_eq!(
+            r.route_runtime(&pinned, &step, "claude").unwrap().name,
+            "opus"
+        );
     }
 
     const H4: Duration = Duration::from_hours(4);
