@@ -35,7 +35,7 @@ fn api(e: &openchef_api::Error) -> anyhow::Error {
 
 /// Dials the daemon. With `deps` (commands that start work) a daemon that is not
 /// running is started first.
-async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
+pub(crate) async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
     match Client::dial(&paths.socket, CLIENT_NAME).await {
         Err(openchef_api::Error::NotRunning) if deps.is_some() => {}
         other => return other.map_err(Into::into),

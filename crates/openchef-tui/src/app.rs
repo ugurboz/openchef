@@ -48,6 +48,8 @@ pub enum Msg {
     },
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
+    /// The `/settings` values in `config.toml`.
+    Config(Box<openchef_api::ConfigWire>),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -172,6 +174,10 @@ pub enum Cmd {
         /// Write the config file too.
         persist: bool,
     },
+    /// Read the `/settings` values from `config.toml`.
+    GetConfig,
+    /// Write the `/settings` values into `config.toml`.
+    SetConfig(Box<openchef_api::ConfigWire>),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
@@ -239,6 +245,13 @@ pub enum Modal {
         row: usize,
         /// The column of a matrix row.
         column: usize,
+    },
+    /// `/settings`: the values, once read; the selected row.
+    Settings {
+        /// The values in `config.toml`.
+        values: Option<Box<openchef_api::ConfigWire>>,
+        /// The selected row.
+        row: usize,
     },
     /// A pipeline's plan.
     Plan {
@@ -588,6 +601,10 @@ impl App {
             Msg::Tick => self.tick(),
             Msg::Settings(s) => {
                 self.got_settings(*s);
+                Vec::new()
+            }
+            Msg::Config(c) => {
+                self.got_config(*c);
                 Vec::new()
             }
             Msg::StatusLine(out) => self.status_line_done(out),

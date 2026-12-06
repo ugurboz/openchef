@@ -648,6 +648,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             "/model — model and effort per profile and CLI".to_owned(),
             crate::picker::lines(settings.as_deref(), *row, *column),
         ),
+        Modal::Settings { values, row } => (
+            "/settings — saved in config.toml".to_owned(),
+            crate::settings::lines(values.as_deref(), *row),
+        ),
         Modal::Plan { plan, scroll, .. } => {
             let lines = plan.as_ref().map_or_else(
                 || vec!["loading the plan…".to_owned()],
