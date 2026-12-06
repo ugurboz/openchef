@@ -2442,3 +2442,17 @@ fn new_resume_and_continue() {
         [Cmd::ChatWatch(4)]
     );
 }
+
+/// A transcript keeps the newest `MAX_LINES` lines, so a long-running task does not grow
+/// the TUI without limit; `openchef logs` has the whole log (#206).
+#[test]
+fn a_transcript_keeps_its_newest_lines() {
+    use openchef_tui::transcript::{MAX_LINES, Transcript};
+    let mut t = Transcript::default();
+    for i in 0..MAX_LINES * 2 {
+        t.note(&format!("line {i}"));
+    }
+    assert!(t.len() <= MAX_LINES, "{} lines kept", t.len());
+    let last = t.lines().last().unwrap().to_string();
+    assert_eq!(last, format!("· line {}", MAX_LINES * 2 - 1));
+}
