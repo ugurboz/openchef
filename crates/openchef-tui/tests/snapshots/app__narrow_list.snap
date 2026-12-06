@@ -10,7 +10,7 @@ expression: "screen(&app, 60, 12)"
 
 
 ────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select
  ◉ Chef — · grid · 0 agents

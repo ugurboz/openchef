@@ -156,7 +156,10 @@ impl App {
                 self.notice = Some(format!("plan of {id} waits · /plan to open"));
                 self.dismissed_plans.insert(id);
             }
-            Some(Modal::Model { .. }) | None => {}
+            Some(Modal::Sandbox { .. }) => {
+                self.notice = Some(format!("kept {} mode", crate::sandbox::name(self.sandbox)));
+            }
+            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {}
         }
         self.modal_opened = None;
     }
@@ -225,6 +228,9 @@ impl App {
                 row,
                 column,
             }) => self.model_key(k, settings, row, column),
+            Some(Modal::Resume { list, at }) => self.resume_key(k.code, list, at),
+            Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
+            Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
             None => Vec::new(),
         }
     }
@@ -260,8 +266,10 @@ impl App {
                     a.kind != ApprovalKind::Question && choices(a).get(*choice) != Some(&Choice::No)
                 })
             }
-            Some(Modal::Plan { .. }) => true,
-            Some(Modal::Model { .. }) | None => false,
+            Some(Modal::Plan { .. } | Modal::Sandbox { .. }) => true,
+            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {
+                false
+            }
         }
     }
 

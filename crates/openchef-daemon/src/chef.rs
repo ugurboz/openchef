@@ -1474,6 +1474,10 @@ pub(crate) struct Hands {
     pub(crate) auto_start: bool,
     /// `[chef] merge`: whether merging needs the user's yes (R7.O2).
     pub(crate) merge: openchef_config::MergePolicy,
+    /// `config.toml`, read at each `start_task` for `[sandbox] default` (D-067): the
+    /// user's `/sandbox` switch applies to Chef's next task without a restart. `None`
+    /// is normal mode.
+    pub(crate) config_file: Option<std::path::PathBuf>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1517,6 +1521,19 @@ fn task_of(tool: &str, a: &Args) -> Result<openchef_core::TaskId, String> {
 type Service = openchef_engine::service::Service;
 
 impl Hands {
+    /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
+    /// the file does not load (the daemon reports its problems itself).
+    async fn sandbox_mode(&self) -> bool {
+        let Some(path) = self.config_file.clone() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            openchef_config::Config::load(&path).is_ok_and(|c| c.sandbox.default)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// Runs one tool call; a refusal is a result Chef reads, not an error.
     pub(crate) async fn act(
         &self,
@@ -1583,7 +1600,7 @@ impl Hands {
                 Ok("the user was notified".to_owned())
             }
             "say" => self.say(&s, &me, &a).await,
-            "start_task" => start_task(&s, &me, &a).await,
+            "start_task" => start_task(&s, &me, &a, self.sandbox_mode().await).await,
             "task_status" => task_status(&s, &a).await,
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
@@ -1755,7 +1772,7 @@ async fn consent(
 
 /// `start_task`: a task in the conversation's project; the service and the router check
 /// it as they check the user's, and a refusal goes back to Chef.
-async fn start_task(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+async fn start_task(s: &Service, me: &str, a: &Args, sandbox: bool) -> Result<String, String> {
     const TOOL: &str = "start_task";
     let conversation = a.conversation.ok_or("start_task needs a conversation")?;
     let why = text_of(TOOL, "reason", a.reason.as_deref())?;
@@ -1773,6 +1790,7 @@ async fn start_task(s: &Service, me: &str, a: &Args) -> Result<String, String> {
         agent: a.agent.clone().filter(|a| !a.is_empty()),
         importance: parsed("importance", a.importance.as_deref())?,
         mode: parsed("mode", a.mode.as_deref())?,
+        sandbox,
         ..openchef_engine::service::RunRequest::default()
     };
     let task = match a.kind.as_deref() {
@@ -2731,6 +2749,7 @@ pub(crate) mod tests {
                 chat: Some(crate::chat::Chat::new(s.clone())),
                 auto_start: false,
                 merge: openchef_config::MergePolicy::Auto,
+                config_file: None,
             };
             Self {
                 _dir: dir,
@@ -3013,6 +3032,36 @@ pub(crate) mod tests {
                 .await
                 .refused
         );
+        d.close().await;
+    }
+
+    /// D-067: with `[sandbox] default` on, Chef's tasks are sandboxed too; this daemon
+    /// cannot sandbox, so the task is refused rather than run on the host.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_starts_tasks_in_the_users_mode() {
+        use serde_json::json;
+        let mut d = Desk::open().await;
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        std::fs::write(
+            &config,
+            "[pools.p]\nprovider = \"anthropic\"\nbilling = \"subscription\"\n\
+             [agents.opus]\nruntime = \"claude\"\npool = \"p\"\ntier = \"frontier\"\n\
+             [sandbox]\ndefault = true\n",
+        )
+        .unwrap();
+        d.hands.config_file = Some(config);
+        let other = home.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (conv, _) = d.s.user_said(&other, None, "add a page").await.unwrap();
+        let r = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": conv.id, "prompt": "add a page", "kind": "run", "reason": "small"}),
+            )
+            .await;
+        assert!(r.refused && r.text.contains("cannot sandbox"), "{r:?}");
         d.close().await;
     }
 

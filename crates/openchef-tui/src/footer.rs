@@ -43,7 +43,8 @@ fn permission_badge(mode: &str) -> (&'static str, String, Style) {
 fn keys(app: &App) -> &'static str {
     match app.focus {
         Focus::Agents if app.zoom => "esc all agents · tab tasks",
-        Focus::Agents => "←→ agent · enter full · tab tasks · esc input",
+        Focus::Agents if app.board => "←→ agent · enter full · tab tasks · esc chat",
+        Focus::Agents => "↑↓ agent · enter board · tab tasks · esc chat",
         Focus::List => "↑↓ select · enter open · tab next · esc input",
         Focus::Task => "↑↓ scroll · ctrl+o debate · ← tasks · esc input",
         Focus::Input if !app.menu().is_empty() => "↑↓ choose · tab complete · enter run · esc hide",
@@ -51,12 +52,13 @@ fn keys(app: &App) -> &'static str {
     }
 }
 
-/// `⏵⏵ accept edits · shift+tab · isolated · ctrl+t   <keys of the focused region>`.
+/// `⏵⏵ accept edits · shift+tab · isolated · ctrl+t   <keys of the focused region>`,
+/// the keys cut to whole items that fit in `width` (#152).
 #[must_use]
-pub fn mode_line(app: &App) -> Line<'static> {
+pub fn mode_line(app: &App, width: u16) -> Line<'static> {
     let (glyph, words, style) = permission_badge(app.permissions());
     let dim = Style::new().fg(DIM);
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(format!(" {glyph}{words}"), style),
         Span::styled(" (shift+tab)", dim),
         Span::styled(" · ", dim),
@@ -65,8 +67,39 @@ pub fn mode_line(app: &App) -> Line<'static> {
             Style::new().add_modifier(Modifier::BOLD),
         ),
         Span::styled(" (ctrl+t)", dim),
-        Span::styled(format!("   {}", keys(app)), dim),
-    ])
+        Span::styled(" · ", dim),
+        if app.sandbox {
+            Span::styled(
+                "▣ sandbox",
+                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled("normal", dim)
+        },
+    ];
+    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let keys = fitting(keys(app), usize::from(width).saturating_sub(used + 3));
+    if !keys.is_empty() {
+        spans.push(Span::styled(format!("   {keys}"), dim));
+    }
+    Line::from(spans)
+}
+
+/// The leading ` · `-separated items of `keys` that fit in `room` characters.
+fn fitting(keys: &str, room: usize) -> String {
+    let mut out = String::new();
+    for item in keys.split(" · ") {
+        let next = if out.is_empty() {
+            item.to_owned()
+        } else {
+            format!("{out} · {item}")
+        };
+        if next.chars().count() > room {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 /// ` claude-opus·medium idle`, with ` · saving quota: <step>` down the economy ladder
