@@ -167,6 +167,8 @@ pub enum Command {
     Settings,
     /// `/sandbox`: normal or sandbox mode for new tasks, with a confirmation (D-067).
     Sandbox,
+    /// `/decisions`: Chef's decisions on the opened task (R7.C4).
+    Decisions,
     /// `/approvals`: the requests waiting for the user.
     Approvals,
     /// `/plan`: the plan waiting for approval.
@@ -225,6 +227,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "/report",
         "",
         "what the opened task did, or back to its events",
+    ),
+    (
+        "/decisions",
+        "",
+        "Chef's decisions on the opened task, or its events",
     ),
     ("/help", "", "this list"),
     ("/quit", "", "leave (tasks keep running)"),
@@ -294,6 +301,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "resume" => Ok(Command::Resume),
         "settings" => Ok(Command::Settings),
         "sandbox" => Ok(Command::Sandbox),
+        "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),

@@ -1037,6 +1037,8 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     };
     let title = if o.report.is_some() {
         format!("task {} · report", o.id)
+    } else if o.decisions {
+        format!("task {} · Chef's decisions", o.id)
     } else if o.debate {
         format!("task {} · debate", o.id)
     } else {
@@ -1053,6 +1055,12 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     let drawn;
     let lines: &[Line<'static>] = if let Some(r) = &o.report {
         drawn = crate::report::lines(r);
+        &drawn
+    } else if o.decisions {
+        drawn = o
+            .detail
+            .as_ref()
+            .map_or_else(Vec::new, crate::decisions::lines);
         &drawn
     } else if o.debate {
         drawn = o

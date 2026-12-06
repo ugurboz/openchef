@@ -6,6 +6,7 @@ pub mod app;
 pub mod approving;
 pub mod chat;
 pub mod debate;
+pub mod decisions;
 pub mod editor;
 pub mod folders;
 pub mod footer;

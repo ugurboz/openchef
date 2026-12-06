@@ -869,6 +869,7 @@ fn a_finished_task_stays_in_view() {
         back: 0,
         debate: false,
         report: None,
+        decisions: false,
     });
     let shown = screen(&app, 120, 24);
     assert!(shown.contains("created hello.txt"), "{shown}");
@@ -2170,6 +2171,43 @@ fn the_sandbox_box_fits_80_columns() {
     ] {
         assert!(s.contains(want), "{want:?} cut:\n{s}");
     }
+}
+
+/// R7.C4: `/decisions` shows what Chef did to the opened task and why, from the top;
+/// again, or `ctrl+o`, goes back to its events.
+#[test]
+fn the_chef_tab_lists_chefs_decisions() {
+    let mut app = connected();
+    typed(&mut app, "/decisions");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("open a task to see Chef's decisions")
+    );
+    app.focus = Focus::List;
+    app.update(key(KeyCode::Enter)); // open the selected task
+    let mut d = detail(A);
+    d.chef = serde_json::from_value(json!([
+        {"at": "2026-11-30T10:02:11Z", "agent": "opus", "tool": "approve",
+         "message": "request 7 (cargo test): a read-only check, routine"},
+        {"at": "2026-11-30T10:05:40Z", "agent": "opus", "tool": "restart",
+         "message": "attempt 3: no event for 4 minutes, stuck on a prompt"}
+    ]))
+    .unwrap();
+    app.update(Msg::Detail(Box::new(d)));
+    typed(&mut app, "/decisions");
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.decisions && !o.debate && o.report.is_none());
+    assert_eq!(app.focus, Focus::Task);
+    insta::assert_snapshot!("chef_tab", screen(&app, 120, 16));
+    app.update(ctrl('o'));
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.debate && !o.decisions, "the debate replaces it");
+    typed(&mut app, "/decisions");
+    typed(&mut app, "/decisions");
+    assert!(
+        !app.opened.as_ref().unwrap().decisions,
+        "back to the events"
+    );
 }
 
 fn said(id: i64, conversation: i64, role: &str, text: &str) -> openchef_api::MessageWire {

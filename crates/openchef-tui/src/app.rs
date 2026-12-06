@@ -357,6 +357,8 @@ pub struct Opened {
     pub debate: bool,
     /// The task's report, shown instead of the events once read (`/report`, §21.4).
     pub report: Option<Box<Report>>,
+    /// Chef's decisions on the task instead of the events (`/decisions`, R7.C4).
+    pub decisions: bool,
 }
 
 /// The whole TUI state.
@@ -1040,6 +1042,7 @@ impl App {
         };
         o.debate = !o.debate;
         o.report = None;
+        o.decisions = false;
         // The debate reads from the top, the events from the newest.
         o.back = if o.debate {
             o.detail
@@ -1048,6 +1051,27 @@ impl App {
         } else {
             0
         };
+    }
+
+    /// `/decisions`: Chef's decisions on the opened task instead of its events, and
+    /// back.
+    pub(crate) fn toggle_decisions(&mut self) {
+        let Some(o) = self.opened.as_mut() else {
+            self.notice = Some("open a task to see Chef's decisions".to_owned());
+            return;
+        };
+        o.decisions = !o.decisions;
+        o.debate = false;
+        o.report = None;
+        // The log reads from the top, the events from the newest.
+        o.back = if o.decisions {
+            o.detail
+                .as_ref()
+                .map_or(0, |d| crate::decisions::lines(d).len())
+        } else {
+            0
+        };
+        self.focus = Focus::Task;
     }
 
     /// `/report`: ask for the opened task's report, or go back to its events when it
@@ -1071,6 +1095,7 @@ impl App {
         };
         o.back = crate::report::lines(&r).len();
         o.debate = false;
+        o.decisions = false;
         o.report = Some(r);
         self.focus = Focus::Task;
     }
@@ -1121,6 +1146,10 @@ impl App {
         };
         let max = if let Some(r) = &o.report {
             crate::report::lines(r).len()
+        } else if o.decisions {
+            o.detail
+                .as_ref()
+                .map_or(0, |d| crate::decisions::lines(d).len())
         } else if o.debate {
             o.detail
                 .as_ref()
@@ -1283,6 +1312,7 @@ impl App {
             back: 0,
             debate: false,
             report: None,
+            decisions: false,
         });
         self.notice = None;
         if self.watching.insert(id.clone()) {
