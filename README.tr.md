@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <img src="docs/assets/demo.gif" width="900" alt="OpenChef terminal arayüzünde Chef'e bir istek: Chef bir görev başlatır, bir Claude Code ajanı onu yapar, adım doğrulanıp birleştirilir ve Chef sonucu anlatır">
+  <br><sub>Chef'e tek bir istek: bir ajan yapar, OpenChef doğrulayıp birleştirir, Chef anlatır. Claude Haiku ile gerçek bir çalışma, hızlandırılmış.</sub>
+</p>
+
+<p align="center">
   <a href="https://github.com/ugurboz/openchef/actions/workflows/ci.yml"><img src="https://github.com/ugurboz/openchef/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-d97757" alt="Lisans: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/durum-geli%C5%9Ftiriliyor-e3b55b" alt="Durum: geliştiriliyor">
