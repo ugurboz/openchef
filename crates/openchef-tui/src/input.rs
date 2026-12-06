@@ -55,6 +55,14 @@ impl Line {
         self.cursor += 1;
     }
 
+    /// Inserts `s` at the cursor in one piece: a paste inserted a character at a time
+    /// takes time that grows with the square of its length (#206).
+    pub fn insert_str(&mut self, s: &str) {
+        let at = self.byte(self.cursor);
+        self.text.insert_str(at, s);
+        self.cursor += s.chars().count();
+    }
+
     /// Deletes the character before the cursor.
     pub fn backspace(&mut self) {
         if self.cursor == 0 {
@@ -123,8 +131,8 @@ impl Line {
 /// What a submitted line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Start a pipeline (plain text).
-    Pipeline(String),
+    /// Say something to Chef (plain text, R7.O4).
+    Say(String),
     /// `/run <prompt>`: a single-step task.
     Run(String),
     /// `/agent <name>` pins an agent; `/agent auto` routes again.
@@ -159,6 +167,16 @@ pub enum Command {
     Debate,
     /// `/model`.
     Model,
+    /// `/new`: a new conversation with Chef (R7.O4).
+    New,
+    /// `/resume`: an earlier conversation of this folder (R7.O4).
+    Resume,
+    /// `/settings`: the office's values in `config.toml` (R7.O6).
+    Settings,
+    /// `/sandbox`: normal or sandbox mode for new tasks, with a confirmation (D-067).
+    Sandbox,
+    /// `/decisions`: Chef's decisions on the opened task (R7.C4).
+    Decisions,
     /// `/approvals`: the requests waiting for the user.
     Approvals,
     /// `/plan`: the plan waiting for approval.
@@ -172,6 +190,8 @@ pub enum Command {
 /// Every slash command with its argument and what it does, for `/help` and completion.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/run", "<prompt>", "start a single-step task (no plan)"),
+    ("/new", "", "a new conversation with Chef"),
+    ("/resume", "", "an earlier conversation of this folder"),
     (
         "/agent",
         "<name>|auto",
@@ -202,6 +222,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "the opened task's debate, or its events (ctrl+o)",
     ),
     ("/model", "", "model and effort per profile and CLI"),
+    ("/settings", "", "session limits and how Chef works"),
+    ("/sandbox", "", "switch between normal and sandbox mode"),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
@@ -213,6 +235,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "/report",
         "",
         "what the opened task did, or back to its events",
+    ),
+    (
+        "/decisions",
+        "",
+        "Chef's decisions on the opened task, or its events",
     ),
     ("/help", "", "this list"),
     ("/quit", "", "leave (tasks keep running)"),
@@ -257,7 +284,7 @@ fn one_of(value: &str, allowed: &[&str], what: &str) -> Result<String, String> {
 pub fn parse(line: &str) -> Result<Command, String> {
     let line = line.trim();
     let Some(rest) = line.strip_prefix('/') else {
-        return Ok(Command::Pipeline(line.to_owned()));
+        return Ok(Command::Say(line.to_owned()));
     };
     let (name, arg) = rest
         .split_once(char::is_whitespace)
@@ -278,6 +305,11 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
         "model" | "models" => Ok(Command::Model),
+        "new" => Ok(Command::New),
+        "resume" => Ok(Command::Resume),
+        "settings" => Ok(Command::Settings),
+        "sandbox" => Ok(Command::Sandbox),
+        "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),
@@ -324,6 +356,21 @@ mod tests {
         assert_eq!(l.cursor(), 2);
     }
 
+    /// #206: a paste goes in as one piece at the cursor, counted in characters.
+    #[test]
+    fn a_pasted_text_is_inserted_at_once() {
+        let mut l = Line::default();
+        l.set("ağ");
+        l.step(-1);
+        l.insert_str("çöx");
+        assert_eq!((l.text(), l.cursor()), ("açöxğ", 4));
+        // Large enough that inserting it a character at a time would take minutes.
+        let big = "ş".repeat(1 << 20);
+        l.insert_str(&big);
+        assert_eq!(l.cursor(), 4 + (1 << 20));
+        assert!(l.text().starts_with("açöxş") && l.text().ends_with("şğ"));
+    }
+
     #[test]
     fn history_recalls_and_returns_to_an_empty_line() {
         let mut l = Line::default();
@@ -345,7 +392,7 @@ mod tests {
     fn commands_are_parsed_and_checked() {
         assert_eq!(
             parse(" add rate limiting "),
-            Ok(Command::Pipeline("add rate limiting".into()))
+            Ok(Command::Say("add rate limiting".into()))
         );
         assert_eq!(parse("/run fix it"), Ok(Command::Run("fix it".into())));
         assert_eq!(parse("/agent auto"), Ok(Command::Agent(None)));
