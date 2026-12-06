@@ -1667,3 +1667,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   a test helper bin in the daemon crate; its critical step is a network command
   (`git push` is refused by the git invariant).
 
+## D-067 — Normal and sandbox mode: switched through `/sandbox` only, with a confirmation
+*2026-12-06 · maintainer decision (#237)*
+
+- **Context:** only the CLI flag `--sandbox` put a task in the OS sandbox; the TUI had
+  no way to, and Chef's tasks never were. Switching changes where agents may write, what
+  they may read and who decides their requests, all at once.
+- **Decision:** one mode for new tasks, `[sandbox] default` in `config.toml`, **normal**
+  (off) unless set. The TUI changes it only through `/sandbox`: a box that compares the
+  two modes and asks `1. Yes, switch` / `2. No, keep` with **No** first (`esc` is No,
+  keys typed just before it opened are dropped). There is **no key binding**, and
+  `/settings` shows the mode read-only. The mode applies to **new tasks only**; running
+  tasks finish in the mode they started in. Where the sandbox does not work (`sandbox/
+  check`), the box says why and offers only `esc`. Every task the TUI starts and every
+  task Chef starts (`start_task` reads the file at each call) takes the mode;
+  `run`/`pipeline` take it too, with `--sandbox` / `--no-sandbox` to override.
+- **Consequences:** the status line always shows the mode. A sandboxed task on a
+  machine that cannot sandbox is still refused, never run on the host (§21.3).

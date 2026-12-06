@@ -26,6 +26,8 @@ pub const TABLE: &[(char, char)] = &[
     ('⏵', '►'),
     ('⏸', '‖'),
     ('⊘', 'ø'),
+    // Sandbox mode (footer, D-067).
+    ('▣', '■'),
     // Task states, verification, steps and requests.
     ('✓', '√'),
     ('✔', '√'),
