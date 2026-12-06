@@ -472,10 +472,39 @@ pub(crate) struct CapacityTap(pub(crate) Arc<crate::router::QuotaRouter>);
 
 impl Sink for CapacityTap {
     fn publish(&self, ev: Event) {
-        match (ev.kind, ev.attempt, ev.agent.as_deref()) {
-            (EventKind::AttemptStarted, Some(a), Some(agent)) => self.0.attempt_started(a, agent),
-            (EventKind::AttemptEnded, Some(a), _) => self.0.attempt_ended(a),
-            _ => {}
+        match ev.kind {
+            EventKind::AttemptStarted => {
+                if let (Some(a), Some(agent)) = (ev.attempt, ev.agent.as_deref()) {
+                    self.0.attempt_started(a, agent);
+                }
+            }
+            EventKind::AttemptEnded => {
+                if let Some(a) = ev.attempt {
+                    self.0.attempt_ended(a);
+                }
+            }
+            EventKind::TaskStatus
+            | EventKind::StepStarted
+            | EventKind::Agent
+            | EventKind::VerifyStarted
+            | EventKind::VerifyFinished
+            | EventKind::StepFinished
+            | EventKind::Notice
+            | EventKind::ApprovalRequested
+            | EventKind::ApprovalDecided
+            | EventKind::ReviewStarted
+            | EventKind::ReviewFinished
+            | EventKind::CouncilStarted
+            | EventKind::CouncilFinished
+            | EventKind::ArbitrationStarted
+            | EventKind::ArbitrationFinished
+            | EventKind::Stagnated
+            | EventKind::StepIntegrated
+            | EventKind::AuditStarted
+            | EventKind::AuditFinished
+            | EventKind::ChefAction
+            | EventKind::DeferredResumed
+            | EventKind::DeferredFinished => {}
         }
     }
 }
