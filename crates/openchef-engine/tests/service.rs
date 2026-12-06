@@ -2774,6 +2774,73 @@ async fn audit_resumes_after_restart() {
     stop(&second).await;
 }
 
+/// #206: a daemon stopped after the audit appended its fix step but before the task
+/// went back to running resumes with the fix step, instead of parking the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_fix_step_resumes_after_restart() {
+    let e = env().await;
+    let first = e.service();
+    let id = audited_pipeline(&e, &first, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let _approved = first.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 3).await;
+    stop(&first).await;
+    // The state the audit leaves before its status change: its review attempt ended
+    // (here the hung one, as a restart ends it), then its fix step (audit = fixing).
+    // The task is still reviewing.
+    let audit = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.role == openchef_core::AttemptRole::Audit)
+        .unwrap();
+    e.store
+        .end_attempt(
+            audit.id,
+            openchef_core::AttemptStatus::Interrupted,
+            "stopped",
+        )
+        .await
+        .unwrap();
+    let fix = openchef_core::Step {
+        task_id: id.clone(),
+        index: 2,
+        title: openchef_engine::audit::FIX_TITLE.to_owned(),
+        prompt: "Fix F1.".to_owned(),
+        files: vec!["a.txt".to_owned()],
+        verify: None,
+        importance: openchef_core::Importance::High,
+        status: openchef_core::StepStatus::Pending,
+        retries: 0,
+        verified_commit: None,
+        updated_at: OffsetDateTime::now_utc(),
+    };
+    let _fix = e.store.append_audit_step(&id, fix).await.unwrap();
+    assert_eq!(
+        e.store.task(&id).await.unwrap().status,
+        TaskStatus::Reviewing
+    );
+    e.claude.push([Turn::editing("fixed", |dir: &Path| {
+        std::fs::write(dir.join("a.txt"), "fixed\n").map_err(|e| e.to_string())
+    })]);
+    let second = e.service();
+    second.start().await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let steps = e.store.steps(&id).await.unwrap();
+    assert_eq!(steps[1].status, openchef_core::StepStatus::Verified);
+    assert_eq!(e.codex.turns().len(), 3, "no second audit");
+    stop(&second).await;
+}
+
 /// A folder with one file, outside any repository and outside OpenChef's home (the
 /// env's directory); the guard keeps it alive.
 fn folder() -> (tempfile::TempDir, PathBuf) {
