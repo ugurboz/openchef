@@ -259,7 +259,7 @@ fn start_chef(
             quota: quota.clone(),
             service: Arc::clone(cell),
             chat: Arc::clone(chat),
-            dir: paths.home.join("chef"),
+            dir: paths.home.join(crate::policy::CHEF_DIR),
             env: std::env::vars().collect(),
             pools: cfg.pools.clone(),
             exe,
