@@ -489,7 +489,6 @@ impl QuotaRouter {
             health,
             headroom: free,
             reset_in,
-            failure_rate: 0.0,
             api: self
                 .cfg
                 .pools
@@ -628,7 +627,6 @@ impl QuotaRouter {
             let req = Request {
                 strategy,
                 importance,
-                allow_downgrade: false,
             };
             let decided = {
                 let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
@@ -730,7 +728,6 @@ impl Router for QuotaRouter {
         let req = Request {
             strategy,
             importance,
-            allow_downgrade: false,
         };
         let decided = {
             let mut counters = self
