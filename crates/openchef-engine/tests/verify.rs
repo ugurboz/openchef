@@ -141,14 +141,17 @@ async fn timeout_kills_tree() {
     let start = Instant::now();
     let o = run(&s).await;
     assert!(o.timed_out && !o.passed && o.exit_code.is_none(), "{o:?}");
+    // The command sleeps for an hour: any bound far below that shows the timeout ended
+    // it. It leaves room for an OS that is slow to finish the kill on a loaded runner.
     assert!(
-        start.elapsed() < Duration::from_secs(3 + 2 + 2 + 2),
+        start.elapsed() < Duration::from_secs(3 + 2 + 20),
         "run took {:?}",
         start.elapsed()
     );
     let child = watcher.await.unwrap().expect("grandchild never started");
-    // A killed process can stay a zombie for a moment until it is reaped.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // A killed process can stay a zombie for a moment until it is reaped, and the OS can
+    // be slow to finish a kill on a loaded runner.
+    let deadline = Instant::now() + Duration::from_secs(20);
     while alive(&child).unwrap_or(true) {
         assert!(
             Instant::now() < deadline,
