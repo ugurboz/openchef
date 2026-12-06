@@ -155,6 +155,29 @@ impl Located {
     }
 }
 
+/// A folder request between its "one active task per folder" check and its task row
+/// (#206). Its shadow baseline can take minutes; while it holds this, no other request
+/// claims the folder or one around it. Dropping it (row written or request refused)
+/// frees the folder for the store's check alone.
+struct Admission<'a> {
+    inner: &'a Inner,
+    id: TaskId,
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        let _freed = self.inner.state().admitting.remove(&self.id);
+    }
+}
+
+/// The refusal of a folder that task `id` works in, at or around `folder`.
+fn folder_busy(id: &TaskId, folder: &Path) -> Error {
+    Error::Invalid(format!(
+        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes)",
+        folder.display()
+    ))
+}
+
 /// `p` without the verbatim prefix `canonicalize` gives on Windows (`\\?\C:\x` is
 /// `C:\x`, `\\?\UNC\host\share` is `\\host\share`): agents, tools and the user's own
 /// rules use the plain spelling.
@@ -216,6 +239,8 @@ struct State {
     /// The final state (its time) each unattended task last notified the user of, so
     /// one final state is told once (§21.4).
     notified: HashMap<TaskId, OffsetDateTime>,
+    /// Folders of requests being admitted, by request (#206): see [`Admission`].
+    admitting: HashMap<TaskId, PathBuf>,
 }
 
 struct Inner {
@@ -463,7 +488,8 @@ impl Service {
     async fn create(&self, req: RunRequest, kind: Kind, approve: bool) -> Result<Task, Error> {
         let (prompt, mode) = self.check_request(&req, kind)?;
         let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
-        let located = self.inner.locate(&req.dir, mode, req.sandbox).await?;
+        // Held until the task row is written, so no other request takes the folder.
+        let (located, _admission) = self.inner.locate(&id, &req.dir, mode, req.sandbox).await?;
         let root = located.root().to_path_buf();
         let permissions = self.inner.permissions(&root, req.permissions)?;
         Self::check_permissions(&req, mode, permissions)?;
@@ -1130,9 +1156,15 @@ impl Inner {
     /// around it (each would take the other's edits, and undo them), when it holds
     /// OpenChef's own files, and for `--sandbox` when it is a whole home or root folder,
     /// which the sandbox would leave entirely writable.
-    async fn locate(&self, dir: &Path, mode: Mode, sandbox: bool) -> Result<Located, Error> {
+    async fn locate(
+        &self,
+        id: &TaskId,
+        dir: &Path,
+        mode: Mode,
+        sandbox: bool,
+    ) -> Result<(Located, Option<Admission<'_>>), Error> {
         match Repo::open(dir).await {
-            Ok(repo) => return Ok(Located::Git(repo.root)),
+            Ok(repo) => return Ok((Located::Git(repo.root), None)),
             Err(openchef_gitws::Error::NotRepository { .. }) => {}
             Err(e) => return Err(Error::Invalid(e.to_string())),
         }
@@ -1166,6 +1198,9 @@ impl Inner {
                 folder.display()
             )));
         }
+        // Claimed before the store is read: a request that claims after another's row
+        // is written sees that row, one that claims before it sees the claim.
+        let admission = self.admit(id, &folder)?;
         let active = self
             .store
             .tasks(TaskFilter {
@@ -1177,13 +1212,27 @@ impl Inner {
             t.workspace != Workspace::Git
                 && (t.repo_root.starts_with(&folder) || folder.starts_with(&t.repo_root))
         }) {
-            return Err(Error::Invalid(format!(
-                "task {} is working in {}; wait for it or cancel it (two tasks in one folder                  would take, and undo, each other's changes)",
-                t.id,
-                t.repo_root.display()
-            )));
+            return Err(folder_busy(&t.id, &t.repo_root));
         }
-        Ok(Located::Folder(folder))
+        Ok((Located::Folder(folder), Some(admission)))
+    }
+
+    /// Claims `folder` for request `id`, unless another request being admitted works in
+    /// it or around it.
+    fn admit(&self, id: &TaskId, folder: &Path) -> Result<Admission<'_>, Error> {
+        let mut state = self.state();
+        if let Some((other, path)) = state
+            .admitting
+            .iter()
+            .find(|(_, p)| p.starts_with(folder) || folder.starts_with(p))
+        {
+            return Err(folder_busy(other, path));
+        }
+        let _replaced = state.admitting.insert(id.clone(), folder.to_path_buf());
+        Ok(Admission {
+            inner: self,
+            id: id.clone(),
+        })
     }
 
     /// The workspace kind of a located request; a folder gets its shadow now, with the
