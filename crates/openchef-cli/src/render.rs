@@ -4,6 +4,7 @@
 
 use std::io::{self, Write};
 
+use openchef_core::text::{first_line, sanitize_multiline as sanitize, short_sha};
 use openchef_core::{Approval, ApprovalKind, ApprovalStatus, AttemptStatus, DecidedBy, StepStatus};
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
@@ -353,18 +354,6 @@ pub(crate) fn what(a: &Approval) -> String {
     }
 }
 
-/// Drops control characters other than newline and tab from agent text, so output
-/// prompted by repository content cannot drive the terminal (ANSI/OSC escapes).
-pub(crate) fn sanitize(s: &str) -> String {
-    s.chars()
-        .filter(|&c| {
-            c == '\n'
-                || c == '\t'
-                || !(c < '\u{20}' || c == '\u{7f}' || ('\u{80}'..'\u{a0}').contains(&c))
-        })
-        .collect()
-}
-
 /// The most telling argument of a tool call: the command for Bash, the path for file
 /// tools.
 fn tool_summary(tc: &ToolCall) -> String {
@@ -372,25 +361,6 @@ fn tool_summary(tc: &ToolCall) -> String {
         .iter()
         .find_map(|k| tc.input[*k].as_str().filter(|v| !v.is_empty()))
         .map_or_else(String::new, |v| first_line(v, 100))
-}
-
-/// The first line, sanitized and cut to `limit` characters.
-pub(crate) fn first_line(s: &str, limit: usize) -> String {
-    let clean = sanitize(s.trim());
-    let line = clean.lines().next().unwrap_or("");
-    if line.chars().count() > limit {
-        let cut: String = line.chars().take(limit - 1).collect();
-        format!("{cut}…")
-    } else {
-        line.to_owned()
-    }
-}
-
-/// Shortens the commit at the start of `s` and keeps any note after it.
-pub(crate) fn short_sha(s: &str) -> String {
-    let (sha, rest) = s.split_once(' ').map_or((s, None), |(a, b)| (a, Some(b)));
-    let sha = sha.get(..12).unwrap_or(sha);
-    rest.map_or_else(|| sha.to_owned(), |r| format!("{sha} {r}"))
 }
 
 /// An age for tables.
@@ -415,7 +385,7 @@ mod tests {
     use serde_json::json;
     use time::OffsetDateTime;
 
-    use super::{Renderer, first_line, sanitize, short_sha, since};
+    use super::{Renderer, since};
 
     fn ev(kind: EventKind) -> Event {
         Event::new(
@@ -485,13 +455,6 @@ mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(sanitize("a\x1b[31mb\tc\n"), "a[31mb\tc\n");
-        assert_eq!(first_line("  one\ntwo", 10), "one");
-        assert_eq!(first_line("abcdefghijkl", 5), "abcd…");
-        assert_eq!(
-            short_sha("0123456789abcdef (found after a restart)"),
-            "0123456789ab (found after a restart)"
-        );
         let now = OffsetDateTime::UNIX_EPOCH + time::Duration::days(10);
         assert_eq!(since(now - time::Duration::seconds(5), now), "just now");
         assert_eq!(since(now - time::Duration::minutes(5), now), "5m ago");

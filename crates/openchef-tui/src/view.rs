@@ -200,11 +200,20 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// The working directory with the home directory as `~`.
 fn short_dir(cwd: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && cwd.starts_with(&home) => {
-            format!("~{}", &cwd[home.len()..])
-        }
-        _ => cwd.to_owned(),
+    // `home_dir`, as `folders.rs`: Windows usually sets no `HOME`.
+    short_dir_in(cwd, std::env::home_dir().as_deref())
+}
+
+/// [`short_dir`] with `home` given; cut by path components, so `/home/al` does not
+/// shorten `/home/alice` (#206).
+fn short_dir_in(cwd: &str, home: Option<&std::path::Path>) -> String {
+    let rest = home
+        .filter(|h| !h.as_os_str().is_empty())
+        .and_then(|h| std::path::Path::new(cwd).strip_prefix(h).ok());
+    match rest {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => cwd.to_owned(),
     }
 }
 
@@ -945,7 +954,7 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [title_area, inner] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     f.render_widget(Paragraph::new(self::title(&title, focused)), title_area);
-    let header = header(app, &o.id);
+    let header = header(app, &o.id, usize::from(inner.width));
     let rows = u16::try_from(header.len()).unwrap_or(u16::MAX);
     let [head, stream] =
         Layout::vertical([Constraint::Length(rows), Constraint::Min(1)]).areas(inner);
@@ -1039,8 +1048,9 @@ fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// The opened task's status, kind and mode, branch and debate spending.
-fn header(app: &App, id: &str) -> Vec<Line<'static>> {
+/// The opened task's status, kind and mode, branch and debate spending; the request
+/// cut to `width` with `…`, since the header's rows do not wrap.
+fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let Some(d) = app.opened.as_ref().and_then(|o| o.detail.as_ref()) else {
         return vec![Line::raw(""), Line::raw(""), Line::raw("")];
     };
@@ -1089,8 +1099,28 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
         Line::from(status),
         Line::from(second),
         Line::styled(
-            first_line(&t.prompt, 200),
+            first_line(&t.prompt, width.max(1)),
             Style::new().add_modifier(Modifier::ITALIC),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{MAIN_SEPARATOR, Path};
+
+    use super::short_dir_in;
+
+    /// #206: the home folder is cut at a path boundary, never in the middle of a name.
+    #[test]
+    fn home_is_shortened_only_at_a_folder_boundary() {
+        let home = Some(Path::new("/home/al"));
+        assert_eq!(
+            short_dir_in("/home/al/x", home),
+            format!("~{MAIN_SEPARATOR}x")
+        );
+        assert_eq!(short_dir_in("/home/al", home), "~");
+        assert_eq!(short_dir_in("/home/alice/x", home), "/home/alice/x");
+        assert_eq!(short_dir_in("/home/al/x", None), "/home/al/x");
+    }
 }

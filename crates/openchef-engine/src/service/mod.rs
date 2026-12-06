@@ -85,7 +85,8 @@ pub struct Deps {
     pub event_dir: PathBuf,
     /// A repository's default permission mode; `None` means manual.
     pub default_permissions: Option<DefaultPermissions>,
-    /// Operational problems (event log writes); `None` drops them.
+    /// Operational problems (event log writes, leftover processes that could not be
+    /// stopped); `None` drops them.
     pub on_fail: Option<OnFail>,
     /// How long a request waits for the user; `None` is `APPROVAL_TIMEOUT` (§9.2).
     pub approval_timeout: Option<Duration>,
@@ -267,6 +268,8 @@ struct Inner {
     /// Bumped when Chef stops deciding (it cannot work): every request
     /// waiting for Chef goes to the user at once (D-046).
     chef_gone: tokio::sync::watch::Sender<u64>,
+    /// Where operational problems go (`Deps::on_fail`).
+    on_fail: OnFail,
 }
 
 /// What a folder task's shadow leaves out, for `status` and `undo` (D-049, #105): files
@@ -327,7 +330,7 @@ impl Service {
     /// When the engine configuration is unusable.
     pub fn new(deps: Deps) -> Result<Self, Error> {
         let on_fail: OnFail = deps.on_fail.unwrap_or_else(|| Arc::new(|_| {}));
-        let events = Arc::new(EventLog::new(deps.event_dir, on_fail));
+        let events = Arc::new(EventLog::new(deps.event_dir, on_fail.clone()));
         let mut cfg = deps.engine;
         cfg.sink = match deps.tap {
             Some(tap) => Arc::new(Tee(tap, events.clone())),
@@ -354,6 +357,7 @@ impl Service {
                 state: Mutex::new(State::default()),
                 announce: tokio::sync::Mutex::new(()),
                 chef_gone: tokio::sync::watch::Sender::new(0),
+                on_fail,
             }),
         })
     }
@@ -367,7 +371,10 @@ impl Service {
     /// When the store cannot be read.
     pub async fn start(&self) -> Result<usize, Error> {
         self.expire_stale().await?;
-        let killed = self.inner.engine.kill_leftovers().await.unwrap_or(0);
+        let killed = leftovers_killed(
+            self.inner.engine.kill_leftovers().await,
+            &self.inner.on_fail,
+        );
         let active = self
             .inner
             .store
@@ -629,6 +636,16 @@ impl Service {
     ///
     /// [`Error::Invalid`] when the task already ended.
     pub async fn cancel(&self, id: &TaskId) -> Result<Task, Error> {
+        self.cancel_by(id, "cancelled by the user").await
+    }
+
+    /// [`Service::cancel`] with the reason the task shows, so a cancel by Chef is not
+    /// reported as the user's (#246).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::cancel`].
+    pub async fn cancel_by(&self, id: &TaskId, reason: &str) -> Result<Task, Error> {
         loop {
             let t = self.inner.store.task(id).await?;
             if t.status.is_terminal() {
@@ -648,7 +665,7 @@ impl Service {
                 }
             }
             let change = TaskChange {
-                reason: Some("cancelled by the user".into()),
+                reason: Some(reason.to_owned()),
                 resume_at: None,
             };
             let got = match self
@@ -1432,5 +1449,45 @@ impl Inner {
                 }
             }
         }));
+    }
+}
+
+/// How many processes of a previous daemon were killed. A failure does not stop
+/// recovery, but it is reported (#206): such a process may still be writing into a
+/// worktree that a resumed task now works in too.
+fn leftovers_killed(result: Result<usize, crate::engine::Error>, on_fail: &OnFail) -> usize {
+    result.unwrap_or_else(|e| {
+        on_fail(format!(
+            "a process left by a previous daemon may still be running: {e}"
+        ));
+        0
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::{OnFail, leftovers_killed};
+    use crate::engine::Error;
+
+    /// #206: a leftover process that could not be stopped is reported, and recovery
+    /// goes on.
+    #[test]
+    fn leftover_kill_failure_is_reported() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&seen);
+        let on_fail: OnFail = Arc::new(move |m| sink.lock().unwrap().push(m));
+        assert_eq!(leftovers_killed(Ok(2), &on_fail), 2);
+        assert!(seen.lock().unwrap().is_empty());
+        let denied = Error::Session("kill leftover pid 7 of session 3: access denied".into());
+        assert_eq!(leftovers_killed(Err(denied), &on_fail), 0);
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.len() == 1
+                && seen[0].contains("left by a previous daemon")
+                && seen[0].contains("pid 7"),
+            "{seen:?}"
+        );
     }
 }

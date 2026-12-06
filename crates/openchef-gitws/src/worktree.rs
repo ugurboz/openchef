@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::git::{Git, Repo};
+use crate::git::{Git, Repo, linked_git_dirs};
 use crate::{CONTROL_DIR, Error};
 
 /// One task's (or team step's) linked worktree.
@@ -59,18 +59,8 @@ impl Repo {
                 "invalid branch name {branch:?}: {e}"
             )));
         }
-        let wt = Worktree {
-            path: path.to_path_buf(),
-            branch: branch.to_owned(),
-            git: self.git.clone(),
-            control: path.join(CONTROL_DIR),
-            in_place: false,
-        };
         match std::fs::metadata(path) {
-            Ok(_) => {
-                self.check_existing(&wt).await?;
-                return Ok(wt);
-            }
+            Ok(_) => return self.check_existing(path, branch).await,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::io(format!("stat {}", path.display()), e)),
         }
@@ -88,45 +78,49 @@ impl Repo {
                 ],
             )
             .await?;
-        Ok(wt)
+        self.opened(path, branch)
     }
 
-    async fn check_existing(&self, wt: &Worktree) -> Result<(), Error> {
-        let mismatch = |reason: String| Error::WorktreeMismatch {
-            path: wt.path.clone(),
-            reason,
+    /// The worktree at `path` on `branch`, its git pinned to the directories the
+    /// repository records for it (the agent can rewrite its `.git` file).
+    fn opened(&self, path: &Path, branch: &str) -> Result<Worktree, Error> {
+        let Some(dirs) = linked_git_dirs(&self.root, path) else {
+            return Err(Error::WorktreeMismatch {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "not a linked worktree of {} (no single admin directory names it)",
+                    self.root.display()
+                ),
+            });
         };
-        let top = wt
-            .git
-            .line(&wt.path, &["rev-parse", "--show-toplevel"])
-            .await
-            .map_err(|e| mismatch(e.to_string()))?;
-        let common = wt
-            .git
-            .line(
-                &wt.path,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )
-            .await
-            .map_err(|e| mismatch(e.to_string()))?;
-        let branch = wt
+        Ok(Worktree {
+            path: path.to_path_buf(),
+            branch: branch.to_owned(),
+            git: self.git.pinned(&dirs, path),
+            control: path.join(CONTROL_DIR),
+            in_place: false,
+        })
+    }
+
+    /// The existing worktree at `path`, if the repository records it and it is on
+    /// `branch`.
+    async fn check_existing(&self, path: &Path, branch: &str) -> Result<Worktree, Error> {
+        let wt = self.opened(path, branch)?;
+        let on = wt
             .git
             .line(&wt.path, &["symbolic-ref", "--short", "HEAD"])
             .await
-            .map_err(|_| mismatch("detached HEAD".into()))?;
-        let repo = Path::new(&common)
-            .parent()
-            .map_or_else(PathBuf::new, Path::to_path_buf);
-        if !same_path(Path::new(&top), &wt.path)
-            || !same_path(&repo, &self.root)
-            || branch != wt.branch
-        {
-            return Err(mismatch(format!(
-                "top {top}, repository {}, branch {branch}",
-                repo.display()
-            )));
+            .map_err(|_| Error::WorktreeMismatch {
+                path: wt.path.clone(),
+                reason: "detached HEAD".into(),
+            })?;
+        if on != wt.branch {
+            return Err(Error::WorktreeMismatch {
+                path: wt.path.clone(),
+                reason: format!("branch {on}"),
+            });
         }
-        Ok(())
+        Ok(wt)
     }
 
     /// Removes the worktree at `path` (forcefully: it holds only OpenChef's work) and
@@ -243,7 +237,15 @@ impl Worktree {
             .run(
                 &self.path,
                 None,
-                &["diff", "--no-color", "--no-ext-diff", &from, "HEAD", "--"],
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    &from,
+                    "HEAD",
+                    "--",
+                ],
             )
             .await?;
         let mut text = String::from_utf8_lossy(&out).into_owned();
@@ -273,7 +275,14 @@ impl Worktree {
             .run(
                 &self.path,
                 None,
-                &["diff", "--no-color", "--no-ext-diff", "HEAD", "--"],
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "HEAD",
+                    "--",
+                ],
             )
             .await?;
         let mut out = String::new();

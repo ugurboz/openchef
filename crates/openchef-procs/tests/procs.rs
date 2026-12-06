@@ -66,6 +66,16 @@ async fn eventually_dead(id: Identity, what: &str) {
     }
 }
 
+/// A later sweep finds nothing. On Linux a killed group member is a zombie until its
+/// new parent reaps it, and signalling a zombie still succeeds, so this waits for that.
+async fn sweep_finds_nothing(id: &Identity) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while kill_if_alive(id).unwrap() {
+        assert!(Instant::now() < deadline, "a sweep still kills after 10 s");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn wait_done(p: &Process) -> openchef_procs::Exit {
     tokio::time::timeout(Duration::from_secs(10), p.wait())
         .await
@@ -206,11 +216,47 @@ async fn kill_if_alive_sweeps_the_domain() {
     );
     let _ = wait_done(&p).await;
     eventually_dead(child, "orphan sweep reaches grandchild").await;
-    assert!(
-        !kill_if_alive(&p.identity()).unwrap(),
-        "second sweep should find nothing"
-    );
+    sweep_finds_nothing(&p.identity()).await;
     p.close().await.unwrap();
+}
+
+/// #206: after a daemon crash the leader can be gone (it exits on the parent-death
+/// signal or stdin EOF) while the rest of its group keeps running. The sweep still
+/// kills that group.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_if_alive_sweeps_the_group_of_a_dead_leader() {
+    use std::os::unix::process::CommandExt as _;
+    // Started without supervision, as a crashed daemon's process looks: nothing kills
+    // the group when its leader exits.
+    let mut leader = std::process::Command::new(HELPER)
+        .env_clear()
+        .envs(helper_env("spawn"))
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let id = Identity {
+        pid: leader.id(),
+        start_token: start_token(leader.id()).unwrap(),
+    };
+    let mut line = String::new();
+    let _ = BufReader::new(leader.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let member = parse_identity(line.trim());
+    leader.kill().unwrap(); // the leader only; its group member lives on
+    let _ = leader.wait().unwrap();
+    assert!(
+        alive(&member).unwrap(),
+        "the group member died with its leader"
+    );
+    assert!(
+        kill_if_alive(&id).unwrap(),
+        "the leftover group was not killed"
+    );
+    eventually_dead(member, "sweep reaches the group of a dead leader").await;
+    sweep_finds_nothing(&id).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -312,4 +358,22 @@ async fn terminate_own_signals_only_this_users_processes() {
     if !std::env::var("USER").is_ok_and(|u| u == "root") {
         assert_eq!(terminate_own(1).unwrap(), Terminate::OtherUser);
     }
+}
+
+/// A child runs in a session of its own, so it has no controlling terminal (it cannot
+/// type into the terminal the daemon was started from), and its process group, the
+/// kill domain, is still the one it leads.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[allow(unsafe_code)]
+async fn child_leads_its_own_session() {
+    let mut p = start_helper("sleep");
+    let pid = libc::pid_t::try_from(p.identity().pid).unwrap();
+    // SAFETY: getsid(2) and getpgid(2) only read the kernel's process table.
+    let (session, group, ours) =
+        unsafe { (libc::getsid(pid), libc::getpgid(pid), libc::getsid(0)) };
+    assert_eq!(session, pid, "the child is not a session leader");
+    assert_ne!(session, ours, "the child shares this process's session");
+    assert_eq!(group, pid, "the kill domain is the child's group");
+    p.close().await.unwrap();
 }

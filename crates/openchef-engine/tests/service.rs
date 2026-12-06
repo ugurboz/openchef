@@ -1097,17 +1097,24 @@ async fn pipeline_plans_and_runs_after_approval() {
     let t = s.pipeline(e.run("build it"), false).await.unwrap();
     assert_eq!(t.status, TaskStatus::Planning);
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-    let (past, sub) = s.watch(&t.id, true).await.unwrap();
+    // The run writes the status, then publishes its event: wait for the event (#270).
+    let plan_ready = |ev: &Event| {
+        ev.status.as_deref() == Some("awaiting_approval")
+            && ev
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("Build it (2 steps)"))
+    };
+    let (past, mut sub) = s.watch(&t.id, true).await.unwrap();
+    let mut ready = past.iter().any(plan_ready);
+    while !ready {
+        let ev = tokio::time::timeout(WAIT, sub.rx.recv())
+            .await
+            .expect("the plan-ready event")
+            .expect("the subscription ended");
+        ready = plan_ready(&ev);
+    }
     s.unwatch(&sub);
-    assert!(
-        past.iter()
-            .any(|ev| ev.status.as_deref() == Some("awaiting_approval")
-                && ev
-                    .message
-                    .as_deref()
-                    .is_some_and(|m| m.contains("Build it (2 steps)"))),
-        "the plan-ready event"
-    );
     let d = s.get(&t.id).await.unwrap();
     assert_eq!(
         d.steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
@@ -1238,6 +1245,35 @@ async fn pipeline_retried_while_its_run_ends_plans_again() {
     stop(&s).await;
 }
 
+/// A planner out of quota hands planning to the next pool, like a step does; the task
+/// waits for quota only when no pool is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn planner_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.service();
+    e.claude
+        .push([Turn::failing(FailureKind::RateLimited, "rate limited")]);
+    e.codex
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let t = s.pipeline(e.run("plan elsewhere"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let d = s.get(&t.id).await.unwrap();
+    let planners: Vec<(String, openchef_core::AttemptStatus)> = d
+        .attempts
+        .iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Plan)
+        .map(|a| (a.agent.clone(), a.status))
+        .collect();
+    assert_eq!(
+        planners,
+        [
+            ("opus".to_owned(), openchef_core::AttemptStatus::FailedOver),
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Succeeded),
+        ]
+    );
+    stop(&s).await;
+}
+
 /// `plan edit` stores a valid edit and refuses an invalid one; `reject` cancels; `--yes`
 /// runs a valid plan without stopping.
 #[tokio::test(flavor = "multi_thread")]
@@ -1336,6 +1372,50 @@ async fn approved_pipeline(e: &Env, s: &Service, importance: &str) -> TaskId {
     let t = s.pipeline(req, false).await.unwrap();
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
     t.id
+}
+
+/// #206: a pipeline's verification command, written by the planner, is checked before
+/// it runs; a refused one does not run and the task waits for a person. A run's command
+/// is the user's own and is not checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn planner_verification_is_checked_before_it_runs() {
+    let e = env().await;
+    let checked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = e.service_deps(|d| {
+        let checked = Arc::clone(&checked);
+        d.engine.check_verify = Some(Arc::new(move |_: &Task, command: &str| {
+            checked.lock().unwrap().push(command.to_owned());
+            Err("it is not routine".to_owned())
+        }));
+    });
+    let id = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    let _approved = s.approve(&id).await.unwrap();
+    let t = e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(
+        reason.contains("did not run") && reason.contains("git --version"),
+        "{reason}"
+    );
+    assert_eq!(*checked.lock().unwrap(), ["git --version"]);
+    assert!(
+        events_of(&s, &id, EventKind::VerifyStarted)
+            .await
+            .is_empty(),
+        "the refused command ran"
+    );
+
+    let mut req = e.run("by hand");
+    req.verify = Some("git --version".into());
+    e.claude.push([Turn::editing("done", write_file)]);
+    let run = s.run(req).await.unwrap();
+    e.wait_status(&run.id, TaskStatus::Done).await;
+    assert_eq!(
+        checked.lock().unwrap().len(),
+        1,
+        "a run's command was checked"
+    );
+    stop(&s).await;
 }
 
 /// R5.2: a blocker from the other provider's reviewer gets one fix turn in the
@@ -2095,6 +2175,52 @@ async fn fix_turn_out_of_quota_fails_over_and_review_continues() {
     stop(&s).await;
 }
 
+/// out.txt and the good.txt it must match. A failover resets the worktree to the last
+/// verified state, so the next agent writes both again.
+fn write_both(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("good.txt"), "x\n").map_err(|e| e.to_string())?;
+    write_file(dir)
+}
+
+/// #206: a retry turn of the verification after a review fix that runs out of quota
+/// fails over like the fix turn itself, instead of failing the step.
+#[tokio::test(flavor = "multi_thread")]
+async fn reverify_turn_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.service_deps(|d| without_audit(&mut d.engine.debate));
+    // Verification passes while out.txt matches good.txt.
+    let plan = serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
+        "files": ["out.txt", "good.txt"], "verify": "git diff --no-index --quiet good.txt out.txt",
+        "size": "small", "importance": "high", "reason": "r"}]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let mut req = e.run("reviewed");
+    req.importance = Some("high".parse().unwrap());
+    let id = s.pipeline(req, false).await.unwrap().id;
+    e.wait_status(&id, TaskStatus::AwaitingApproval).await;
+    let broken =
+        |dir: &Path| std::fs::write(dir.join("out.txt"), "broken\n").map_err(|e| e.to_string());
+    e.claude.push([
+        Turn::editing("done", write_both),
+        Turn::editing("fixed F1", broken),
+        Turn::failing(FailureKind::QuotaExhausted, "out of quota"),
+        Turn::completed(review_answer(&[])),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[("F1", "blocker", Some("out.txt"))])),
+        Turn::editing("took over", write_both),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let attempts = e.store.attempts(&id).await.unwrap();
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a.agent == "opus" && a.status == openchef_core::AttemptStatus::FailedOver),
+        "{attempts:?}"
+    );
+    stop(&s).await;
+}
+
 /// A used-up budget stops the debate, not the step.
 #[tokio::test(flavor = "multi_thread")]
 async fn debate_budget_stops_debate_but_not_the_commit() {
@@ -2775,6 +2901,73 @@ async fn audit_resumes_after_restart() {
         ]
     );
     assert_eq!(e.codex.turns().len(), 4);
+    stop(&second).await;
+}
+
+/// #206: a daemon stopped after the audit appended its fix step but before the task
+/// went back to running resumes with the fix step, instead of parking the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_fix_step_resumes_after_restart() {
+    let e = env().await;
+    let first = e.service();
+    let id = audited_pipeline(&e, &first, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let _approved = first.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 3).await;
+    stop(&first).await;
+    // The state the audit leaves before its status change: its review attempt ended
+    // (here the hung one, as a restart ends it), then its fix step (audit = fixing).
+    // The task is still reviewing.
+    let audit = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.role == openchef_core::AttemptRole::Audit)
+        .unwrap();
+    e.store
+        .end_attempt(
+            audit.id,
+            openchef_core::AttemptStatus::Interrupted,
+            "stopped",
+        )
+        .await
+        .unwrap();
+    let fix = openchef_core::Step {
+        task_id: id.clone(),
+        index: 2,
+        title: openchef_engine::audit::FIX_TITLE.to_owned(),
+        prompt: "Fix F1.".to_owned(),
+        files: vec!["a.txt".to_owned()],
+        verify: None,
+        importance: openchef_core::Importance::High,
+        status: openchef_core::StepStatus::Pending,
+        retries: 0,
+        verified_commit: None,
+        updated_at: OffsetDateTime::now_utc(),
+    };
+    let _fix = e.store.append_audit_step(&id, fix).await.unwrap();
+    assert_eq!(
+        e.store.task(&id).await.unwrap().status,
+        TaskStatus::Reviewing
+    );
+    e.claude.push([Turn::editing("fixed", |dir: &Path| {
+        std::fs::write(dir.join("a.txt"), "fixed\n").map_err(|e| e.to_string())
+    })]);
+    let second = e.service();
+    second.start().await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let steps = e.store.steps(&id).await.unwrap();
+    assert_eq!(steps[1].status, openchef_core::StepStatus::Verified);
+    assert_eq!(e.codex.turns().len(), 3, "no second audit");
     stop(&second).await;
 }
 
