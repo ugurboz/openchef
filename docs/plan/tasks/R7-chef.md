@@ -91,17 +91,22 @@ actions with reasons; Chef's pool in the quota column.
 
 ## Acceptance criteria
 
-- [ ] Fake-runtime tests: routine request approved by Chef with a reason; critical on
+- [x] Fake-runtime tests (#108): routine request approved by Chef with a reason; critical on
       the host reaches the user; critical in a sandboxed task decided by Chef;
       unattended critical deferred; Chef silent → user after the timeout.
-- [ ] Chef cannot widen permissions (tool refused, event recorded).
-- [ ] Stall → digest → `restart` and `reassign` executed; `edit_plan` validated;
+- [x] Chef cannot widen permissions (tool refused, event recorded) (#108).
+- [x] (#108) Stall → digest → `restart` and `reassign` executed; `edit_plan` validated;
       `cancel` stops the task cleanly.
-- [ ] No Chef turn while idle; heartbeat bounded; rotation keeps decisions.
-- [ ] `/chef off` falls back immediately; status line shows the state.
-- [ ] Reserve: with Chef's pool at the reserve a worker step is routed elsewhere or
-      waits, while Chef's own turn is admitted; economy ladder steps and unwinds; provider
-      exhausted → workers paused + `chef_provider_needed`, the choice resumes them with
-      the summary; no answer within `switch_after` or unattended → automatic move to the
-      nominated successor; after the home pool resets Chef returns to its home agent
-      (also unattended), and a session-only choice does not change home; all pools exhausted → fallback, resume on reset.
+- [x] (#108) No Chef turn while idle; heartbeat bounded; rotation keeps decisions.
+- [x] ~~`/chef off` falls back immediately~~; status line shows the state. Superseded: Chef never
+      switches off (R7.O3a, #164); the status line names Chef's model and economy step (#199).
+- [x] Reserve: with Chef's pool at the reserve a worker step is routed elsewhere or
+      waits, while Chef's own turn is admitted (#108); quota bar marks the reserve (#149).
+- [x] Economy ladder steps and unwinds: steps 1-2 (#108), steps 3-4 and back home at
+      reserve 0.20 (#166).
+- [x] No answer within `switch_after` or unattended → automatic move to the nominated
+      successor; after the home pool resets Chef returns to its home agent (also
+      unattended); all pools exhausted → Chef waits and keeps its messages (R7.O3a, #164).
+- [ ] Provider exhausted → workers paused + `chef_provider_needed`, the user's choice
+      resumes them with the summary, and a session-only choice does not change home.
+      Open: tracked in #107.
