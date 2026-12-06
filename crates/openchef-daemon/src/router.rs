@@ -837,6 +837,7 @@ mod tests {
             unattended: openchef_config::Unattended::default(),
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
+            sandbox: openchef_config::Sandbox::default(),
         }
     }
 
