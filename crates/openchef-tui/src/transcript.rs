@@ -68,6 +68,10 @@ fn decided(ev: &Event, msg: &str) -> String {
     )
 }
 
+/// The most lines a transcript keeps; older ones are dropped (`openchef logs` reads the
+/// whole log). A watch's replay and an agent's long output stay within it.
+pub const MAX_LINES: usize = 10_000;
+
 impl Transcript {
     /// How many lines there are.
     #[must_use]
@@ -95,7 +99,17 @@ impl Transcript {
     fn add(&mut self, line: Line<'static>) -> usize {
         self.mid_text = false;
         self.lines.push(line);
+        self.keep_newest();
         1
+    }
+
+    /// Drops the oldest lines past [`MAX_LINES`], a tenth at a time so a busy stream
+    /// does not shift the whole list on every line.
+    fn keep_newest(&mut self) {
+        if self.lines.len() > MAX_LINES {
+            let over = self.lines.len() - (MAX_LINES - MAX_LINES / 10);
+            drop(self.lines.drain(..over));
+        }
     }
 
     fn text(&mut self, s: &str, style: Style) -> usize {
@@ -345,6 +359,7 @@ impl Transcript {
                 Some(last) if self.mid_text => last.spans.push(Span::raw(clean)),
                 _ => {
                     self.lines.push(Line::raw(format!("  {clean}")));
+                    self.keep_newest();
                     added += 1;
                     self.mid_text = true;
                 }
