@@ -1,5 +1,5 @@
 //! Test helper: `sandbox-test-helper __sandbox --policy <json> -- CMD…` behaves like
-//! `openchef __sandbox` (Linux), so integration tests confine real commands.
+//! `openchef __sandbox` (Linux, Windows), so integration tests confine real commands.
 
 fn main() -> std::process::ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
