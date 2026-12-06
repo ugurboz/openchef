@@ -447,8 +447,16 @@ async fn serve(
             () = stop.cancelled() => break,
             accepted = listener.accept() => match accepted {
                 Ok(stream) => server.adopt(stream),
+                Err(e) if accept_error_is_transient(&e) => {
+                    eprintln_note(&format!("daemon: accept: {e}; retrying"));
+                    // Backs off so a lasting shortage (EMFILE) does not spin the loop.
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        () = tokio::time::sleep(ACCEPT_RETRY) => {}
+                    }
+                }
                 Err(e) => {
-                    eprintln_note(&format!("daemon: accept: {e}"));
+                    eprintln_note(&format!("daemon: accept: {e}; stopping"));
                     break;
                 }
             },
@@ -456,6 +464,40 @@ async fn serve(
     }
     listener.close().await;
     shutdown_server(&server, on_stop).await
+}
+
+/// How long accepting waits after a transient error before it tries again.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// `accept` error codes that come from a resource the system frees again, not from a
+/// broken listener: ENFILE, EMFILE, ENOMEM, ENOBUFS, EPROTO.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[23, 24, 12, 105, 71];
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[23, 24, 12, 55, 100];
+/// WSAEMFILE, WSAENOBUFS.
+#[cfg(windows)]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[10024, 10055];
+#[cfg(not(any(unix, windows)))]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[];
+
+/// Whether an `accept` error concerns one connection (the client went away) or a
+/// shortage the system recovers from (file descriptors, buffers), rather than the
+/// listening socket itself. Only a broken listener may end the daemon: ending it on a
+/// transient error would stop every task.
+fn accept_error_is_transient(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        e.kind(),
+        ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::Interrupted
+            | ErrorKind::WouldBlock
+            | ErrorKind::TimedOut
+            | ErrorKind::OutOfMemory
+    ) || e
+        .raw_os_error()
+        .is_some_and(|code| TRANSIENT_ACCEPT_CODES.contains(&code))
 }
 
 /// The listening socket. Only accepting differs per OS; the accepted connections are
@@ -583,9 +625,23 @@ mod listener {
             if closing.load(Ordering::SeqCst) {
                 return;
             }
-            let failed = accepted.is_err();
-            if tx.blocking_send(accepted).is_err() || failed {
-                return;
+            match accepted {
+                Err(e) if super::accept_error_is_transient(&e) => {
+                    super::eprintln_note(&format!("daemon: accept: {e}; retrying"));
+                    // Backs off so a lasting shortage does not spin the thread.
+                    std::thread::sleep(super::ACCEPT_RETRY);
+                }
+                Err(e) => {
+                    // A broken listener: hand the error over and end the thread. A closed
+                    // channel means the server is already stopping, so it needs no report.
+                    drop(tx.blocking_send(Err(e)));
+                    return;
+                }
+                Ok(stream) => {
+                    if tx.blocking_send(Ok(stream)).is_err() {
+                        return;
+                    }
+                }
             }
         }
     }
@@ -632,4 +688,58 @@ async fn shutdown_server(server: &Arc<Server>, on_stop: Option<OnStop>) -> Resul
     }
     eprintln_note("daemon stopped");
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error as IoError, ErrorKind};
+
+    use super::accept_error_is_transient;
+
+    #[test]
+    fn a_connection_that_went_away_does_not_stop_the_accept_loop() {
+        for kind in [
+            ErrorKind::ConnectionAborted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::Interrupted,
+            ErrorKind::WouldBlock,
+        ] {
+            assert!(accept_error_is_transient(&IoError::from(kind)), "{kind:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_out_of_file_descriptors_does_not_stop_the_accept_loop() {
+        // EMFILE and ENFILE have the same numbers on Linux and macOS.
+        for code in [24, 23] {
+            assert!(
+                accept_error_is_transient(&IoError::from_raw_os_error(code)),
+                "errno {code}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn running_out_of_sockets_does_not_stop_the_accept_loop() {
+        // WSAEMFILE, WSAENOBUFS.
+        for code in [10024, 10055] {
+            assert!(
+                accept_error_is_transient(&IoError::from_raw_os_error(code)),
+                "WSA error {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_broken_listener_stops_the_accept_loop() {
+        for kind in [
+            ErrorKind::InvalidInput,
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+        ] {
+            assert!(!accept_error_is_transient(&IoError::from(kind)), "{kind:?}");
+        }
+    }
 }

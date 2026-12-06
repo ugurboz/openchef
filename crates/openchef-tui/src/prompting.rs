@@ -110,6 +110,8 @@ impl App {
         };
         self.completion = 0;
         self.completion_hidden = false;
+        // An earlier line's notice is stale now (#247); this line sets its own.
+        self.notice = None;
         let mut cmds = vec![Cmd::Remember(line.clone())];
         match parse(&line) {
             Ok(c) => cmds.extend(self.command(c)),
@@ -125,6 +127,7 @@ impl App {
             agent: self.options.agent.clone(),
             permission_mode: self.options.permissions.clone(),
             importance: self.options.importance.clone(),
+            sandbox: self.sandbox,
             ..RunParams::default()
         }
     }
@@ -139,8 +142,18 @@ impl App {
     }
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
-        if let Command::Pipeline(prompt) | Command::Run(prompt) = &c {
-            let text = prompt.clone();
+        // A new conversation belongs to a folder: the one the request names, if any.
+        let finds = if let Command::Run(text) = &c {
+            Some(text)
+        } else if let Command::Say(text) = &c
+            && self.chat.id.is_none()
+        {
+            Some(text)
+        } else {
+            None
+        };
+        if let Some(text) = finds {
+            let text = text.clone();
             return vec![Cmd::FindProject {
                 request: c,
                 text,
@@ -223,14 +236,7 @@ impl App {
                     Err(why) => self.notice = Some(why),
                 }
             }
-            Command::Pipeline(prompt) => {
-                let mut params = self.params(prompt);
-                params.mode.clone_from(&self.options.mode);
-                return vec![Cmd::Start {
-                    pipeline: true,
-                    params,
-                }];
-            }
+            Command::Say(text) => return self.say(text),
             Command::Run(prompt) => {
                 return vec![Cmd::Start {
                     pipeline: false,
@@ -259,6 +265,10 @@ impl App {
             }
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
+            Command::New => return self.new_conversation(),
+            Command::Resume => return self.open_resume(),
+            Command::Settings => return self.open_settings(),
+            Command::Sandbox => return self.open_sandbox(),
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),
@@ -269,6 +279,7 @@ impl App {
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
             Command::Merge => return self.target("merge").map(Cmd::Merge).into_iter().collect(),
             Command::Report => return self.toggle_report(),
+            Command::Decisions => self.toggle_decisions(),
             Command::Quit => self.quit = true,
         }
         Vec::new()

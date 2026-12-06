@@ -7,7 +7,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use openchef_config::{Config, Error, with_value};
+use openchef_config::{Config, Error, with_value, with_values};
 use toml::Value;
 
 const CONFIG: &str = r#"# my config, written by hand
@@ -111,4 +111,18 @@ fn windows_line_endings_stay() {
         !added.replace("\r\n", "").contains('\n'),
         "no bare \\n added"
     );
+}
+
+/// `/settings` saves every changed row at once: raising the reserve above the old
+/// `spare_below` is valid only together with the higher `spare_below`.
+#[test]
+fn several_values_are_checked_together() {
+    let reserve = ("chef", "reserve", Value::Float(0.45));
+    let spare = ("chef", "spare_below", Value::Float(0.6));
+    assert!(with_values(CONFIG, std::slice::from_ref(&reserve)).is_err());
+    let text = with_values(CONFIG, &[reserve, spare]).unwrap();
+    let cfg = Config::parse(&text).unwrap();
+    assert!((cfg.chef.reserve - 0.45).abs() < f64::EPSILON);
+    assert!((cfg.chef.spare_below - 0.6).abs() < f64::EPSILON);
+    assert!(text.starts_with("# my config, written by hand\n"));
 }
