@@ -45,7 +45,7 @@ D-036):
 |---|---|---|
 | macOS | Seatbelt profile per session (`sandbox-exec`) | Available |
 | Linux | Landlock (and a seccomp deny list) applied by a helper before the agent starts | Available where the kernel enforces Landlock |
-| Windows | AppContainer inside the task's Job Object | Not yet (#117): `--sandbox` is refused |
+| Windows | AppContainer inside the task's Job Object (D-051) | Available on Windows 11 24H2 and later; refused on Windows Server, whose null device is closed to AppContainers |
 
 - **Fail closed:** when the sandbox cannot be enforced (an old kernel, an unsupported
   platform), a `--sandbox` task is refused, and `openchef doctor` says why. It never
