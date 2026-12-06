@@ -349,6 +349,15 @@ impl Walker {
                             s.dynamic = true;
                             break;
                         };
+                        // On Windows the shell may be cmd or PowerShell, where a
+                        // backslash is a path separator: the word read that way is
+                        // checked as a file too, so `~\.openchef\token` stays private.
+                        if let Some(raw) = self
+                            .reading(text, false)
+                            .filter(|r| cfg!(windows) && *r != lit)
+                        {
+                            s.reads.push(raw);
+                        }
                         s.args.push(lit);
                     }
                     WordOrProc::Proc(_) => {
@@ -544,11 +553,17 @@ impl Walker {
     }
 
     /// The value of a word that needs no expansion at run time (Go `literal`).
+    fn literal(&self, word: &str) -> Option<String> {
+        self.reading(word, true)
+    }
+
+    /// The value of a word without expansion; `posix` drops each escape's backslash as
+    /// a POSIX shell does, otherwise the backslash stays, as cmd and PowerShell keep it.
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "brush-parser's enum: any piece not listed, today or in a later version, needs expansion and fails closed"
     )]
-    fn literal(&self, word: &str) -> Option<String> {
+    fn reading(&self, word: &str, posix: bool) -> Option<String> {
         let pieces = brush_parser::word::parse(word, &self.options).ok()?;
         let mut out = String::new();
         for (i, p) in pieces.iter().enumerate() {
@@ -564,7 +579,7 @@ impl Walker {
                         return None;
                     }
                     // The shell drops the backslash: `\rm` runs `rm`.
-                    out.push_str(unescape(e));
+                    out.push_str(if posix { unescape(e) } else { e });
                 }
                 WordPiece::TildeExpansion(brush_parser::word::TildeExpr::Home) if i == 0 => {
                     out.push('~');
@@ -575,7 +590,9 @@ impl Walker {
                     for q in inner {
                         match &q.piece {
                             WordPiece::Text(t) => out.push_str(t),
-                            WordPiece::EscapeSequence(e) => out.push_str(unescape(e)),
+                            WordPiece::EscapeSequence(e) => {
+                                out.push_str(if posix { unescape(e) } else { e });
+                            }
                             _ => return None,
                         }
                     }
