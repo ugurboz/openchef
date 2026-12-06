@@ -412,6 +412,15 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(list) => Msg::Approvals(list),
             Err(e) => failed(&e),
         },
+        Cmd::WatchApprovals(dir) => {
+            match client
+                .approval_watch(&openchef_api::ApprovalWatchParams { dir })
+                .await
+            {
+                Ok(()) => Msg::Tick,
+                Err(e) => failed(&e),
+            }
+        }
         Cmd::Decide(p) => match client.decide(&p).await {
             Ok(a) => Msg::Decided(Box::new(a)),
             Err(e) => failed(&e),

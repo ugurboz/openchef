@@ -4,6 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use openchef_api::{DecideParams, EditParams, PlanResult, Remember, Verdict};
 use openchef_core::{Approval, ApprovalKind};
+use time::OffsetDateTime;
 
 use crate::app::{App, Cmd, Modal};
 use crate::input;
@@ -52,6 +53,20 @@ impl App {
                 .filter(|o| o.id == id)
                 .and_then(|o| o.detail.as_ref())
                 .is_some_and(|d| d.task.status == "awaiting_approval")
+    }
+
+    /// Whether task `id` runs in the OS sandbox, where the user may decide a request
+    /// Chef is still deciding (D-068).
+    fn sandboxed(&self, id: &str) -> bool {
+        self.tasks.iter().any(|t| t.id == id && t.sandbox)
+            || self.details.get(id).is_some_and(|d| d.task.sandbox)
+    }
+
+    /// Whether `a` opens its box by itself: the user's requests, and those Chef decides
+    /// first (D-046) only when the user may step in: one of a sandboxed task, or one
+    /// Chef allowed and holds for the user to stop (D-068).
+    fn opens_itself(&self, a: &Approval) -> bool {
+        !a.chef || a.held_until.is_some() || self.sandboxed(a.task_id.as_str())
     }
 
     /// `/plan`: the plan box of the opened task, else of the first task whose plan waits.
@@ -118,8 +133,8 @@ impl App {
         let request = self
             .approvals
             .iter()
-            // Chef decides its requests first (D-046); `/approvals` still shows them.
-            .position(|a| !a.chef && !self.dismissed.contains(&a.id));
+            // `/approvals` shows the others too.
+            .position(|a| self.opens_itself(a) && !self.dismissed.contains(&a.id));
         if let Some(index) = request {
             self.modal = Some(Modal::Approvals {
                 index,
@@ -200,7 +215,11 @@ impl App {
                     .approvals
                     .get(*index)
                     .filter(|a| a.kind != ApprovalKind::Question)
-                    .and_then(|a| choices(a).iter().position(|c| *c == Choice::No))
+                    .and_then(|a| {
+                        choices(a)
+                            .iter()
+                            .position(|c| matches!(c, Choice::No | Choice::Stop))
+                    })
             {
                 let (index, answer) = (*index, answer.clone());
                 self.modal = None;
@@ -302,10 +321,12 @@ impl App {
         let pick = |picked: Choice, answer: &input::Line| {
             let text = Some(answer.text().trim().to_owned()).filter(|t| !t.is_empty());
             let (verdict, text, remember) = match picked {
-                Choice::Yes => (Verdict::Allow, None, None),
+                // "Let it run" runs what Chef allowed now (D-068).
+                Choice::Yes | Choice::LetRun => (Verdict::Allow, None, None),
                 Choice::Project => (Verdict::Allow, None, Some(Remember::Project)),
                 Choice::Everything => (Verdict::Allow, None, Some(Remember::Everything)),
                 Choice::No => (Verdict::Deny, text, None),
+                Choice::Stop => (Verdict::Deny, None, None),
             };
             vec![Cmd::Decide(DecideParams {
                 id: request.id,
@@ -475,12 +496,19 @@ pub enum Choice {
     No,
     /// Allow it, and never ask again anywhere.
     Everything,
+    /// Run what Chef allowed now (D-068).
+    LetRun,
+    /// Stop what Chef allowed: the user overrules Chef (D-068).
+    Stop,
 }
 
 /// The answers a permission request offers: "don't ask again in this project" only
 /// when the daemon found rules for it, and "never ask again" after Claude Code's three.
 #[must_use]
 pub fn choices(a: &Approval) -> Vec<Choice> {
+    if a.held_until.is_some() {
+        return vec![Choice::LetRun, Choice::Stop];
+    }
     let mut out = vec![Choice::Yes];
     if !a.options.is_empty() && a.kind != ApprovalKind::ModeChange {
         out.push(Choice::Project);
@@ -527,14 +555,59 @@ fn heading(a: &Approval) -> String {
         ApprovalKind::Question => "Question".to_owned(),
         ApprovalKind::Tool => a.tool.clone().unwrap_or_else(|| "Tool".to_owned()),
     };
-    format!("{what} · {} · task {}", a.agent, a.task_id)
+    let deciding = if a.chef && a.held_until.is_none() {
+        " · Chef is deciding"
+    } else {
+        ""
+    };
+    format!("{what} · {} · task {}{deciding}", a.agent, a.task_id)
+}
+
+/// A request Chef allowed and holds (D-068): what it allowed and why, and the seconds
+/// left before it runs.
+fn held_lines(
+    a: &Approval,
+    until: OffsetDateTime,
+    choice: usize,
+    now: Option<OffsetDateTime>,
+) -> Vec<String> {
+    let what: Vec<String> = a.summary.lines().map(crate::transcript::sanitize).collect();
+    let why = a.answer.as_deref().unwrap_or_default();
+    let why = why.strip_prefix("Chef: ").unwrap_or(why);
+    let left = now.map_or(String::new(), |now| {
+        let ms = (until - now).whole_milliseconds().max(0);
+        format!(" ({}s)", (ms + 999) / 1000)
+    });
+    let mut out = vec![
+        heading(a),
+        String::new(),
+        format!("Chef allowed: {} — {why}", what.join(" ")),
+        String::new(),
+    ];
+    for (i, text) in [format!("Let it run{left}"), "Stop".to_owned()]
+        .iter()
+        .enumerate()
+    {
+        let mark = if i == choice { "❯" } else { " " };
+        out.push(format!("{mark} {}. {text}", i + 1));
+    }
+    out
 }
 
 /// A request as the lines its box shows. A permission request reads as Claude Code's
 /// prompt: what it wants, "Do you want to proceed?", the numbered answers with `❯` on
-/// the highlighted one, and under "No" what the agent will be told.
+/// the highlighted one, and under "No" what the agent will be told. One Chef allowed
+/// and holds counts down from `now` (D-068).
 #[must_use]
-pub fn request_lines(a: &Approval, choice: usize, answer: &str) -> Vec<String> {
+pub fn request_lines(
+    a: &Approval,
+    choice: usize,
+    answer: &str,
+    now: Option<OffsetDateTime>,
+) -> Vec<String> {
+    if let Some(until) = a.held_until {
+        return held_lines(a, until, choice, now);
+    }
     let mut out = vec![heading(a), String::new()];
     out.extend(
         a.summary
@@ -563,6 +636,9 @@ pub fn request_lines(a: &Approval, choice: usize, answer: &str) -> Vec<String> {
             ),
             Choice::No => format!("No, and tell {} what to do differently (esc)", a.agent),
             Choice::Everything => "Yes, and never ask again (any project)".to_owned(),
+            // Only a held request offers these, in `held_lines`.
+            Choice::LetRun => "Let it run".to_owned(),
+            Choice::Stop => "Stop".to_owned(),
         };
         let mark = if i == choice { "❯" } else { " " };
         out.push(format!("{mark} {}. {text}", i + 1));
