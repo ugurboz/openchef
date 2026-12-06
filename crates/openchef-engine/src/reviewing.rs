@@ -69,6 +69,9 @@ pub(crate) enum Reverified {
     Exhausted,
     /// It keeps failing the same way, or the change went back to an earlier state.
     Stagnated(Stagnation),
+    /// A retry turn ran out of the implementer's pool: fail over like the fix turn
+    /// (§7.2), since another pool can finish the step.
+    OutOfQuota(Failure),
 }
 
 /// What earlier attempts at this step left of its review (D-040): it continues after
@@ -195,6 +198,9 @@ impl Run<'_> {
                 }
                 Reverified::Stagnated(s) => {
                     return self.stagnated(i, a, agent, live.take(), s).await;
+                }
+                Reverified::OutOfQuota(f) => {
+                    return self.exhausted(i, a, live.take(), agent, &f).await;
                 }
             }
             if round >= self.depth(level).review_rounds {
@@ -376,12 +382,15 @@ impl Run<'_> {
                 return Err(Error::Session("the attempt has no session".into()));
             };
             let msg = retry_prompt(&self.task, &self.steps[i], self.total(), &outcome);
-            if !matches!(
-                self.run_turn(l, a, agent, TurnKind::Retry, &msg, None)
-                    .await?,
-                TurnEnd::Completed(_)
-            ) {
-                return Ok(Reverified::Exhausted);
+            match self
+                .run_turn(l, a, agent, TurnKind::Retry, &msg, None)
+                .await?
+            {
+                TurnEnd::Completed(_) => {}
+                TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Reverified::OutOfQuota(f)),
+                TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
+                    return Ok(Reverified::Exhausted);
+                }
             }
         }
     }

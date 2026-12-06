@@ -226,6 +226,18 @@ fn init_refuses_overwrite_unless_forced() {
     );
 }
 
+/// #206: an existing configuration is refused before any question is asked.
+#[test]
+fn init_refuses_overwrite_before_asking() {
+    let mut env = fake_env(&["claude"], &["claude"]);
+    assert_eq!(run_with(&env, &["init"]).0, exit::OK);
+    env.deps.interactive = true;
+    let (code, out, err) = run_with(&env, &["init"]);
+    assert_eq!(code, exit::FAILURE);
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(out, "", "nothing asked");
+}
+
 /// D-056: init asks how agents ask; "never" allows every tool in the user's settings,
 /// "ask" (the default without a terminal) leaves them alone.
 #[test]
@@ -285,11 +297,15 @@ fn init_recommends_the_sandbox_and_writes_unattended_examples() {
 #[test]
 fn dir_is_only_for_the_tui() {
     let env = fake_env(&[], &[]);
-    for args in [&["--dir", ".", "version"][..], &["--dir", ".", "status"]] {
+    for args in [
+        &["--dir", ".", "version"][..],
+        &["--dir", ".", "status"],
+        &["--continue", "status"],
+    ] {
         let (code, _, err) = run_with(&env, args);
         assert_eq!(code, exit::FAILURE, "{args:?}");
         assert!(
-            err.contains("--dir only sets the folder"),
+            err.contains("--dir and --continue only set how the TUI starts"),
             "{args:?}: {err}"
         );
     }

@@ -66,7 +66,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// Whether this run confines verification: always on macOS; on Linux when the kernel
-/// enforces Landlock (CI's does); on Windows once R4.7 (#117) lands.
+/// enforces Landlock (CI's does); on Windows when `check` accepts the machine (a Server
+/// image's closed null device or a FAT32 volume refuse it, D-051).
 fn sandboxed() -> bool {
     if !cfg!(any(target_os = "macos", target_os = "linux", windows)) {
         return false;
@@ -205,8 +206,13 @@ fn agent(name: &str, runtime: &str, pool: &str) -> Agent {
 
 async fn env() -> Env {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    // Seatbelt and Landlock check real paths (macOS: /var is /private/var).
-    let root = std::fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+    // Seatbelt and Landlock check real paths (macOS: /var is /private/var). Windows
+    // canonical paths carry `\\?\`, which git cannot create worktrees under.
+    let root = if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        std::fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"))
+    };
     let repo = root.join("repo");
     let home = root.join("home");
     for d in [&repo, &home] {
@@ -571,7 +577,6 @@ async fn approve_later(e: &Env, id: &TaskId, report: &Report) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "needs the Windows sandbox, R4.7 (#117)")]
 async fn overnight_pipeline_finishes_without_the_user() {
     let sandbox = sandboxed();
     let e = env().await;

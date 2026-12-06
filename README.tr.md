@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <img src="docs/assets/demo.gif" width="900" alt="OpenChef terminal arayüzünde Chef'e bir istek: Chef bir görev başlatır, bir Claude Code ajanı onu yapar, adım doğrulanıp birleştirilir ve Chef sonucu anlatır">
+  <br><sub>Chef'e tek bir istek: bir ajan yapar, OpenChef doğrulayıp birleştirir, Chef anlatır. Claude Haiku ile gerçek bir çalışma, hızlandırılmış.</sub>
+</p>
+
+<p align="center">
   <a href="https://github.com/ugurboz/openchef/actions/workflows/ci.yml"><img src="https://github.com/ugurboz/openchef/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-d97757" alt="Lisans: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/durum-geli%C5%9Ftiriliyor-e3b55b" alt="Durum: geliştiriliyor">
@@ -122,6 +127,8 @@ openchef report <görev>             # bir görevin yaptıkları
 openchef projects myapp             # bir projeyi adıyla bul
 ```
 
+İstekten birleşmiş sonuca ilk görev, adım adım: [kullanıcı kılavuzu](docs/user-guide.md#a-first-task-from-request-to-merged-result) (İngilizce).
+
 <p align="center">
   <img src="docs/assets/tui-done.png" width="900" alt="TUI'de biten bir pipeline: uygulama, doğrulama, sağlayıcılar arası inceleme ve tamamlanmış aşama ağacı">
   <br><sub>Biten bir pipeline: Codex'in değişikliği, geçen doğrulama ve Gemini'nin incelemesi, hepsi görevin olaylarında.</sub>
@@ -209,6 +216,17 @@ OpenChef açık geliştiriliyor ve **yardımına çok seviniriz**; Rust bilsen d
   `openchef quota probes off` ile kapatılabilir.
 - OpenChef'in neyi koruduğu ve neyi korumadığı (gece çalıştırmadan önce oku, İngilizce):
   [`docs/security.md`](docs/security.md).
+
+### Normal mod ve sandbox modu
+
+Yeni görevler varsayılan olarak **normal modda** çalışır: ajanlar, izin modu ve senin
+kuralların içinde, bilgisayarında senin çalışacağın gibi çalışır. **Sandbox modunda**
+ajanlar ve her doğrulama komutu OpenChef'in işletim sistemi sandbox'ında çalışır: yalnızca
+görevin worktree'sine yazabilir, özel dosyalarını okuyamazlar; Chef de isteklerine bu
+sınırlar içinde karar verir. TUI'de `/sandbox` ile geçiş yaparsın: farkı anlatır ve bir
+şey değiştirmeden önce sorar; yalnızca yeni görevlere uygulanır. Kabukta `--sandbox` ve
+`--no-sandbox` tek bir görev için modu değiştirir. Bu makinenin sandbox'ı destekleyip
+desteklemediğini `openchef doctor` söyler.
 
 ## Dokümantasyon
 

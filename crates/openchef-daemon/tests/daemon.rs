@@ -506,6 +506,20 @@ mod socket {
         .unwrap()
     }
 
+    /// D-067: `sandbox/check` answers whether this machine can sandbox, and why not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sandbox_check_says_whether_and_why() {
+        let (paths, _dir) = short_home();
+        let methods =
+            openchef_daemon::sandbox_check_methods(|| Err("no sandbox on this OS".into()));
+        let r = start(methods, None, Some(paths)).await;
+        let c = Client::dial(&r.paths.socket, "test").await.unwrap();
+        let w = c.sandbox_check().await.unwrap();
+        assert!(!w.supported);
+        assert_eq!(w.reason.as_deref(), Some("no sandbox on this OS"));
+        c.close();
+    }
+
     /// R7.O1: `chat/send` records the message, hands it to Chef and shows it to the
     /// conversation's watchers only; `chat/watch` returns what was said before it.
     #[tokio::test(flavor = "multi_thread")]

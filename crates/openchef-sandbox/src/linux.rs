@@ -150,23 +150,8 @@ fn seccomp() -> Result<(), Error> {
     seccompiler::apply_filter(&program).map_err(|e| fail(&e))
 }
 
-/// Parses `--policy <json> -- CMD…`.
-fn parse(args: &[OsString]) -> Result<(Policy, &[OsString]), Error> {
-    let usage = || Error::Helper("usage: __sandbox --policy <json> -- CMD [ARGS]...".into());
-    let [flag, json, dashes, cmd @ ..] = args else {
-        return Err(usage());
-    };
-    if flag != "--policy" || dashes != "--" || cmd.is_empty() {
-        return Err(usage());
-    }
-    let json = json.to_str().ok_or_else(usage)?;
-    let policy: Policy =
-        serde_json::from_str(json).map_err(|e| Error::Helper(format!("policy: {e}")))?;
-    Ok((policy.canonical()?, cmd))
-}
-
 pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, Error> {
-    let (policy, cmd) = parse(args)?;
+    let (policy, cmd) = crate::helper::parse(args)?;
     match landlock(&policy)? {
         RulesetStatus::FullyEnforced | RulesetStatus::PartiallyEnforced => {}
         // Fail closed: never run a command the kernel does not confine.
@@ -186,10 +171,7 @@ pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, 
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-    use std::path::PathBuf;
-
-    use super::{grants, parse};
+    use super::grants;
     use crate::Policy;
 
     #[test]
@@ -213,23 +195,5 @@ mod tests {
         std::fs::create_dir_all(home.join("ws")).unwrap_or_else(|e| panic!("{e}"));
         let (_, rw) = grants(&ok).unwrap_or_else(|e| panic!("{e}"));
         assert!(rw.contains(&home.join("ws")));
-    }
-
-    #[test]
-    fn helper_arguments() {
-        let json = serde_json::to_string(&Policy {
-            home: "/h".into(),
-            ..Policy::default()
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
-        let args: Vec<OsString> = ["--policy", &json, "--", "/bin/true", "x"]
-            .iter()
-            .map(OsString::from)
-            .collect();
-        let (policy, cmd) = parse(&args).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(policy.home, PathBuf::from("/h"));
-        assert_eq!(cmd, [OsString::from("/bin/true"), OsString::from("x")]);
-        assert!(parse(&args[..3]).is_err(), "no command");
-        assert!(parse(&[OsString::from("--x")]).is_err());
     }
 }
