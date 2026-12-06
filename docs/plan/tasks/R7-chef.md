@@ -67,8 +67,8 @@ host-critical actions.
 ### R7.C2 — Chef's tools (OpenChef MCP server, Chef session only)
 
 `approve(request, reason)`, `deny(request, reason)`, `message(attempt, text, reason)`,
-`restart(attempt, reason)`, `reassign(step, runtime, reason)`, `edit_plan(task, plan,
-reason)` (same validation as `plan edit`), `add_step` / `remove_step(task, …, reason)`
+`restart(attempt, reason)`, `reassign(task, attempt, agent | runtime, reason)` (exactly
+one of the two, D-069), `edit_plan(task, plan, reason)` (same validation as `plan edit`), `add_step` / `remove_step(task, …, reason)`
 (not for verified steps), `cancel(task, reason)`, `notify_user(text)`, `nominate_successor(agent, reason)`. Each call is an
 event `chef_action {tool, target, reason}` and is checked by the daemon before it acts:
 a tool can never change permissions, rules, Chef's own authority or the debate budget.
