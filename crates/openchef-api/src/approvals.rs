@@ -16,6 +16,9 @@ pub const METHOD_APPROVAL_ASK: &str = "approval/ask";
 pub const METHOD_APPROVAL_REJECT: &str = "approval/reject";
 /// Approves a request deferred while the user was away: its task finishes it (R7.2).
 pub const METHOD_APPROVAL_APPROVE_DEFERRED: &str = "approval/approve_deferred";
+/// Says the connection shows a folder's requests to the user until it closes: what
+/// Chef allows there is held for them to stop (D-068).
+pub const METHOD_APPROVAL_WATCH: &str = "approval/watch";
 
 /// A request was already settled; the message says how.
 pub const CODE_APPROVAL_SETTLED: i64 = -32011;
@@ -90,6 +93,13 @@ pub struct AskParams {
     pub options: Vec<String>,
 }
 
+/// `approval/watch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalWatchParams {
+    /// Any directory inside the folder or repository shown.
+    pub dir: String,
+}
+
 /// `approval/reject`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RejectDeferredParams {
@@ -154,6 +164,16 @@ impl Client {
     /// [`CODE_APPROVAL_SETTLED`], a task that has not stopped [`crate::CODE_TASK_INVALID`].
     pub async fn approve_deferred(&self, p: &ApproveDeferredParams) -> Result<Approval, Error> {
         self.call(METHOD_APPROVAL_APPROVE_DEFERRED, p).await
+    }
+
+    /// Tells the daemon this connection shows `dir`'s requests to the user (D-068).
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn approval_watch(&self, p: &ApprovalWatchParams) -> Result<(), Error> {
+        let _ack: serde_json::Value = self.call(METHOD_APPROVAL_WATCH, p).await?;
+        Ok(())
     }
 
     /// Puts a question to the user and waits.
