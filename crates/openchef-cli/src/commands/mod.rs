@@ -34,8 +34,9 @@ fn tui_start(
     );
     let dir = dir
         .map(|d| {
-            d.canonicalize()
-                .ok()
+            // Not plain `canonicalize`: Windows' `\\?\C:\x` would reach the header,
+            // the daemon and `git -C` (#206).
+            openchef_tui::folders::canonical(d)
                 .filter(|d| d.is_dir())
                 .ok_or_else(|| anyhow::anyhow!("--dir {}: not a folder", d.display()))
         })
@@ -218,4 +219,25 @@ pub(crate) fn dispatch(
 fn terminal(deps: &Deps) -> bool {
     use std::io::IsTerminal as _;
     deps.interactive && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::tui_start;
+
+    /// #206: `--dir` reaches the TUI spelled as `/cd` spells it, without the verbatim
+    /// prefix `canonicalize` adds on Windows (`\?\C:\x`).
+    #[test]
+    fn dir_is_given_without_the_verbatim_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = openchef_config::Paths::in_home(&tmp.path().join("h")).unwrap();
+        let start = tui_start(&paths, Some(tmp.path())).unwrap();
+        assert_eq!(start.dir, openchef_tui::folders::canonical(tmp.path()));
+        assert!(
+            !start.dir.unwrap().to_string_lossy().starts_with(r"\?\"),
+            "verbatim"
+        );
+    }
 }
