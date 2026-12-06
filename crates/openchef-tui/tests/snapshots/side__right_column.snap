@@ -34,5 +34,5 @@ expression: "screen(&app, 140, 34)"
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   / commands · ↑ history · tab agents and tasks
+ manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
  ◉ Chef — · grid · 2 agents

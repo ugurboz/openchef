@@ -161,6 +161,8 @@ pub enum Command {
     Model,
     /// `/settings`: the office's values in `config.toml` (R7.O6).
     Settings,
+    /// `/sandbox`: normal or sandbox mode for new tasks, with a confirmation (D-067).
+    Sandbox,
     /// `/approvals`: the requests waiting for the user.
     Approvals,
     /// `/plan`: the plan waiting for approval.
@@ -205,6 +207,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("/model", "", "model and effort per profile and CLI"),
     ("/settings", "", "session limits and how Chef works"),
+    ("/sandbox", "", "switch between normal and sandbox mode"),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
@@ -282,6 +285,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "quota" => Ok(Command::Quota),
         "model" | "models" => Ok(Command::Model),
         "settings" => Ok(Command::Settings),
+        "sandbox" => Ok(Command::Sandbox),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),

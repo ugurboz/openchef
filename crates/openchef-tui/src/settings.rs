@@ -26,6 +26,8 @@ enum Row {
     Merge,
     Reserve,
     SpareBelow,
+    /// Read-only: only `/sandbox` changes it, after a confirmation (D-067).
+    Sandbox,
 }
 
 fn rows(c: &ConfigWire) -> Vec<Row> {
@@ -36,6 +38,7 @@ fn rows(c: &ConfigWire) -> Vec<Row> {
         Row::Merge,
         Row::Reserve,
         Row::SpareBelow,
+        Row::Sandbox,
     ]);
     rows
 }
@@ -74,6 +77,13 @@ fn shown(c: &ConfigWire, row: Row) -> (String, String) {
             "Workers ease off Chef's CLI below".into(),
             format!("{} % left", c.spare_below_percent),
         ),
+        Row::Sandbox => (
+            "New tasks run in".into(),
+            format!(
+                "{} mode — change with /sandbox",
+                crate::sandbox::name(c.sandbox)
+            ),
+        ),
     }
 }
 
@@ -89,7 +99,7 @@ fn change(c: &mut ConfigWire, row: Row, forward: bool) {
                 n.saturating_sub(1).max(1)
             };
         }
-        Row::Model => {}
+        Row::Model | Row::Sandbox => {}
         Row::AutoStart => c.auto_start = !c.auto_start,
         Row::Merge => {
             c.merge = if c.merge == "ask" { "auto" } else { "ask" }.into();
@@ -110,10 +120,12 @@ impl App {
     }
 
     /// The file's values: shown in the open screen.
-    pub(crate) fn got_config(&mut self, c: ConfigWire) {
+    pub(crate) fn got_config(&mut self, c: ConfigWire) -> Vec<Cmd> {
+        self.sandbox = c.sandbox;
         if let Some(Modal::Settings { values, .. }) = self.modal.as_mut() {
             *values = Some(Box::new(c));
         }
+        Vec::new()
     }
 
     #[allow(
@@ -138,6 +150,7 @@ impl App {
             KeyCode::Left => change(&mut c, here, false),
             KeyCode::Right | KeyCode::Char(' ') => change(&mut c, here, true),
             KeyCode::Enter if here == Row::Model => return self.open_models(),
+            KeyCode::Enter if here == Row::Sandbox => return self.open_sandbox(),
             // `s` too: some terminals keep ctrl+s for themselves (R6.6).
             KeyCode::Enter | KeyCode::Char('s') => {
                 self.notice = Some(

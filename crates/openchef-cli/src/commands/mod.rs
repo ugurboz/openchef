@@ -28,8 +28,10 @@ fn tui_start(
     paths: &openchef_config::Paths,
     dir: Option<&std::path::Path>,
 ) -> anyhow::Result<openchef_tui::Start> {
-    let tui = openchef_config::Config::load(&paths.config)
-        .map_or_else(|_| openchef_config::Tui::default(), |c| c.tui);
+    let (tui, sandbox) = openchef_config::Config::load(&paths.config).map_or_else(
+        |_| (openchef_config::Tui::default(), false),
+        |c| (c.tui, c.sandbox.default),
+    );
     let dir = dir
         .map(|d| {
             d.canonicalize()
@@ -47,6 +49,7 @@ fn tui_start(
         dir,
         permissions,
         home: Some(paths.home.clone()),
+        sandbox,
     })
 }
 

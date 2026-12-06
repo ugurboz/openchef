@@ -596,6 +596,45 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
 }
 
 /// The focused box: a waiting request, or a plan awaiting approval.
+/// A waiting request's box: its title and lines, wrapped, never cut: the user must see
+/// all of what they allow. Every row of the chosen option stays highlighted.
+fn request_box(
+    app: &App,
+    index: usize,
+    choice: usize,
+    answer: &str,
+    area: Rect,
+) -> Option<(String, Vec<Line<'static>>)> {
+    let a = app.approvals.get(index)?;
+    let lines = crate::approving::request_lines(a, choice, answer);
+    let title = if app.approvals.len() > 1 {
+        format!(
+            "request {} of {} · tab next",
+            index + 1,
+            app.approvals.len()
+        )
+    } else {
+        format!("request {}", a.id)
+    };
+    let width = inner_width(area);
+    let styled = lines
+        .iter()
+        .flat_map(|l| {
+            let chosen = l.starts_with('❯');
+            wrapped(std::slice::from_ref(l), width)
+                .into_iter()
+                .map(move |row| {
+                    if chosen {
+                        Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+                    } else {
+                        Line::raw(row)
+                    }
+                })
+        })
+        .collect();
+    Some((title, styled))
+}
+
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     use crate::app::Modal;
     let (title, lines) = match m {
@@ -604,41 +643,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             answer,
             choice,
         } => {
-            let Some(a) = app.approvals.get(*index) else {
+            let Some(shown) = request_box(app, *index, *choice, answer.text(), area) else {
                 return;
             };
-            let lines = crate::approving::request_lines(a, *choice, answer.text());
-            let title = if app.approvals.len() > 1 {
-                format!(
-                    "request {} of {} · tab next",
-                    index + 1,
-                    app.approvals.len()
-                )
-            } else {
-                format!("request {}", a.id)
-            };
-            // Wrapped, never cut: the user must see all of what they allow. Every row of
-            // the chosen option stays highlighted.
-            let width = inner_width(area);
-            let styled = lines
-                .iter()
-                .flat_map(|l| {
-                    let chosen = l.starts_with('❯');
-                    wrapped(std::slice::from_ref(l), width)
-                        .into_iter()
-                        .map(move |row| {
-                            if chosen {
-                                Line::styled(
-                                    row,
-                                    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
-                                )
-                            } else {
-                                Line::raw(row)
-                            }
-                        })
-                })
-                .collect::<Vec<_>>();
-            (title, styled)
+            shown
         }
         Modal::Model {
             settings,
@@ -647,6 +655,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         } => (
             "/model — model and effort per profile and CLI".to_owned(),
             crate::picker::lines(settings.as_deref(), *row, *column),
+        ),
+        Modal::Sandbox { check, choice } => (
+            "/sandbox — normal or sandbox mode".to_owned(),
+            crate::sandbox::lines(app, check.as_ref(), *choice),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
