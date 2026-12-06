@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::rule::{host_of, is_edit, is_read};
+use crate::rule::{is_edit, is_read};
 use crate::shell::split;
 use crate::{Error, Request, Rule};
 
@@ -31,7 +31,7 @@ pub fn rules_for(req: &Request) -> Vec<String> {
         "WebFetch" => req
             .url
             .as_deref()
-            .and_then(host_of)
+            .and_then(crate::rule::host_of)
             .map(|h| format!("WebFetch(domain:{h})"))
             .into_iter()
             .collect(),
