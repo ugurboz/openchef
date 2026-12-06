@@ -75,6 +75,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         mode: Mode::Isolated,
         backend: Backend::Local,
         importance: Importance::Normal,
+        plan_approved_by_user: false,
         verify: None,
         agent_pin: None,
         unattended: false,
@@ -174,7 +175,7 @@ fn change() -> TaskChange {
 fn reason(r: &str) -> TaskChange {
     TaskChange {
         reason: Some(r.to_owned()),
-        resume_at: None,
+        ..TaskChange::default()
     }
 }
 
@@ -326,8 +327,8 @@ async fn transition_task() {
             TaskStatus::Running,
             TaskStatus::WaitingQuota,
             TaskChange {
-                reason: None,
                 resume_at: Some(resume),
+                ..TaskChange::default()
             },
         )
         .await

@@ -43,6 +43,9 @@ pub struct TaskChange {
     pub reason: Option<String>,
     /// Required when moving to `waiting_quota`; cleared on any other move.
     pub resume_at: Option<OffsetDateTime>,
+    /// Records that the user approved the plan themselves (#309); only ever set, never
+    /// cleared.
+    pub plan_approved_by_user: bool,
 }
 
 /// Fields a step transition may set alongside its new status.
@@ -55,7 +58,7 @@ pub struct StepChange {
 }
 
 const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify";
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -83,6 +86,7 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
         unattended: r.get::<_, i64>(17)? != 0,
         workspace: parse_enum("tasks.workspace", &text(18)?)?,
         verify: opt(19)?,
+        plan_approved_by_user: r.get::<_, i64>(20)? != 0,
     })
 }
 
@@ -209,7 +213,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -230,7 +234,8 @@ impl Store {
                     stamp,
                     i64::from(task.unattended),
                     task.workspace.as_str(),
-                    task.verify.as_deref().and_then(non_empty)
+                    task.verify.as_deref().and_then(non_empty),
+                    i64::from(task.plan_approved_by_user)
                 ],
             )?;
             for s in &steps {
@@ -352,6 +357,12 @@ impl Store {
             )?;
             if !ok {
                 return Err(cas_failed(tx, "task", id.as_str(), from.as_str(), "SELECT status FROM tasks WHERE id = ?1", [id.as_str()]));
+            }
+            if change.plan_approved_by_user {
+                let _one = tx.execute(
+                    "UPDATE tasks SET plan_approved_by_user = 1 WHERE id = ?1",
+                    [id.as_str()],
+                )?;
             }
             if to == TaskStatus::Done {
                 require_finished(tx, &id)?;

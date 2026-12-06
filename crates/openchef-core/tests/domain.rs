@@ -263,6 +263,7 @@ fn valid_task() -> Task {
         mode: Mode::Isolated,
         backend: Backend::Local,
         importance: Importance::Normal,
+        plan_approved_by_user: false,
         verify: None,
         agent_pin: None,
         unattended: false,

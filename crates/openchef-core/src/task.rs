@@ -28,6 +28,9 @@ pub struct Task {
     /// A pipeline's own verification command (`--verify`, #287): the planner's hint,
     /// and run on the integrated work after the last step. A `run` keeps it on its step.
     pub verify: Option<String>,
+    /// The user approved the plan themselves, its verification commands on screen
+    /// (#309); a plan approved by Chef or `--yes` was not seen.
+    pub plan_approved_by_user: bool,
     /// The absolute path of the user's repository, or of the folder a non-git task
     /// works in.
     pub repo_root: PathBuf,

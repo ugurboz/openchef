@@ -338,6 +338,7 @@ async fn eventful(e: &Env) -> TaskId {
         mode: Mode::Isolated,
         backend: Backend::Local,
         importance: Importance::High,
+        plan_approved_by_user: false,
         verify: None,
         agent_pin: None,
         unattended: true,
@@ -540,6 +541,7 @@ async fn eventful(e: &Env) -> TaskId {
         TaskChange {
             reason: Some("every pool is exhausted".into()),
             resume_at: Some(BASE + time::Duration::hours(3)),
+            ..TaskChange::default()
         },
     )
     .await

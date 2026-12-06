@@ -603,6 +603,7 @@ impl<'e> Run<'e> {
         let change = TaskChange {
             reason: (!reason.is_empty()).then(|| reason.to_owned()),
             resume_at,
+            ..TaskChange::default()
         };
         self.task = self
             .store()

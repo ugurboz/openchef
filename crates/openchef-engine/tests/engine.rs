@@ -255,6 +255,7 @@ impl Harness {
             mode: Mode::Isolated,
             backend: Backend::Local,
             importance: Importance::Normal,
+            plan_approved_by_user: false,
             verify: None,
             agent_pin: pin.map(str::to_owned),
             unattended: false,
@@ -934,7 +935,7 @@ async fn cancel_stops_the_task() {
         wait_for(|| claude.turns().len() == 1).await;
         let change = TaskChange {
             reason: Some("user".into()),
-            resume_at: None,
+            ..TaskChange::default()
         };
         store
             .transition_task(&task, TaskStatus::Running, TaskStatus::Cancelled, change)
