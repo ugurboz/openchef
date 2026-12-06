@@ -54,6 +54,17 @@ D-036):
   For that reason, network commands stay *critical* in unattended mode (they are
   deferred, see below). A Docker backend (v0.2, D-054) and network allowlists later
   address this.
+- **The agent CLI's own files:** a sandboxed session may write the CLI's state
+  (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`: transcripts, logins,
+  caches), but not what makes the CLI run a command in later, unconfined sessions:
+  Claude Code's `settings.json` and `settings.local.json`, its hooks, agents, commands,
+  skills and plugins; Codex's `config.toml`, rules, prompts, skills and plugins; agy's
+  settings (and OpenChef's own agy settings), extensions and binaries. On Linux the
+  CLI also cannot create new entries directly in those state folders during the
+  session; OpenChef creates the session folders beforehand.
+- **Known gap:** `~/.claude.json` stays writable. Claude Code rewrites this one file
+  during a session, and it also holds user-scope MCP servers. A sandboxed Claude
+  session could add one, which a later unconfined Claude session would start.
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 
