@@ -46,6 +46,7 @@ fn tui_start(
         dir,
         permissions,
         home: Some(paths.home.clone()),
+        continue_last: false,
     })
 }
 
@@ -68,8 +69,12 @@ fn open_tui(
     paths: &openchef_config::Paths,
     prefill: Option<&str>,
     dir: Option<&std::path::Path>,
+    continue_last: bool,
 ) -> anyhow::Result<i32> {
-    let start = tui_start(paths, dir)?;
+    let start = openchef_tui::Start {
+        continue_last,
+        ..tui_start(paths, dir)?
+    };
     if ready(out, deps, paths)? {
         openchef_tui::run(tasks::tui_connect(deps, paths), prefill, start)?;
     }
@@ -77,28 +82,39 @@ fn open_tui(
 }
 
 /// Runs the parsed command and returns its exit code.
+/// `--dir` and `--continue` only set how the TUI starts; silently ignoring them would
+/// run a task in the current directory instead (D-049).
+fn tui_only(given: bool, command: Option<&Command>) -> anyhow::Result<()> {
+    if given && !matches!(command, None | Some(Command::Pending(_))) {
+        anyhow::bail!(
+            "--dir and --continue only set how the TUI starts; for other commands, run them \
+             in that folder"
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines, reason = "one short arm per command")]
 pub(crate) fn dispatch(
     cli: Cli,
     out: &mut dyn Write,
     err: &mut dyn Write,
     deps: &Deps,
 ) -> anyhow::Result<i32> {
-    let Cli { home, dir, command } = cli;
+    let Cli {
+        home,
+        dir,
+        continue_last,
+        command,
+    } = cli;
     let paths = || deps.paths(home.as_ref());
-    // `--dir` only picks the TUI's folder; silently ignoring it would run a task in the
-    // current directory instead (D-049).
-    if dir.is_some() && !matches!(command, None | Some(Command::Pending(_))) {
-        anyhow::bail!(
-            "--dir only sets the folder the TUI starts in; for other commands, run them in \
-             that folder"
-        );
-    }
+    tui_only(dir.is_some() || continue_last, command.as_ref())?;
     match command {
         // Like `claude` and `codex`: no command opens the TUI on a terminal; anywhere else
         // (a pipe, a script) it prints help.
         None => {
             if terminal(deps) {
-                return open_tui(out, deps, &paths()?, None, dir.as_deref());
+                return open_tui(out, deps, &paths()?, None, dir.as_deref(), continue_last);
             }
             write!(out, "{}", Cli::command().render_long_help())?;
             Ok(exit::OK)
@@ -165,7 +181,14 @@ pub(crate) fn dispatch(
                 && request.contains(char::is_whitespace)
                 && terminal(deps)
             {
-                return open_tui(out, deps, &paths()?, Some(request), dir.as_deref());
+                return open_tui(
+                    out,
+                    deps,
+                    &paths()?,
+                    Some(request),
+                    dir.as_deref(),
+                    continue_last,
+                );
             }
             match PENDING.iter().find(|(n, _)| *n == name) {
                 Some((_, milestone)) => {
