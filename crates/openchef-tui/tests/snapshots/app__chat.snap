@@ -20,5 +20,5 @@ expression: "screen(&app, 100, 20)"
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   / commands · ↑ history · tab agents and tasks
+ manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
  ◉ Chef — · grid · 0 agents

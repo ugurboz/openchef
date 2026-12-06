@@ -130,6 +130,10 @@ pub struct ConfigWire {
     /// `[chef] merge`: `auto` or `ask`.
     #[serde(default)]
     pub merge: String,
+    /// `[sandbox] default` (D-067): new tasks run in the sandbox. `/settings` shows it
+    /// read-only; only `/sandbox` changes it, after a confirmation.
+    #[serde(default)]
+    pub sandbox: bool,
 }
 
 impl Client {

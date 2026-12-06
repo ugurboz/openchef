@@ -63,6 +63,10 @@ pub enum Msg {
     },
     /// The `/settings` values in `config.toml`.
     Config(Box<openchef_api::ConfigWire>),
+    /// Whether this machine can sandbox, for `/sandbox`.
+    SandboxCheck(Box<openchef_api::SandboxCheckWire>),
+    /// The sandbox mode was saved: on or off (D-067).
+    SandboxSet(bool),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -211,6 +215,10 @@ pub enum Cmd {
     GetConfig,
     /// Write the `/settings` values into `config.toml`.
     SetConfig(Box<openchef_api::ConfigWire>),
+    /// Ask whether this machine can sandbox.
+    SandboxCheck,
+    /// Save the sandbox mode for new tasks (`[sandbox] default`, D-067).
+    SetSandbox(bool),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
@@ -292,6 +300,13 @@ pub enum Modal {
         values: Option<Box<openchef_api::ConfigWire>>,
         /// The selected row.
         row: usize,
+    },
+    /// `/sandbox`: the machine's check, once read, and the highlighted choice.
+    Sandbox {
+        /// Whether this machine can sandbox.
+        check: Option<openchef_api::SandboxCheckWire>,
+        /// 0 "Yes, switch", 1 "No, keep".
+        choice: usize,
     },
     /// A pipeline's plan.
     Plan {
@@ -415,6 +430,8 @@ pub struct App {
     pub cell: usize,
     /// The focused agent fills the centre.
     pub zoom: bool,
+    /// Sandbox mode: the tasks the TUI starts run in the sandbox (D-067).
+    pub sandbox: bool,
     /// The agents' board (the grid, tabs or list) replaces the conversation: `enter`
     /// on the strip under it (R7.O4).
     pub board: bool,
@@ -508,6 +525,7 @@ impl Default for App {
             watching: BTreeSet::new(),
             cell: 0,
             zoom: false,
+            sandbox: false,
             board: false,
             chat: crate::chat::Chat::default(),
             now: None,
@@ -658,6 +676,8 @@ impl App {
             Msg::ChatMessage(m) => self.chat_message(*m),
             Msg::Conversations { list, resume } => self.got_conversations(list, resume),
             Msg::Config(c) => self.got_config(*c),
+            Msg::SandboxCheck(w) => self.got_sandbox_check(*w),
+            Msg::SandboxSet(on) => self.sandbox_saved(on),
             Msg::StatusLine(out) => self.status_line_done(out),
             Msg::FolderKind { dir, kind } => {
                 // An answer for a folder the user has left since is stale.

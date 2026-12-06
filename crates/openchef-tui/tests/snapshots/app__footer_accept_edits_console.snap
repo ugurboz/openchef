@@ -5,6 +5,6 @@ expression: "tail.join(\"\\n\")"
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ►► accept edits (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · esc chat
+ ►► accept edits (shift+tab) · isolated (ctrl+t) · normal   ←→ agent · enter full · tab tasks · esc chat
  ◙ Chef — · grid · 3 agents
  ⎇ main · +14 −3

@@ -24,5 +24,5 @@ expression: "screen(&app, 140, 24)"
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   esc all agents · tab tasks
+ manual (shift+tab) · isolated (ctrl+t) · normal   esc all agents · tab tasks
  ◉ Chef — · grid · 3 agents

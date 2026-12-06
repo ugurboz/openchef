@@ -28,8 +28,10 @@ fn tui_start(
     paths: &openchef_config::Paths,
     dir: Option<&std::path::Path>,
 ) -> anyhow::Result<openchef_tui::Start> {
-    let tui = openchef_config::Config::load(&paths.config)
-        .map_or_else(|_| openchef_config::Tui::default(), |c| c.tui);
+    let (tui, sandbox) = openchef_config::Config::load(&paths.config).map_or_else(
+        |_| (openchef_config::Tui::default(), false),
+        |c| (c.tui, c.sandbox.default),
+    );
     let dir = dir
         .map(|d| {
             d.canonicalize()
@@ -47,6 +49,7 @@ fn tui_start(
         dir,
         permissions,
         home: Some(paths.home.clone()),
+        sandbox,
         continue_last: false,
     })
 }
@@ -124,11 +127,13 @@ pub(crate) fn dispatch(
         Some(Command::Doctor { json }) => doctor::run(out, deps, &paths()?, json),
         Some(Command::Init(args)) => init::run(out, deps, &paths()?, &args),
         Some(Command::Daemon { command }) => daemon::run(out, &paths()?, &command),
-        Some(Command::Run(args)) => {
+        Some(Command::Run(mut args)) => {
+            args.sandbox = tasks::sandbox_mode(&paths()?, &args);
             tasks::recommend_sandbox(err, &args)?;
             tasks::run(out, deps, &paths()?, &args)
         }
-        Some(Command::Pipeline(args)) => {
+        Some(Command::Pipeline(mut args)) => {
+            args.run.sandbox = tasks::sandbox_mode(&paths()?, &args.run);
             tasks::recommend_sandbox(err, &args.run)?;
             tasks::pipeline(out, deps, &paths()?, &args)
         }

@@ -210,6 +210,17 @@ OpenChef açık geliştiriliyor ve **yardımına çok seviniriz**; Rust bilsen d
 - OpenChef'in neyi koruduğu ve neyi korumadığı (gece çalıştırmadan önce oku, İngilizce):
   [`docs/security.md`](docs/security.md).
 
+### Normal mod ve sandbox modu
+
+Yeni görevler varsayılan olarak **normal modda** çalışır: ajanlar, izin modu ve senin
+kuralların içinde, bilgisayarında senin çalışacağın gibi çalışır. **Sandbox modunda**
+ajanlar ve her doğrulama komutu OpenChef'in işletim sistemi sandbox'ında çalışır: yalnızca
+görevin worktree'sine yazabilir, özel dosyalarını okuyamazlar; Chef de isteklerine bu
+sınırlar içinde karar verir. TUI'de `/sandbox` ile geçiş yaparsın: farkı anlatır ve bir
+şey değiştirmeden önce sorar; yalnızca yeni görevlere uygulanır. Kabukta `--sandbox` ve
+`--no-sandbox` tek bir görev için modu değiştirir. Bu makinenin sandbox'ı destekleyip
+desteklemediğini `openchef doctor` söyler.
+
 ## Dokümantasyon
 
 - Kullanım kılavuzu (İngilizce): [`docs/user-guide.md`](docs/user-guide.md)

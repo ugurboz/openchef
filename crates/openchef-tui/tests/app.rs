@@ -2039,7 +2039,7 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     app.cwd = "/private/tmp/a-folder-with-a-rather-long-name/and-deeper".into();
     let s = screen(&app, 80, 24);
     let hint = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
-    assert!(hint.ends_with("tab next"), "whole items only: {hint:?}");
+    assert!(hint.ends_with("enter open"), "whole items only: {hint:?}");
 
     app.update(key(KeyCode::Char('/')));
     // Tall enough that the whole command list fits; only the width matters here.
@@ -2056,6 +2056,121 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     let s = screen(&app, 60, 20);
     let header = s.lines().next().unwrap();
     assert!(header.contains("… ●"), "{header:?}");
+}
+
+fn sandbox_ok() -> Msg {
+    Msg::SandboxCheck(Box::new(openchef_api::SandboxCheckWire {
+        supported: true,
+        reason: Some("seatbelt: enforced".into()),
+    }))
+}
+
+/// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
+/// mode, `1` saves the switch; once saved the status line says so and new tasks carry
+/// it.
+#[test]
+fn the_sandbox_switch_asks_first() {
+    let mut app = connected();
+    app.cwd = "/r".into();
+    assert_eq!(typed(&mut app, "/sandbox"), [Cmd::SandboxCheck]);
+    app.update(sandbox_ok());
+    insta::assert_snapshot!("sandbox_box", screen(&app, 120, 24));
+    assert_eq!(app.update(key(KeyCode::Char('2'))), Vec::new());
+    assert!(app.modal.is_none() && !app.sandbox);
+    assert_eq!(app.notice.as_deref(), Some("kept normal mode"));
+
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none() && !app.sandbox, "esc keeps it");
+
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert!(
+        app.update(key(KeyCode::Enter)).is_empty(),
+        "enter on the first highlight is No"
+    );
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert_eq!(app.update(key(KeyCode::Char('1'))), [Cmd::SetSandbox(true)]);
+    assert!(app.modal.is_none());
+    assert!(!app.sandbox, "not before the daemon saved it");
+    app.update(Msg::SandboxSet(true));
+    assert!(app.sandbox);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Sandbox mode on: new tasks run in the sandbox.")
+    );
+    let tail = screen(&app, 120, 24);
+    assert!(tail.contains("▣ sandbox"), "{tail}");
+    let cmds = typed(&mut app, "/run add a test");
+    let [Cmd::Start { params, .. }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert!(params.sandbox, "a new task carries the mode");
+}
+
+/// D-067: with a task running in this folder the box says it keeps its mode; where the
+/// sandbox does not work it says why and offers only esc; keys typed just before the
+/// box opened do not confirm.
+#[test]
+fn the_sandbox_box_notes_running_tasks_unsupported_and_guards_keys() {
+    let mut app = connected();
+    app.cwd = "/r".into(); // task A runs in /r
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    let s = screen(&app, 120, 24);
+    assert!(
+        s.contains("1 running task(s) keep normal mode until they finish."),
+        "{s}"
+    );
+    app.update(key(KeyCode::Esc));
+
+    typed(&mut app, "/sandbox");
+    app.update(Msg::SandboxCheck(Box::new(
+        openchef_api::SandboxCheckWire {
+            supported: false,
+            reason: Some("Landlock is not enabled in this kernel".into()),
+        },
+    )));
+    let s = screen(&app, 120, 24);
+    assert!(
+        s.contains("The sandbox does not work here: Landlock is not enabled in this kernel")
+            && !s.contains("Yes, switch"),
+        "{s}"
+    );
+    assert!(app.update(key(KeyCode::Char('1'))).is_empty(), "no Yes");
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new());
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+
+    let t = time::OffsetDateTime::UNIX_EPOCH;
+    app.now = Some(t);
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert!(
+        app.update(key(KeyCode::Char('1'))).is_empty(),
+        "typed as the box appeared"
+    );
+    app.now = Some(t + time::Duration::seconds(1));
+    assert_eq!(app.update(key(KeyCode::Char('1'))), [Cmd::SetSandbox(true)]);
+}
+
+/// D-067: the `/sandbox` box fits an 80-column terminal: nothing is cut.
+#[test]
+fn the_sandbox_box_fits_80_columns() {
+    let mut app = connected();
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    let s = screen(&app, 80, 24);
+    for want in [
+        "only the task's worktree",
+        "as the sandbox policy allows",
+        "Chef decides all, in the sandbox",
+        "pending requests shown to you",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
 }
 
 /// R7.C4: `/decisions` shows what Chef did to the opened task and why, from the top;

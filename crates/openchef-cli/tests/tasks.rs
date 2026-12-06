@@ -1365,6 +1365,28 @@ fn sandbox_is_refused_without_a_sandbox() {
     assert!(!list.contains("anything"), "no task was created:\n{list}");
 }
 
+/// D-067: `[sandbox] default = true` makes `run` sandboxed without the flag (refused by
+/// this daemon, which cannot sandbox); `--sandbox` and `--no-sandbox` together are a
+/// usage error.
+#[test]
+fn sandbox_mode_comes_from_the_config() {
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.deps.home.clone().unwrap()).unwrap();
+    paths.ensure_dirs().unwrap();
+    std::fs::write(
+        &paths.config,
+        "[pools.p]\nprovider = \"anthropic\"\nbilling = \"subscription\"\n\
+         [agents.opus]\nruntime = \"claude\"\npool = \"p\"\ntier = \"frontier\"\n\
+         [sandbox]\ndefault = true\n",
+    )
+    .unwrap();
+    let (code, out, err) = e.cli(&["run", "anything"]);
+    assert_ne!(code, exit::OK, "{out}");
+    assert!(err.contains("cannot sandbox"), "{err}");
+    let (code, _, err) = e.cli(&["run", "--sandbox", "--no-sandbox", "anything"]);
+    assert_eq!(code, exit::USAGE, "{err}");
+}
+
 fn plan_json(titles: &[&str]) -> String {
     let steps: Vec<serde_json::Value> = titles
         .iter()

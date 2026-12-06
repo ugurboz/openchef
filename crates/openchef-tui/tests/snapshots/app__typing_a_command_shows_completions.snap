@@ -14,5 +14,5 @@ expression: "screen(&app, 90, 14)"
 ──────────────────────────────────────────────────────────────────────────────────────────
  › /m
 ──────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ↑↓ choose · tab complete · enter run · esc hide
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ choose · tab complete · enter run
  ◉ Chef — · grid · 0 agents

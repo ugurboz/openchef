@@ -128,8 +128,14 @@ async fn services(
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
         agents: cfg.agents.keys().cloned().collect(),
+        config_file: Some(paths.config.clone()),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    methods.extend(crate::sandbox::check_methods(|| {
+        openchef_sandbox::check()
+            .map(|s| format!("{}: {}", s.mechanism, s.detail))
+            .map_err(|e| e.to_string())
+    }));
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {
@@ -597,6 +603,7 @@ mod tests {
             unattended: openchef_config::Unattended::default(),
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
+            sandbox: openchef_config::Sandbox::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

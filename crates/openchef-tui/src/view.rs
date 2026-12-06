@@ -752,6 +752,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             "/model — model and effort per profile and CLI".to_owned(),
             crate::picker::lines(settings.as_deref(), *row, *column),
         ),
+        Modal::Sandbox { check, choice } => (
+            "/sandbox — normal or sandbox mode".to_owned(),
+            crate::sandbox::lines(app, check.as_ref(), *choice),
+        ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
             crate::chat::resume_lines(list, *at),

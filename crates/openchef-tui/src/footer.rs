@@ -67,6 +67,15 @@ pub fn mode_line(app: &App, width: u16) -> Line<'static> {
             Style::new().add_modifier(Modifier::BOLD),
         ),
         Span::styled(" (ctrl+t)", dim),
+        Span::styled(" · ", dim),
+        if app.sandbox {
+            Span::styled(
+                "▣ sandbox",
+                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled("normal", dim)
+        },
     ];
     let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     let keys = fitting(keys(app), usize::from(width).saturating_sub(used + 3));

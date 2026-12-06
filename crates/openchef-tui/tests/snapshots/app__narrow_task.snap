@@ -12,5 +12,5 @@ add rate limiting
 ────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll
  ◉ Chef — · grid · 0 agents

@@ -248,6 +248,14 @@ fn notification(method: &str, params: serde_json::Value) -> Option<Msg> {
     }
 }
 
+/// Writes `[sandbox] default` through `config/set`, the rest of the file as it is;
+/// answers the mode the file holds after it.
+async fn set_sandbox(client: &Client, on: bool) -> Result<bool, openchef_api::Error> {
+    let mut c = client.config().await?;
+    c.sandbox = on;
+    Ok(client.set_config(&c).await?.sandbox)
+}
+
 /// Runs one daemon call; its answer or failure as a message.
 #[allow(clippy::too_many_lines, reason = "one short arm per daemon call")]
 async fn call(client: &Client, cmd: Cmd) -> Msg {
@@ -382,6 +390,14 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::SetConfig(c) => match client.set_config(&c).await {
             Ok(c) => Msg::Config(Box::new(c)),
+            Err(e) => failed(&e),
+        },
+        Cmd::SandboxCheck => match client.sandbox_check().await {
+            Ok(w) => Msg::SandboxCheck(Box::new(w)),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetSandbox(on) => match set_sandbox(client, on).await {
+            Ok(saved) => Msg::SandboxSet(saved),
             Err(e) => failed(&e),
         },
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
@@ -775,6 +791,8 @@ pub struct Start {
     pub permissions: String,
     /// The OpenChef home, for the input history; `None` keeps it in memory.
     pub home: Option<std::path::PathBuf>,
+    /// `[sandbox] default`: the TUI's tasks start in the sandbox (D-067).
+    pub sandbox: bool,
     /// `openchef --continue`: reopen the folder's last conversation (R7.O4).
     pub continue_last: bool,
 }
@@ -818,6 +836,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
                 })
             },
             notice: legacy.then(|| LEGACY_CONSOLE.to_owned()),
+            sandbox: start.sandbox,
             chat: crate::chat::Chat {
                 continue_last: start.continue_last,
                 ..crate::chat::Chat::default()

@@ -276,9 +276,12 @@ pub(crate) struct RunArgs {
     pub(crate) permission_mode: Option<String>,
     /// Run the agents and verification inside OpenChef's OS sandbox: writes only in the
     /// worktree, no reads of your home directory's private files. Refused where the
-    /// sandbox cannot apply.
-    #[arg(long)]
+    /// sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode).
+    #[arg(long, conflicts_with = "no_sandbox")]
     pub(crate) sandbox: bool,
+    /// Run on the host (normal mode) even when `[sandbox] default` is on.
+    #[arg(long)]
+    pub(crate) no_sandbox: bool,
     /// How much a mistake would hurt: sets debate depth, the reviewer's tier and effort
     /// (default normal).
     #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]

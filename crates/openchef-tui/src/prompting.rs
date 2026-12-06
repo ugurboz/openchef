@@ -125,6 +125,7 @@ impl App {
             agent: self.options.agent.clone(),
             permission_mode: self.options.permissions.clone(),
             importance: self.options.importance.clone(),
+            sandbox: self.sandbox,
             ..RunParams::default()
         }
     }
@@ -265,6 +266,7 @@ impl App {
             Command::New => return self.new_conversation(),
             Command::Resume => return self.open_resume(),
             Command::Settings => return self.open_settings(),
+            Command::Sandbox => return self.open_sandbox(),
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),
