@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use openchef_core::text::short_sha;
+pub use openchef_core::text::{first_line, sanitize};
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
 use ratatui::style::{Color, Modifier, Style};
@@ -33,29 +35,6 @@ fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
 
-/// Drops control characters a terminal would act on.
-#[must_use]
-pub fn sanitize(s: &str) -> String {
-    s.chars()
-        .filter(|&c| {
-            c == '\t' || !(c < '\u{20}' || c == '\u{7f}' || ('\u{80}'..'\u{a0}').contains(&c))
-        })
-        .collect()
-}
-
-/// The first line, sanitized and cut to `limit` characters.
-#[must_use]
-pub fn first_line(s: &str, limit: usize) -> String {
-    let line = s.trim().lines().next().unwrap_or("");
-    let clean = sanitize(line);
-    if clean.chars().count() > limit {
-        let cut: String = clean.chars().take(limit.saturating_sub(1)).collect();
-        format!("{cut}…")
-    } else {
-        clean
-    }
-}
-
 /// The most telling argument of a tool call: the command for Bash, the path for file
 /// tools.
 fn tool_summary(tc: &ToolCall) -> String {
@@ -63,12 +42,6 @@ fn tool_summary(tc: &ToolCall) -> String {
         .iter()
         .find_map(|k| tc.input[*k].as_str().filter(|v| !v.is_empty()))
         .map_or_else(String::new, |v| first_line(v, 100))
-}
-
-fn short_sha(s: &str) -> String {
-    let (sha, rest) = s.split_once(' ').map_or((s, None), |(a, b)| (a, Some(b)));
-    let sha = sha.get(..12).unwrap_or(sha);
-    rest.map_or_else(|| sha.to_owned(), |r| format!("{sha} {r}"))
 }
 
 /// What an approval event asks: the tool and the request's summary.
