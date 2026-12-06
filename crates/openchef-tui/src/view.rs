@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use openchef_config::Layout as LayoutKind;
 
@@ -29,11 +29,11 @@ const AGENT_LIST_WIDTH: u16 = 24;
 pub const ACCENT: Color = Color::Indexed(173);
 const DIM: Color = Color::DarkGray;
 
-fn dim() -> Style {
+pub(crate) fn dim() -> Style {
     Style::new().fg(DIM)
 }
 
-fn status_style(status: &str) -> Style {
+pub(crate) fn status_style(status: &str) -> Style {
     match status {
         "running" | "planning" | "reviewing" => Style::new().fg(ACCENT),
         "done" => Style::new().fg(Color::Green),
@@ -43,7 +43,7 @@ fn status_style(status: &str) -> Style {
     }
 }
 
-fn status_icon(status: &str) -> &'static str {
+pub(crate) fn status_icon(status: &str) -> &'static str {
     match status {
         "running" | "planning" | "reviewing" => "●",
         "done" => "✓",
@@ -65,7 +65,7 @@ pub(crate) fn runtime_mark(runtime: &str) -> (&'static str, Style) {
 }
 
 /// A title line over a region: bold when the region has the keys.
-fn title(text: &str, focused: bool) -> Line<'static> {
+pub(crate) fn title(text: &str, focused: bool) -> Line<'static> {
     let style = if focused {
         Style::new().add_modifier(Modifier::BOLD)
     } else {
@@ -113,13 +113,13 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     let centre_area = if side {
         let [centre, right] =
             Layout::horizontal([Constraint::Min(1), Constraint::Length(SIDE_WIDTH)]).areas(body);
-        right_column(app, f, right);
+        crate::side_panel::right_column(app, f, right);
         centre
     } else {
         body
     };
     if app.focus == Focus::List && !side {
-        list(app, f, centre_area);
+        crate::task_list::list(app, f, centre_area);
     } else if app.focus == Focus::Task && app.opened.is_some() {
         task(app, f, centre_area);
     } else {
@@ -210,58 +210,6 @@ fn short_dir(cwd: &str) -> String {
 
 fn terminal(status: &str) -> bool {
     matches!(status, "done" | "failed" | "cancelled")
-}
-
-/// The right column: the tasks for now; R6.7b adds the quota and the stage tree.
-fn right_column(app: &App, f: &mut Frame<'_>, area: Rect) {
-    let block = Block::new().borders(Borders::LEFT).border_style(dim());
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    let mut quota = vec![title("Quota", false)];
-    match &app.quota {
-        Some(q) if !q.pools.is_empty() => {
-            for p in &q.pools {
-                let chef = app
-                    .chef
-                    .as_ref()
-                    .and_then(|c| c.pool.as_deref())
-                    .is_some_and(|pool| pool == p.state.pool);
-                quota.extend(crate::side::quota_lines(p, app.now, chef));
-            }
-        }
-        Some(q) if q.probes.is_empty() => {
-            quota.push(Line::styled(" no pools observed yet", dim()));
-        }
-        Some(_) => quota.push(Line::styled(" probing…", dim())),
-        None => quota.push(Line::styled(" reading…", dim())),
-    }
-    let staged = stage_task(app);
-    let tree = staged.map_or_else(Vec::new, |d| {
-        let pulse = !app.agents().is_empty() && app.ticks % 2 == 1;
-        let mut lines = vec![title(&format!("Stage tree · {}", d.task.id), false)];
-        lines.extend(crate::side::stage_lines(d, pulse));
-        lines
-    });
-    let rows = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
-    let [quota_area, gap, tasks_area, tree_area] = Layout::vertical([
-        Constraint::Length(rows(quota.len())),
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(rows(tree.len())),
-    ])
-    .areas(inner);
-    let _ = gap; // an empty line between the sections
-    f.render_widget(Paragraph::new(quota), quota_area);
-    list(app, f, tasks_area);
-    f.render_widget(Paragraph::new(tree), tree_area);
-}
-
-/// The task whose stage tree shows: the opened one, else the newest the centre follows.
-fn stage_task(app: &App) -> Option<&openchef_api::TaskDetail> {
-    if let Some(d) = app.opened.as_ref().and_then(|o| o.detail.as_ref()) {
-        return Some(d);
-    }
-    app.tasks.iter().find_map(|t| app.details.get(&t.id))
 }
 
 /// How long an attempt has run: `3m12s`, `1h04m`; empty without a clock.
@@ -973,56 +921,6 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
         .collect();
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(lines).block(block), r);
-}
-
-fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
-    let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    let mut heading = title("Tasks", app.focus == Focus::List);
-    let waiting = app.waiting_for_user().count();
-    if waiting > 0 {
-        heading.spans.push(Span::styled(
-            format!("  ⚠ {waiting} waiting · /approvals"),
-            Style::new().fg(Color::Yellow),
-        ));
-    }
-    f.render_widget(Paragraph::new(heading), head);
-    if app.tasks.is_empty() {
-        let hint = Paragraph::new(vec![
-            Line::styled(" no tasks yet", dim()),
-            Line::styled(" tell Chef below to start one", dim()),
-        ]);
-        f.render_widget(hint, rest);
-        return;
-    }
-    let width = usize::from(area.width.saturating_sub(2));
-    let items: Vec<ListItem<'_>> = app
-        .tasks
-        .iter()
-        .map(|t| {
-            let title = first_line(&t.prompt, width.saturating_sub(14).max(8));
-            let mut lines = vec![Line::from(vec![
-                Span::styled(
-                    format!(" {} ", status_icon(&t.status)),
-                    status_style(&t.status),
-                ),
-                Span::styled(format!("{} ", t.id), dim()),
-                Span::raw(title),
-            ])];
-            lines.extend(crate::side::task_lines(t, app.details.get(&t.id), app.now));
-            ListItem::new(lines)
-        })
-        .collect();
-    let mut state = ListState::default().with_selected(Some(app.selected));
-    let highlight = if app.focus == Focus::List {
-        Style::new().add_modifier(Modifier::REVERSED)
-    } else {
-        Style::new().add_modifier(Modifier::BOLD)
-    };
-    f.render_stateful_widget(
-        List::new(items).highlight_style(highlight),
-        rest,
-        &mut state,
-    );
 }
 
 fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
