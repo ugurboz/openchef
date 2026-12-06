@@ -580,12 +580,16 @@ impl Actor {
         self.starting = Some(Starting {
             turn: id,
             rx,
-            cancel: cancel.clone(),
+            cancel,
             reply,
         });
         let (peer, internal) = (self.peer.clone(), self.internal_tx.clone());
+        // Not the turn's deadline: once the request is out Codex starts the turn, and
+        // only its id lets OpenChef interrupt it. A deadline that fires meanwhile is
+        // acted on in `started` (#206). The call still ends on CALL_TIMEOUT or close.
+        let no_deadline = CancellationToken::new();
         drop(tokio::spawn(async move {
-            let result = call::<TurnStartResponse>(&peer, "turn/start", params, &cancel)
+            let result = call::<TurnStartResponse>(&peer, "turn/start", params, &no_deadline)
                 .await
                 .and_then(|r| {
                     if r.turn.id.is_empty() {
@@ -612,6 +616,8 @@ impl Actor {
                         self.internal_tx.clone(),
                     );
                     let closed = self.peer.closed();
+                    // A deadline that fired during turn/start is already cancelled here,
+                    // so the started turn is interrupted by its id and ends as a timeout.
                     drop(tokio::spawn(async move {
                         tokio::select! {
                             () = cancel.cancelled() => drop(internal.send(Internal::Cancelled { turn })),
@@ -696,6 +702,8 @@ impl Actor {
     /// Clears the turn before sending its terminal event, so a consumer that starts the
     /// next turn as soon as the stream ends never sees `TurnInProgress`.
     pub(crate) fn end_turn(&mut self, body: EventBody) {
+        // File-change paths serve the turn's approval requests only.
+        self.items.clear();
         if let Some(mut t) = self.turn.take() {
             t.done.cancel();
             if let Some(id) = t.codex_id.take() {
@@ -1157,6 +1165,11 @@ impl Actor {
             done: CancellationToken::new(),
         });
         rx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_items(&self) -> usize {
+        self.items.len()
     }
 
     #[cfg(test)]

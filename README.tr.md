@@ -127,6 +127,8 @@ openchef report <görev>             # bir görevin yaptıkları
 openchef projects myapp             # bir projeyi adıyla bul
 ```
 
+İstekten birleşmiş sonuca ilk görev, adım adım: [kullanıcı kılavuzu](docs/user-guide.md#a-first-task-from-request-to-merged-result) (İngilizce).
+
 <p align="center">
   <img src="docs/assets/tui-done.png" width="900" alt="TUI'de biten bir pipeline: uygulama, doğrulama, sağlayıcılar arası inceleme ve tamamlanmış aşama ağacı">
   <br><sub>Biten bir pipeline: Codex'in değişikliği, geçen doğrulama ve Gemini'nin incelemesi, hepsi görevin olaylarında.</sub>

@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: shown
+---
+ ◉ OpenChef                                                 ● 1 task · 0 agents
+ task aaaaaaaaa1
+● running  pipeline, team, high importance
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8
+add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown cod…
+  · integration audit review skipped: no provider that implemented none of the s
+teps: no agent outside providers claude: no eligible agent for high importance (
+tiers frontier); a step is never silently downgraded
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate
+ ◉ Chef — · grid · 0 agents

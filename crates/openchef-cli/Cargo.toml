@@ -28,7 +28,6 @@ openchef-permissions.workspace = true
 openchef-procs.workspace = true
 openchef-daemon.workspace = true
 openchef-engine.workspace = true
-openchef-quota.workspace = true
 openchef-runtime.workspace = true
 openchef-sandbox.workspace = true
 openchef-tui.workspace = true
@@ -43,6 +42,7 @@ crossterm.workspace = true
 insta = { workspace = true, features = ["json"] }
 ratatui.workspace = true
 openchef-fake.workspace = true
+openchef-quota.workspace = true
 openchef-store.workspace = true
 tempfile.workspace = true
 
