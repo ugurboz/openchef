@@ -220,6 +220,11 @@ enum Command {
     Event(Box<Event>),
     Said(crate::chat::Said),
     Nominate(String, String),
+    /// What a call with this key did in the turn under way, or in the failed turns it
+    /// retries.
+    Ran(String, oneshot::Sender<Option<String>>),
+    /// A call of the turn under way ran: its key and what it did.
+    Acted(String, String, oneshot::Sender<()>),
     Status(oneshot::Sender<Status>),
     Stop(oneshot::Sender<()>),
 }
@@ -342,6 +347,7 @@ impl Chef {
             pending: BTreeSet::new(),
             said: Vec::new(),
             in_flight: Vec::new(),
+            acted: BTreeMap::new(),
             leave: None,
             successor_open: None,
             wait_until: None,
@@ -395,6 +401,24 @@ impl Chef {
     pub(crate) async fn nominate(&self, agent: String, reason: String) {
         // A stopped actor has no successor to keep.
         let _sent = self.tx.send(Command::Nominate(agent, reason)).await;
+    }
+
+    /// What the call `key` did earlier in this turn, or in a failed turn this one
+    /// retries (#206): such a call is not run twice.
+    async fn ran(&self, key: String) -> Option<String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Command::Ran(key, reply)).await.ok()?;
+        rx.await.ok().flatten()
+    }
+
+    /// Records a call that ran; it returns once the actor holds it, so the turn cannot
+    /// end before.
+    async fn acted(&self, key: String, done: String) {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Command::Acted(key, done, reply)).await.is_ok() {
+            // A stopped actor has no turn left to retry.
+            let _held = rx.await;
+        }
     }
 
     /// Ends the session and the actor.
@@ -501,6 +525,9 @@ struct Actor {
     /// The messages of the turn under way: back in `said` if the turn fails, so a
     /// message is never lost to a failed session.
     in_flight: Vec<crate::chat::Said>,
+    /// The calls Chef's tools carried out since its last turn that answered, by key, with
+    /// what each did: a retried turn hears them and does not run them again (#206).
+    acted: BTreeMap<String, String>,
     /// Chef must leave its agent before the next turn, and why (D-062).
     leave: Option<String>,
     /// The successor's session to open for the next turn.
@@ -550,6 +577,17 @@ impl Actor {
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
+                    }
+                    Some(Command::Ran(key, reply)) => {
+                        drop(reply.send(self.acted.get(&key).cloned()));
+                    }
+                    Some(Command::Acted(key, done, reply)) => {
+                        // Only a turn's calls can be repeated by its retry.
+                        if self.busy {
+                            self.acted.insert(key, done);
+                        }
+                        // The caller may have gone; the call is recorded either way.
+                        let _held = reply.send(());
                     }
                     Some(Command::Stop(reply)) => {
                         self.stop.cancel();
@@ -786,6 +824,7 @@ impl Actor {
         let stop = self.stop.clone();
         let summary = self.summary.take();
         let fallback = self.status.note.clone();
+        let ran = already_ran(&self.acted);
         let kitchen = Arc::clone(&self.kitchen);
         drop(tokio::spawn(async move {
             let out = match session.ready(fallback, &stop).await {
@@ -797,7 +836,7 @@ impl Actor {
                 },
                 Ok(r) => {
                     let digest = format!(
-                        "{}{}",
+                        "{ran}{}{}",
                         user_messages(&said),
                         kitchen.digest(why, tools).await
                     );
@@ -1015,6 +1054,7 @@ impl Actor {
                 self.wait_until = None;
                 self.told_waiting = false;
                 self.failures = 0;
+                self.acted.clear();
             }
             Err(e) => {
                 self.status.note = Some(format!("turn failed: {e}"));
@@ -1111,6 +1151,23 @@ fn user_messages(said: &[crate::chat::Said]) -> String {
         out.push_str(&m.folder);
         out.push_str(")\n");
         out.push_str(&m.text);
+        out.push('\n');
+    }
+    out.push('\n');
+    out
+}
+
+/// What the failed turns before this one already did, put first (#206).
+fn already_ran(acted: &BTreeMap<String, String>) -> String {
+    if acted.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "Your last turn failed, but these calls already ran and their effects stand; do not repeat them:\n",
+    );
+    for done in acted.values() {
+        out.push_str("- ");
+        out.push_str(done);
         out.push('\n');
     }
     out.push('\n');
@@ -1516,6 +1573,19 @@ fn text_of(tool: &str, what: &str, field: Option<&str>) -> Result<String, String
     Ok(t.to_owned())
 }
 
+/// What a call is known by across a failed turn and its retry (#206): the tool and its
+/// arguments without the reason, which a retry words anew. `None` for a read.
+fn repeat_key(tool: &str, args: &serde_json::Value) -> Option<String> {
+    if tool == "task_status" {
+        return None;
+    }
+    let mut args = args.clone();
+    if let Some(o) = args.as_object_mut() {
+        drop(o.remove("reason"));
+    }
+    Some(format!("{tool} {args}"))
+}
+
 fn task_of(tool: &str, a: &Args) -> Result<openchef_core::TaskId, String> {
     a.task
         .as_deref()
@@ -1546,15 +1616,29 @@ impl Hands {
         tool: &str,
         args: serde_json::Value,
     ) -> openchef_api::ChefActResult {
+        let key = repeat_key(tool, &args);
+        if let Some(key) = &key
+            && let Some(done) = self.chef.ran(key.clone()).await
+        {
+            return openchef_api::ChefActResult {
+                text: format!("{done} (done earlier in this turn; not run again)"),
+                refused: false,
+            };
+        }
         let task = args
             .get("task")
             .and_then(serde_json::Value::as_str)
             .and_then(|t| t.parse::<openchef_core::TaskId>().ok());
         match self.run(tool, args).await {
-            Ok(text) => openchef_api::ChefActResult {
-                text,
-                refused: false,
-            },
+            Ok(text) => {
+                if let Some(key) = key {
+                    self.chef.acted(key, format!("{tool}: {text}")).await;
+                }
+                openchef_api::ChefActResult {
+                    text,
+                    refused: false,
+                }
+            }
             Err(text) => {
                 // A refused call on a task is recorded too (D-046: Chef cannot widen
                 // what it may do, and people can see it tried).
@@ -3385,6 +3469,83 @@ pub(crate) mod tests {
             "the service refuses an unknown agent: {ghost:?}"
         );
 
+        d.close().await;
+    }
+
+    /// A scripted Chef turn that holds until the test lets it end: `started` fires once
+    /// the turn is under way.
+    fn gated(
+        fail: bool,
+    ) -> (
+        Turn,
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (started, on) = tokio::sync::oneshot::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let turn = Turn {
+            edit: Some(Box::new(move |_| {
+                let _started = started.send(());
+                wait.recv_timeout(Duration::from_secs(20))
+                    .map_err(|e| e.to_string())
+            })),
+            fail: fail.then(|| {
+                openchef_runtime::Failure::new(openchef_runtime::FailureKind::Crashed, "boom")
+            }),
+            text: "answered".into(),
+            ..Turn::default()
+        };
+        (turn, on, go)
+    }
+
+    /// #206: a failed turn's message comes again, but what that turn already did is not
+    /// done twice: the retry hears what ran, and the same call answers with what it did.
+    // The gate blocks one worker while Chef's tools run on the others.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_failed_turn_does_not_run_its_tools_again() {
+        use serde_json::json;
+        let d = Desk::open().await;
+        let other = d.task.repo_root.with_file_name("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (conv, _) = d.s.user_said(&other, None, "tidy up").await.unwrap();
+        let (first, first_on, first_go) = gated(true);
+        let (retry, retry_on, retry_go) = gated(false);
+        d.rig.fake.push([first, retry]);
+        d.rig
+            .chef
+            .said(crate::chat::Said {
+                conversation: conv.id,
+                folder: other.display().to_string(),
+                text: "tidy up".into(),
+            })
+            .await;
+        let start = |reason: &str| json!({"conversation": conv.id, "prompt": "tidy up", "kind": "run", "reason": reason});
+        first_on.await.unwrap();
+        let started = d.hands.act("start_task", start("small")).await;
+        assert!(!started.refused, "{started:?}");
+        first_go.send(()).unwrap();
+
+        retry_on.await.unwrap();
+        let sent = d.rig.fake.turns();
+        assert!(
+            sent[1].contains("already ran") && sent[1].contains(&started.text),
+            "the retry hears what ran: {}",
+            sent[1]
+        );
+        let again = d.hands.act("start_task", start("small change")).await;
+        assert!(
+            !again.refused && again.text.contains(&started.text),
+            "{again:?}"
+        );
+        let tasks =
+            d.s.list(openchef_store::TaskFilter::default())
+                .await
+                .unwrap();
+        assert_eq!(tasks.len(), 2, "the desk's task and one started: {tasks:?}");
+        retry_go.send(()).unwrap();
+        d.rig
+            .until("answered", |s| s.note.as_deref() == Some("answered"))
+            .await;
         d.close().await;
     }
 
