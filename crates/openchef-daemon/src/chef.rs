@@ -351,6 +351,7 @@ impl Chef {
             attempts: BTreeMap::new(),
             stalled: BTreeSet::new(),
             user_waits: waits::UserWaits::default(),
+            notes: Vec::new(),
             last_turn: None,
             rechecked: None,
             stop: CancellationToken::new(),
@@ -482,6 +483,15 @@ fn triggers(ev: &Event) -> bool {
     }
 }
 
+/// Whether the user stopped a request Chef allowed (D-068).
+fn overruled(a: &openchef_core::Approval) -> bool {
+    a.chef
+        && a.decided_by == Some(openchef_core::DecidedBy::User)
+        && a.answer
+            .as_deref()
+            .is_some_and(|t| t.starts_with(openchef_engine::service::OVERRULED))
+}
+
 struct Actor {
     kitchen: Arc<dyn Kitchen>,
     runtimes: Runtimes,
@@ -523,6 +533,9 @@ struct Actor {
     stalled: BTreeSet<i64>,
     /// The user's open requests, told in the conversation (#172).
     user_waits: waits::UserWaits,
+    /// What Chef should know at its next turn, which they do not start: requests the
+    /// user overruled (D-068).
+    notes: Vec<String>,
     last_turn: Option<Instant>,
     /// When Chef last checked whether to move to another agent.
     rechecked: Option<Instant>,
@@ -644,6 +657,14 @@ impl Actor {
             EventKind::ApprovalDecided => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.decided(a.id);
+                    if overruled(a) {
+                        self.notes.push(format!(
+                            "the user overruled your allow of request {}: task {} {}",
+                            a.id,
+                            ev.task,
+                            one_line(&a.summary)
+                        ));
+                    }
                 }
             }
             EventKind::TaskStatus
@@ -741,6 +762,7 @@ impl Actor {
             .iter()
             .map(|m| format!("user message in conversation {}", m.conversation))
             .chain(std::mem::take(&mut self.pending))
+            .chain(std::mem::take(&mut self.notes))
             .collect();
         self.last_turn = Some(Instant::now());
         let session = match (self.successor_open.take(), self.session.take()) {
@@ -1870,6 +1892,27 @@ fn record(r: Result<(), openchef_engine::service::Error>) {
     }
 }
 
+/// Chef decided a request the user settled first (D-068): the user's decision stands,
+/// and Chef's is recorded as superseded, not refused.
+async fn superseded(
+    s: &Service,
+    me: &str,
+    tool: &str,
+    id: i64,
+    why: &str,
+) -> Result<String, String> {
+    let a = s.approval(id).await.map_err(|e| e.to_string())?;
+    if !a.chef || a.decided_by != Some(openchef_core::DecidedBy::User) {
+        return Err(format!("request {id} is not pending"));
+    }
+    let note = format!("request {id}: {why}; superseded by the user");
+    record(s.chef_action(&a.task_id, me, tool, &note).await);
+    Ok(format!(
+        "request {id} was already {} by the user; their decision stands",
+        a.status
+    ))
+}
+
 /// `approve` / `deny`: only a pending permission request, never a question.
 async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
     let why = text_of(tool, "reason", a.reason.as_deref())?;
@@ -1881,10 +1924,9 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
         ..openchef_store::ApprovalFilter::default()
     };
     let pending = s.approvals(open).await.map_err(|e| e.to_string())?;
-    let req = pending
-        .iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| format!("request {id} is not pending"))?;
+    let Some(req) = pending.iter().find(|r| r.id == id) else {
+        return superseded(s, me, tool, id, &why).await;
+    };
     if req.kind == openchef_core::ApprovalKind::Question {
         return Err(format!("request {id} is a question for the user"));
     }
@@ -1896,14 +1938,21 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
     } else {
         (openchef_core::ApprovalStatus::Denied, "denied")
     };
-    s.decide_as(
-        id,
-        status,
-        Some(format!("Chef: {why}")),
-        openchef_core::DecidedBy::Chef,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let decided = s
+        .decide_as(
+            id,
+            status,
+            Some(format!("Chef: {why}")),
+            openchef_core::DecidedBy::Chef,
+        )
+        .await;
+    match decided {
+        Ok(_) => {}
+        Err(openchef_engine::service::Error::Settled { .. }) => {
+            return superseded(s, me, tool, id, &why).await;
+        }
+        Err(e) => return Err(e.to_string()),
+    }
     record(
         s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"))
             .await,
@@ -2942,6 +2991,72 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(waiting.await.unwrap().status, ApprovalStatus::Allowed);
         d.close().await;
+    }
+
+    /// D-068: the user may decide a request Chef is still deciding; their decision
+    /// wins, and Chef's later one is recorded as superseded, not refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_users_decision_supersedes_chefs() {
+        use openchef_core::{ApprovalKind, ApprovalStatus};
+        use serde_json::json;
+        let d = Desk::open().await;
+        let (id, asked) = d.ask(ApprovalKind::Command, true).await;
+        d.s.decide(id, ApprovalStatus::Denied, None).await.unwrap();
+        assert_eq!(asked.await.unwrap().status, ApprovalStatus::Denied);
+        let late = d
+            .hands
+            .act("approve", json!({"request": id, "reason": "routine"}))
+            .await;
+        assert!(
+            !late.refused && late.text.contains("denied by the user"),
+            "{late:?}"
+        );
+        assert_eq!(
+            d.actions().await,
+            [format!(
+                "approve: request {id}: routine; superseded by the user"
+            )]
+        );
+        d.close().await;
+    }
+
+    /// D-068: Chef hears at its next turn that the user overruled its "allow"; that
+    /// alone starts no turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_overrule_reaches_chefs_next_digest() {
+        let r = rig(settings(60, 60));
+        r.fake.push([Turn::completed("noted")]);
+        let mut ev = Event::new(
+            &r.task,
+            time::OffsetDateTime::now_utc(),
+            EventKind::ApprovalDecided,
+        );
+        ev.approval = Some(
+            serde_json::from_value(serde_json::json!({
+                "id": 9, "task": r.task.to_string(), "agent": "opus", "kind": "command",
+                "status": "denied", "summary": "rm -rf build", "decided_by": "user",
+                "answer": openchef_engine::service::OVERRULED, "chef": true,
+                "created_at": "2026-12-06T00:00:00Z", "expires_at": "2026-12-06T01:00:00Z"
+            }))
+            .unwrap(),
+        );
+        ChefTap(r.chef.clone()).publish(ev);
+        r.publish(EventKind::StepStarted, None);
+        r.until("one turn", |s| s.turns == 1 && s.state == "idle")
+            .await;
+        let whys = r.whys.lock().unwrap().clone();
+        assert_eq!(
+            whys[0],
+            [
+                format!("task {} step 1 started", r.task),
+                format!(
+                    "the user overruled your allow of request 9: task {} rm -rf build",
+                    r.task
+                ),
+            ],
+            "one digest, the overrule with the step: {whys:?}"
+        );
+        r.chef.stop().await;
     }
 
     /// No tool beyond Chef's list; plans are validated; `cancel` stops the task and is
