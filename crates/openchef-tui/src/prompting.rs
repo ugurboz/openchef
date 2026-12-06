@@ -110,6 +110,8 @@ impl App {
         };
         self.completion = 0;
         self.completion_hidden = false;
+        // An earlier line's notice is stale now (#247); this line sets its own.
+        self.notice = None;
         let mut cmds = vec![Cmd::Remember(line.clone())];
         match parse(&line) {
             Ok(c) => cmds.extend(self.command(c)),
