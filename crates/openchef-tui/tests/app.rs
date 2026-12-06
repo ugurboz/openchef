@@ -2149,3 +2149,20 @@ fn the_sandbox_box_notes_running_tasks_unsupported_and_guards_keys() {
     app.now = Some(t + time::Duration::seconds(1));
     assert_eq!(app.update(key(KeyCode::Char('1'))), [Cmd::SetSandbox(true)]);
 }
+
+/// D-067: the `/sandbox` box fits an 80-column terminal: nothing is cut.
+#[test]
+fn the_sandbox_box_fits_80_columns() {
+    let mut app = connected();
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    let s = screen(&app, 80, 24);
+    for want in [
+        "only the task's worktree",
+        "as the sandbox policy allows",
+        "Chef decides all, in the sandbox",
+        "pending requests shown to you",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+}

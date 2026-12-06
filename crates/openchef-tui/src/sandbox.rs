@@ -13,29 +13,33 @@ use crate::app::{App, Cmd, Modal};
 const YES: usize = 0;
 const NO: usize = 1;
 
-/// The two modes side by side: what changes for new tasks.
+/// The two modes side by side: what changes for new tasks. Short enough for an
+/// 80-column terminal.
 const COMPARISON: [(&str, &str, &str); 4] = [
     (
         "writes",
-        "where the permission rules allow",
+        "where your rules allow",
         "only the task's worktree",
     ),
     (
         "network",
-        "as the permission rules allow",
+        "where your rules allow",
         "as the sandbox policy allows",
     ),
     (
         "requests",
         "routine → Chef, critical → you",
-        "Chef decides all, the sandbox bounds it",
+        "Chef decides all, in the sandbox",
     ),
     (
-        "overrule Chef",
-        "a 2 s window after Chef allows",
-        "Chef's pending requests shown to you first",
+        "overrule",
+        "2 s window after Chef allows",
+        "pending requests shown to you",
     ),
 ];
+/// Width of the comparison's label column, then of its normal column.
+const LABEL: usize = 10;
+const COLUMN: usize = 32;
 
 /// A mode's name.
 #[must_use]
@@ -147,15 +151,15 @@ pub fn lines(app: &App, check: Option<&SandboxCheckWire>, choice: usize) -> Vec<
         ]),
         Line::raw(""),
         Line::from(vec![
-            Span::raw(format!("{:<15}", "")),
-            Span::styled(format!("{:<34}", "normal (on the host)"), bold),
+            Span::raw(" ".repeat(LABEL)),
+            Span::styled(format!("{:<COLUMN$}", "normal (on the host)"), bold),
             Span::styled("sandbox", bold),
         ]),
     ];
     for (what, normal, sandbox) in COMPARISON {
         out.push(Line::from(vec![
-            Span::styled(format!("{what:<15}"), dim()),
-            Span::raw(format!("{normal:<34}")),
+            Span::styled(format!("{what:<LABEL$}"), dim()),
+            Span::raw(format!("{normal:<COLUMN$}")),
             Span::raw(sandbox),
         ]));
     }
