@@ -648,7 +648,7 @@ fn a_handed_over_request_and_a_reviewers_answer_are_shown_once() {
         events: vec![asked(true), asked(false), decided, review, answer, reviewed],
         omitted: 0,
     });
-    let shown = screen(&app, 100, 16);
+    let shown = screen(&app, 100, 18);
     assert_eq!(shown.matches("gpt asks").count(), 2, "{shown}");
     assert!(
         shown.contains("gpt asks you (Chef passed it on)"),
@@ -2220,6 +2220,25 @@ fn the_chef_tab_lists_chefs_decisions() {
         !app.opened.as_ref().unwrap().decisions,
         "back to the events"
     );
+}
+
+/// #248: a line longer than the task pane wraps instead of being cut at its edge.
+#[test]
+fn long_lines_in_the_task_pane_wrap() {
+    let mut app = connected();
+    app.focus = Focus::List;
+    app.update(key(KeyCode::Enter));
+    let mut d = detail(A);
+    d.chef = serde_json::from_value(json!([
+        {"at": "2026-11-30T10:02:11Z", "agent": "opus", "tool": "wait",
+         "message": "waiting for quota: no eligible agent: pinned agent haiku cannot take the step because claude is full (2/2 sessions)"}
+    ]))
+    .unwrap();
+    app.update(Msg::Detail(Box::new(d)));
+    typed(&mut app, "/decisions");
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("(2/2 sessions)"), "{shown}");
+    insta::assert_snapshot!("task_pane_wraps", shown);
 }
 
 fn said(id: i64, conversation: i64, role: &str, text: &str) -> openchef_api::MessageWire {
