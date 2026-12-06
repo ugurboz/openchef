@@ -149,7 +149,7 @@ impl App {
                 self.dismissed.extend(self.approvals.iter().map(|a| a.id));
                 self.notice = Some(format!(
                     "{} waiting · /approvals to open",
-                    self.approvals.len()
+                    self.waiting_for_user().count()
                 ));
             }
             Some(Modal::Plan { id, .. }) => {

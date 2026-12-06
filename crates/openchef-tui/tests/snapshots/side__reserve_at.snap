@@ -1,0 +1,6 @@
+---
+source: crates/openchef-tui/tests/side.rs
+expression: "lines(0.75, Some(0.25), true)"
+---
+◉claude  5h ████████▒▒  75% ↻ 1h42m
+         reserved for Chef

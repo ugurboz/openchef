@@ -24,9 +24,9 @@ use openchef_core::{
 use openchef_gitws::{Repo, Tracked};
 use openchef_store::{Store, TaskChange, TaskFilter};
 pub use report::{
-    Assumptions, AwayQuestion, DeferredItem, DeferredState, EXCERPT, Failover, FinalAnswer,
-    FindingLine, Granted, Merge, QuotaWait, Report, StepLine, Verification, deferred_state,
-    excerpt,
+    Assumptions, AwayQuestion, ChefMoveLine, DeferredItem, DeferredState, EXCERPT, Failover,
+    FinalAnswer, FindingLine, Granted, Merge, QuotaWait, Report, StepLine, Verification,
+    deferred_state, excerpt,
 };
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -825,7 +825,10 @@ impl Service {
         let saved = wt
             .snapshot(
                 &format!("OpenChef: the folder before undoing task {id}"),
-                "refs/openchef/before-undo",
+                // Not under the older single `refs/openchef/before-undo` ref, which a
+                // shadow made before #132 may still hold: git keeps a ref and a
+                // directory of refs of the same name apart.
+                "refs/openchef/undo",
             )
             .await
             .map_err(git)?;
@@ -914,6 +917,29 @@ impl Service {
             message: message.to_owned(),
         };
         Ok(self.inner.store.record_chef_action(task, row).await?)
+    }
+
+    /// Records one of Chef's moves between agents (D-062, D-063), for the reports of the
+    /// tasks running meanwhile (#167).
+    ///
+    /// # Errors
+    ///
+    /// When the record could not be stored.
+    pub async fn chef_moved(
+        &self,
+        kind: openchef_core::ChefMoveKind,
+        from: &str,
+        to: &str,
+        why: &str,
+    ) -> Result<(), Error> {
+        let m = openchef_store::ChefMove {
+            at: self.inner.now(),
+            kind,
+            from: from.to_owned(),
+            to: to.to_owned(),
+            why: why.to_owned(),
+        };
+        Ok(self.inner.store.record_chef_move(m).await?)
     }
 
     /// Approves a pipeline's plan: its steps run (§7.5 phase 3).
@@ -1042,6 +1068,9 @@ impl Inner {
             .await
             .map_err(|e| Error::EventLog(format!("read the event log: {e}")))?
             .map_err(Error::EventLog)?;
+        // Chef works for every task: the moves it made while this one ran.
+        let until = task.status.is_terminal().then_some(task.updated_at);
+        let chef_moves = self.store.chef_moves(task.created_at, until).await?;
         Ok(report::assemble(report::Facts {
             task: &task,
             steps: &steps,
@@ -1049,6 +1078,7 @@ impl Inner {
             approvals: &approvals,
             findings: &findings,
             events: &events,
+            chef_moves: &chef_moves,
         }))
     }
 

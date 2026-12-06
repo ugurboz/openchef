@@ -588,6 +588,57 @@ fn approval_events_name_the_request() {
     );
 }
 
+/// #175: a request Chef hands to the user is one request, shown as handed over, not
+/// asked twice; a reviewer's structured answer is summed up by the review line, not
+/// printed raw.
+#[test]
+fn a_handed_over_request_and_a_reviewers_answer_are_shown_once() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(detail(A))));
+    let pytest = "/bin/zsh -lc 'pytest -q'";
+    let asked = |chef: bool| {
+        let mut e = ev(A, EventKind::ApprovalRequested);
+        e.agent = Some("gpt".into());
+        let mut r = request(4, "command", pytest, &[]);
+        r.chef = chef;
+        e.approval = Some(r);
+        e
+    };
+    let mut settled = request(4, "command", pytest, &[]);
+    settled.status = openchef_core::ApprovalStatus::Allowed;
+    settled.decided_by = Some(openchef_core::DecidedBy::User);
+    let mut decided = ev(A, EventKind::ApprovalDecided);
+    decided.approval = Some(settled);
+    let mut review = ev(A, EventKind::ReviewStarted);
+    (review.attempt, review.agent, review.message) =
+        (Some(9), Some("gpt".into()), Some("round 1".into()));
+    let mut answer = ev(A, EventKind::Agent);
+    answer.attempt = Some(9);
+    answer.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::Text(
+            r#"{"findings":[{"id":"F1","severity":"nit","title":"name"}]}"#.into(),
+        ),
+    });
+    let mut reviewed = ev(A, EventKind::ReviewFinished);
+    (reviewed.attempt, reviewed.status, reviewed.message) =
+        (Some(9), Some("clean".into()), Some("1 nit(s)".into()));
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![asked(true), asked(false), decided, review, answer, reviewed],
+        omitted: 0,
+    });
+    let shown = screen(&app, 100, 16);
+    assert_eq!(shown.matches("gpt asks").count(), 2, "{shown}");
+    assert!(
+        shown.contains("gpt asks you (Chef passed it on)"),
+        "{shown}"
+    );
+    assert!(!shown.contains("findings"), "{shown}");
+    insta::assert_snapshot!(shown);
+}
+
 fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
     Cmd::Decide(openchef_api::DecideParams {
         id,
@@ -595,6 +646,33 @@ fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
         text: text.map(str::to_owned),
         remember: None,
     })
+}
+
+/// #107 item 2: the status line names Chef's model and effort, as `openchef chef
+/// status` does, and the economy step while Chef saves quota.
+#[test]
+fn status_line_shows_chefs_model_and_economy_step() {
+    let mut app = connected();
+    let chef = openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        model: Some("claude-opus".into()),
+        effort: Some("medium".into()),
+        ..openchef_api::ChefWire::default()
+    };
+    app.update(Msg::Chef(Box::new(chef.clone())));
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("◉ Chef claude-opus·medium idle"), "{shown}");
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        economy: Some("lower effort".into()),
+        effort: Some("low".into()),
+        ..chef
+    })));
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("◉ Chef claude-opus·low idle · saving quota: lower effort"),
+        "{shown}"
+    );
 }
 
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
@@ -618,6 +696,34 @@ fn chef_requests_do_not_open_a_box() {
     app.update(Msg::Approvals(vec![chefs]));
     app.update(Msg::Tick);
     assert!(app.modal.is_some(), "handed to the user");
+}
+
+/// #107 item 1: with one request Chef decides and one for the user, every count the
+/// user sees (footer, task list, the notice when the box steps aside) is 1.
+#[test]
+fn waiting_counts_only_the_users_requests() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let mut chefs = request(7, "command", "cargo test", &[]);
+    chefs.chef = true;
+    let users = request(8, "command", "npm ci", &[]);
+    app.update(Msg::Approvals(vec![chefs, users]));
+    app.now = Some(t0 + time::Duration::seconds(5));
+    app.update(Msg::Tick);
+    let shown = screen(&app, 120, 24);
+    assert_eq!(shown.matches("⚠ 1 waiting").count(), 2, "{shown}");
+    assert!(shown.contains("Chef deciding 1"), "{shown}");
+    assert!(app.modal.is_some(), "the user's request opens its box");
+    // A letter steps the box aside (D-047) and leaves a notice with the count.
+    app.now = Some(t0 + time::Duration::seconds(7));
+    app.update(key(KeyCode::Char('x')));
+    assert!(app.modal.is_none(), "stepped aside");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("1 waiting · /approvals to open"),
+        "Chef's request is not the user's to open"
+    );
 }
 
 /// R6.3 + D-047: a waiting request opens its box by itself only on an empty input left

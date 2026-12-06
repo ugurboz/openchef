@@ -536,6 +536,17 @@ fn chef_office_settings() {
         !written.contains("auto_start") && !written.contains("merge"),
         "defaults not written"
     );
+    assert!(
+        (plain.chef.spare_below - 0.40).abs() < f64::EPSILON,
+        "D-065 default"
+    );
+    let spare = Config::parse(&format!("{VALID}[chef]\nspare_below = 0.5\n")).unwrap();
+    assert!((spare.chef.spare_below - 0.5).abs() < f64::EPSILON);
+    let under = Config::parse(&format!("{VALID}[chef]\nspare_below = 0.1\n")).unwrap_err();
+    assert_eq!(
+        problems(under),
+        ["chef.spare_below: must not be below chef.reserve"]
+    );
     let bad = Config::parse(&format!("{VALID}[chef]\nmerge = \"never\"\n")).unwrap_err();
     assert_eq!(
         problems(bad),

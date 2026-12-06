@@ -7,6 +7,7 @@
 
 mod defaults;
 mod doctor;
+mod edit;
 mod error;
 mod model;
 mod models;
@@ -15,6 +16,7 @@ mod raw;
 
 pub use defaults::default_config;
 pub use doctor::{CommandOutput, Detector, Login, Runner, RuntimeStatus, SystemRunner};
+pub use edit::with_value;
 pub use error::Error;
 pub use model::{
     Agent, Billing, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,

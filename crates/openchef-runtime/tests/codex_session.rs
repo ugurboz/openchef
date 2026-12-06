@@ -570,6 +570,19 @@ async fn stale_notifications_are_ignored() {
     }
 }
 
+/// #203: a previous turn's `turn/started` and `turn/completed` that arrive after it
+/// ended, while the next turn's id is still unknown, belong to no turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_start_of_the_previous_turn_is_not_adopted() {
+    let h = harness("latestart");
+    let mut s = h.open().await;
+    for i in 0..3 {
+        let r = completed(&turn(&mut s, TurnInput::text("x")).await.0);
+        assert_eq!(r.final_text, "Hello", "turn {i}");
+    }
+    s.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn immediate_failure_before_turn_started() {
     for _ in 0..20 {

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openchef_config::{Config, Paths, Phase};
-use openchef_core::{APPROVAL_TIMEOUT, Approval, AttemptRole, Backend, Task};
+use openchef_core::{APPROVAL_TIMEOUT, AttemptRole, Backend, Task};
 use openchef_engine::service::{Deps, Service};
 use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Runtimes, SpecFor};
 use openchef_runtime::agy::{AgyOptions, AgyRuntime};
@@ -115,7 +115,11 @@ async fn services(
         service.clone(),
         Some(paths.settings.clone()),
     ));
-    methods.extend(quota_methods(quota.clone()));
+    let reserve_of = Arc::clone(&router);
+    methods.extend(quota_methods(
+        quota.clone(),
+        Arc::new(move |pool| reserve_of.chef_reserve(pool)),
+    ));
     let hands = crate::chef::Hands {
         chat: Some(chat.clone()),
         auto_start: cfg.chef.auto_start,
@@ -309,7 +313,7 @@ fn build(
         chef_ready: chef.ready(),
     };
     let spec_for: SpecFor = Arc::new(
-        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&Approval>| {
+        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&openchef_store::Resume>| {
             session.spec(t, a, role, granted)
         },
     );
@@ -405,7 +409,7 @@ impl SessionDeps {
         t: &Task,
         a: &Agent,
         role: AttemptRole,
-        granted: Option<&Approval>,
+        granted: Option<&openchef_store::Resume>,
     ) -> Result<SessionSpec, String> {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
@@ -538,6 +542,9 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod overnight_e2e;
 
 #[cfg(test)]
 mod unattended_e2e;

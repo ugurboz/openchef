@@ -208,9 +208,12 @@ not.
 - Quota probes read the CLIs' stored logins and call undocumented usage endpoints to show
   how much is left. They are on by default and can be turned off with
   `openchef quota probes off`.
+- What OpenChef protects and what it does not, before you run it overnight:
+  [`docs/security.md`](docs/security.md).
 
 ## Documentation
 
+- User guide: [`docs/user-guide.md`](docs/user-guide.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
 - Decisions and their reasons: [`docs/decisions/log.md`](docs/decisions/log.md)
 - Roadmap and task cards: [`docs/plan/`](docs/plan/roadmap.md)

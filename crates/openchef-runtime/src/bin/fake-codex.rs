@@ -132,6 +132,14 @@ impl Fake {
                         "total": {"inputTokens": 5000, "cachedInputTokens": 0, "outputTokens": 500}}}));
                     self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": "old-turn", "status": "failed", "error": {"message": "stale"}}}));
                 }
+                if self.scenario == "latestart" && turn != "turn-1" {
+                    // What the session sees when the previous turn's own notifications
+                    // reach it after that turn ended and the next one began (#203).
+                    let before = format!("turn-{}", *self.turns.lock().unwrap() - 1);
+                    self.notify("turn/started", json!({"threadId": self.thread(), "turn": {"id": before}}));
+                    self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": before, "status": "interrupted"}}));
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
                 self.reply(id, json!({"turn": {"id": turn, "status": "inProgress"}}));
                 if self.scenario == "fastfail" {
                     self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": turn, "status": "failed",
@@ -158,7 +166,7 @@ impl Fake {
             );
         }
         match self.scenario.as_str() {
-            "ok" | "stale" => {
+            "ok" | "stale" | "latestart" => {
                 for d in ["Hel", "lo"] {
                     self.notify(
                         "item/agentMessage/delta",

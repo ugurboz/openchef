@@ -111,8 +111,8 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         tool(
             "message",
             "Stop a running implementer's turn and give it a message; it continues with it.",
-            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" } }),
-            &["task", "attempt", "text"],
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
+            &["task", "attempt", "text", "reason"],
         ),
         tool(
             "restart",

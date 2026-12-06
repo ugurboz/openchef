@@ -1623,3 +1623,47 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   would close it.
 - **Consequences:** with the default `max_concurrent = 2`, Chef's pool runs Chef and
   one worker; `init` will suggest more by plan tier (R7.O5b).
+
+## D-065 — Workers leave Chef's pool gradually (`spare_below`)
+*2026-12-04 · lead decision (R7.O5)*
+
+- **Context:** the reserve (D-063) closes Chef's pool to workers at a fixed point, so
+  until then workers use it as freely as any other pool and then hit a wall.
+- **Decision:** `[chef] spare_below = 0.40`. On Chef's pool, below that share left, a
+  worker candidate's headroom is multiplied by `(free − reserve) / (spare_below −
+  reserve)`: 1 at 40 %, 0.5 at 30 %, 0 at the reserve (20 %), where the reserve closes
+  it as before. It changes the `auto` strategy's score (the default); `ordered` and
+  `weighted` keep their order and only the reserve applies. Chef's digest shows the
+  factor (`spared_for_you`). `spare_below` must not be below `reserve`.
+- **Consequences:** with other CLIs configured, workers drift to them before Chef's
+  pool runs low; with Chef's CLI alone nothing changes until the reserve.
+
+## D-066 — Sandbox defaults: a hint, not a refusal; no separate path for writes outside
+*2026-12-03 · R7.5 (#119)*
+
+- **Context:** §21.3 makes the sandbox "recommended by `openchef init`; required for
+  unattended `bypassPermissions`" and says writes outside the worktree are routine
+  denials inside it, not deferrals. Three details are open: how `pipeline
+  --unattended` without `--sandbox` recommends it, how init writes `[unattended]`, and
+  which requests count as such writes.
+- **Options:** recommendation: (a) refuse; (b) a line on stdout; (c) a line on stderr.
+  Init: (d) leave `[unattended]` out; (e) write it empty with commented examples.
+  Writes: (f) the existing rules only: the workspace invariant refuses a file tool's
+  write outside the workspace for every task, and a command is judged by its risk
+  class; (g) in a sandboxed unattended task, also refuse any command whose known
+  written paths (redirections, known arguments) leave the workspace, before its class.
+- **Challenge:** (a) is what the architecture rejects: the sandbox is optional (G5) and
+  unavailable on some kernels. (b) breaks `--json` and scripts that read the task id
+  from the first line. (d) leaves users to find the syntax. (g) was built first, but
+  once the workspace invariant landed it only adds commands with a known outside
+  write: a second classifier path (~200 lines) for a request that, deferred, costs
+  one queue entry the user can deny in the morning, and that the OS sandbox blocks
+  anyway if approved.
+- **Decision:** (c), (e), (f). File tools outside the workspace are denied by
+  `invariant: workspace`; such a command stays critical and is deferred.
+- **Consequences:** no sandbox-specific approver path. Revisit (g) if overnight reports
+  show the deferred queue filling with sandbox-blocked writes. The overnight e2e runs
+  inside the real sandbox on macOS, Linux (when Landlock is enforced) and Windows, with
+  a test helper bin in the daemon crate; its critical step is a network command
+  (`git push` is refused by the git invariant).
+

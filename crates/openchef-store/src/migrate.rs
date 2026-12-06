@@ -77,6 +77,10 @@ pub(crate) fn embedded() -> Vec<Migration> {
             "0012_conversations.sql",
             include_str!("../migrations/0012_conversations.sql"),
         ),
+        Migration::new(
+            "0013_chef_moves.sql",
+            include_str!("../migrations/0013_chef_moves.sql"),
+        ),
     ]
 }
 

@@ -43,6 +43,10 @@ pub struct PoolQuota {
         skip_serializing_if = "Option::is_none"
     )]
     pub reset_at: Option<OffsetDateTime>,
+    /// The share kept for Chef (`[chef] reserve`), on the pool Chef works on only
+    /// (R7.C1b): at or below it, workers may not use the pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<f64>,
 }
 
 /// One probe's state.

@@ -207,9 +207,12 @@ OpenChef açık geliştiriliyor ve **yardımına çok seviniriz**; Rust bilsen d
 - Kota yoklamaları, ne kadar hakkın kaldığını göstermek için CLI'ların kayıtlı girişlerini
   okur ve belgelenmemiş kullanım uç noktalarını çağırır. Varsayılan olarak açıktır,
   `openchef quota probes off` ile kapatılabilir.
+- OpenChef'in neyi koruduğu ve neyi korumadığı (gece çalıştırmadan önce oku, İngilizce):
+  [`docs/security.md`](docs/security.md).
 
 ## Dokümantasyon
 
+- Kullanım kılavuzu (İngilizce): [`docs/user-guide.md`](docs/user-guide.md)
 - Mimari: [`docs/architecture.md`](docs/architecture.md)
 - Kararlar ve gerekçeleri: [`docs/decisions/log.md`](docs/decisions/log.md)
 - Yol haritası ve görev kartları: [`docs/plan/`](docs/plan/roadmap.md)

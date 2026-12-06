@@ -630,6 +630,7 @@ impl Monitor {
                 health: health_of(&s, now),
                 reset_at: reset_at(&s),
                 state: s,
+                reserve: None,
             })
             .collect()
     }
@@ -899,8 +900,25 @@ pub fn budgets_for(cfg: &openchef_config::Config) -> BTreeMap<String, Budget> {
         .collect()
 }
 
-/// The quota methods, served by `quota`.
-pub fn quota_methods(quota: Quota) -> std::collections::HashMap<String, crate::Method> {
+/// The share of a pool kept for Chef, when Chef works on it (R7.C1b); the router knows.
+pub type ChefReserve = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
+
+/// `r` with Chef's reserve on the pool Chef works on (#145).
+fn with_reserve(
+    mut r: openchef_api::QuotaResult,
+    reserve: impl Fn(&str) -> Option<f64>,
+) -> openchef_api::QuotaResult {
+    for p in &mut r.pools {
+        p.reserve = reserve(&p.state.pool);
+    }
+    r
+}
+
+/// The quota methods, served by `quota`; `chef_reserve` marks Chef's pool in reports.
+pub fn quota_methods(
+    quota: Quota,
+    chef_reserve: ChefReserve,
+) -> std::collections::HashMap<String, crate::Method> {
     use openchef_api::{METHOD_QUOTA_PROBES, METHOD_QUOTA_REPORT, ProbesParams, QuotaParams};
     use openchef_runtime::linerpc::RpcError;
 
@@ -913,9 +931,11 @@ pub fn quota_methods(quota: Quota) -> std::collections::HashMap<String, crate::M
         METHOD_QUOTA_REPORT.into(),
         Arc::new(move |_conn, params, _cancel| {
             let q = q.clone();
+            let chef_reserve = Arc::clone(&chef_reserve);
             Box::pin(async move {
                 let p: QuotaParams = decode(params)?;
-                encode(&q.report(p.refresh).await.map_err(RpcError::server)?)
+                let r = q.report(p.refresh).await.map_err(RpcError::server)?;
+                encode(&with_reserve(r, |pool| chef_reserve(pool)))
             })
         }),
     );
@@ -949,6 +969,27 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{Budget, Clock, Quota, Settings};
+
+    /// #145: `quota/report` carries `[chef] reserve` on Chef's pool only.
+    #[test]
+    fn report_marks_chefs_reserve_on_its_pool_only() {
+        let pool = |name: &str| openchef_api::PoolQuota {
+            state: openchef_quota::State {
+                pool: name.into(),
+                ..openchef_quota::State::default()
+            },
+            health: Health::Green,
+            reset_at: None,
+            reserve: None,
+        };
+        let r = openchef_api::QuotaResult {
+            pools: vec![pool("claude"), pool("chatgpt")],
+            probes: Vec::new(),
+        };
+        let r = super::with_reserve(r, |p: &str| (p == "claude").then_some(0.15));
+        let reserves: Vec<_> = r.pools.iter().map(|p| p.reserve).collect();
+        assert_eq!(reserves, [Some(0.15), None]);
+    }
 
     const USAGE: &str = r#"{"five_hour": {"utilization": 70.0, "resets_at": "2026-11-26T14:00:00+00:00"},
         "seven_day": {"utilization": 10.0, "resets_at": "2026-11-30T09:00:00+00:00"}}"#;

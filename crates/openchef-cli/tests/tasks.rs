@@ -268,13 +268,13 @@ fn start_daemon(
                             move |t: &Task,
                                   a: &Agent,
                                   _: openchef_core::AttemptRole,
-                                  granted: Option<&Approval>| {
+                                  granted: Option<&openchef_store::Resume>| {
                                 Ok(spec(Arc::new(Queued {
                                     service: Arc::clone(&late),
                                     task: t.id.clone(),
                                     agent: a.name.clone(),
                                     unattended: t.unattended,
-                                    granted: granted.map(|g| (g.tool.clone(), g.summary.clone())),
+                                    granted: granted.map(|g| (g.approval.tool.clone(), g.approval.summary.clone())),
                                 })))
                             },
                         )
@@ -311,7 +311,7 @@ fn start_daemon(
                     *quota_slot.lock().unwrap() = Some(quota.clone());
                     let stopping = service.clone();
                     let mut methods = service_methods(service);
-                    methods.extend(quota_methods(quota.clone()));
+                    methods.extend(quota_methods(quota.clone(), Arc::new(|_| None)));
                     Ok(Services {
                         methods,
                         on_stop: Some(Box::new(move || {
@@ -585,6 +585,10 @@ fn deferred_lists_and_rejects() {
     }]);
     let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "hang"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(
+        err.lines().any(|l| l.starts_with("hint: add --sandbox")),
+        "R7.5: one line recommends the sandbox: {err}"
+    );
     let id = task_id_from(&out);
     let deadline = Instant::now() + Duration::from_secs(10);
     while e.claude.turns().is_empty() {
@@ -816,6 +820,78 @@ fn daemon_status_and_stop() {
         "stop: {err}\n{out}"
     );
     thread.join().unwrap(); // the daemon ended by itself
+}
+
+/// #137: a daemon that answers but wrote no user token is named as an older OpenChef,
+/// with the way out; `daemon stop` then never signals a process it must not.
+#[test]
+fn a_daemon_without_a_token_is_named_as_older() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    let (shutdown, thread) = start_daemon(
+        &paths,
+        &FakeRuntime::new("claude", []),
+        None,
+        &QuotaSlot::default(),
+    );
+    wait_for_socket(&paths);
+    std::fs::remove_file(&paths.token).unwrap();
+    let (code, _, err) = cli_with(&deps, &["daemon", "status"]);
+    assert!(
+        code != exit::OK
+            && err.contains("from an older OpenChef")
+            && err.contains("openchef daemon stop"),
+        "status: {err}"
+    );
+    // This daemon wants a token and runs in the test's own process: stop refuses
+    // rather than signal it.
+    let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+    assert!(
+        code != exit::OK && err.contains("from an older OpenChef"),
+        "stop: {err}"
+    );
+    shutdown.cancel();
+    thread.join().unwrap();
+}
+
+/// #194: a token this client cannot read (as for an agent in the sandbox) is refused,
+/// and `daemon stop` keeps that error instead of stopping the daemon another way.
+#[cfg(unix)]
+#[test]
+fn stop_with_an_unreadable_token_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    let (shutdown, thread) = start_daemon(
+        &paths,
+        &FakeRuntime::new("claude", []),
+        None,
+        &QuotaSlot::default(),
+    );
+    wait_for_socket(&paths);
+    let mode = |m: u32| {
+        std::fs::set_permissions(&paths.token, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o000);
+    // root reads any file: there is nothing to refuse then.
+    if std::fs::read(&paths.token).is_err() {
+        let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+        assert!(
+            code != exit::OK
+                && err.contains("cannot read the daemon token")
+                && !err.contains("signal"),
+            "stop: {err}"
+        );
+    }
+    mode(0o600);
+    let (code, out, err) = cli_with(&deps, &["daemon", "status"]);
+    assert_eq!(code, exit::OK, "the daemon still answers: {out}{err}");
+    shutdown.cancel();
+    thread.join().unwrap();
 }
 
 impl CliEnv {

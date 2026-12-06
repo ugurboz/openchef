@@ -136,6 +136,23 @@ impl QuotaRouter {
             .saturating_add(u32::from(chef))
     }
 
+    /// How much a worker on `pool` counts against the others now (D-065): 1 off Chef's
+    /// pool or above `[chef] spare_below`, falling in proportion to 0 at the reserve.
+    pub(crate) fn spare_factor(&self, pool: &str) -> f64 {
+        let chefs = self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            == Some(pool);
+        let (spare, reserve) = (self.cfg.chef.spare_below, self.cfg.chef.reserve);
+        if !chefs || spare <= reserve {
+            return 1.0;
+        }
+        let free = self.room(pool).1;
+        ((free - reserve) / (spare - reserve)).clamp(0.0, 1.0)
+    }
+
     /// `pool`'s `max_concurrent`.
     pub(crate) fn capacity(&self, pool: &str) -> u32 {
         self.cfg
@@ -152,6 +169,15 @@ impl QuotaRouter {
             .chef_pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = pool;
+    }
+
+    /// The share of `pool` kept for Chef, when Chef works on it (R7.C1b, #145).
+    pub(crate) fn chef_reserve(&self, pool: &str) -> Option<f64> {
+        let chef = self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (chef.as_deref() == Some(pool)).then_some(self.cfg.chef.reserve)
     }
 
     /// How much room Chef's `pool` has left: its health and the tightest window's free
@@ -473,6 +499,11 @@ impl QuotaRouter {
             reason: format!("{}: {r}", a.name),
             reset,
         });
+        let mut cand = cand;
+        if !for_chef {
+            // Workers leave Chef's pool gradually before the reserve closes it (D-065).
+            cand.headroom *= self.spare_factor(&a.pool);
+        }
         (cand, refusal)
     }
 
@@ -1134,6 +1165,41 @@ mod tests {
         assert_eq!(pick(Importance::Normal).name, "sonnet");
     }
 
+    /// D-065: below `spare_below` workers lean on Chef's pool less and less, so with
+    /// more quota left there they still go elsewhere; off Chef's pool nothing changes.
+    #[test]
+    fn workers_spare_chefs_pool_below_spare_below() {
+        let cfg = config(Strategy::Auto);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.70, H4);
+        q.set("chatgpt", 0.75, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let worker = || route(&r, Importance::Normal, None, &[]).unwrap().pool;
+        assert_eq!(worker(), "claude-max", "more left there, and no Chef on it");
+        assert!((r.spare_factor("claude-max") - 1.0).abs() < 1e-9);
+
+        r.set_chef_pool(Some("claude-max".into()));
+        assert!(
+            (r.spare_factor("claude-max") - 0.5).abs() < 1e-9,
+            "30 % left: halfway"
+        );
+        assert_eq!(worker(), "chatgpt", "Chef's pool is spared");
+        assert!(
+            (r.spare_factor("chatgpt") - 1.0).abs() < 1e-9,
+            "other pools unchanged"
+        );
+        q.set("claude-max", 0.55, H4);
+        assert!(
+            (r.spare_factor("claude-max") - 1.0).abs() < 1e-9,
+            "45 % left: not yet"
+        );
+        q.set("claude-max", 0.80, H4);
+        assert!(
+            r.spare_factor("claude-max").abs() < 1e-9,
+            "at the reserve: closed"
+        );
+    }
+
     /// D-064: a pool at its `max_concurrent` (Chef's session included) takes no more
     /// workers; with every pool full the step routes again in 30 s; Chef itself is
     /// never refused for capacity.
@@ -1278,8 +1344,19 @@ mod tests {
             chef.name,
             "no Chef pool: nothing reserved"
         );
+        assert_eq!(
+            r.chef_reserve(&chef.pool),
+            None,
+            "no Chef pool: no reserve shown"
+        );
 
         r.set_chef_pool(Some(chef.pool.clone()));
+        assert_eq!(
+            r.chef_reserve(&chef.pool),
+            Some(0.25),
+            "#145: shown on Chef's pool"
+        );
+        assert_eq!(r.chef_reserve(other.0), None, "#145: other pools unchanged");
         let err = worker(Some(&chef.name)).unwrap_err();
         assert!(err.reason.contains("reserved for Chef"), "{err:?}");
         assert_eq!(worker(None).unwrap().name, other.1, "routed elsewhere");
