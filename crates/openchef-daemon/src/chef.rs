@@ -109,6 +109,9 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// Records what Chef's session on `pool` reported for quota tracking: quota signals,
+    /// a turn's cost, a quota failure (#206).
+    fn metered(&self, pool: &str, ev: &openchef_runtime::Event);
     /// Records that Chef moved from `from` to `to`, for the reports (#167).
     fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str);
     /// The next cheaper model on `agent`'s pool that may be Chef (D-063).
@@ -237,8 +240,9 @@ type Opening = BoxFuture<'static, Result<Box<dyn DynSession>, String>>;
 enum Session {
     Open(Box<dyn DynSession>),
     New(Opening),
-    /// The old session writes its summary and closes; the new one starts from it.
-    Move(Box<dyn DynSession>, Opening),
+    /// The old session, on the pool named, writes its summary and closes; the new one
+    /// starts from it.
+    Move(Box<dyn DynSession>, String, Opening),
 }
 
 /// A session ready for a turn: whether it is new, and the summary it starts from when
@@ -256,6 +260,7 @@ impl Session {
         self,
         fallback: Option<String>,
         stop: &CancellationToken,
+        kitchen: &dyn Kitchen,
     ) -> Result<Ready, (String, Option<String>)> {
         match self {
             Self::Open(session) => Ok(Ready {
@@ -268,8 +273,8 @@ impl Session {
                 fresh: true,
                 moved: None,
             }),
-            Self::Move(mut old, open) => {
-                let summary = ask(&mut old, SUMMARY_PROMPT, stop)
+            Self::Move(mut old, pool, open) => {
+                let summary = ask(&mut old, SUMMARY_PROMPT, stop, (kitchen, &pool))
                     .await
                     .map(|(s, _)| s)
                     .ok()
@@ -772,6 +777,11 @@ impl Actor {
     /// Starts a turn on the pending triggers, opening a session first when there is
     /// none (the first turn, or after a rotation or a failure).
     fn begin(&mut self, done: mpsc::Sender<Done>) {
+        // The pool of the session Chef may leave now, which its summary uses.
+        let before = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |a| a.pool.clone());
         if let Some(why) = self.leaving()
             && !self.take_over(&why)
         {
@@ -785,12 +795,12 @@ impl Actor {
             .collect();
         self.last_turn = Some(Instant::now());
         let session = match (self.successor_open.take(), self.session.take()) {
-            (Some(open), Some(old)) => Session::Move(old, open),
+            (Some(open), Some(old)) => Session::Move(old, before, open),
             (Some(open), None) => Session::New(open),
             (None, Some(s)) => match self.move_to() {
                 Some((agent, open)) => {
                     self.switch(agent);
-                    Session::Move(s, open)
+                    Session::Move(s, before, open)
                 }
                 None => Session::Open(s),
             },
@@ -826,8 +836,12 @@ impl Actor {
         let fallback = self.status.note.clone();
         let ran = already_ran(&self.acted);
         let kitchen = Arc::clone(&self.kitchen);
+        let pool = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |a| a.pool.clone());
         drop(tokio::spawn(async move {
-            let out = match session.ready(fallback, &stop).await {
+            let out = match session.ready(fallback, &stop, &*kitchen).await {
                 Err((e, moved)) => Done {
                     session: None,
                     note: Err(e),
@@ -847,7 +861,7 @@ impl Actor {
                         (true, None) => format!("{SYSTEM}\n\n{digest}"),
                         (false, None) => digest,
                     };
-                    turn(r.session, &text, &stop).await
+                    turn(r.session, &text, &stop, (&*kitchen, &pool)).await
                 }
             };
             // The actor outlives its turns; if it stopped, nobody needs the result.
@@ -1181,8 +1195,13 @@ fn one_line(s: &str) -> String {
 }
 
 /// Sends `text` and waits for the answer; rotates when the context is mostly used.
-async fn turn(mut session: Box<dyn DynSession>, text: &str, stop: &CancellationToken) -> Done {
-    let answer = ask(&mut session, text, stop).await;
+async fn turn(
+    mut session: Box<dyn DynSession>,
+    text: &str,
+    stop: &CancellationToken,
+    meter: Meter<'_>,
+) -> Done {
+    let answer = ask(&mut session, text, stop, meter).await;
     let (note, used) = match answer {
         Ok(a) => a,
         Err(e) => {
@@ -1207,6 +1226,7 @@ async fn turn(mut session: Box<dyn DynSession>, text: &str, stop: &CancellationT
         "Your context is nearly full. Write the state summary your successor needs: \
          open concerns per task, decisions made and why. At most 20 lines.",
         stop,
+        meter,
     )
     .await
     .map_or_else(|_| note.clone(), |(s, _)| s);
@@ -1219,11 +1239,16 @@ async fn turn(mut session: Box<dyn DynSession>, text: &str, stop: &CancellationT
     }
 }
 
-/// One turn: the final text and the context it used. `stop` cancels it.
+/// Where a session's own use is recorded: the kitchen and the session's pool (#206).
+type Meter<'a> = (&'a dyn Kitchen, &'a str);
+
+/// One turn: the final text and the context it used. `stop` cancels it; what the
+/// session reports for quota goes to `meter`.
 async fn ask(
     session: &mut Box<dyn DynSession>,
     text: &str,
     stop: &CancellationToken,
+    (kitchen, pool): Meter<'_>,
 ) -> Result<(String, u64), String> {
     let cancel = stop.child_token();
     let mut rx = session
@@ -1234,7 +1259,7 @@ async fn ask(
     tokio::pin!(deadline);
     loop {
         tokio::select! {
-            ev = rx.recv() => match ev.map(|e| e.body) {
+            ev = rx.recv() => match ev.map(|e| { kitchen.metered(pool, &e); e.body }) {
                 Some(EventBody::TurnCompleted(r)) => {
                     // The turn's usage adds up every model call; the last call's
                     // prompt is the context, where the CLI reports it.
@@ -1456,6 +1481,20 @@ impl Kitchen for DaemonKitchen {
         if let Some(s) = self.service.get() {
             s.release_chef_all();
         }
+    }
+
+    fn metered(&self, pool: &str, ev: &openchef_runtime::Event) {
+        // The engine reports its agents' quota failures itself; Chef's are reported here.
+        if let EventBody::TurnFailed(f) = &ev.body
+            && matches!(
+                f.kind,
+                openchef_runtime::FailureKind::QuotaExhausted
+                    | openchef_runtime::FailureKind::RateLimited
+            )
+        {
+            self.quota.exhausted(pool, f.resets_at);
+        }
+        self.quota.metered(pool, ev.at, &ev.body);
     }
 
     fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str) {
@@ -2220,6 +2259,8 @@ pub(crate) mod tests {
         empty: Arc<Mutex<Option<String>>>,
         /// Chef's moves: kind, from, to.
         moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
+        /// What Chef's sessions reported for quota tracking, by pool.
+        metered: Arc<Mutex<Vec<(String, openchef_runtime::EventBody)>>>,
     }
 
     fn chef_agent(name: &str, pool: &str) -> Agent {
@@ -2303,6 +2344,13 @@ pub(crate) mod tests {
         }
 
         fn release(&self) {}
+
+        fn metered(&self, pool: &str, ev: &openchef_runtime::Event) {
+            self.metered
+                .lock()
+                .unwrap()
+                .push((pool.to_owned(), ev.body.clone()));
+        }
     }
 
     struct Rig {
@@ -2316,6 +2364,7 @@ pub(crate) mod tests {
         told: Arc<Mutex<Vec<(i64, String)>>>,
         empty: Arc<Mutex<Option<String>>>,
         moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
+        metered: Arc<Mutex<Vec<(String, openchef_runtime::EventBody)>>>,
         task: TaskId,
     }
 
@@ -2334,6 +2383,7 @@ pub(crate) mod tests {
         let told = Arc::new(Mutex::new(Vec::new()));
         let empty = Arc::new(Mutex::new(None));
         let moves = Arc::new(Mutex::new(Vec::new()));
+        let metered = Arc::new(Mutex::new(Vec::new()));
         let kitchen = TestKitchen {
             dir: tempfile::tempdir().unwrap(),
             whys: Arc::clone(&whys),
@@ -2344,6 +2394,7 @@ pub(crate) mod tests {
             told: Arc::clone(&told),
             empty: Arc::clone(&empty),
             moves: Arc::clone(&moves),
+            metered: Arc::clone(&metered),
         };
         Rig {
             chef: Chef::start(Arc::new(kitchen), runtimes, settings),
@@ -2356,6 +2407,7 @@ pub(crate) mod tests {
             told,
             empty,
             moves,
+            metered,
             task: TaskId::generate().unwrap(),
         }
     }
@@ -2618,6 +2670,57 @@ pub(crate) mod tests {
             .filter(|t| t.contains("fix the login"))
             .count();
         assert_eq!(with_message, 2, "the failed turn's message came again");
+        r.chef.stop().await;
+    }
+
+    /// #206: Chef's own turns reach quota tracking on its pool: the stream's quota
+    /// signals, a turn's cost and a quota failure.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chefs_own_turns_reach_quota_tracking() {
+        use openchef_runtime::{EventBody, Failure, FailureKind, QuotaSignal};
+        let r = rig(settings(60, 60));
+        let signal = QuotaSignal {
+            windows: Vec::new(),
+            exhausted: false,
+        };
+        r.fake.push([
+            Turn {
+                events: vec![EventBody::Quota(signal.clone())],
+                usage: Usage {
+                    cost_usd: Some(0.25),
+                    ..Usage::default()
+                },
+                ..Turn::completed("one")
+            },
+            Turn {
+                fail: Some(Failure::new(FailureKind::RateLimited, "slow down")),
+                ..Turn::default()
+            },
+        ]);
+        let said = |text: &str| crate::chat::Said {
+            conversation: 2,
+            folder: "/p".into(),
+            text: text.into(),
+        };
+        r.chef.said(said("hi")).await;
+        r.until("first turn", |s| s.turns == 1).await;
+        r.chef.said(said("again")).await;
+        r.until("second turn", |s| s.turns >= 2).await;
+        let metered = r.metered.lock().unwrap().clone();
+        assert!(metered.len() >= 3, "{metered:?}");
+        assert!(
+            metered.iter().all(|(pool, _)| pool == "claude-max"),
+            "{metered:?}"
+        );
+        assert_eq!(metered[0].1, EventBody::Quota(signal));
+        assert!(
+            matches!(&metered[1].1, EventBody::TurnCompleted(t) if t.usage.cost_usd == Some(0.25)),
+            "{metered:?}"
+        );
+        assert!(
+            matches!(&metered[2].1, EventBody::TurnFailed(f) if f.kind == FailureKind::RateLimited),
+            "{metered:?}"
+        );
         r.chef.stop().await;
     }
 

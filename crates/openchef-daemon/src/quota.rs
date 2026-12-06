@@ -316,6 +316,25 @@ impl Quota {
         self.send(Command::Spend { pool, usd, at }, "spend");
     }
 
+    /// Records what an agent stream reported on `pool` (L1, §10.1): a quota signal, or
+    /// a turn's cost.
+    pub fn metered(&self, pool: &str, at: OffsetDateTime, body: &openchef_runtime::EventBody) {
+        use openchef_runtime::EventBody;
+        match body {
+            EventBody::Quota(signal) => self.observe(openchef_quota::from_signal(pool, at, signal)),
+            EventBody::TurnCompleted(r) => {
+                // Only API pools record spending; the monitor drops the rest.
+                if let Some(usd) = r.usage.cost_usd {
+                    self.spend(pool, usd, at);
+                }
+            }
+            EventBody::Text(_)
+            | EventBody::ToolCall(_)
+            | EventBody::ToolResult(_)
+            | EventBody::TurnFailed(_) => {}
+        }
+    }
+
     /// A turn failed for quota: the pool is out until `until`, or for an hour.
     pub fn exhausted(&self, pool: &str, until: Option<OffsetDateTime>) {
         let pool = pool.to_owned();
@@ -796,30 +815,15 @@ pub struct QuotaTap {
 impl openchef_engine::Sink for QuotaTap {
     fn publish(&self, ev: openchef_engine::Event) {
         use openchef_engine::EventKind;
-        use openchef_runtime::EventBody;
         let Some(pool) = ev.agent.as_ref().and_then(|a| self.pool_of.get(a)) else {
             return;
         };
         match ev.kind {
-            EventKind::Agent => match ev.runtime.as_ref().map(|r| &r.body) {
-                Some(EventBody::Quota(signal)) => {
-                    self.quota
-                        .observe(openchef_quota::from_signal(pool, ev.at, signal));
+            EventKind::Agent => {
+                if let Some(r) = &ev.runtime {
+                    self.quota.metered(pool, ev.at, &r.body);
                 }
-                Some(EventBody::TurnCompleted(r)) => {
-                    // Only API pools record spending; the monitor drops the rest.
-                    if let Some(usd) = r.usage.cost_usd {
-                        self.quota.spend(pool, usd, ev.at);
-                    }
-                }
-                Some(
-                    EventBody::Text(_)
-                    | EventBody::ToolCall(_)
-                    | EventBody::ToolResult(_)
-                    | EventBody::TurnFailed(_),
-                )
-                | None => {}
-            },
+            }
             // The attempt's cost is measured from its start to its end.
             EventKind::AttemptStarted => {
                 if let Some(attempt) = ev.attempt {
