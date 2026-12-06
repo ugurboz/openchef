@@ -830,7 +830,7 @@ openchef merge <task>             # bring a finished branch into the current bra
 openchef pipeline "<request>" --unattended [--sandbox]   # walk-away run (§21)
 openchef deferred [approve|reject <id>]                # critical requests held back
 openchef report <task>                                 # what happened while away
-openchef attach <session>         # open the session in its native CLI (resume)
+openchef attach <session>         # (planned, after v0.1) open the session in its native CLI (resume)
 openchef quota [--refresh]        # pools, windows, resets
 openchef init                     # detect installed CLIs, create ~/.openchef/config.toml
 openchef doctor                   # versions, auth, protocol checks, probe health
@@ -957,12 +957,15 @@ Model selection keys (`tier`, `strategy`, `weights`, `[importance]`) are describ
 
 ## 14. Observability, privacy and telemetry
 
-- Structured logs via `tracing` to `~/.openchef/logs/daemon.log` (rotated).
+- Logs: the daemon writes plain lines to stderr, which `daemon start` appends to
+  `~/.openchef/logs/daemon.log` (not rotated). Raw agent output is in each session's
+  `raw.jsonl`. Structured logging with `tracing`, levels and rotation is planned
+  after v0.1 (#255).
 - **Telemetry is opt-in.** It is off until the user agrees during `openchef init` or with
-  `openchef telemetry on`. When on, it sends anonymous, aggregate events only (version,
+  `openchef telemetry on` (planned, after v0.1; no telemetry exists today). When on, it sends anonymous, aggregate events only (version,
   OS, runtimes used, task outcome counts, failover counts). It never sends prompts, code,
   file paths, repository names, model output, tokens or account identifiers. The exact
-  payload is documented and printable with `openchef telemetry show`. Collection
+  payload is documented and printable with `openchef telemetry show` (planned, after v0.1). Collection
   infrastructure is out of scope for v1.0; the switch and payload contract ship first.
 
 ---
@@ -1015,8 +1018,8 @@ testdata/                   recorded CLI transcripts (replay fixtures)
 
 - **Rust:** latest stable at R0, pinned in `rust-toolchain.toml`; edition 2024.
 - **Dependencies (intended):** `tokio`, `tokio-util` (runtime, cancellation), `serde`,
-  `serde_json`, `toml`, `schemars` + `jsonschema` (schemas), `rusqlite` (bundled),
-  `brush-parser` (shell), `clap` (CLI), `ratatui` + `crossterm` (TUI), `tracing`,
+  `serde_json`, `toml`, `jsonschema` (schemas), `rusqlite` (bundled),
+  `brush-parser` (shell), `clap` (CLI), `ratatui` + `crossterm` (TUI),
   `thiserror` (typed errors per crate), `nix`/`libc` and `windows-sys` (OS control),
   `landlock` + `seccompiler` (Linux sandbox), `reqwest` with `rustls` (L2 probes);
   tests: `insta`, `proptest`, `tempfile`, `cargo-nextest`. New dependencies need a reason
