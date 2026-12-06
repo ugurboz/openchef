@@ -21,6 +21,7 @@ mod id;
 mod machine;
 mod status;
 mod task;
+pub mod text;
 mod vocab;
 
 pub use approval::{APPROVAL_TIMEOUT, Approval, ApprovalKind, ApprovalStatus, DecidedBy, Decision};
