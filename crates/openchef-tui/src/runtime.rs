@@ -278,6 +278,14 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SavePlan(_)
         | Cmd::GetSettings
         | Cmd::SetSettings { .. }
+        | Cmd::ChatSend { .. }
+        | Cmd::ChatWatch(_)
+        | Cmd::ChatUnwatch(_)
+        | Cmd::ChatList { .. }
+        | Cmd::GetConfig
+        | Cmd::SetConfig(_)
+        | Cmd::SandboxCheck
+        | Cmd::SetSandbox(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
         | Cmd::FindProject { .. }
