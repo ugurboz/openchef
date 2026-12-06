@@ -47,8 +47,11 @@ const TURN_LIMIT: Duration = Duration::from_secs(600);
 const RECHECK: Duration = Duration::from_secs(60);
 /// The heartbeat's factor on the economy ladder's first step.
 const SLOW_HEARTBEAT: u32 = 3;
-/// How long stopping waits for a cancelled turn to hand its session back.
-const STOP_WAIT: Duration = Duration::from_secs(30);
+/// How long stopping waits for a cancelled turn to hand its session back. Chef stops
+/// alongside the tasks' runs, so this stays within the daemon's stop budget
+/// ([`crate::STOP_TIMEOUT`]), leaving time to store the quota records and close the
+/// store.
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(5);
 /// How many recent conversations hear Chef's own lines.
 const TALKED: usize = 20;
 /// The pause after a failed turn; it doubles with each failure in a row.

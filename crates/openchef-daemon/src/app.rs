@@ -40,6 +40,9 @@ const ASK_USER_GRACE: Duration = Duration::from_mins(1);
 /// The service's share of [`STOP_TIMEOUT`], leaving time to close the store.
 const SERVICE_STOP: Duration = Duration::from_secs(STOP_TIMEOUT.as_secs().saturating_sub(1));
 
+// Chef stops alongside the service: its wait must end within the service's share.
+const _: () = assert!(crate::chef::STOP_WAIT.as_secs() < SERVICE_STOP.as_secs());
+
 /// The daemon's options: its [`Init`] (run while the daemon holds the lock) loads the
 /// configuration, opens the store, recovers work left by a previous daemon and exposes
 /// the task API. `local_offset` decides when API budgets' days and months begin; read
@@ -157,17 +160,14 @@ async fn services(
         let service = service.clone();
         Box::new(move || {
             Box::pin(async move {
-                // Runs that did not stop still use the store; the process is exiting,
-                // so leave the database to the OS rather than closing it under them.
-                service
-                    .stop(SERVICE_STOP)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                chef.stop().await;
-                awake.stop().await;
-                // After the engine: its last events may still carry quota records.
-                quota.stop().await;
-                store.close().await.map_err(|e| e.to_string())
+                shut_down(
+                    async { service.stop(SERVICE_STOP).await.map_err(|e| e.to_string()) },
+                    chef.stop(),
+                    awake.stop(),
+                    quota.stop(),
+                    async { store.close().await.map_err(|e| e.to_string()) },
+                )
+                .await
             })
         })
     };
@@ -175,6 +175,27 @@ async fn services(
         methods,
         on_stop: Some(on_stop),
     })
+}
+
+/// Stops the daemon's parts. Every step runs even when stopping the service failed,
+/// so the quota writer still stores its queued records (API spend) and Chef's CLI is
+/// closed; only the store stays open then: runs that did not stop still use it, and
+/// the process is exiting, so the database is left to the OS rather than closed under
+/// them. Chef stops alongside the service, its turn being independent of the tasks'
+/// runs, so the whole stays within [`STOP_TIMEOUT`].
+async fn shut_down(
+    service: impl Future<Output = Result<(), String>>,
+    chef: impl Future<Output = ()>,
+    awake: impl Future<Output = ()>,
+    quota: impl Future<Output = ()>,
+    close_store: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let (stopped, ()) = tokio::join!(service, chef);
+    awake.await;
+    // After the engine and Chef: their last events may still carry quota records.
+    quota.await;
+    stopped?;
+    close_store.await
 }
 
 async fn close_after(store: Store, error: String) -> String {
@@ -558,6 +579,7 @@ mod unattended_e2e;
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use openchef_config::{Agent, Config, PhaseRouting, Quota, Runtime, Strategy};
     use openchef_core::{Effort, Tier};
@@ -755,5 +777,64 @@ mod tests {
             };
             assert!(!d.allow && d.message.contains(want), "{role}: {d:?}");
         }
+    }
+
+    /// Records the shutdown steps that ran.
+    #[derive(Clone, Default)]
+    struct Steps(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl Steps {
+        fn ran(&self, step: &'static str) {
+            self.0.lock().unwrap().push(step);
+        }
+
+        fn sorted(&self) -> Vec<&'static str> {
+            let mut steps = self.0.lock().unwrap().clone();
+            steps.sort_unstable();
+            steps
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_chef_and_quota_when_the_runs_do_not_stop() {
+        let steps = Steps::default();
+        let got = super::shut_down(
+            async { Err("runs still stopping".to_owned()) },
+            async { steps.ran("chef") },
+            async { steps.ran("awake") },
+            async { steps.ran("quota") },
+            async {
+                steps.ran("store");
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(got, Err("runs still stopping".to_owned()));
+        // The store stays open under the runs that did not stop.
+        assert_eq!(steps.sorted(), ["awake", "chef", "quota"]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_chef_while_the_runs_stop() {
+        let steps = Steps::default();
+        let (chef_stopped, stopped) = tokio::sync::oneshot::channel::<()>();
+        // The service finishes only once Chef has stopped: run one after the other,
+        // they would wait for each other forever.
+        let got = tokio::time::timeout(
+            Duration::from_secs(30),
+            super::shut_down(
+                async { stopped.await.map_err(|e| e.to_string()) },
+                async { chef_stopped.send(()).unwrap() },
+                async { steps.ran("awake") },
+                async { steps.ran("quota") },
+                async {
+                    steps.ran("store");
+                    Ok(())
+                },
+            ),
+        )
+        .await;
+        assert_eq!(got, Ok(Ok(())));
+        assert_eq!(steps.sorted(), ["awake", "quota", "store"]);
     }
 }
