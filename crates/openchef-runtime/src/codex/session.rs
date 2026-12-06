@@ -702,6 +702,8 @@ impl Actor {
     /// Clears the turn before sending its terminal event, so a consumer that starts the
     /// next turn as soon as the stream ends never sees `TurnInProgress`.
     pub(crate) fn end_turn(&mut self, body: EventBody) {
+        // File-change paths serve the turn's approval requests only.
+        self.items.clear();
         if let Some(mut t) = self.turn.take() {
             t.done.cancel();
             if let Some(id) = t.codex_id.take() {
@@ -1163,6 +1165,11 @@ impl Actor {
             done: CancellationToken::new(),
         });
         rx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_items(&self) -> usize {
+        self.items.len()
     }
 
     #[cfg(test)]
