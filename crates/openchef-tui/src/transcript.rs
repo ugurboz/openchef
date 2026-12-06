@@ -13,6 +13,9 @@ use ratatui::text::{Line, Span};
 /// Lines of each side an edit shows in the stream.
 pub const DIFF_LINES: usize = 4;
 
+/// The most of an event's message the stream shows; the pane wraps it (#248).
+const MESSAGE: usize = 600;
+
 /// The lines of one task's events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Transcript {
@@ -152,7 +155,7 @@ impl Transcript {
             },
             EventKind::AttemptEnded if status == "succeeded" => 0,
             EventKind::AttemptEnded => self.text(
-                &format!("  agent {agent} stopped: {}", first_line(msg, 120)),
+                &format!("  agent {agent} stopped: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Yellow),
             ),
             EventKind::StepFinished if status == "verified" => self.text(
@@ -160,14 +163,14 @@ impl Transcript {
                 Style::new().fg(Color::Green),
             ),
             EventKind::StepFinished => self.text(
-                &format!("  ✗ step {step} failed: {}", first_line(msg, 120)),
+                &format!("  ✗ step {step} failed: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Red),
             ),
-            EventKind::Notice => self.text(&format!("  · {}", first_line(msg, 160)), dim()),
+            EventKind::Notice => self.text(&format!("  · {}", first_line(msg, MESSAGE)), dim()),
             // Approval events carry the request itself, not a message.
             EventKind::ApprovalRequested => self.requested(ev, agent, msg),
             EventKind::ApprovalDecided => self.text(
-                &format!("  · decided: {}", first_line(&decided(ev, msg), 120)),
+                &format!("  · decided: {}", first_line(&decided(ev, msg), MESSAGE)),
                 dim(),
             ),
             EventKind::ReviewStarted => self.debater(ev).text(
@@ -186,7 +189,7 @@ impl Transcript {
             ),
             EventKind::ArbitrationFinished => self.debate("arbiter", status, msg),
             EventKind::Stagnated => self.text(
-                &format!("  ! step {step} stagnated: {}", first_line(msg, 120)),
+                &format!("  ! step {step} stagnated: {}", first_line(msg, MESSAGE)),
                 bold(Color::Yellow),
             ),
             EventKind::StepIntegrated => self.integrated(step, status, msg),
@@ -196,7 +199,7 @@ impl Transcript {
             ),
             EventKind::AuditFinished => self.debate("integration audit", status, msg),
             EventKind::ChefAction => self.text(
-                &format!("  ◉ chef {status}: {}", first_line(msg, 160)),
+                &format!("  ◉ chef {status}: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Cyan),
             ),
             EventKind::DeferredResumed => self.text(
@@ -222,7 +225,7 @@ impl Transcript {
             Some(_) | None => "asks",
         };
         self.text(
-            &format!("  ? {agent} {to}: {}", first_line(&asked(ev, msg), 120)),
+            &format!("  ? {agent} {to}: {}", first_line(&asked(ev, msg), MESSAGE)),
             bold(Color::Yellow),
         )
     }
@@ -248,7 +251,10 @@ impl Transcript {
             ),
             "cancelled" => self.text(&format!("  ✖ deferred request{id} cancelled"), dim()),
             _ => self.text(
-                &format!("  ✗ deferred request{id} failed: {}", first_line(msg, 120)),
+                &format!(
+                    "  ✗ deferred request{id} failed: {}",
+                    first_line(msg, MESSAGE)
+                ),
                 Style::new().fg(Color::Red),
             ),
         }
@@ -291,7 +297,7 @@ impl Transcript {
                 &format!(
                     "  · turn ended: {} {}",
                     f.kind.as_str(),
-                    first_line(&f.message, 120)
+                    first_line(&f.message, MESSAGE)
                 ),
                 Style::new().fg(Color::Yellow),
             ),
@@ -375,15 +381,15 @@ impl Transcript {
                 Style::new().fg(Color::Magenta),
             ),
             "skipped" => (
-                format!("  ◇ {what} skipped: {}", first_line(msg, 120)),
+                format!("  ◇ {what} skipped: {}", first_line(msg, MESSAGE)),
                 dim(),
             ),
             "fixing" => (
-                format!("  ! {what}: {}", first_line(msg, 160)),
+                format!("  ! {what}: {}", first_line(msg, MESSAGE)),
                 bold(Color::Yellow),
             ),
             _ => (
-                format!("  ◇ {what}: {}", first_line(msg, 160)),
+                format!("  ◇ {what}: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Magenta),
             ),
         };
