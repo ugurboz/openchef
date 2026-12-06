@@ -891,6 +891,39 @@ impl Service {
         Ok(())
     }
 
+    /// The agent of `runtime` the router picks now for `attempt`'s step, for Chef's
+    /// `reassign` by runtime (D-069).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an unknown attempt or step, or with the router's reason
+    /// when no agent of `runtime` may take the step.
+    pub async fn route_runtime(
+        &self,
+        task: &TaskId,
+        attempt: i64,
+        runtime: &str,
+    ) -> Result<String, Error> {
+        let attempts = self.inner.store.attempts(task).await?;
+        let a = attempts
+            .iter()
+            .find(|a| a.id == attempt)
+            .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
+        let t = self.inner.store.task(task).await?;
+        let steps = self.inner.store.steps(task).await?;
+        let step = steps
+            .iter()
+            .find(|s| s.index == a.step_index)
+            .ok_or_else(|| Error::Invalid(format!("attempt {attempt} has no step")))?;
+        self.inner
+            .engine
+            .cfg
+            .router
+            .route_runtime(&t, step, runtime)
+            .map(|agent| agent.name)
+            .map_err(|e| Error::Invalid(e.reason))
+    }
+
     /// Records what Chef did to a task and why, for `status`, the report and the
     /// task's viewers (D-046). The event goes out even when the record fails.
     ///
