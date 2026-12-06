@@ -159,6 +159,8 @@ pub enum Command {
     Debate,
     /// `/model`.
     Model,
+    /// `/settings`: the office's values in `config.toml` (R7.O6).
+    Settings,
     /// `/approvals`: the requests waiting for the user.
     Approvals,
     /// `/plan`: the plan waiting for approval.
@@ -202,6 +204,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "the opened task's debate, or its events (ctrl+o)",
     ),
     ("/model", "", "model and effort per profile and CLI"),
+    ("/settings", "", "session limits and how Chef works"),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
@@ -278,6 +281,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
         "model" | "models" => Ok(Command::Model),
+        "settings" => Ok(Command::Settings),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),
