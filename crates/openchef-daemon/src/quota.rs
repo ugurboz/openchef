@@ -567,10 +567,11 @@ impl Monitor {
         if !budget.limited() {
             return; // unlimited: recorded, nothing to route by
         }
-        self.spent
-            .entry(pool.to_owned())
-            .or_default()
-            .push(Spend { usd, at });
+        // Only this month's spending counts (`budget_observation`); older is dropped.
+        let month = month_start(at, self.offset);
+        let spent = self.spent.entry(pool.to_owned()).or_default();
+        spent.retain(|s| s.at >= month);
+        spent.push(Spend { usd, at });
         let o = self.budget_observation(pool, at);
         self.observe(&o);
     }
@@ -973,6 +974,42 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{Budget, Clock, Quota, Settings};
+
+    /// The monitor keeps only this month's spending: an earlier month's no longer
+    /// counts against any budget (#206).
+    #[test]
+    fn spending_of_earlier_months_is_dropped() {
+        let now = datetime!(2026-12-06 10:00 UTC);
+        let (writes, _rows) = tokio::sync::mpsc::channel(8);
+        let clock: Clock = Arc::new(move || now);
+        let mut m = super::Monitor {
+            tracker: openchef_quota::Tracker::new(),
+            costs: BTreeMap::new(),
+            started: BTreeMap::new(),
+            spent: BTreeMap::from([(
+                "api".to_owned(),
+                vec![openchef_store::Spend {
+                    usd: 1.0,
+                    at: datetime!(2026-11-30 23:00 UTC),
+                }],
+            )]),
+            budgets: BTreeMap::from([(
+                "api".to_owned(),
+                Budget {
+                    daily_usd: None,
+                    monthly_usd: Some(100.0),
+                },
+            )]),
+            offset: UtcOffset::UTC,
+            configured: vec!["api".to_owned()],
+            clock,
+            writes,
+            view: tokio::sync::watch::channel(Arc::new(super::View::default())).0,
+        };
+        m.spend("api", 2.0, now);
+        let kept: Vec<f64> = m.spent["api"].iter().map(|s| s.usd).collect();
+        assert_eq!(kept, [2.0]);
+    }
 
     /// #145: `quota/report` carries `[chef] reserve` on Chef's pool only.
     #[test]
