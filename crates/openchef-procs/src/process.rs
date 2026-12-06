@@ -52,7 +52,7 @@ pub struct Spec {
     /// The program to run.
     pub program: PathBuf,
     /// Arguments after the program name. On Windows, arguments to `cmd.exe` are passed
-    /// verbatim (see [`add_args`]): the caller quotes them for `cmd.exe` itself.
+    /// verbatim: the caller quotes them for `cmd.exe` itself.
     pub args: Vec<OsString>,
     /// The working directory; the daemon's when `None`.
     pub dir: Option<PathBuf>,
