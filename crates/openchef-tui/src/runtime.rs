@@ -289,7 +289,8 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
         | Cmd::FindProject { .. }
-        | Cmd::FolderKind(_) => false,
+        | Cmd::FolderKind(_)
+        | Cmd::WatchApprovals(_) => false,
     }
 }
 
