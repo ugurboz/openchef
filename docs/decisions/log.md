@@ -1342,6 +1342,45 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   after a process started, toolchains outside the home whose ACL lacks
   `ALL APPLICATION PACKAGES` (an administrator grants them once), MSVC, Git Bash and
   PowerShell's start directory (follow-up issues).
+- **Volume roots and the null device** *(2026-12-06, maintainer decision on #117:
+  option C, A as the fallback; no admin rights, no change to system ACLs)*:
+  - *The problem.* Before `cmd.exe` starts a program it calls
+    `GetVolumeInformationW` on the root of the program's volume (`IsDriveLocked`). The
+    root of `C:\` grants `AppContainer`s nothing, so every confined `cmd` failed to start
+    children with "Access is denied", on Windows 11 and on the Windows Server 2025
+    runners. The Server image's `\Device\Null` also grants `AppContainer`s nothing (the
+    client's grants `ALL APPLICATION PACKAGES`), so every `> nul` fails there.
+  - *The capability.* Windows 11 24H2 puts one ACE on `C:\`:
+    `(A;;0x1000a1;;;S-1-15-3-65536-1888954469-…-700089176)`, list directory, traverse,
+    read attributes and synchronize, on the root itself only (no inheritance flags).
+    `DeriveCapabilitySidsFromName("isolatedWin32-volumeRootMinimal")` gives exactly this
+    SID. It is a Win32 app isolation ("AppSilo") capability, documented by Microsoft as
+    minimal access to the volume root for isolated apps that cannot prompt
+    (`SE_APP_SILO_VOLUME_ROOT_MINIMAL_CAPABILITY` in the SDK).
+  - *What else it opens.* A read-only scan (`Get-Acl`) found the SID on nothing but
+    `C:\`: not on the other volume roots, the top two levels of `C:\`, `C:\Windows`,
+    `System32`, `ProgramData`, `Program Files`, `Users`, the user profile and
+    `AppData`, the main registry roots (`HKLM\SOFTWARE`, `HKLM\SYSTEM` and their
+    `Microsoft`, `Control`, `Services`, `Classes`, `Policies` keys, `HKCU`), or any
+    service's security descriptor. What it adds is the list of names at the top of
+    `C:\` and the root's attributes; no file there becomes readable.
+  - *The AppSilo marker.* The kernel refuses an `isolatedWin32-` capability in an
+    ordinary `AppContainer` token (`NtCreateLowBoxToken` returns
+    `STATUS_INVALID_PARAMETER`) unless the token also holds the AppSilo capability
+    `S-1-15-3-65536` (`SECURITY_CAPABILITY_APP_SILO_RID`), which makes it an AppSilo
+    token (`TokenIsAppSilo`). The same scan found no ACE for `S-1-15-3-65536` itself.
+    The sandbox does not take `isolatedWin32-promptForAccess`, so a denial never turns
+    into a consent prompt; the enforcement tests (`confine_windows`) pass unchanged with
+    the AppSilo token.
+  - *Decision.* Every confined process, and `check`'s test process, holds
+    `S-1-15-3-65536` and `isolatedWin32-volumeRootMinimal`, derived at run time.
+    Fallback A for what this does not cover: `check` and `wrap` refuse, naming the
+    reason, when `\\.\NUL` does not grant `ALL APPLICATION PACKAGES` (Windows Server)
+    or when the root of System32's volume or of a policy path's volume grants neither
+    `ALL APPLICATION PACKAGES` nor the capability (older Windows, a second NTFS volume:
+    `cmd` could not start programs stored there). A sandboxed task is refused there,
+    never run unconfined. On CI's Server runners `check` therefore refuses; the
+    enforcement tests still run through the helper directly.
 
 ## D-052 — Approving a deferred request: a deferred turn on a stopped task
 *2026-12-02 · R7.2*
