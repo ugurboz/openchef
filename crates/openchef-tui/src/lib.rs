@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod app;
 pub mod approving;
+pub mod chat;
 pub mod debate;
 pub mod decisions;
 pub mod editor;
@@ -18,6 +19,7 @@ pub mod picker;
 mod prompting;
 pub mod report;
 mod runtime;
+pub mod settings;
 pub mod side;
 pub mod transcript;
 pub mod tree;

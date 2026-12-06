@@ -22,7 +22,7 @@ expression: "screen(&app, 140, 24)"
 ┃ ⚠ wants: Edit(prisma/migrations/00…  /approvals   │                                                   │ 8/15 stages
  1 waiting · /approvals to open
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t)   / commands · ↑ history · tab agents and tasks
  ◉ Chef — · grid · 3 agents · ⚠ 1 waiting · /approvals

@@ -95,3 +95,59 @@ impl Client {
         self.call(METHOD_SETTINGS_SET, p).await
     }
 }
+
+/// `/settings` (R7.O6): the office's values as `config.toml` holds them now.
+pub const METHOD_CONFIG_GET: &str = "config/get";
+/// Writes changed `/settings` values into `config.toml`, keeping the rest of the file.
+pub const METHOD_CONFIG_SET: &str = "config/set";
+
+/// One pool's session limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolLimitWire {
+    /// The pool's name in `config.toml`.
+    pub pool: String,
+    /// `max_concurrent`.
+    pub max_concurrent: u32,
+}
+
+/// `config/get`'s result and `config/set`'s parameters and answer. The daemon reads
+/// the file when it starts, so a saved value applies after `openchef daemon stop`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigWire {
+    /// Every pool's limit, in name order.
+    #[serde(default)]
+    pub pools: Vec<PoolLimitWire>,
+    /// `[chef] reserve` in whole percent: the share of Chef's pool kept for Chef
+    /// (0 to 49).
+    #[serde(default)]
+    pub reserve_percent: u32,
+    /// `[chef] spare_below` in whole percent.
+    #[serde(default)]
+    pub spare_below_percent: u32,
+    /// `[chef] auto_start`.
+    #[serde(default)]
+    pub auto_start: bool,
+    /// `[chef] merge`: `auto` or `ask`.
+    #[serde(default)]
+    pub merge: String,
+}
+
+impl Client {
+    /// The `/settings` values in `config.toml`.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails or the file does not load.
+    pub async fn config(&self) -> Result<ConfigWire, Error> {
+        self.call(METHOD_CONFIG_GET, &serde_json::json!({})).await
+    }
+
+    /// Writes `values` into `config.toml`; answers the file's values after it.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails or the configuration refuses a value (nothing is written).
+    pub async fn set_config(&self, values: &ConfigWire) -> Result<ConfigWire, Error> {
+        self.call(METHOD_CONFIG_SET, values).await
+    }
+}
