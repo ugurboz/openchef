@@ -51,12 +51,13 @@ fn keys(app: &App) -> &'static str {
     }
 }
 
-/// `⏵⏵ accept edits · shift+tab · isolated · ctrl+t   <keys of the focused region>`.
+/// `⏵⏵ accept edits · shift+tab · isolated · ctrl+t   <keys of the focused region>`,
+/// the keys cut to whole items that fit in `width` (#152).
 #[must_use]
-pub fn mode_line(app: &App) -> Line<'static> {
+pub fn mode_line(app: &App, width: u16) -> Line<'static> {
     let (glyph, words, style) = permission_badge(app.permissions());
     let dim = Style::new().fg(DIM);
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(format!(" {glyph}{words}"), style),
         Span::styled(" (shift+tab)", dim),
         Span::styled(" · ", dim),
@@ -65,8 +66,30 @@ pub fn mode_line(app: &App) -> Line<'static> {
             Style::new().add_modifier(Modifier::BOLD),
         ),
         Span::styled(" (ctrl+t)", dim),
-        Span::styled(format!("   {}", keys(app)), dim),
-    ])
+    ];
+    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let keys = fitting(keys(app), usize::from(width).saturating_sub(used + 3));
+    if !keys.is_empty() {
+        spans.push(Span::styled(format!("   {keys}"), dim));
+    }
+    Line::from(spans)
+}
+
+/// The leading ` · `-separated items of `keys` that fit in `room` characters.
+fn fitting(keys: &str, room: usize) -> String {
+    let mut out = String::new();
+    for item in keys.split(" · ") {
+        let next = if out.is_empty() {
+            item.to_owned()
+        } else {
+            format!("{out} · {item}")
+        };
+        if next.chars().count() > room {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 /// ` claude-opus·medium idle`, with ` · saving quota: <step>` down the economy ladder
