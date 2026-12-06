@@ -1188,6 +1188,35 @@ async fn pipeline_repairs_once_then_needs_attention() {
     stop(&s).await;
 }
 
+/// A planner out of quota hands planning to the next pool, like a step does; the task
+/// waits for quota only when no pool is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn planner_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.service();
+    e.claude
+        .push([Turn::failing(FailureKind::RateLimited, "rate limited")]);
+    e.codex
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let t = s.pipeline(e.run("plan elsewhere"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let d = s.get(&t.id).await.unwrap();
+    let planners: Vec<(String, openchef_core::AttemptStatus)> = d
+        .attempts
+        .iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Plan)
+        .map(|a| (a.agent.clone(), a.status))
+        .collect();
+    assert_eq!(
+        planners,
+        [
+            ("opus".to_owned(), openchef_core::AttemptStatus::FailedOver),
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Succeeded),
+        ]
+    );
+    stop(&s).await;
+}
+
 /// `plan edit` stores a valid edit and refuses an invalid one; `reject` cancels; `--yes`
 /// runs a valid plan without stopping.
 #[tokio::test(flavor = "multi_thread")]
