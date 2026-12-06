@@ -404,27 +404,41 @@ impl Walker {
                 }
                 return Ok(vec![s]);
             };
-            if s.dynamic {
-                return Ok(vec![s]);
-            }
-            let mut inner = split_depth(&script, self.depth + 1)?;
-            for c in &mut inner {
-                c.writes.extend(s.writes.iter().cloned());
-                c.reads.extend(s.reads.iter().cloned());
-            }
-            return Ok(inner);
+            return self.nested(&script, s);
         }
         if is_wrapper(&name) {
-            let rest = skip_wrapper_options(&name, &s.args[1..]);
-            if rest.is_empty() {
-                return Ok(vec![s]);
+            let (rest, after) = skip_wrapper_options(&name, &s.args[1..]);
+            let dynamic = s.dynamic || after == After::Unknown;
+            if let After::Split(script) = after {
+                // `env -S 'rm -rf x' y` splits its string into the command's words.
+                let mut line = script;
+                for a in &rest {
+                    line.push(' ');
+                    line.push_str(&quote(a));
+                }
+                return self.nested(&line, s);
             }
-            return self.unwrap(Simple {
+            if rest.is_empty() {
+                return Ok(vec![Simple { dynamic, ..s }]);
+            }
+            let mut out = Vec::new();
+            if after == After::Unknown && rest.len() > 1 {
+                // The unknown option may have taken the next word as its value: judge
+                // the command both ways, so a deny rule matches either reading.
+                out = self.unwrap(Simple {
+                    args: rest[1..].to_vec(),
+                    dynamic,
+                    writes: s.writes.clone(),
+                    reads: s.reads.clone(),
+                })?;
+            }
+            out.extend(self.unwrap(Simple {
                 args: rest,
-                dynamic: s.dynamic,
+                dynamic,
                 writes: s.writes,
                 reads: s.reads,
-            });
+            })?);
+            return Ok(out);
         }
         if name == "find"
             && s.args.iter().any(|a| {
@@ -437,6 +451,20 @@ impl Walker {
             s.dynamic = true;
         }
         Ok(vec![s])
+    }
+
+    /// The commands of a script that `s` runs (`sh -c`, `env -S`), carrying `s`'s
+    /// redirections; a run-time `s` stays as it is.
+    fn nested(&self, script: &str, s: Simple) -> Result<Vec<Simple>, Error> {
+        if s.dynamic {
+            return Ok(vec![s]);
+        }
+        let mut inner = split_depth(script, self.depth + 1)?;
+        for c in &mut inner {
+            c.writes.extend(s.writes.iter().cloned());
+            c.reads.extend(s.reads.iter().cloned());
+        }
+        Ok(inner)
     }
 
     /// Records a redirection target as a write or read (Go `redirects`).
@@ -535,7 +563,8 @@ impl Walker {
                     if e.contains(['*', '?', '[']) {
                         return None;
                     }
-                    out.push_str(e);
+                    // The shell drops the backslash: `\rm` runs `rm`.
+                    out.push_str(unescape(e));
                 }
                 WordPiece::TildeExpansion(brush_parser::word::TildeExpr::Home) if i == 0 => {
                     out.push('~');
@@ -545,7 +574,8 @@ impl Walker {
                 | WordPiece::GettextDoubleQuotedSequence(inner) => {
                     for q in inner {
                         match &q.piece {
-                            WordPiece::Text(t) | WordPiece::EscapeSequence(t) => out.push_str(t),
+                            WordPiece::Text(t) => out.push_str(t),
+                            WordPiece::EscapeSequence(e) => out.push_str(unescape(e)),
                             _ => return None,
                         }
                     }
@@ -610,45 +640,153 @@ enum WordOrProc<'a> {
     Proc(&'a CompoundList),
 }
 
-/// The `-c` argument of a shell invocation.
+/// The script of a shell invocation with `-c` (alone or in a cluster such as `-lc`):
+/// the first word after the options, as the shell reads it. `None` when there is no
+/// `-c` or no script after it.
 fn shell_script(args: &[String]) -> Option<String> {
-    for (i, a) in args.iter().enumerate() {
-        if a == "-c" && i + 1 < args.len() {
-            return Some(args[i + 1].clone());
+    let mut command = false;
+    let mut words = args.iter();
+    while let Some(a) = words.next() {
+        let a = a.as_str();
+        if a == "--" || a == "-" {
+            break;
         }
-        if a.starts_with('-') && a.contains('c') && !a.starts_with("--") && i + 1 < args.len() {
-            return Some(args[i + 1].clone()); // -ec, -xc …
+        if let Some(long) = a.strip_prefix("--") {
+            if matches!(long, "rcfile" | "init-file") {
+                let _file = words.next(); // the option's value, not the script
+            }
+            continue;
         }
-        if !a.starts_with('-') {
-            return None;
+        let Some(cluster) = a.strip_prefix(['-', '+']) else {
+            return command.then(|| a.to_owned());
+        };
+        command |= a.starts_with('-') && cluster.contains('c');
+        if cluster.contains(['o', 'O']) {
+            let _name = words.next(); // `-o pipefail`, `-O extglob`
         }
     }
-    None
+    words.next().filter(|_| command).cloned()
 }
 
-/// Drops a wrapper's own options (Go `skipWrapperOptions`).
-fn skip_wrapper_options(name: &str, args: &[String]) -> Vec<String> {
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if name == "env" && a.contains('=') && !a.starts_with('-') {
-            i += 1;
-        } else if a.starts_with('-') {
-            i += 1;
-            let takes_value = (name == "nice" && a == "-n")
-                || (name == "timeout" && matches!(a, "-s" | "-k" | "--signal" | "--kill-after"))
-                || (name == "env" && matches!(a, "-u" | "-C" | "-S"))
-                || (name == "ionice" && matches!(a, "-c" | "-n"));
-            if takes_value {
-                i += 1;
+/// What follows a wrapper's own options.
+#[derive(Debug, PartialEq, Eq)]
+enum After {
+    /// The wrapped command's words.
+    Command,
+    /// `env -S`: a string the wrapper splits into the command's first words.
+    Split(String),
+    /// An option the wrapper may or may not take a value for: where the command starts
+    /// is a guess.
+    Unknown,
+}
+
+/// The options a wrapper takes, and whether each takes a value.
+fn wrapper_option(name: &str, option: &str) -> Option<bool> {
+    let (flags, valued): (&[&str], &[&str]) = match name {
+        "env" => (
+            &[
+                "-i",
+                "-0",
+                "-v",
+                "--ignore-environment",
+                "--null",
+                "--debug",
+            ],
+            &["-u", "-C", "-S", "--unset", "--chdir", "--split-string"],
+        ),
+        "nice" => (&[], &["-n", "--adjustment"]),
+        "timeout" => (
+            &["-v", "--verbose", "--preserve-status", "--foreground"],
+            &["-s", "-k", "--signal", "--kill-after"],
+        ),
+        "stdbuf" => (&[], &["-i", "-o", "-e", "--input", "--output", "--error"]),
+        "ionice" => (&["-t", "--ignore"], &["-c", "-n", "--class", "--classdata"]),
+        "time" => (
+            &["-p", "-v", "--portability", "--verbose"],
+            &["-f", "--format"],
+        ),
+        "command" => (&["-p", "-v", "-V"], &[]),
+        _ => (&[], &[]),
+    };
+    if flags.contains(&option) {
+        Some(false)
+    } else if valued.contains(&option) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Drops a wrapper's own options (Go `skipWrapperOptions`) and returns the wrapped
+/// command's words. An option it does not know makes the result a guess.
+fn skip_wrapper_options(name: &str, args: &[String]) -> (Vec<String>, After) {
+    let mut after = After::Command;
+    let mut words = args.iter().peekable();
+    while let Some(a) = words.next_if(|a| a.starts_with('-') || (name == "env" && a.contains('=')))
+    {
+        let a = a.as_str();
+        if a == "--" {
+            break;
+        }
+        if !a.starts_with('-') || (name == "env" && a == "-") || (name == "nice" && is_niceness(a))
+        {
+            continue; // `env FOO=1`, `env -` (= -i), `nice -10`
+        }
+        let (option, attached) = split_option(name, a);
+        match wrapper_option(name, option) {
+            Some(false) => {}
+            None => after = After::Unknown,
+            Some(true) => {
+                let value = attached
+                    .or_else(|| words.next().cloned())
+                    .unwrap_or_default();
+                if name == "env" && matches!(option, "-S" | "--split-string") {
+                    return (words.cloned().collect(), After::Split(value));
+                }
             }
-        } else if name == "timeout" {
-            return args.get(i + 1..).map_or_else(Vec::new, <[String]>::to_vec);
-        } else {
-            return args[i..].to_vec();
         }
     }
-    Vec::new()
+    let mut rest: Vec<String> = words.cloned().collect();
+    if name == "timeout" && !rest.is_empty() {
+        rest.remove(0); // the duration
+    }
+    (rest, after)
+}
+
+/// An option and its attached value: `--split-string=x`, `-Sx`.
+fn split_option<'a>(name: &str, a: &'a str) -> (&'a str, Option<String>) {
+    if a.starts_with("--") {
+        return match a.split_once('=') {
+            Some((o, v)) => (o, Some(v.to_owned())),
+            None => (a, None),
+        };
+    }
+    match (a.get(..2), a.get(2..)) {
+        (Some(o), Some(v)) if !v.is_empty() && wrapper_option(name, o) == Some(true) => {
+            (o, Some(v.to_owned()))
+        }
+        _ => (a, None),
+    }
+}
+
+/// `nice -10`, `nice --5`: an old-style niceness.
+fn is_niceness(a: &str) -> bool {
+    let digits = a.trim_start_matches('-');
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A word as written in a shell line, so splitting the line gives the word back.
+fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// An escape's character without its backslash (a line continuation is nothing).
+fn unescape(e: &str) -> &str {
+    match e.strip_prefix('\\') {
+        Some("\n") => "",
+        Some(c) => c,
+        None => e,
+    }
 }
 
 fn is_fd(s: &str) -> bool {

@@ -285,7 +285,8 @@ impl Classifier {
     fn simple(&self, s: &Simple, policy: Option<&Evaluator>) -> Classified {
         let line = s.line();
         let matches = |r: &Rule| r.matches_tool("Bash") && r.matches_command(s);
-        if let Some(r) = self.classes.critical.iter().find(|r| matches(r)) {
+        let guards = |r: &&Rule| r.matches_tool("Bash") && r.guards_command(s);
+        if let Some(r) = self.classes.critical.iter().find(guards) {
             return Classified::critical(format!("{line:?} is critical by {}", r.raw));
         }
         let redirected = self

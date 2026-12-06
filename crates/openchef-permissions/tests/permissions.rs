@@ -781,3 +781,81 @@ fn bare_bash_rule_allows_every_command() {
         assert_eq!(e.evaluate(&bash(c)).decision, Decision::Deny, "{c:?}");
     }
 }
+
+/// Deny rules and OpenChef's git invariants hold for every spelling of the command the
+/// system would run: a path to the program, a backslash, a wrapper, a shell script
+/// after `--`, git's global options. Bypass mode allows anything no rule names, so it
+/// shows a missed match at once.
+#[test]
+fn other_spellings_of_a_denied_command_are_denied() {
+    let e = evaluator(policy(
+        PermissionMode::BypassPermissions,
+        &[],
+        &[],
+        &["Bash(rm:*)"],
+    ));
+    let mut denied = vec![
+        "rm -rf x",
+        "/bin/rm -rf x",
+        r"\rm -rf x",
+        r"r\m -rf x",
+        "\"r\"m -rf x",
+        "rm.exe -rf x",
+        "bash -c -- 'rm -rf x'",
+        "bash -c -x 'rm -rf x'",
+        "bash -o pipefail -c 'rm -rf x'",
+        "env -S 'rm -rf x'",
+        "env -S 'rm -rf' x",
+        "env --split-string='rm -rf x'",
+        "env -i FOO=1 rm -rf x",
+        "stdbuf -o L rm -rf x",
+        "stdbuf -oL rm -rf x",
+        "stdbuf --output=L rm -rf x",
+        "stdbuf --weird L rm -rf x",
+        "nice -n 5 rm x",
+        "nice -10 rm x",
+        "timeout -s KILL 5 rm x",
+        "command rm x",
+        "git commit -m x",
+        "git -c a=b commit -m x",
+        "git -c alias.ci=commit ci -m x",
+        "git -C . push",
+        "git --no-pager commit -m x",
+        "git --git-dir=.git push",
+        "git --work-tree . commit -m x",
+        "git --frobnicate push",
+        "/usr/bin/git push",
+        "env git push",
+    ];
+    if cfg!(any(target_os = "macos", windows)) {
+        denied.extend(["RM -rf x", "Git.exe push"]);
+    }
+    for c in denied {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Deny, "{c:?}: {v:?}");
+    }
+    for c in [
+        "rmdir x",
+        "git status",
+        "git -C sub status",
+        "git --no-pager log -1",
+        "/usr/bin/git status",
+        "git --version",
+        "bash -lc 'ls'",
+        "echo rm",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {v:?}");
+    }
+}
+
+/// A wrapper option the splitter does not know may take a value or not: the command
+/// is only known at run time, so it asks.
+#[test]
+fn unknown_wrapper_options_ask() {
+    let e = evaluator(policy(PermissionMode::Manual, &["Bash(L:*)"], &[], &[]));
+    for c in ["stdbuf --weird L", "nohup -x L"] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {v:?}");
+    }
+}
