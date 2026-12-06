@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use openchef_core::text::short_sha;
+pub use openchef_core::text::{first_line, sanitize};
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
 use ratatui::style::{Color, Modifier, Style};
@@ -10,6 +12,9 @@ use ratatui::text::{Line, Span};
 
 /// Lines of each side an edit shows in the stream.
 pub const DIFF_LINES: usize = 4;
+
+/// The most of an event's message the stream shows; the pane wraps it (#248).
+const MESSAGE: usize = 600;
 
 /// The lines of one task's events.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -33,29 +38,6 @@ fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
 
-/// Drops control characters a terminal would act on.
-#[must_use]
-pub fn sanitize(s: &str) -> String {
-    s.chars()
-        .filter(|&c| {
-            c == '\t' || !(c < '\u{20}' || c == '\u{7f}' || ('\u{80}'..'\u{a0}').contains(&c))
-        })
-        .collect()
-}
-
-/// The first line, sanitized and cut to `limit` characters.
-#[must_use]
-pub fn first_line(s: &str, limit: usize) -> String {
-    let line = s.trim().lines().next().unwrap_or("");
-    let clean = sanitize(line);
-    if clean.chars().count() > limit {
-        let cut: String = clean.chars().take(limit.saturating_sub(1)).collect();
-        format!("{cut}…")
-    } else {
-        clean
-    }
-}
-
 /// The most telling argument of a tool call: the command for Bash, the path for file
 /// tools.
 fn tool_summary(tc: &ToolCall) -> String {
@@ -63,12 +45,6 @@ fn tool_summary(tc: &ToolCall) -> String {
         .iter()
         .find_map(|k| tc.input[*k].as_str().filter(|v| !v.is_empty()))
         .map_or_else(String::new, |v| first_line(v, 100))
-}
-
-fn short_sha(s: &str) -> String {
-    let (sha, rest) = s.split_once(' ').map_or((s, None), |(a, b)| (a, Some(b)));
-    let sha = sha.get(..12).unwrap_or(sha);
-    rest.map_or_else(|| sha.to_owned(), |r| format!("{sha} {r}"))
 }
 
 /// What an approval event asks: the tool and the request's summary.
@@ -94,6 +70,10 @@ fn decided(ev: &Event, msg: &str) -> String {
         },
     )
 }
+
+/// The most lines a transcript keeps; older ones are dropped (`openchef logs` reads the
+/// whole log). A watch's replay and an agent's long output stay within it.
+pub const MAX_LINES: usize = 10_000;
 
 impl Transcript {
     /// How many lines there are.
@@ -122,7 +102,17 @@ impl Transcript {
     fn add(&mut self, line: Line<'static>) -> usize {
         self.mid_text = false;
         self.lines.push(line);
+        self.keep_newest();
         1
+    }
+
+    /// Drops the oldest lines past [`MAX_LINES`], a tenth at a time so a busy stream
+    /// does not shift the whole list on every line.
+    fn keep_newest(&mut self) {
+        if self.lines.len() > MAX_LINES {
+            let over = self.lines.len() - (MAX_LINES - MAX_LINES / 10);
+            drop(self.lines.drain(..over));
+        }
     }
 
     fn text(&mut self, s: &str, style: Style) -> usize {
@@ -165,7 +155,7 @@ impl Transcript {
             },
             EventKind::AttemptEnded if status == "succeeded" => 0,
             EventKind::AttemptEnded => self.text(
-                &format!("  agent {agent} stopped: {}", first_line(msg, 120)),
+                &format!("  agent {agent} stopped: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Yellow),
             ),
             EventKind::StepFinished if status == "verified" => self.text(
@@ -173,14 +163,14 @@ impl Transcript {
                 Style::new().fg(Color::Green),
             ),
             EventKind::StepFinished => self.text(
-                &format!("  ✗ step {step} failed: {}", first_line(msg, 120)),
+                &format!("  ✗ step {step} failed: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Red),
             ),
-            EventKind::Notice => self.text(&format!("  · {}", first_line(msg, 160)), dim()),
+            EventKind::Notice => self.text(&format!("  · {}", first_line(msg, MESSAGE)), dim()),
             // Approval events carry the request itself, not a message.
             EventKind::ApprovalRequested => self.requested(ev, agent, msg),
             EventKind::ApprovalDecided => self.text(
-                &format!("  · decided: {}", first_line(&decided(ev, msg), 120)),
+                &format!("  · decided: {}", first_line(&decided(ev, msg), MESSAGE)),
                 dim(),
             ),
             EventKind::ReviewStarted => self.debater(ev).text(
@@ -199,7 +189,7 @@ impl Transcript {
             ),
             EventKind::ArbitrationFinished => self.debate("arbiter", status, msg),
             EventKind::Stagnated => self.text(
-                &format!("  ! step {step} stagnated: {}", first_line(msg, 120)),
+                &format!("  ! step {step} stagnated: {}", first_line(msg, MESSAGE)),
                 bold(Color::Yellow),
             ),
             EventKind::StepIntegrated => self.integrated(step, status, msg),
@@ -209,7 +199,7 @@ impl Transcript {
             ),
             EventKind::AuditFinished => self.debate("integration audit", status, msg),
             EventKind::ChefAction => self.text(
-                &format!("  ◉ chef {status}: {}", first_line(msg, 160)),
+                &format!("  ◉ chef {status}: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Cyan),
             ),
             EventKind::DeferredResumed => self.text(
@@ -235,7 +225,7 @@ impl Transcript {
             Some(_) | None => "asks",
         };
         self.text(
-            &format!("  ? {agent} {to}: {}", first_line(&asked(ev, msg), 120)),
+            &format!("  ? {agent} {to}: {}", first_line(&asked(ev, msg), MESSAGE)),
             bold(Color::Yellow),
         )
     }
@@ -261,7 +251,10 @@ impl Transcript {
             ),
             "cancelled" => self.text(&format!("  ✖ deferred request{id} cancelled"), dim()),
             _ => self.text(
-                &format!("  ✗ deferred request{id} failed: {}", first_line(msg, 120)),
+                &format!(
+                    "  ✗ deferred request{id} failed: {}",
+                    first_line(msg, MESSAGE)
+                ),
                 Style::new().fg(Color::Red),
             ),
         }
@@ -304,7 +297,7 @@ impl Transcript {
                 &format!(
                     "  · turn ended: {} {}",
                     f.kind.as_str(),
-                    first_line(&f.message, 120)
+                    first_line(&f.message, MESSAGE)
                 ),
                 Style::new().fg(Color::Yellow),
             ),
@@ -372,6 +365,7 @@ impl Transcript {
                 Some(last) if self.mid_text => last.spans.push(Span::raw(clean)),
                 _ => {
                     self.lines.push(Line::raw(format!("  {clean}")));
+                    self.keep_newest();
                     added += 1;
                     self.mid_text = true;
                 }
@@ -387,15 +381,15 @@ impl Transcript {
                 Style::new().fg(Color::Magenta),
             ),
             "skipped" => (
-                format!("  ◇ {what} skipped: {}", first_line(msg, 120)),
+                format!("  ◇ {what} skipped: {}", first_line(msg, MESSAGE)),
                 dim(),
             ),
             "fixing" => (
-                format!("  ! {what}: {}", first_line(msg, 160)),
+                format!("  ! {what}: {}", first_line(msg, MESSAGE)),
                 bold(Color::Yellow),
             ),
             _ => (
-                format!("  ◇ {what}: {}", first_line(msg, 160)),
+                format!("  ◇ {what}: {}", first_line(msg, MESSAGE)),
                 Style::new().fg(Color::Magenta),
             ),
         };

@@ -141,7 +141,9 @@ pub enum Error {
 }
 
 /// The shell and arguments that run `command`: `/bin/sh -c` on Unix, `cmd.exe /d /s /c`
-/// on Windows (from `ComSpec` in `env`, else the system root).
+/// on Windows (from `ComSpec` in `env`, else the system root). `openchef-procs` passes
+/// `cmd.exe` arguments verbatim, and `/s` strips exactly the outer pair of quotes added
+/// here, so `cmd.exe` parses `command` as the user wrote it.
 fn shell_command(command: &str, env: &[(OsString, OsString)]) -> (OsString, Vec<OsString>) {
     if !cfg!(windows) {
         return ("/bin/sh".into(), vec!["-c".into(), command.into()]);
@@ -159,7 +161,9 @@ fn shell_command(command: &str, env: &[(OsString, OsString)]) -> (OsString, Vec<
     });
     (
         shell,
-        ["/d", "/s", "/c", command].map(OsString::from).to_vec(),
+        ["/d", "/s", "/c", &format!("\"{command}\"")]
+            .map(OsString::from)
+            .to_vec(),
     )
 }
 

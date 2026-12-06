@@ -833,3 +833,49 @@ fn read_only_git_checks_the_files_it_reads() {
         }
     }
 }
+
+/// The shell expands a bare `~` to the home folder, so it is the home folder here too:
+/// never a folder named "~" inside the workspace. Reading the whole home folder reaches
+/// OpenChef's own files, so it asks in every mode and scope.
+#[test]
+fn a_bare_tilde_is_the_home_folder() {
+    let lines = ["grep -r token ~", "ls ~", "find ~ -name x", "cat ~"];
+    for mode in [
+        PermissionMode::Manual,
+        PermissionMode::Plan,
+        PermissionMode::BypassPermissions,
+    ] {
+        for scope in [Scope::Workspace, Scope::Anywhere, Scope::Sandboxed] {
+            let e = evaluator(policy(mode, &[], &[], &[])).with_scope(scope);
+            for c in &lines {
+                let v = e.evaluate(&bash(c));
+                assert_ne!(v.decision, Decision::Allow, "{mode} {scope:?} {c:?}: {v:?}");
+            }
+            let v = e.evaluate(&file("Read", "~"));
+            assert_ne!(
+                v.decision,
+                Decision::Allow,
+                "{mode} {scope:?} Read(~): {v:?}"
+            );
+        }
+    }
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    for c in ["cat ~/.openchef/token", "grep -r token ~/.openchef"] {
+        assert_eq!(e.evaluate(&bash(c)).decision, Decision::Deny, "{c:?}");
+    }
+    if cfg!(windows) {
+        let v = e.evaluate(&bash(r"cat ~\.openchef\token"));
+        assert_eq!(v.decision, Decision::Deny, "{v:?}");
+    }
+    // The question about a folder holding OpenChef's files is the user's: an allow
+    // rule does not answer it.
+    let e = evaluator(policy(
+        PermissionMode::AcceptEdits,
+        &[&abs_rule("Read", "/home/**")],
+        &[],
+        &[],
+    ));
+    let v = e.evaluate(&bash("grep -r token ~"));
+    assert_eq!(v.decision, Decision::Ask, "{v:?}");
+    assert_eq!(v.rule.as_deref(), Some("invariant: private"), "{v:?}");
+}

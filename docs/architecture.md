@@ -800,14 +800,18 @@ preferred over the undocumented ChatGPT endpoint.
   connection; reads use a small pool. Migrations are versioned, embedded and
   forward-only.
 - **Tables (v1):** `tasks`, `steps`, `attempts`, `sessions`, `turns`, `approvals`,
-  `quota_observations`, `usage`, `schema_migrations`.
-- **Event logs:** each session appends raw CLI lines and normalized events to
-  `~/.openchef/sessions/<session-id>/{raw.jsonl,events.jsonl}`. Logs are for display,
-  diagnosis and test fixtures; the store is the source of truth.
+  `findings`, `quota_observations`, `usage`, `spend`, `flags`, `conversations`,
+  `messages`, `chef_moves`, `chef_actions`, `meta`, `schema_migrations`.
+- **Logs:** each task's normalized events go to
+  `~/.openchef/sessions/<task-id>/events.jsonl`, and each agent session's raw CLI lines
+  to `~/.openchef/sessions/<task-id>/<attempt-id>-<n>/raw.jsonl` (`n` counts the
+  sessions of one attempt). Chef's raw lines go to `~/.openchef/chef/raw.jsonl`. Logs
+  are for display, diagnosis and test fixtures; the store is the source of truth.
 - **Write-ahead rule:** every state transition is committed before the side effect it
   authorizes (spawn, send, commit, merge). Side effects are idempotent or detectable on
   replay (e.g. a commit carries the step trailer, so a duplicate is detected).
-- **Retention:** event logs of terminal tasks are pruned after 30 days (configurable).
+- **Retention:** (planned, after v0.1, #252) event logs of terminal tasks are pruned
+  after 30 days (configurable). Nothing is pruned yet.
 
 ---
 
@@ -830,7 +834,7 @@ openchef merge <task>             # bring a finished branch into the current bra
 openchef pipeline "<request>" --unattended [--sandbox]   # walk-away run (§21)
 openchef deferred [approve|reject <id>]                # critical requests held back
 openchef report <task>                                 # what happened while away
-openchef attach <session>         # open the session in its native CLI (resume)
+openchef attach <session>         # (planned, after v0.1) open the session in its native CLI (resume)
 openchef quota [--refresh]        # pools, windows, resets
 openchef init                     # detect installed CLIs, create ~/.openchef/config.toml
 openchef doctor                   # versions, auth, protocol checks, probe health
@@ -906,9 +910,11 @@ change to the core.
 JSON-RPC 2.0 over a local socket: a Unix domain socket at `~/.openchef/daemon.sock`
 (mode 0600) on macOS/Linux; on Windows an AF_UNIX socket in the same location with an ACL
 restricted to the current user (named pipes are the fallback if AF_UNIX proves unreliable,
-see §17). The API is versioned (`openchef.v1`) and streaming uses server notifications
-(`task/updated`, `event/appended`, `approval/requested`). The API is internal in v1; it is
-documented but not promised stable.
+see §17). The API is versioned (`openchef.v1`) and streaming uses server notifications:
+`event/appended` (one task event; approval requests and decisions are events too),
+`chat/message` (a message of the conversation with Chef) and `watch/ended` (the daemon
+ended a watch, for example one whose viewer fell behind). The API is internal in v1; it
+is documented but not promised stable.
 
 Every connection presents a token in `initialize` (D-048): agents run as the same user,
 so the socket's permissions alone would let one settle its own requests. Each daemon
@@ -957,12 +963,15 @@ Model selection keys (`tier`, `strategy`, `weights`, `[importance]`) are describ
 
 ## 14. Observability, privacy and telemetry
 
-- Structured logs via `tracing` to `~/.openchef/logs/daemon.log` (rotated).
+- Logs: the daemon writes plain lines to stderr, which `daemon start` appends to
+  `~/.openchef/logs/daemon.log` (not rotated). Raw agent output is in each session's
+  `raw.jsonl`. Structured logging with `tracing`, levels and rotation is planned
+  after v0.1 (#255).
 - **Telemetry is opt-in.** It is off until the user agrees during `openchef init` or with
-  `openchef telemetry on`. When on, it sends anonymous, aggregate events only (version,
+  `openchef telemetry on` (planned, after v0.1; no telemetry exists today). When on, it sends anonymous, aggregate events only (version,
   OS, runtimes used, task outcome counts, failover counts). It never sends prompts, code,
   file paths, repository names, model output, tokens or account identifiers. The exact
-  payload is documented and printable with `openchef telemetry show`. Collection
+  payload is documented and printable with `openchef telemetry show` (planned, after v0.1). Collection
   infrastructure is out of scope for v1.0; the switch and payload contract ship first.
 
 ---
@@ -1000,7 +1009,7 @@ crates/
   openchef-sandbox/         OS sandbox: Seatbelt, Landlock+seccomp, Windows tokens (unsafe ok)
   openchef-runtime/         Runtime/Session contract, events, linerpc, rawlog, turn queue
     src/claude/ src/codex/ src/agy/   adapters
-  openchef-fake/            scriptable fake CLI binary used by tests
+  openchef-fake/            scriptable in-process fake runtime used by tests (a library)
   openchef-gitws/           worktrees, commits, patches, merge queue
   openchef-quota/           sources (L1/L2/L3), normalization, health, admission, probes
   openchef-router/          tiers, effort resolution, auto/weighted/ordered strategies
@@ -1015,8 +1024,8 @@ testdata/                   recorded CLI transcripts (replay fixtures)
 
 - **Rust:** latest stable at R0, pinned in `rust-toolchain.toml`; edition 2024.
 - **Dependencies (intended):** `tokio`, `tokio-util` (runtime, cancellation), `serde`,
-  `serde_json`, `toml`, `schemars` + `jsonschema` (schemas), `rusqlite` (bundled),
-  `brush-parser` (shell), `clap` (CLI), `ratatui` + `crossterm` (TUI), `tracing`,
+  `serde_json`, `toml`, `jsonschema` (schemas), `rusqlite` (bundled),
+  `brush-parser` (shell), `clap` (CLI), `ratatui` + `crossterm` (TUI),
   `thiserror` (typed errors per crate), `nix`/`libc` and `windows-sys` (OS control),
   `landlock` + `seccompiler` (Linux sandbox), `reqwest` with `rustls` (L2 probes);
   tests: `insta`, `proptest`, `tempfile`, `cargo-nextest`. New dependencies need a reason

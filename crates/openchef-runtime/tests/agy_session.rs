@@ -471,6 +471,38 @@ async fn plan_mode_refuses_without_asking() {
     s.close().await.unwrap();
 }
 
+/// Confined by OpenChef's sandbox, agy's own cannot apply and `proceed-in-sandbox`
+/// would run commands unasked: the session starts without `--sandbox`, in a directory
+/// of its own whose settings make every command ask, and in plan mode the approver
+/// decides (it lets reads run) instead of the adapter refusing everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn confined_session_asks_for_every_command() {
+    let mut h = harness("1");
+    h.spec.confine = Some(Arc::new(Ok));
+    h.spec.mode = PermissionMode::Plan;
+    let mut s = h.open().await;
+    must_complete(&text_turn(&mut s, "perm").await, "decided allow");
+    assert_eq!(h.approver.list().len(), 1, "the approver was not asked");
+    s.close().await.unwrap();
+    let argv: Vec<String> = h.records()[0]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.as_str().map(str::to_owned))
+        .collect();
+    assert!(!argv.iter().any(|a| a == "--sandbox"), "{argv:?}");
+    let dir = argv.iter().position(|a| a == "--cli_dir_name").unwrap();
+    assert_eq!(argv[dir + 1], "openchef-confined");
+    let mut confined = h.settings.file_name().unwrap().to_os_string();
+    confined.push("-confined");
+    let settings: Value = serde_json::from_slice(
+        &std::fs::read(h.settings.with_file_name(confined).join("settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(settings["toolPermission"], "request-review");
+    assert_eq!(settings["enableTerminalSandbox"], false);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_outside_turn_is_denied() {
     let h = harness("permidle");

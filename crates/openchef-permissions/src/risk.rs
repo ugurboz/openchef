@@ -339,6 +339,14 @@ impl Classifier {
                 if v.decision == Decision::Deny {
                     return Err(format!("names {p}, which is refused: {}", v.reason));
                 }
+                // A built-in question (a folder holding OpenChef's own files) is the
+                // user's, even when that folder is the workspace.
+                if v.rule
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("invariant:"))
+                {
+                    return Err(format!("names {p}: {}", v.reason));
+                }
             }
         }
         Ok(())
@@ -402,18 +410,7 @@ impl Classifier {
 
     /// A path a command names, made absolute.
     fn abs(&self, p: &str) -> PathBuf {
-        if let Some(rest) = p.strip_prefix("~/") {
-            return self.home.join(rest);
-        }
-        if p == "~" {
-            return self.home.clone();
-        }
-        let path = Path::new(p);
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.workspace.join(path)
-        }
+        pathguard::absolute(p, &self.workspace, &self.home)
     }
 
     /// Whether `p` really is inside the workspace, symlinks resolved; a path that cannot
@@ -1106,6 +1103,37 @@ mod tests {
         }
         assert_eq!(refused("curl https://example.com"), None);
         assert_eq!(refused("cat src/a.rs"), None);
+    }
+
+    #[test]
+    fn a_folder_holding_openchefs_files_is_critical() {
+        let e = env();
+        // A folder task in the home folder: its workspace holds ~/.openchef.
+        let c = Classifier::new(Classes::default(), &e.home, &e.home).unwrap();
+        let policy = Evaluator::new(
+            crate::Policy::default(),
+            &e.home,
+            &e.home,
+            vec![e.home.join(".openchef")],
+        )
+        .unwrap()
+        .with_scope(crate::Scope::Anywhere);
+        let with = |cmd: &str| {
+            c.classify_with(
+                &Request {
+                    tool: "Bash".into(),
+                    command: Some(cmd.into()),
+                    ..Request::default()
+                },
+                &policy,
+            )
+            .risk
+        };
+        for cmd in ["grep -r token .", "grep -r token ~", "ls ~"] {
+            assert_eq!(with(cmd), Risk::Critical, "{cmd}");
+        }
+        std::fs::create_dir_all(e.home.join("src")).unwrap();
+        assert_eq!(with("grep -r token src"), Risk::Routine);
     }
 
     #[test]
