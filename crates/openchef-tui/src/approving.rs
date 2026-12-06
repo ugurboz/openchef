@@ -246,7 +246,7 @@ impl App {
             .get(*index)
             .is_some_and(|a| a.kind == ApprovalKind::Question);
         if question {
-            line.chars().for_each(|c| answer.insert(c));
+            answer.insert_str(line);
         }
     }
 
