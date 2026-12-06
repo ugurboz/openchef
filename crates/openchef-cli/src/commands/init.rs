@@ -215,6 +215,13 @@ pub(crate) fn run(
     args: &InitArgs,
 ) -> anyhow::Result<i32> {
     let plans = parse_plans(&args.plans)?;
+    // Before any question: answers to a run that then refuses would be lost (#206).
+    if paths.config.exists() && !args.force && !args.dry_run {
+        bail!(
+            "configuration already exists at {} (use --force to overwrite, or --dry-run to preview)",
+            paths.config.display()
+        );
+    }
     let (usable, skipped): (Vec<RuntimeStatus>, Vec<RuntimeStatus>) = deps
         .detector
         .detect()
@@ -237,12 +244,6 @@ pub(crate) fn run(
     if args.dry_run {
         write!(out, "{text}")?;
         return Ok(exit::OK);
-    }
-    if paths.config.exists() && !args.force {
-        bail!(
-            "configuration already exists at {} (use --force to overwrite, or --dry-run to preview)",
-            paths.config.display()
-        );
     }
     paths.ensure_dirs()?;
     config.save_framed(&paths.config, HEADER, UNATTENDED)?;
