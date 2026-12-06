@@ -636,6 +636,16 @@ impl Service {
     ///
     /// [`Error::Invalid`] when the task already ended.
     pub async fn cancel(&self, id: &TaskId) -> Result<Task, Error> {
+        self.cancel_by(id, "cancelled by the user").await
+    }
+
+    /// [`Service::cancel`] with the reason the task shows, so a cancel by Chef is not
+    /// reported as the user's (#246).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::cancel`].
+    pub async fn cancel_by(&self, id: &TaskId, reason: &str) -> Result<Task, Error> {
         loop {
             let t = self.inner.store.task(id).await?;
             if t.status.is_terminal() {
@@ -655,7 +665,7 @@ impl Service {
                 }
             }
             let change = TaskChange {
-                reason: Some("cancelled by the user".into()),
+                reason: Some(reason.to_owned()),
                 resume_at: None,
             };
             let got = match self
