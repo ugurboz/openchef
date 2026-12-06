@@ -1097,17 +1097,24 @@ async fn pipeline_plans_and_runs_after_approval() {
     let t = s.pipeline(e.run("build it"), false).await.unwrap();
     assert_eq!(t.status, TaskStatus::Planning);
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-    let (past, sub) = s.watch(&t.id, true).await.unwrap();
+    // The run writes the status, then publishes its event: wait for the event (#270).
+    let plan_ready = |ev: &Event| {
+        ev.status.as_deref() == Some("awaiting_approval")
+            && ev
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("Build it (2 steps)"))
+    };
+    let (past, mut sub) = s.watch(&t.id, true).await.unwrap();
+    let mut ready = past.iter().any(plan_ready);
+    while !ready {
+        let ev = tokio::time::timeout(WAIT, sub.rx.recv())
+            .await
+            .expect("the plan-ready event")
+            .expect("the subscription ended");
+        ready = plan_ready(&ev);
+    }
     s.unwatch(&sub);
-    assert!(
-        past.iter()
-            .any(|ev| ev.status.as_deref() == Some("awaiting_approval")
-                && ev
-                    .message
-                    .as_deref()
-                    .is_some_and(|m| m.contains("Build it (2 steps)"))),
-        "the plan-ready event"
-    );
     let d = s.get(&t.id).await.unwrap();
     assert_eq!(
         d.steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
