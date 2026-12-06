@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <img src="docs/assets/demo.gif" width="900" alt="A request to Chef in the OpenChef terminal UI: Chef starts a task, a Claude Code agent implements it, the step is verified and merged, and Chef reports back">
+  <br><sub>One request to Chef: an agent implements it, OpenChef verifies and merges it, Chef reports. A real run on Claude Haiku, sped up.</sub>
+</p>
+
+<p align="center">
   <a href="https://github.com/ugurboz/openchef/actions/workflows/ci.yml"><img src="https://github.com/ugurboz/openchef/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-d97757" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/status-work%20in%20progress-e3b55b" alt="Status: work in progress">
@@ -208,9 +213,23 @@ not.
 - Quota probes read the CLIs' stored logins and call undocumented usage endpoints to show
   how much is left. They are on by default and can be turned off with
   `openchef quota probes off`.
+- What OpenChef protects and what it does not, before you run it overnight:
+  [`docs/security.md`](docs/security.md).
+
+### Normal and sandbox mode
+
+New tasks run in **normal mode** by default: the agents work on your machine as you
+would, within the permission mode and your rules. In **sandbox mode** the agents and
+every verification command run in OpenChef's OS sandbox: they write only in the task's
+worktree and cannot read your private files, and Chef decides their requests within
+those bounds. Switch with `/sandbox` in the TUI, which explains the difference and asks
+before it changes anything; it applies to new tasks only. From the shell, `--sandbox`
+and `--no-sandbox` override the mode for one task. `openchef doctor` says whether this
+machine supports the sandbox.
 
 ## Documentation
 
+- User guide: [`docs/user-guide.md`](docs/user-guide.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
 - Decisions and their reasons: [`docs/decisions/log.md`](docs/decisions/log.md)
 - Roadmap and task cards: [`docs/plan/`](docs/plan/roadmap.md)

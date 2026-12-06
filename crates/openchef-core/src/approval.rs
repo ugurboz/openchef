@@ -113,6 +113,10 @@ pub struct Approval {
     /// Chef decides it first; the user gets it when Chef does not in time (D-046).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chef: bool,
+    /// The user approved it after it was deferred, which queued a deferred turn on its
+    /// task (R7.2, D-052). Set from the store's resume columns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumed: bool,
     /// When it was queued.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,

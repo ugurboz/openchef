@@ -633,13 +633,14 @@ impl Worktree {
         Ok(())
     }
 
-    /// Records the folder as it is now in a commit kept under `refname`, so a restore
-    /// that follows loses nothing; returns the commit.
+    /// Records the folder as it is now in a commit kept under `{refs}/{commit}`, so a
+    /// restore that follows loses nothing; returns the commit. Each snapshot has its
+    /// own ref: a later one never leaves an earlier one to garbage collection (#132).
     ///
     /// # Errors
     ///
     /// When git fails.
-    pub async fn snapshot(&self, message: &str, refname: &str) -> Result<String, Error> {
+    pub async fn snapshot(&self, message: &str, refs: &str) -> Result<String, Error> {
         self.pin_ignore_files().await?;
         self.git.run(&self.path, None, &["add", "--all"]).await?;
         let message = format!("--message={message}");
@@ -653,8 +654,9 @@ impl Worktree {
         ]);
         self.git.run(&self.path, None, &args).await?;
         let sha = self.head().await?;
+        let refname = format!("{refs}/{sha}");
         self.git
-            .run(&self.path, None, &["update-ref", refname, &sha])
+            .run(&self.path, None, &["update-ref", &refname, &sha])
             .await?;
         Ok(sha)
     }
@@ -735,6 +737,51 @@ mod tests {
             }
         }
         out
+    }
+
+    /// #132: each snapshot keeps its own ref, and a reset in the user's folder, which
+    /// would lose changes with no copy kept, is refused.
+    #[tokio::test]
+    async fn snapshots_keep_their_own_refs_and_reset_is_refused_in_place() {
+        let home = tempfile::tempdir().unwrap();
+        let base = env(home.path());
+        let folder = tempfile::tempdir().unwrap();
+        let shadows = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notes.txt"), "one\n").unwrap();
+        let git_dir = shadows.path().join("t1.git");
+        let Tracked::Shadow(wt) = track_with(&base, folder.path(), &git_dir, "openchef/t1", None)
+            .await
+            .unwrap()
+        else {
+            panic!("a small folder is tracked");
+        };
+        let baseline = wt.head().await.unwrap();
+        std::fs::write(folder.path().join("notes.txt"), "two\n").unwrap();
+        let first = wt.snapshot("first", "refs/openchef/undo").await.unwrap();
+        std::fs::write(folder.path().join("notes.txt"), "three\n").unwrap();
+        let second = wt.snapshot("second", "refs/openchef/undo").await.unwrap();
+        assert_ne!(first, second);
+        for sha in [&first, &second] {
+            let kept = wt
+                .git
+                .line(
+                    &wt.path,
+                    &["rev-parse", &format!("refs/openchef/undo/{sha}")],
+                )
+                .await
+                .unwrap();
+            assert_eq!(&kept, sha);
+        }
+        let refused = wt.reset_to(&baseline).await.unwrap_err();
+        assert!(
+            matches!(refused, crate::Error::Invalid(ref m) if m.contains("user's own folder")),
+            "{refused}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("notes.txt")).unwrap(),
+            "three\n",
+            "the folder is left as it was"
+        );
     }
 
     /// D-049: a plain folder is tracked from outside; steps commit, diff and patch

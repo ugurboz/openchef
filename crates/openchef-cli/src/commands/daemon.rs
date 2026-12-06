@@ -170,8 +170,19 @@ async fn stop(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<
             report(out, json, &json!({"running": false}), "daemon not running")?;
             return Ok(exit::OK);
         }
+        // Only a daemon that wrote no token is older than tokens. A token this client
+        // cannot read or that the daemon refuses (an agent in the sandbox) keeps its
+        // error: the tokens keep agents from controlling the daemon (D-048, #194).
+        Err(refused @ openchef_api::Error::OldDaemon { .. }) => {
+            return stop_refusing(out, paths, json, &refused).await;
+        }
         Err(e) => return Err(e.into()),
     };
+    stop_through(out, json, c).await
+}
+
+/// Asks the daemon on `c` to stop and waits until it has.
+async fn stop_through(out: &mut dyn Write, json: bool, c: Client) -> anyhow::Result<i32> {
     let pid = c.daemon.pid;
     let closed = c.closed();
     c.stop().await?;
@@ -187,6 +198,67 @@ async fn stop(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<
         &format!("daemon stopped (pid {pid})"),
     )?;
     Ok(exit::OK)
+}
+
+/// Stops a daemon that wrote no user token (#137): one from before tokens still takes
+/// a connection without a token; otherwise the daemon holding the lock is asked to
+/// stop by signal, and only when this user owns it.
+async fn stop_refusing(
+    out: &mut dyn Write,
+    paths: &Paths,
+    json: bool,
+    refused: &openchef_api::Error,
+) -> anyhow::Result<i32> {
+    if let Ok(c) = Client::dial_without_token(&paths.socket, CLIENT_NAME).await {
+        return stop_through(out, json, c).await;
+    }
+    let pid = match openchef_daemon::Lock::holder(&paths.lock) {
+        Ok(Some(pid)) => pid,
+        Ok(None) => anyhow::bail!(
+            "{refused}; and no daemon holds {}, so there is nothing to stop",
+            paths.lock.display()
+        ),
+        Err(e) => anyhow::bail!(
+            "{refused}; the daemon's pid cannot be read ({e}): stop the openchef process with your system's task manager"
+        ),
+    };
+    if pid == std::process::id() {
+        // Only a daemon run inside this process (tests) can be its own holder.
+        anyhow::bail!("{refused}; the daemon runs in this process, so it is not signalled");
+    }
+    signal_stop(pid, refused)?;
+    let deadline = tokio::time::Instant::now() + STOP_WAIT;
+    while matches!(openchef_daemon::Lock::holder(&paths.lock), Ok(Some(_))) {
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("daemon (pid {pid}) did not stop within {STOP_WAIT:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    report(
+        out,
+        json,
+        &json!({"running": false, "pid": pid}),
+        &format!("daemon stopped (pid {pid}, by signal: it refused this client)"),
+    )?;
+    Ok(exit::OK)
+}
+
+/// Sends the daemon `pid` SIGTERM, which it handles like `daemon stop`.
+#[cfg(unix)]
+fn signal_stop(pid: u32, refused: &openchef_api::Error) -> anyhow::Result<()> {
+    match openchef_procs::terminate_own(pid).context("stop the daemon by signal")? {
+        openchef_procs::Terminate::Sent | openchef_procs::Terminate::NotRunning => Ok(()),
+        openchef_procs::Terminate::OtherUser => anyhow::bail!(
+            "{refused}; the daemon (pid {pid}) belongs to another user, so it was not signalled"
+        ),
+    }
+}
+
+/// Windows keeps the lock file unreadable while the daemon runs, so a pid is never
+/// read there; this is not reached.
+#[cfg(not(unix))]
+fn signal_stop(pid: u32, refused: &openchef_api::Error) -> anyhow::Result<()> {
+    anyhow::bail!("{refused}; stop the openchef process (pid {pid}) with Task Manager")
 }
 
 async fn status(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<i32> {

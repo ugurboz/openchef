@@ -268,13 +268,13 @@ fn start_daemon(
                             move |t: &Task,
                                   a: &Agent,
                                   _: openchef_core::AttemptRole,
-                                  granted: Option<&Approval>| {
+                                  granted: Option<&openchef_store::Resume>| {
                                 Ok(spec(Arc::new(Queued {
                                     service: Arc::clone(&late),
                                     task: t.id.clone(),
                                     agent: a.name.clone(),
                                     unattended: t.unattended,
-                                    granted: granted.map(|g| (g.tool.clone(), g.summary.clone())),
+                                    granted: granted.map(|g| (g.approval.tool.clone(), g.approval.summary.clone())),
                                 })))
                             },
                         )
@@ -310,7 +310,9 @@ fn start_daemon(
                     .await?;
                     *quota_slot.lock().unwrap() = Some(quota.clone());
                     let stopping = service.clone();
+                    let chat = openchef_daemon::Chat::new(service.clone());
                     let mut methods = service_methods(service);
+                    methods.extend(openchef_daemon::chat_methods(chat.clone(), fake_chef(chat)));
                     methods.extend(quota_methods(quota.clone(), Arc::new(|_| None)));
                     Ok(Services {
                         methods,
@@ -339,6 +341,19 @@ fn start_daemon(
         });
     });
     (shutdown, thread)
+}
+
+/// Chef for these tests: answers every message in its conversation, as `say` would.
+fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
+    Arc::new(move |said| {
+        let chat = chat.clone();
+        Box::pin(async move {
+            let text = format!("chef heard: {}", said.text);
+            chat.chef_said(said.conversation, &text, Vec::new())
+                .await
+                .unwrap();
+        })
+    })
 }
 
 /// Waits until the daemon accepts a connection. The socket file alone is not enough:
@@ -585,6 +600,10 @@ fn deferred_lists_and_rejects() {
     }]);
     let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "hang"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
+    assert!(
+        err.lines().any(|l| l.starts_with("hint: add --sandbox")),
+        "R7.5: one line recommends the sandbox: {err}"
+    );
     let id = task_id_from(&out);
     let deadline = Instant::now() + Duration::from_secs(10);
     while e.claude.turns().is_empty() {
@@ -816,6 +835,78 @@ fn daemon_status_and_stop() {
         "stop: {err}\n{out}"
     );
     thread.join().unwrap(); // the daemon ended by itself
+}
+
+/// #137: a daemon that answers but wrote no user token is named as an older OpenChef,
+/// with the way out; `daemon stop` then never signals a process it must not.
+#[test]
+fn a_daemon_without_a_token_is_named_as_older() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    let (shutdown, thread) = start_daemon(
+        &paths,
+        &FakeRuntime::new("claude", []),
+        None,
+        &QuotaSlot::default(),
+    );
+    wait_for_socket(&paths);
+    std::fs::remove_file(&paths.token).unwrap();
+    let (code, _, err) = cli_with(&deps, &["daemon", "status"]);
+    assert!(
+        code != exit::OK
+            && err.contains("from an older OpenChef")
+            && err.contains("openchef daemon stop"),
+        "status: {err}"
+    );
+    // This daemon wants a token and runs in the test's own process: stop refuses
+    // rather than signal it.
+    let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+    assert!(
+        code != exit::OK && err.contains("from an older OpenChef"),
+        "stop: {err}"
+    );
+    shutdown.cancel();
+    thread.join().unwrap();
+}
+
+/// #194: a token this client cannot read (as for an agent in the sandbox) is refused,
+/// and `daemon stop` keeps that error instead of stopping the daemon another way.
+#[cfg(unix)]
+#[test]
+fn stop_with_an_unreadable_token_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    let (shutdown, thread) = start_daemon(
+        &paths,
+        &FakeRuntime::new("claude", []),
+        None,
+        &QuotaSlot::default(),
+    );
+    wait_for_socket(&paths);
+    let mode = |m: u32| {
+        std::fs::set_permissions(&paths.token, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o000);
+    // root reads any file: there is nothing to refuse then.
+    if std::fs::read(&paths.token).is_err() {
+        let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+        assert!(
+            code != exit::OK
+                && err.contains("cannot read the daemon token")
+                && !err.contains("signal"),
+            "stop: {err}"
+        );
+    }
+    mode(0o600);
+    let (code, out, err) = cli_with(&deps, &["daemon", "status"]);
+    assert_eq!(code, exit::OK, "the daemon still answers: {out}{err}");
+    shutdown.cancel();
+    thread.join().unwrap();
 }
 
 impl CliEnv {
@@ -1272,6 +1363,28 @@ fn sandbox_is_refused_without_a_sandbox() {
     assert_eq!(e.claude.remaining(), 0);
     let (_, list, _) = e.cli(&["status", "--all"]);
     assert!(!list.contains("anything"), "no task was created:\n{list}");
+}
+
+/// D-067: `[sandbox] default = true` makes `run` sandboxed without the flag (refused by
+/// this daemon, which cannot sandbox); `--sandbox` and `--no-sandbox` together are a
+/// usage error.
+#[test]
+fn sandbox_mode_comes_from_the_config() {
+    let e = CliEnv::new();
+    let paths = Paths::in_home(&e.deps.home.clone().unwrap()).unwrap();
+    paths.ensure_dirs().unwrap();
+    std::fs::write(
+        &paths.config,
+        "[pools.p]\nprovider = \"anthropic\"\nbilling = \"subscription\"\n\
+         [agents.opus]\nruntime = \"claude\"\npool = \"p\"\ntier = \"frontier\"\n\
+         [sandbox]\ndefault = true\n",
+    )
+    .unwrap();
+    let (code, out, err) = e.cli(&["run", "anything"]);
+    assert_ne!(code, exit::OK, "{out}");
+    assert!(err.contains("cannot sandbox"), "{err}");
+    let (code, _, err) = e.cli(&["run", "--sandbox", "--no-sandbox", "anything"]);
+    assert_eq!(code, exit::USAGE, "{err}");
 }
 
 fn plan_json(titles: &[&str]) -> String {
@@ -2117,5 +2230,30 @@ fn tui_approves_a_plan() {
             .lines()
             .iter()
             .any(|l| l.to_string().contains("✔ done"))
+    );
+}
+
+/// R7.O6: `openchef chat` says one thing in the folder's latest conversation and
+/// prints Chef's answer; the next message continues the same conversation.
+#[test]
+fn chat_prints_chefs_answer() {
+    let e = CliEnv::new();
+    let (code, out, err) = e.cli(&["chat", "add", "a", "dark", "mode"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (exit::OK, "chef heard: add a dark mode\n"),
+        "{err}"
+    );
+    let (code, out, err) = e.cli(&["chat", "--json", "dark by default"]);
+    assert_eq!(code, exit::OK, "{err}");
+    let m: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(m["role"], "chef");
+    assert_eq!(m["text"], "chef heard: dark by default");
+    let first = m["conversation"].clone();
+    let (_, out, _) = e.cli(&["chat", "--json", "and a toggle"]);
+    let m: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        m["conversation"], first,
+        "the latest conversation continues"
     );
 }

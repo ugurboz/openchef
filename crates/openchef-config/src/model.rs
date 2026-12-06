@@ -187,6 +187,16 @@ pub struct Config {
     pub workspace: Workspace,
     /// The supervising agent (`[chef]`, D-046).
     pub chef: Chef,
+    /// Normal or sandbox mode for new tasks (`[sandbox]`, D-067).
+    pub sandbox: Sandbox,
+}
+
+/// `[sandbox]` (D-067): whether new tasks run in OpenChef's OS sandbox.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sandbox {
+    /// Sandbox mode: new tasks run in the sandbox. Off (normal mode) unless set; the TUI
+    /// changes it only through `/sandbox`, with a confirmation.
+    pub default: bool,
 }
 
 /// `[chef]`: the supervising agent (D-046). Durations are seconds.
@@ -405,7 +415,13 @@ impl Config {
 
     /// [`Config::save`] with a comment block (or any text) written before the TOML.
     pub fn save_with_header(&self, path: &Path, header: &str) -> Result<(), Error> {
-        let text = format!("{header}{}", self.to_toml()?);
+        self.save_framed(path, header, "")
+    }
+
+    /// [`Config::save`] with text before and after the TOML, e.g. a commented table
+    /// for the user to fill in. The caller makes sure the whole still parses.
+    pub fn save_framed(&self, path: &Path, header: &str, footer: &str) -> Result<(), Error> {
+        let text = format!("{header}{}{footer}", self.to_toml()?);
         crate::paths::write_private_atomic(path, text.as_bytes())
     }
 }

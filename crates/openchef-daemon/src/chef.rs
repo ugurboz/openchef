@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use openchef_core::ChefMoveKind;
 use openchef_engine::{Agent, DynSession, Event, EventKind, Runtimes, Sink};
 use openchef_quota::Health;
 use openchef_runtime::{BoxFuture, EventBody, SessionSpec, TurnInput};
@@ -27,6 +28,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Commands queued for the actor; events beyond this are dropped (they only trigger).
+mod waits;
+
 const QUEUE: usize = 1024;
 /// How often stalls and the heartbeat are checked.
 const TICK: Duration = Duration::from_secs(1);
@@ -103,6 +106,8 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// Records that Chef moved from `from` to `to`, for the reports (#167).
+    fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str);
     /// The next cheaper model on `agent`'s pool that may be Chef (D-063).
     fn cheaper(&self, agent: &Agent) -> Option<Agent>;
 }
@@ -345,6 +350,7 @@ impl Chef {
             tools: BTreeMap::new(),
             attempts: BTreeMap::new(),
             stalled: BTreeSet::new(),
+            user_waits: waits::UserWaits::default(),
             last_turn: None,
             rechecked: None,
             stop: CancellationToken::new(),
@@ -448,18 +454,19 @@ fn triggers(ev: &Event) -> bool {
         | EventKind::AttemptEnded
         | EventKind::StepStarted
         | EventKind::StepFinished
-        | EventKind::Stagnated => true,
+        | EventKind::Stagnated
+        // Requests and decisions: Chef decides its own (D-046) and tells the user
+        // about theirs (#172).
+        | EventKind::ApprovalRequested
+        | EventKind::ApprovalDecided => true,
         EventKind::Agent => matches!(
             ev.runtime.as_ref().map(|r| &r.body),
             Some(EventBody::ToolCall(_))
         ),
-        // A request routed to Chef (D-046) is a trigger of its own.
-        EventKind::ApprovalRequested => ev.approval.as_ref().is_some_and(|a| a.chef),
         EventKind::TaskStatus
         | EventKind::VerifyStarted
         | EventKind::VerifyFinished
         | EventKind::Notice
-        | EventKind::ApprovalDecided
         | EventKind::ReviewStarted
         | EventKind::ReviewFinished
         | EventKind::CouncilStarted
@@ -514,6 +521,8 @@ struct Actor {
     attempts: BTreeMap<i64, (String, String)>,
     /// Attempts already reported as stalled; cleared when they speak again.
     stalled: BTreeSet<i64>,
+    /// The user's open requests, told in the conversation (#172).
+    user_waits: waits::UserWaits,
     last_turn: Option<Instant>,
     /// When Chef last checked whether to move to another agent.
     rechecked: Option<Instant>,
@@ -619,6 +628,9 @@ impl Actor {
                 }
             }
             EventKind::ApprovalRequested => {
+                if let Some(a) = ev.approval.as_ref() {
+                    self.user_waits.requested(a, Instant::now());
+                }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
                     self.want(format!(
                         "request {} waits for your decision: task {} {} {}",
@@ -629,11 +641,15 @@ impl Actor {
                     ));
                 }
             }
+            EventKind::ApprovalDecided => {
+                if let Some(a) = ev.approval.as_ref() {
+                    self.user_waits.decided(a.id);
+                }
+            }
             EventKind::TaskStatus
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
             | EventKind::Notice
-            | EventKind::ApprovalDecided
             | EventKind::ReviewStarted
             | EventKind::ReviewFinished
             | EventKind::CouncilStarted
@@ -655,6 +671,12 @@ impl Actor {
 
     /// Stalls and the heartbeat; nothing while no attempt runs.
     fn tick(&mut self) {
+        for line in self
+            .user_waits
+            .due(Instant::now(), time::OffsetDateTime::now_utc())
+        {
+            self.tell(&line);
+        }
         if self.attempts.is_empty() {
             return;
         }
@@ -821,6 +843,10 @@ impl Actor {
                     agent.name,
                     agent.model.as_deref().unwrap_or(&agent.runtime)
                 );
+                if let Some(from) = &self.agent {
+                    self.kitchen
+                        .moved(ChefMoveKind::Successor, from, &agent, why);
+                }
                 if self.summary.is_none() {
                     self.summary = self.status.note.clone();
                 }
@@ -910,11 +936,20 @@ impl Actor {
         if !same_pool && free <= self.settings.reserve {
             return None;
         }
+        let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
         if agent == home && self.away {
             self.away = false;
             self.tell(&format!("{} is back as Chef.", agent.name));
+            if let Some(from) = &self.agent {
+                self.kitchen
+                    .moved(ChefMoveKind::BackHome, from, &agent, &why);
+            }
         } else if agent != home {
             self.away = true;
+            if let Some(from) = &self.agent {
+                self.kitchen
+                    .moved(ChefMoveKind::LadderStep, from, &agent, &why);
+            }
         }
         self.opener(agent).ok()
     }
@@ -1362,6 +1397,29 @@ impl Kitchen for DaemonKitchen {
             s.release_chef_all();
         }
     }
+
+    fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str) {
+        let Some(service) = self.service.get().cloned() else {
+            return;
+        };
+        let (from, to, why) = (label(from), label(to), why.to_owned());
+        drop(tokio::spawn(async move {
+            if let Err(e) = service.chef_moved(kind, &from, &to, &why).await {
+                use std::io::Write as _;
+                // The daemon log is best effort; the conversations heard the move.
+                let _logged = writeln!(std::io::stderr(), "chef: move not recorded: {e}");
+            }
+        }));
+    }
+}
+
+/// An agent as a report names it: `name (model, effort)`.
+fn label(a: &Agent) -> String {
+    let model = a.model.as_deref().unwrap_or(&a.runtime);
+    match a.effort {
+        Some(e) => format!("{} ({model}, {e})", a.name),
+        None => format!("{} ({model})", a.name),
+    }
 }
 
 /// Delivers every event to several sinks (quota tracking and Chef).
@@ -1416,6 +1474,10 @@ pub(crate) struct Hands {
     pub(crate) auto_start: bool,
     /// `[chef] merge`: whether merging needs the user's yes (R7.O2).
     pub(crate) merge: openchef_config::MergePolicy,
+    /// `config.toml`, read at each `start_task` for `[sandbox] default` (D-067): the
+    /// user's `/sandbox` switch applies to Chef's next task without a restart. `None`
+    /// is normal mode.
+    pub(crate) config_file: Option<std::path::PathBuf>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1459,6 +1521,19 @@ fn task_of(tool: &str, a: &Args) -> Result<openchef_core::TaskId, String> {
 type Service = openchef_engine::service::Service;
 
 impl Hands {
+    /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
+    /// the file does not load (the daemon reports its problems itself).
+    async fn sandbox_mode(&self) -> bool {
+        let Some(path) = self.config_file.clone() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            openchef_config::Config::load(&path).is_ok_and(|c| c.sandbox.default)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// Runs one tool call; a refusal is a result Chef reads, not an error.
     pub(crate) async fn act(
         &self,
@@ -1525,7 +1600,7 @@ impl Hands {
                 Ok("the user was notified".to_owned())
             }
             "say" => self.say(&s, &me, &a).await,
-            "start_task" => start_task(&s, &me, &a).await,
+            "start_task" => start_task(&s, &me, &a, self.sandbox_mode().await).await,
             "task_status" => task_status(&s, &a).await,
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
@@ -1697,7 +1772,7 @@ async fn consent(
 
 /// `start_task`: a task in the conversation's project; the service and the router check
 /// it as they check the user's, and a refusal goes back to Chef.
-async fn start_task(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+async fn start_task(s: &Service, me: &str, a: &Args, sandbox: bool) -> Result<String, String> {
     const TOOL: &str = "start_task";
     let conversation = a.conversation.ok_or("start_task needs a conversation")?;
     let why = text_of(TOOL, "reason", a.reason.as_deref())?;
@@ -1715,6 +1790,7 @@ async fn start_task(s: &Service, me: &str, a: &Args) -> Result<String, String> {
         agent: a.agent.clone().filter(|a| !a.is_empty()),
         importance: parsed("importance", a.importance.as_deref())?,
         mode: parsed("mode", a.mode.as_deref())?,
+        sandbox,
         ..openchef_engine::service::RunRequest::default()
     };
     let task = match a.kind.as_deref() {
@@ -1844,7 +1920,9 @@ async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, St
     let (order, note) = match tool {
         "message" => {
             let text = text_of(tool, "text", a.text.as_deref())?;
-            (openchef_engine::Order::Message(text.clone()), text)
+            let why = text_of(tool, "reason", a.reason.as_deref())?;
+            let note = format!("{text} (reason: {why})");
+            (openchef_engine::Order::Message(text), note)
         }
         "restart" => {
             let why = text_of(tool, "reason", a.reason.as_deref())?;
@@ -1923,7 +2001,7 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use openchef_core::{Effort, TaskId};
+    use openchef_core::{ChefMoveKind, Effort, TaskId};
     use openchef_engine::{Agent, DynRuntime, Event, EventKind, Runtimes, Sink};
     use openchef_fake::{FakeRuntime, Turn};
     use openchef_quota::Health;
@@ -1950,6 +2028,8 @@ pub(crate) mod tests {
         told: Arc<Mutex<Vec<(i64, String)>>>,
         /// A pool that ran out, whatever `room` says for the others.
         empty: Arc<Mutex<Option<String>>>,
+        /// Chef's moves: kind, from, to.
+        moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
     }
 
     fn chef_agent(name: &str, pool: &str) -> Agent {
@@ -1981,6 +2061,13 @@ pub(crate) mod tests {
 
         fn announce(&self, conversation: i64, text: String) {
             self.told.lock().unwrap().push((conversation, text));
+        }
+
+        fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, _why: &str) {
+            self.moves
+                .lock()
+                .unwrap()
+                .push((kind, from.name.clone(), to.name.clone()));
         }
 
         fn cheaper(&self, agent: &Agent) -> Option<Agent> {
@@ -2038,6 +2125,7 @@ pub(crate) mod tests {
         heir: Arc<Mutex<Result<Agent, String>>>,
         told: Arc<Mutex<Vec<(i64, String)>>>,
         empty: Arc<Mutex<Option<String>>>,
+        moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
         task: TaskId,
     }
 
@@ -2055,6 +2143,7 @@ pub(crate) mod tests {
         let heir = Arc::new(Mutex::new(Err("no successor configured".to_owned())));
         let told = Arc::new(Mutex::new(Vec::new()));
         let empty = Arc::new(Mutex::new(None));
+        let moves = Arc::new(Mutex::new(Vec::new()));
         let kitchen = TestKitchen {
             dir: tempfile::tempdir().unwrap(),
             whys: Arc::clone(&whys),
@@ -2064,6 +2153,7 @@ pub(crate) mod tests {
             heir: Arc::clone(&heir),
             told: Arc::clone(&told),
             empty: Arc::clone(&empty),
+            moves: Arc::clone(&moves),
         };
         Rig {
             chef: Chef::start(Arc::new(kitchen), runtimes, settings),
@@ -2075,6 +2165,7 @@ pub(crate) mod tests {
             heir,
             told,
             empty,
+            moves,
             task: TaskId::generate().unwrap(),
         }
     }
@@ -2195,6 +2286,11 @@ pub(crate) mod tests {
                 .starts_with("gem (opus) took over as Chef: claude-max ran out"),
             "{told:?}"
         );
+        // #167: the move is recorded for the reports too.
+        assert_eq!(
+            *r.moves.lock().unwrap(),
+            [(ChefMoveKind::Successor, "chef".into(), "gem".into())]
+        );
         r.chef.stop().await;
     }
 
@@ -2257,6 +2353,22 @@ pub(crate) mod tests {
         );
         let told = r.told.lock().unwrap().clone();
         assert_eq!(told, [(4, "chef is back as Chef.".to_owned())]);
+        // #167: each step down and the way back are recorded for the reports.
+        let kinds: Vec<(ChefMoveKind, String)> = r
+            .moves
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, _, to)| (*k, to.clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (ChefMoveKind::LadderStep, "chef".into()),
+                (ChefMoveKind::LadderStep, "cheap".into()),
+                (ChefMoveKind::BackHome, "chef".into()),
+            ]
+        );
         r.chef.stop().await;
     }
 
@@ -2637,6 +2749,7 @@ pub(crate) mod tests {
                 chat: Some(crate::chat::Chat::new(s.clone())),
                 auto_start: false,
                 merge: openchef_config::MergePolicy::Auto,
+                config_file: None,
             };
             Self {
                 _dir: dir,
@@ -2801,16 +2914,24 @@ pub(crate) mod tests {
         theirs.await.unwrap();
 
         let (late, waiting) = d.ask(ApprovalKind::Command, true).await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        // Past Chef's 2 s window the request is handed to the user: wait for that, not
+        // for a fixed time a loaded runner may overrun (#187).
         let open = openchef_store::ApprovalFilter {
             pending: true,
             ..openchef_store::ApprovalFilter::default()
         };
-        let now = d.s.approvals(open).await.unwrap();
-        assert!(
-            now.iter().any(|a| a.id == late && !a.chef),
-            "handed to the user: {now:?}"
-        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let now = d.s.approvals(open.clone()).await.unwrap();
+            if now.iter().any(|a| a.id == late && !a.chef) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "handed to the user: {now:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let too_late = d
             .hands
             .act("approve", json!({"request": late, "reason": "fine"}))
@@ -2911,6 +3032,36 @@ pub(crate) mod tests {
                 .await
                 .refused
         );
+        d.close().await;
+    }
+
+    /// D-067: with `[sandbox] default` on, Chef's tasks are sandboxed too; this daemon
+    /// cannot sandbox, so the task is refused rather than run on the host.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_starts_tasks_in_the_users_mode() {
+        use serde_json::json;
+        let mut d = Desk::open().await;
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        std::fs::write(
+            &config,
+            "[pools.p]\nprovider = \"anthropic\"\nbilling = \"subscription\"\n\
+             [agents.opus]\nruntime = \"claude\"\npool = \"p\"\ntier = \"frontier\"\n\
+             [sandbox]\ndefault = true\n",
+        )
+        .unwrap();
+        d.hands.config_file = Some(config);
+        let other = home.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (conv, _) = d.s.user_said(&other, None, "add a page").await.unwrap();
+        let r = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": conv.id, "prompt": "add a page", "kind": "run", "reason": "small"}),
+            )
+            .await;
+        assert!(r.refused && r.text.contains("cannot sandbox"), "{r:?}");
         d.close().await;
     }
 
@@ -3054,11 +3205,20 @@ pub(crate) mod tests {
             )
             .await;
         assert!(ghost.refused && ghost.text.contains("ghost"), "{ghost:?}");
-        let told = d
+        // #107: a message needs a reason, as Chef's other tools do.
+        let bare = d
             .hands
             .act(
                 "message",
                 json!({"task": task, "attempt": attempt, "text": "run the tests first"}),
+            )
+            .await;
+        assert!(bare.refused && bare.text.contains("reason"), "{bare:?}");
+        let told = d
+            .hands
+            .act(
+                "message",
+                json!({"task": task, "attempt": attempt, "text": "run the tests first", "reason": "it skipped them"}),
             )
             .await;
         assert!(!told.refused, "{told:?}");
@@ -3079,16 +3239,19 @@ pub(crate) mod tests {
         assert!(ghost_heir.refused, "{ghost_heir:?}");
         let actions = d.actions().await;
         assert_eq!(
-            actions[3..],
+            actions[4..],
             [
-                format!("message: attempt {attempt}: run the tests first"),
+                format!(
+                    "message: attempt {attempt}: run the tests first (reason: it skipped them)"
+                ),
                 "cancel: loops forever".to_owned()
             ]
         );
         assert!(
             actions[0].starts_with("edit_plan: refused: ")
                 && actions[1] == "set_mode: refused: unknown tool set_mode"
-                && actions[2].starts_with("reassign: refused: "),
+                && actions[2].starts_with("reassign: refused: ")
+                && actions[3].starts_with("message: refused: "),
             "refused calls are recorded too: {actions:?}"
         );
         let kept: Vec<String> =
@@ -3105,6 +3268,7 @@ pub(crate) mod tests {
                 "chef edit_plan",
                 "chef set_mode",
                 "chef reassign",
+                "chef message",
                 "chef message",
                 "chef cancel"
             ],

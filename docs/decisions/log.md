@@ -1684,3 +1684,50 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   factor (`spared_for_you`). `spare_below` must not be below `reserve`.
 - **Consequences:** with other CLIs configured, workers drift to them before Chef's
   pool runs low; with Chef's CLI alone nothing changes until the reserve.
+
+## D-066 — Sandbox defaults: a hint, not a refusal; no separate path for writes outside
+*2026-12-03 · R7.5 (#119)*
+
+- **Context:** §21.3 makes the sandbox "recommended by `openchef init`; required for
+  unattended `bypassPermissions`" and says writes outside the worktree are routine
+  denials inside it, not deferrals. Three details are open: how `pipeline
+  --unattended` without `--sandbox` recommends it, how init writes `[unattended]`, and
+  which requests count as such writes.
+- **Options:** recommendation: (a) refuse; (b) a line on stdout; (c) a line on stderr.
+  Init: (d) leave `[unattended]` out; (e) write it empty with commented examples.
+  Writes: (f) the existing rules only: the workspace invariant refuses a file tool's
+  write outside the workspace for every task, and a command is judged by its risk
+  class; (g) in a sandboxed unattended task, also refuse any command whose known
+  written paths (redirections, known arguments) leave the workspace, before its class.
+- **Challenge:** (a) is what the architecture rejects: the sandbox is optional (G5) and
+  unavailable on some kernels. (b) breaks `--json` and scripts that read the task id
+  from the first line. (d) leaves users to find the syntax. (g) was built first, but
+  once the workspace invariant landed it only adds commands with a known outside
+  write: a second classifier path (~200 lines) for a request that, deferred, costs
+  one queue entry the user can deny in the morning, and that the OS sandbox blocks
+  anyway if approved.
+- **Decision:** (c), (e), (f). File tools outside the workspace are denied by
+  `invariant: workspace`; such a command stays critical and is deferred.
+- **Consequences:** no sandbox-specific approver path. Revisit (g) if overnight reports
+  show the deferred queue filling with sandbox-blocked writes. The overnight e2e runs
+  inside the real sandbox on macOS, Linux (when Landlock is enforced) and Windows, with
+  a test helper bin in the daemon crate; its critical step is a network command
+  (`git push` is refused by the git invariant).
+
+## D-067 — Normal and sandbox mode: switched through `/sandbox` only, with a confirmation
+*2026-12-06 · maintainer decision (#237)*
+
+- **Context:** only the CLI flag `--sandbox` put a task in the OS sandbox; the TUI had
+  no way to, and Chef's tasks never were. Switching changes where agents may write, what
+  they may read and who decides their requests, all at once.
+- **Decision:** one mode for new tasks, `[sandbox] default` in `config.toml`, **normal**
+  (off) unless set. The TUI changes it only through `/sandbox`: a box that compares the
+  two modes and asks `1. Yes, switch` / `2. No, keep` with **No** first (`esc` is No,
+  keys typed just before it opened are dropped). There is **no key binding**, and
+  `/settings` shows the mode read-only. The mode applies to **new tasks only**; running
+  tasks finish in the mode they started in. Where the sandbox does not work (`sandbox/
+  check`), the box says why and offers only `esc`. Every task the TUI starts and every
+  task Chef starts (`start_task` reads the file at each call) takes the mode;
+  `run`/`pipeline` take it too, with `--sandbox` / `--no-sandbox` to override.
+- **Consequences:** the status line always shows the mode. A sandboxed task on a
+  machine that cannot sandbox is still refused, never run on the host (§21.3).

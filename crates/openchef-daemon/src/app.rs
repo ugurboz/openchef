@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openchef_config::{Config, Paths, Phase};
-use openchef_core::{APPROVAL_TIMEOUT, Approval, AttemptRole, Backend, Task};
+use openchef_core::{APPROVAL_TIMEOUT, AttemptRole, Backend, Task};
 use openchef_engine::service::{Deps, Service};
 use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Runtimes, SpecFor};
 use openchef_runtime::agy::{AgyOptions, AgyRuntime};
@@ -128,8 +128,14 @@ async fn services(
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
         agents: cfg.agents.keys().cloned().collect(),
+        config_file: Some(paths.config.clone()),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    methods.extend(crate::sandbox::check_methods(|| {
+        openchef_sandbox::check()
+            .map(|s| format!("{}: {}", s.mechanism, s.detail))
+            .map_err(|e| e.to_string())
+    }));
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {
@@ -313,7 +319,7 @@ fn build(
         chef_ready: chef.ready(),
     };
     let spec_for: SpecFor = Arc::new(
-        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&Approval>| {
+        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&openchef_store::Resume>| {
             session.spec(t, a, role, granted)
         },
     );
@@ -409,7 +415,7 @@ impl SessionDeps {
         t: &Task,
         a: &Agent,
         role: AttemptRole,
-        granted: Option<&Approval>,
+        granted: Option<&openchef_store::Resume>,
     ) -> Result<SessionSpec, String> {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
@@ -544,6 +550,9 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
 }
 
 #[cfg(test)]
+mod overnight_e2e;
+
+#[cfg(test)]
 mod unattended_e2e;
 
 #[cfg(test)]
@@ -594,6 +603,7 @@ mod tests {
             unattended: openchef_config::Unattended::default(),
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
+            sandbox: openchef_config::Sandbox::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

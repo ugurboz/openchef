@@ -8,7 +8,7 @@ use openchef_api::{
     TaskDetail, TaskWire, WatchEnded, WatchParams, finished, friendly,
 };
 use openchef_config::Paths;
-use openchef_core::{AttemptRole, AttemptStatus, TaskStatus};
+use openchef_core::{AttemptRole, AttemptStatus, PermissionMode, TaskStatus};
 use openchef_engine::{Event, EventKind};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -35,7 +35,7 @@ fn api(e: &openchef_api::Error) -> anyhow::Error {
 
 /// Dials the daemon. With `deps` (commands that start work) a daemon that is not
 /// running is started first.
-async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
+pub(crate) async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
     match Client::dial(&paths.socket, CLIENT_NAME).await {
         Err(openchef_api::Error::NotRunning) if deps.is_some() => {}
         other => return other.map_err(Into::into),
@@ -46,6 +46,34 @@ async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
     }
     Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
 }
+
+/// Whether the task runs in the sandbox (D-067): `--sandbox` or `--no-sandbox`, else
+/// `[sandbox] default` (normal mode when the file does not load; the daemon reports
+/// that file's problems itself).
+pub(crate) fn sandbox_mode(paths: &Paths, args: &RunArgs) -> bool {
+    if args.sandbox || args.no_sandbox {
+        return args.sandbox;
+    }
+    openchef_config::Config::load(&paths.config).is_ok_and(|c| c.sandbox.default)
+}
+
+/// The one-line recommendation for `--unattended` without `--sandbox` (§21.3, R7.5),
+/// on stderr so the output and `--json` stay clean. With `bypassPermissions` the
+/// daemon refuses the task instead, so the line would only repeat its error.
+pub(crate) fn recommend_sandbox(err: &mut dyn Write, args: &RunArgs) -> anyhow::Result<()> {
+    let bypass = args
+        .permission_mode
+        .as_deref()
+        .and_then(|m| m.parse::<PermissionMode>().ok())
+        == Some(PermissionMode::BypassPermissions);
+    if args.unattended && !args.sandbox && !bypass {
+        writeln!(err, "{SANDBOX_HINT}")?;
+    }
+    Ok(())
+}
+
+/// What `recommend_sandbox` prints.
+pub(crate) const SANDBOX_HINT: &str = "hint: add --sandbox to unattended work:      the agents then cannot write outside the worktree or read your private files";
 
 pub(crate) fn run(
     out: &mut dyn Write,

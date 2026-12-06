@@ -4,7 +4,7 @@ expression: "tail(screen(&app, 120, 24))"
 ---
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ⏸ plan mode (shift+tab) · team (ctrl+t)   ←→ agent · enter full · tab tasks · esc input
+ ⏸ plan mode (shift+tab) · team (ctrl+t) · normal   ↑↓ agent · enter board · tab tasks · esc chat
  ◉ Chef — · grid · 3 agents
