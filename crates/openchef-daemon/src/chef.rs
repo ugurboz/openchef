@@ -73,15 +73,16 @@ and tell the user. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \
-message, restart or reassign a running implementer attempt, cancel a task, edit a \
-plan awaiting approval, notify the user, and nominate your successor; use them only \
+message, restart or reassign a running implementer attempt, cancel a task you \
+started, edit a plan awaiting approval, notify the user, and nominate your successor; use them only \
 when clearly needed and give a one-sentence reason. The office runs on a fixed quota \
 budget: when it is spent all work stops, and every wasted turn is time taken from the \
 user's work. Use quota perfectly: give each task to the cheapest agent that can do it \
 well, keep strong models for hard work, keep every CLI with quota busy in parallel \
 within its limits, stop a looping or stalled attempt early, and keep your own turns \
-short. You cannot change permissions, \
-rules or budgets. Answer a digest without user messages in at most three short \
+short. A task with started_by user is the \
+user's own request: help it along, never cancel it, and leave refusing its requests to \
+the user. You cannot change permissions, rules or budgets. Answer a digest without user messages in at most three short \
 lines: what you see and what you did. Be brief.";
 
 /// What Chef needs from the daemon. The daemon implements it over the service, the
@@ -1170,6 +1171,7 @@ pub(crate) fn task_view(
         .collect();
     serde_json::json!({
         "task": t.id.to_string(),
+        "started_by": if started_by_chef(&d.chef) { "chef" } else { "user" },
         "status": t.status.to_string(),
         "reason": t.reason,
         "step": step,
@@ -1767,7 +1769,15 @@ impl Hands {
                     task_of(tool, &a)?,
                     text_of(tool, "reason", a.reason.as_deref())?,
                 );
-                s.cancel(&id).await.map_err(|e| e.to_string())?;
+                if !chef_started(&s, &id).await? {
+                    return Err(format!(
+                        "task {id} was started by the user; only the user cancels it: \
+                         tell them with say or notify_user"
+                    ));
+                }
+                s.cancel_by(&id, &format!("cancelled by Chef: {why}"))
+                    .await
+                    .map_err(|e| e.to_string())?;
                 record(s.chef_action(&id, &me, tool, &why).await);
                 Ok(format!("task {id} cancelled"))
             }
@@ -1784,7 +1794,7 @@ impl Hands {
                 Ok("the user was notified".to_owned())
             }
             "say" => self.say(&s, &me, &a).await,
-            "start_task" => start_task(&s, &me, &a, self.sandbox_mode().await).await,
+            "start_task" => start_task(&s, &me, &a, self.sandbox_mode().await, &self.agents).await,
             "task_status" => task_status(&s, &a).await,
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
@@ -1999,8 +2009,21 @@ fn spent_consent(actions: &[openchef_store::ChefActionRow]) -> Option<i64> {
 
 /// `start_task`: a task in the conversation's project; the service and the router check
 /// it as they check the user's, and a refusal goes back to Chef.
-async fn start_task(s: &Service, me: &str, a: &Args, sandbox: bool) -> Result<String, String> {
+async fn start_task(
+    s: &Service,
+    me: &str,
+    a: &Args,
+    sandbox: bool,
+    agents: &[String],
+) -> Result<String, String> {
     const TOOL: &str = "start_task";
+    let agent = a.agent.clone().filter(|a| !a.is_empty());
+    if let Some(name) = agent.as_deref().filter(|n| !agents.iter().any(|a| a == n)) {
+        return Err(format!(
+            "start_task: agent {name:?} is not configured; use one of: {}",
+            agents.join(", ")
+        ));
+    }
     let conversation = a.conversation.ok_or("start_task needs a conversation")?;
     let why = text_of(TOOL, "reason", a.reason.as_deref())?;
     let prompt = a.prompt.as_deref().map_or("", str::trim);
@@ -2014,7 +2037,7 @@ async fn start_task(s: &Service, me: &str, a: &Args, sandbox: bool) -> Result<St
     let req = openchef_engine::service::RunRequest {
         prompt: prompt.to_owned(),
         dir: conv.folder.clone(),
-        agent: a.agent.clone().filter(|a| !a.is_empty()),
+        agent,
         importance: parsed("importance", a.importance.as_deref())?,
         mode: parsed("mode", a.mode.as_deref())?,
         sandbox,
@@ -2118,6 +2141,22 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
     if !req.chef {
         return Err(format!("request {id} is the user's to decide"));
     }
+    // #246: Chef never refuses the user's own task on its own; the user decides.
+    if tool == "deny" && !chef_started(s, &req.task_id).await? {
+        s.hand_over(id).await.map_err(|e| e.to_string())?;
+        record(
+            s.chef_action(
+                &req.task_id,
+                me,
+                tool,
+                &format!("request {id}: handed to the user (their task): {why}"),
+            )
+            .await,
+        );
+        return Ok(format!(
+            "request {id} is on a task the user started: it went to the user to decide"
+        ));
+    }
     let (status, done) = if tool == "approve" {
         (openchef_core::ApprovalStatus::Allowed, "allowed")
     } else {
@@ -2136,6 +2175,17 @@ async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, S
             .await,
     );
     Ok(format!("request {id} {done}"))
+}
+
+/// Whether Chef started `task` with `start_task`; every other task is the user's (#246).
+async fn chef_started(s: &Service, task: &openchef_core::TaskId) -> Result<bool, String> {
+    let d = s.get(task).await.map_err(|e| e.to_string())?;
+    Ok(started_by_chef(&d.chef))
+}
+
+/// Whether these recorded Chef actions include the task's `start_task`.
+fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool {
+    actions.iter().any(|c| c.tool == "start_task")
 }
 
 /// `message`, `restart`, `reassign`: an order to a running implementer (R7.C2b).
@@ -3250,6 +3300,19 @@ pub(crate) mod tests {
             panic!("no running attempt");
         }
 
+        /// Records Chef's `start_task` for the desk's task: it becomes Chef's (#246).
+        async fn chef_started(&self) {
+            self.s
+                .chef_action(
+                    &self.task.id,
+                    "opus",
+                    "start_task",
+                    "for conversation 1: test",
+                )
+                .await
+                .unwrap();
+        }
+
         async fn actions(&self) -> Vec<String> {
             let (past, sub) = self.s.watch(&self.task.id, true).await.unwrap();
             self.s.unwatch(&sub);
@@ -3269,6 +3332,74 @@ pub(crate) mod tests {
             self.rig.chef.stop().await;
             self.s.stop(Duration::from_secs(10)).await.unwrap();
         }
+    }
+
+    /// #246: a request on a task the user started is never refused by Chef: a deny
+    /// hands it to the user, who decides it; Chef may still allow one. The digest tells
+    /// Chef who started the task, and `start_task` refuses an agent that is not
+    /// configured, naming the ones that are.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_never_refuses_the_users_own_task() {
+        use openchef_core::{ApprovalKind, ApprovalStatus, DecidedBy};
+        use serde_json::json;
+        let d = Desk::open().await;
+        let (id, asked) = d.ask(ApprovalKind::Command, true).await;
+        let deny = d
+            .hands
+            .act("deny", json!({"request": id, "reason": "unexplained"}))
+            .await;
+        assert!(
+            !deny.refused && deny.text.contains("went to the user"),
+            "{deny:?}"
+        );
+        let r = d.s.approval(id).await.unwrap();
+        assert_eq!(r.status, ApprovalStatus::Pending, "the user decides it");
+        assert!(!r.chef, "no longer Chef's");
+        d.s.decide(id, ApprovalStatus::Allowed, None).await.unwrap();
+        let got = asked.await.unwrap();
+        assert_eq!(
+            (got.status, got.decided_by),
+            (ApprovalStatus::Allowed, Some(DecidedBy::User))
+        );
+        let detail = d.s.get(&d.task.id).await.unwrap();
+        let view = super::task_view(&detail, &[], time::OffsetDateTime::now_utc());
+        assert_eq!(view["started_by"], "user");
+        let ghost = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": 1, "kind": "run", "prompt": "x", "agent": "claude", "reason": "r"}),
+            )
+            .await;
+        assert!(
+            ghost.refused
+                && ghost
+                    .text
+                    .contains("\"claude\" is not configured; use one of: opus, gpt"),
+            "{ghost:?}"
+        );
+        let task = d.task.id.to_string();
+        let users = d
+            .hands
+            .act("cancel", json!({"task": task, "reason": "loops"}))
+            .await;
+        assert!(
+            users.refused && users.text.contains("started by the user"),
+            "{users:?}"
+        );
+        d.chef_started().await;
+        let cancelled = d
+            .hands
+            .act("cancel", json!({"task": task, "reason": "loops"}))
+            .await;
+        assert!(!cancelled.refused, "{cancelled:?}");
+        let t = d.s.get(&d.task.id).await.unwrap().task;
+        assert_eq!(
+            t.reason.as_deref(),
+            Some("cancelled by Chef: loops"),
+            "a Chef cancel is not the user's"
+        );
+        d.close().await;
     }
 
     /// D-046: Chef settles a permission request only with a reason, records it as
@@ -3807,6 +3938,7 @@ pub(crate) mod tests {
             )
             .await;
         assert!(!told.refused, "{told:?}");
+        d.chef_started().await; // #246: Chef cancels only a task it started
         let cancelled = d
             .hands
             .act("cancel", json!({"task": task, "reason": "loops forever"}))
@@ -3829,6 +3961,7 @@ pub(crate) mod tests {
                 format!(
                     "message: attempt {attempt}: run the tests first (reason: it skipped them)"
                 ),
+                "start_task: for conversation 1: test".to_owned(),
                 "cancel: loops forever".to_owned()
             ]
         );
@@ -3855,6 +3988,7 @@ pub(crate) mod tests {
                 "chef reassign",
                 "chef message",
                 "chef message",
+                "opus start_task",
                 "chef cancel"
             ],
             "stored for status"
