@@ -16,8 +16,9 @@ use time::format_description::well_known::Rfc3339;
 use crate::cli::{LogsArgs, PipelineArgs, RunArgs, StatusArgs, TaskArgs};
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, launch, report};
 use crate::output::table;
-use crate::render::{Renderer, first_line, short_sha, since};
+use crate::render::{Renderer, since};
 use crate::{Deps, exit};
+use openchef_core::text::{first_line, short_sha};
 
 /// A change to one task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +36,7 @@ fn api(e: &openchef_api::Error) -> anyhow::Error {
 
 /// Dials the daemon. With `deps` (commands that start work) a daemon that is not
 /// running is started first.
-async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
+pub(crate) async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
     match Client::dial(&paths.socket, CLIENT_NAME).await {
         Err(openchef_api::Error::NotRunning) if deps.is_some() => {}
         other => return other.map_err(Into::into),
@@ -45,6 +46,16 @@ async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
         None => drop(launch(paths).await?),
     }
     Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
+}
+
+/// Whether the task runs in the sandbox (D-067): `--sandbox` or `--no-sandbox`, else
+/// `[sandbox] default` (normal mode when the file does not load; the daemon reports
+/// that file's problems itself).
+pub(crate) fn sandbox_mode(paths: &Paths, args: &RunArgs) -> bool {
+    if args.sandbox || args.no_sandbox {
+        return args.sandbox;
+    }
+    openchef_config::Config::load(&paths.config).is_ok_and(|c| c.sandbox.default)
 }
 
 /// The one-line recommendation for `--unattended` without `--sandbox` (§21.3, R7.5),
@@ -644,14 +655,19 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
 }
 
 /// How the TUI dials the daemon: like the task commands, starting it when it is not
-/// running (§3); errors are the user-facing text.
+/// running (§3), but only on the first dial. A redial after the daemon went away does
+/// not start it again, so `openchef daemon stop` is not undone by an open TUI; the TUI
+/// keeps redialing and reconnects once the daemon is started. Errors are the
+/// user-facing text.
 pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
     let (start, paths) = (deps.start_daemon.clone(), paths.clone());
+    let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     std::sync::Arc::new(move || {
         let (start, paths) = (start.clone(), paths.clone());
+        let first = first.swap(false, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
             match Client::dial(&paths.socket, CLIENT_NAME).await {
-                Err(openchef_api::Error::NotRunning) => {}
+                Err(openchef_api::Error::NotRunning) if first => {}
                 other => return other.map_err(|e| friendly(&e)),
             }
             match start {
@@ -663,4 +679,37 @@ pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
                 .map_err(|e| friendly(&e))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// The TUI starts a daemon that is not running only when it opens: a daemon gone
+    /// later (`openchef daemon stop`) stays stopped, and the TUI says so.
+    #[tokio::test]
+    async fn tui_starts_the_daemon_only_when_it_opens() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::in_home(home.path()).unwrap();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut deps = Deps::system();
+        let counted = Arc::clone(&starts);
+        deps.start_daemon = Some(Arc::new(move |_: &Paths| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let connect = tui_connect(&deps, &paths);
+        assert!(connect().await.is_err(), "no daemon in the test");
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            1,
+            "started when the TUI opens"
+        );
+        let again = connect().await.err().unwrap_or_default();
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "not started on a redial");
+        assert!(again.contains("not running"), "{again}");
+    }
 }

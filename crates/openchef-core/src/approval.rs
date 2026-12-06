@@ -58,12 +58,6 @@ impl ApprovalStatus {
     pub const fn is_final(self) -> bool {
         !matches!(self, Self::Pending)
     }
-
-    /// Whether the user still has to look at it: waiting, or deferred.
-    #[must_use]
-    pub const fn needs_user(self) -> bool {
-        matches!(self, Self::Pending | Self::Deferred)
-    }
 }
 
 string_enum! {

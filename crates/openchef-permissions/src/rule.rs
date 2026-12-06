@@ -165,7 +165,7 @@ impl Rule {
         let relative = spec.strip_prefix("./").unwrap_or(spec);
         let pattern = if let Some(abs) = spec.strip_prefix("//") {
             if abs.len() >= 2 && abs.as_bytes()[1] == b':' {
-                abs.to_owned() // //C:/x on Windows
+                abs.replace('\\', "/") // //C:/x on Windows; older builds saved //C:\x
             } else {
                 format!("/{abs}")
             }
@@ -205,7 +205,7 @@ impl Rule {
 }
 
 /// The lower-cased host of an absolute URL, without user info or port.
-fn host_of(raw: &str) -> Option<String> {
+pub(crate) fn host_of(raw: &str) -> Option<String> {
     let (_, rest) = raw.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host_port = authority.rsplit('@').next()?;
@@ -420,7 +420,20 @@ pub(crate) fn within(p: &Path, dir: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, glob_match, host_of, segment_match, wildcard};
+    use std::path::Path;
+
+    use super::{Rule, clean, glob_match, host_of, segment_match, wildcard};
+
+    /// A rule an older build saved with backslashes (`//C:\x/**`) still matches.
+    #[test]
+    fn windows_drive_rule_with_backslashes_matches() {
+        let r = Rule::parse(r"Read(//C:\Users\al/**)").unwrap();
+        assert!(r.matches_path(
+            Path::new("C:/Users/al/notes/a.txt"),
+            Path::new("C:/work"),
+            Path::new("C:/Users/al"),
+        ));
+    }
 
     #[test]
     fn helpers() {

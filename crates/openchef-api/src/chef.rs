@@ -139,6 +139,18 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["task", "plan", "reason"],
         ),
         tool(
+            "add_step",
+            "Add one step to the plan of a task awaiting approval (a step object, same rules as the planner's), after step `after` (0 puts it first; default last).",
+            json!({ "task": { "type": "string" }, "step": { "type": "object" }, "after": { "type": "integer" }, "reason": reason }),
+            &["task", "step", "reason"],
+        ),
+        tool(
+            "remove_step",
+            "Remove step `step` (1-based) from the plan of a task awaiting approval; a verified step stays.",
+            json!({ "task": { "type": "string" }, "step": { "type": "integer" }, "reason": reason }),
+            &["task", "step", "reason"],
+        ),
+        tool(
             "notify_user",
             "Tell the user something that needs them, as a desktop notification.",
             json!({ "text": { "type": "string" } }),

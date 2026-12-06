@@ -59,6 +59,36 @@ pub fn resolve(base: Option<&Path>, p: &Path) -> Result<PathBuf, Error> {
     }
 }
 
+/// A path a command or tool names, made absolute the way the shell would see it: `~`
+/// and `~/x` (also `~\x` on Windows) are under `home`, an absolute path stays as it is,
+/// a path rooted without a drive (`/etc/x` in Git Bash, `\x` in cmd) lands on the
+/// workspace's volume, and anything else is relative to `workspace`. The evaluator and
+/// the classifier share it so both judge the same file.
+pub(crate) fn absolute(p: &str, workspace: &Path, home: &Path) -> PathBuf {
+    if p == "~" {
+        return home.to_path_buf();
+    }
+    let under_home = p
+        .strip_prefix("~/")
+        .or_else(|| p.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    if let Some(rest) = under_home {
+        return home.join(rest);
+    }
+    let path = Path::new(p);
+    // Absolute first: on Windows a verbatim (`\\?\C:\x`) or UNC path also starts
+    // with `\` but has its own prefix.
+    if path.is_absolute() {
+        return path.components().collect();
+    }
+    if cfg!(windows) && (p.starts_with('/') || p.starts_with('\\')) {
+        // Rooted but without a drive: never inside the workspace. Resolve it on the
+        // workspace's volume so it counts as outside.
+        let volume: PathBuf = workspace.components().take(2).collect();
+        return volume.join(p.trim_start_matches(['/', '\\']));
+    }
+    workspace.join(path)
+}
+
 /// Why an agent may not write `p` in `workspace`, or `None` if it may. Both paths are
 /// resolved first.
 ///

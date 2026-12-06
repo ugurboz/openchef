@@ -1,6 +1,7 @@
 //! One module per command.
 
 pub(crate) mod approvals;
+pub(crate) mod chat;
 pub(crate) mod chef;
 pub(crate) mod daemon;
 pub(crate) mod doctor;
@@ -27,12 +28,15 @@ fn tui_start(
     paths: &openchef_config::Paths,
     dir: Option<&std::path::Path>,
 ) -> anyhow::Result<openchef_tui::Start> {
-    let tui = openchef_config::Config::load(&paths.config)
-        .map_or_else(|_| openchef_config::Tui::default(), |c| c.tui);
+    let (tui, sandbox) = openchef_config::Config::load(&paths.config).map_or_else(
+        |_| (openchef_config::Tui::default(), false),
+        |c| (c.tui, c.sandbox.default),
+    );
     let dir = dir
         .map(|d| {
-            d.canonicalize()
-                .ok()
+            // Not plain `canonicalize`: Windows' `\\?\C:\x` would reach the header,
+            // the daemon and `git -C` (#206).
+            openchef_tui::folders::canonical(d)
                 .filter(|d| d.is_dir())
                 .ok_or_else(|| anyhow::anyhow!("--dir {}: not a folder", d.display()))
         })
@@ -46,6 +50,8 @@ fn tui_start(
         dir,
         permissions,
         home: Some(paths.home.clone()),
+        sandbox,
+        continue_last: false,
     })
 }
 
@@ -55,8 +61,8 @@ fn ready(out: &mut dyn Write, deps: &Deps, paths: &openchef_config::Paths) -> an
     if paths.config.exists() {
         return Ok(true);
     }
-    let mut input = std::io::stdin().lock();
-    init::offer(out, &mut input, paths, |out| {
+    // `Stdin::read_line` locks only while it reads; init's questions read it after.
+    init::offer(out, &mut |l| std::io::stdin().read_line(l), paths, |out| {
         init::run(out, deps, paths, &crate::cli::InitArgs::default())
     })
 }
@@ -68,8 +74,12 @@ fn open_tui(
     paths: &openchef_config::Paths,
     prefill: Option<&str>,
     dir: Option<&std::path::Path>,
+    continue_last: bool,
 ) -> anyhow::Result<i32> {
-    let start = tui_start(paths, dir)?;
+    let start = openchef_tui::Start {
+        continue_last,
+        ..tui_start(paths, dir)?
+    };
     if ready(out, deps, paths)? {
         openchef_tui::run(tasks::tui_connect(deps, paths), prefill, start)?;
     }
@@ -77,28 +87,39 @@ fn open_tui(
 }
 
 /// Runs the parsed command and returns its exit code.
+/// `--dir` and `--continue` only set how the TUI starts; silently ignoring them would
+/// run a task in the current directory instead (D-049).
+fn tui_only(given: bool, command: Option<&Command>) -> anyhow::Result<()> {
+    if given && !matches!(command, None | Some(Command::Pending(_))) {
+        anyhow::bail!(
+            "--dir and --continue only set how the TUI starts; for other commands, run them \
+             in that folder"
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines, reason = "one short arm per command")]
 pub(crate) fn dispatch(
     cli: Cli,
     out: &mut dyn Write,
     err: &mut dyn Write,
     deps: &Deps,
 ) -> anyhow::Result<i32> {
-    let Cli { home, dir, command } = cli;
+    let Cli {
+        home,
+        dir,
+        continue_last,
+        command,
+    } = cli;
     let paths = || deps.paths(home.as_ref());
-    // `--dir` only picks the TUI's folder; silently ignoring it would run a task in the
-    // current directory instead (D-049).
-    if dir.is_some() && !matches!(command, None | Some(Command::Pending(_))) {
-        anyhow::bail!(
-            "--dir only sets the folder the TUI starts in; for other commands, run them in \
-             that folder"
-        );
-    }
+    tui_only(dir.is_some() || continue_last, command.as_ref())?;
     match command {
         // Like `claude` and `codex`: no command opens the TUI on a terminal; anywhere else
         // (a pipe, a script) it prints help.
         None => {
             if terminal(deps) {
-                return open_tui(out, deps, &paths()?, None, dir.as_deref());
+                return open_tui(out, deps, &paths()?, None, dir.as_deref(), continue_last);
             }
             write!(out, "{}", Cli::command().render_long_help())?;
             Ok(exit::OK)
@@ -107,11 +128,13 @@ pub(crate) fn dispatch(
         Some(Command::Doctor { json }) => doctor::run(out, deps, &paths()?, json),
         Some(Command::Init(args)) => init::run(out, deps, &paths()?, &args),
         Some(Command::Daemon { command }) => daemon::run(out, &paths()?, &command),
-        Some(Command::Run(args)) => {
+        Some(Command::Run(mut args)) => {
+            args.sandbox = tasks::sandbox_mode(&paths()?, &args);
             tasks::recommend_sandbox(err, &args)?;
             tasks::run(out, deps, &paths()?, &args)
         }
-        Some(Command::Pipeline(args)) => {
+        Some(Command::Pipeline(mut args)) => {
+            args.run.sandbox = tasks::sandbox_mode(&paths()?, &args.run);
             tasks::recommend_sandbox(err, &args.run)?;
             tasks::pipeline(out, deps, &paths()?, &args)
         }
@@ -152,6 +175,7 @@ pub(crate) fn dispatch(
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
         Some(Command::Projects(args)) => projects::run(out, &paths()?, &args),
         Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
+        Some(Command::Chat(args)) => chat::run(out, deps, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),
         }) => mcp::ask_user(deps, &paths()?, &args),
@@ -165,7 +189,14 @@ pub(crate) fn dispatch(
                 && request.contains(char::is_whitespace)
                 && terminal(deps)
             {
-                return open_tui(out, deps, &paths()?, Some(request), dir.as_deref());
+                return open_tui(
+                    out,
+                    deps,
+                    &paths()?,
+                    Some(request),
+                    dir.as_deref(),
+                    continue_last,
+                );
             }
             match PENDING.iter().find(|(n, _)| *n == name) {
                 Some((_, milestone)) => {
@@ -188,4 +219,25 @@ pub(crate) fn dispatch(
 fn terminal(deps: &Deps) -> bool {
     use std::io::IsTerminal as _;
     deps.interactive && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::tui_start;
+
+    /// #206: `--dir` reaches the TUI spelled as `/cd` spells it, without the verbatim
+    /// prefix `canonicalize` adds on Windows (`\?\C:\x`).
+    #[test]
+    fn dir_is_given_without_the_verbatim_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = openchef_config::Paths::in_home(&tmp.path().join("h")).unwrap();
+        let start = tui_start(&paths, Some(tmp.path())).unwrap();
+        assert_eq!(start.dir, openchef_tui::folders::canonical(tmp.path()));
+        assert!(
+            !start.dir.unwrap().to_string_lossy().starts_with(r"\?\"),
+            "verbatim"
+        );
+    }
 }

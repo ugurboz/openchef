@@ -1,7 +1,10 @@
 //! The user's editor for a plan (R6.3, R6.6): `$VISUAL` or `$EDITOR` split with quote
 //! rules, and an editor that returns before the user could edit is named.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use openchef_runtime::{ProgramProblem, resolve_program};
 
 /// An editor that returns sooner than this with the text unchanged did not wait.
 pub const AT_ONCE: Duration = Duration::from_secs(1);
@@ -64,9 +67,25 @@ pub fn outcome(original: &str, edited: String, took: Duration) -> Result<String,
     Ok(edited)
 }
 
-/// Runs the editor on a temporary file holding `text` and returns the file's content
-/// afterwards.
-pub(crate) fn run(text: &str) -> Result<String, String> {
+/// What to start for the editor `program` given its `PATH` lookup: on Windows `code` is
+/// a `code.cmd` shim that `Command` does not find by its bare name, so the shim found
+/// is started. Unlike an agent CLI (`openchef_runtime::program`), the user's own editor
+/// may run through a shim: its only argument is our temporary file.
+fn startable(program: &str, found: Result<PathBuf, ProgramProblem>) -> PathBuf {
+    match found {
+        Ok(path) | Err(ProgramProblem::ScriptShim { shim: path }) => path,
+        Err(ProgramProblem::NotFound) => PathBuf::from(program),
+    }
+}
+
+/// Runs the user's editor (`$VISUAL`, `$EDITOR`, else `vi`, `notepad` on Windows) on a
+/// temporary file holding `text` and returns the file's content afterwards. The TUI
+/// and `openchef plan edit` both use it.
+///
+/// # Errors
+///
+/// Why the editor did not give an edit, as the text shown to the user.
+pub fn run(text: &str) -> Result<String, String> {
     let default = if cfg!(windows) { "notepad" } else { "vi" };
     let command = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
@@ -84,7 +103,8 @@ pub(crate) fn run(text: &str) -> Result<String, String> {
     ));
     std::fs::write(&file, text).map_err(|e| format!("write {}: {e}", file.display()))?;
     let started = Instant::now();
-    let status = std::process::Command::new(&program)
+    let started_program = startable(&program, resolve_program(Path::new(&program)));
+    let status = std::process::Command::new(started_program)
         .args(words)
         .arg(&file)
         .status();
@@ -106,7 +126,32 @@ pub(crate) fn run(text: &str) -> Result<String, String> {
 mod tests {
     use std::time::Duration;
 
-    use super::{AT_ONCE_NOTICE, outcome, split_command};
+    use std::path::PathBuf;
+
+    use openchef_runtime::ProgramProblem;
+
+    use super::{AT_ONCE_NOTICE, outcome, split_command, startable};
+
+    /// On Windows `code` is a `code.cmd` shim, which `Command` does not find by its
+    /// bare name: the editor starts the shim the `PATH` lookup found (#206).
+    #[test]
+    fn an_editor_shim_is_started_by_its_path() {
+        let shim = PathBuf::from(r"C:\VS Code\bin\code.cmd");
+        assert_eq!(
+            startable(
+                "code",
+                Err(ProgramProblem::ScriptShim { shim: shim.clone() })
+            ),
+            shim
+        );
+        let vi = PathBuf::from("/usr/bin/vi");
+        assert_eq!(startable("vi", Ok(vi.clone())), vi);
+        assert_eq!(
+            startable("ed", Err(ProgramProblem::NotFound)),
+            PathBuf::from("ed"),
+            "not found: Command reports it"
+        );
+    }
 
     #[test]
     fn a_quoted_program_path_with_spaces_is_one_word() {

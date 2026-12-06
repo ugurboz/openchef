@@ -18,8 +18,6 @@ use crate::{
 /// call event.
 pub(crate) const STRUCTURED_OUTPUT_TOOL: &str = "StructuredOutput";
 
-const MAX_TOOL_OUTPUT: usize = 4 << 10;
-
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct Envelope {
     #[serde(default, rename = "type")]
@@ -102,26 +100,7 @@ pub(crate) fn tool_result_text(content: &Value) -> String {
             .join("\n"),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
     };
-    truncate(text)
-}
-
-fn truncate(s: String) -> String {
-    if s.len() <= MAX_TOOL_OUTPUT {
-        return s;
-    }
-    let half = MAX_TOOL_OUTPUT / 2;
-    let head = s
-        .char_indices()
-        .take_while(|(i, _)| *i < half)
-        .map(|(_, c)| c)
-        .collect::<String>();
-    let tail_start = s.len() - half;
-    let tail = s
-        .char_indices()
-        .skip_while(|(i, _)| *i < tail_start)
-        .map(|(_, c)| c)
-        .collect::<String>();
-    format!("{head}\n…\n{tail}")
+    crate::event::clip_output(&text)
 }
 
 /// Name plus the input with object keys sorted, for loop detection.

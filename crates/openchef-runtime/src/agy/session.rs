@@ -367,16 +367,21 @@ impl Actor {
     /// Launches a process, then creates the session (or loads it) and configures it.
     async fn start(&mut self) -> Result<(), Error> {
         let mut args: Vec<String> = self.options.args.clone();
+        let confined = self.spec.confine.is_some();
+        // agy's sandbox cannot run inside OpenChef's (D-032); there OpenChef's is the
+        // sandbox and every command asks OpenChef instead (`write_settings`).
+        if !confined {
+            args.push("--sandbox".to_owned());
+        }
         args.extend(
             [
-                "--sandbox",
                 "--disable-telemetry",
                 "--include-default-customizations=false",
                 "--cli_dir_name",
             ]
             .map(str::to_owned),
         );
-        args.push(self.options.cli_dir_name.clone());
+        args.push(super::cli_dir_name(&self.options, confined));
         let spec = Spec {
             program: crate::program::start_program(super::NAME, &self.options.binary)?,
             args: args.into_iter().map(Into::into).collect(),
@@ -1061,7 +1066,9 @@ impl Actor {
         let own_question = self
             .ask_user_name()
             .is_some_and(|n| request.tool == format!("mcp__{n}__ask_user"));
-        let plan = self.spec.mode == PermissionMode::Plan;
+        // Confined, no request is a sandbox escape: every command asks (`write_settings`),
+        // so the approver decides, and in plan mode it lets only reads run (D-056).
+        let plan = self.spec.mode == PermissionMode::Plan && self.spec.confine.is_none();
         let approver = Arc::clone(&self.spec.approver);
         let log = self.log.clone();
         let Some(t) = self.active(generation) else {
