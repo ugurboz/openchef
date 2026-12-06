@@ -358,6 +358,46 @@ async fn cancel_stops_the_run() {
     stop(&s).await;
 }
 
+/// Records the status events a tap receives.
+#[derive(Default)]
+struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);
+
+impl Sink for Statuses {
+    fn publish(&self, ev: Event) {
+        if ev.kind == EventKind::TaskStatus
+            && let Some(s) = ev.status
+        {
+            self.0.lock().unwrap().push((ev.task, s));
+        }
+    }
+}
+
+/// #245: the status a cancel sets reaches the tap too, not only the event log, so the
+/// daemon's taps (pool slots, the awake hold) see the task end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_reaches_the_tap() {
+    let e = env().await;
+    let seen = Arc::new(Statuses::default());
+    let tap = Arc::clone(&seen);
+    let s = e.service_deps(|d| d.tap = Some(tap));
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let t = s.run(e.run("hang")).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 1).await;
+    s.cancel(&t.id).await.unwrap();
+    assert!(
+        seen.0
+            .lock()
+            .unwrap()
+            .contains(&(t.id.clone(), "cancelled".to_owned())),
+        "{:?}",
+        seen.0.lock().unwrap()
+    );
+    stop(&s).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn retry_after_attention() {
     let e = env().await;

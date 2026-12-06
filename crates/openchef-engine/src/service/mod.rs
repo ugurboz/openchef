@@ -248,6 +248,9 @@ struct Inner {
     store: Store,
     engine: Engine,
     events: Arc<EventLog>,
+    /// The engine's sink: the tap, then the event log. Status changes made here go
+    /// through it as the engine's do, so the daemon's taps see them (#245).
+    sink: Arc<dyn Sink>,
     now: Option<Clock>,
     sandbox_check: Option<SandboxCheck>,
     default_permissions: Option<DefaultPermissions>,
@@ -338,12 +341,14 @@ impl Service {
         };
         let now = cfg.now.clone();
         let store = cfg.store.clone();
+        let sink = cfg.sink.clone();
         let engine = Engine::new(cfg)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 store,
                 engine,
                 events,
+                sink,
                 now,
                 default_permissions: deps.default_permissions,
                 approval_timeout: deps
@@ -1198,7 +1203,7 @@ impl Inner {
         let mut ev = Event::new(id, self.now(), EventKind::TaskStatus);
         ev.status = Some(status.to_string());
         ev.message = (!message.is_empty()).then(|| message.to_owned());
-        self.events.publish(ev);
+        self.sink.publish(ev);
     }
 
     /// Where a request works (D-049): a git repository, or a folder outside any, which
