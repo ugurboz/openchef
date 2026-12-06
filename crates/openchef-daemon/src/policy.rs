@@ -14,6 +14,9 @@ use openchef_runtime::INVARIANT_DENY_RULES;
 pub(crate) const BYPASS_OUTSIDE_WORKTREE: &str =
     "bypassPermissions is only allowed in an isolated worktree";
 
+/// Chef's directory in the OpenChef home: its working directory, raw log and MCP config.
+pub(crate) const CHEF_DIR: &str = "chef";
+
 /// SQLite's companions of the state database, private like the database itself.
 const STATE_SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -61,6 +64,9 @@ impl Policies {
             // Folder tasks' shadows (D-049): an agent editing one could hide its work
             // from review and undo, or plant config that OpenChef's own git runs.
             paths.shadow.clone(),
+            // Chef's session directory: its MCP config holds Chef's token, which can
+            // decide requests routed to Chef, start, cancel and merge tasks.
+            paths.home.join(CHEF_DIR),
         ];
         private.extend(STATE_SIDECARS.iter().map(|suffix| {
             let mut name = paths.state.clone().into_os_string();
@@ -303,6 +309,7 @@ pub(crate) mod tests {
             &paths.token, // D-048: an agent holding it could settle its own requests
             &paths.history,
             &paths.shadow, // D-049: a folder task's agent must not edit its own shadow
+            &paths.home.join(super::CHEF_DIR), // Chef's MCP config holds Chef's token
         ] {
             assert!(pols.private.contains(p), "{} is not private", p.display());
         }
