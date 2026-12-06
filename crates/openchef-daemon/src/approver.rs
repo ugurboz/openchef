@@ -644,6 +644,7 @@ mod tests {
                     decided_at: None,
                     chef: req.chef,
                     resumed: false,
+                    held_until: None,
                 }),
             };
             self.asked
@@ -676,6 +677,7 @@ mod tests {
                     decided_at: Some(OffsetDateTime::UNIX_EPOCH),
                     chef: false,
                     resumed: false,
+                    held_until: None,
                 }),
             };
             self.recorded
@@ -1097,6 +1099,7 @@ mod tests {
             decided_at: None,
             chef: false,
             resumed: false,
+            held_until: None,
         }
     }
 

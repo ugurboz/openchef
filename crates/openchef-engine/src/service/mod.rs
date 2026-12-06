@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-pub use approvals::{AskRequest, Notify};
+pub use approvals::{AskRequest, Notify, OVERRULED, OverruleWindow};
 pub use events::{EventLog, OnFail, SUBSCRIBER_BUFFER, Subscription};
 use openchef_core::StateMachine as _;
 use openchef_core::{
@@ -213,6 +213,8 @@ struct State {
     stopped: bool,
     /// Who waits for which approval request; a decision is sent once.
     waiting: HashMap<i64, tokio::sync::oneshot::Sender<Approval>>,
+    /// Requests Chef allowed that the user may still stop (D-068).
+    held: HashMap<i64, approvals::Held>,
     /// The final state (its time) each unattended task last notified the user of, so
     /// one final state is told once (§21.4).
     notified: HashMap<TaskId, OffsetDateTime>,
@@ -242,6 +244,8 @@ struct Inner {
     /// Bumped when Chef stops deciding (it cannot work): every request
     /// waiting for Chef goes to the user at once (D-046).
     chef_gone: tokio::sync::watch::Sender<u64>,
+    /// How long the user may stop what Chef allows; unset holds nothing (D-068).
+    overrule: std::sync::OnceLock<OverruleWindow>,
 }
 
 /// What a folder task's shadow leaves out, for `status` and `undo` (D-049, #105): files
@@ -329,6 +333,7 @@ impl Service {
                 state: Mutex::new(State::default()),
                 announce: tokio::sync::Mutex::new(()),
                 chef_gone: tokio::sync::watch::Sender::new(0),
+                overrule: std::sync::OnceLock::new(),
             }),
         })
     }

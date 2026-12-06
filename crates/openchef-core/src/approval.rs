@@ -130,6 +130,14 @@ pub struct Approval {
         skip_serializing_if = "Option::is_none"
     )]
     pub decided_at: Option<OffsetDateTime>,
+    /// Chef allowed it and the user may still stop it until then (D-068); `answer`
+    /// holds Chef's reason meanwhile. Known to the running daemon only, never stored.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub held_until: Option<OffsetDateTime>,
 }
 
 /// How a pending request is settled.
