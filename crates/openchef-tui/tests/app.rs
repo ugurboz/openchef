@@ -527,8 +527,13 @@ fn a_long_popup_scrolls() {
     assert!(last.contains("ctrl+c twice /quit"), "{last}");
     assert!(last.contains("/quit"), "{last}");
     assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
+    let end = app.popup.as_ref().unwrap().scroll;
     app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::Up));
+    assert!(
+        app.popup.as_ref().unwrap().scroll < end,
+        "page up scrolls back"
+    );
+    app.update(key(KeyCode::Home));
     assert_eq!(app.popup.as_ref().unwrap().scroll, 0);
     assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
     app.update(key(KeyCode::Down));
@@ -1654,6 +1659,71 @@ fn the_model_picker_edits_and_applies_the_matrix() {
         app.update(key(KeyCode::Char('s'))).as_slice(),
         [Cmd::SetSettings { persist: true, .. }]
     ));
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+}
+
+fn office_config() -> openchef_api::ConfigWire {
+    serde_json::from_value(json!({
+        "pools": [{"pool": "claude", "max_concurrent": 2}, {"pool": "codex", "max_concurrent": 1}],
+        "reserve_percent": 20,
+        "spare_below_percent": 40,
+        "auto_start": false,
+        "merge": "auto"
+    }))
+    .unwrap()
+}
+
+/// R7.O6: `/settings` reads the file's values, changes them with ←→ and saves them;
+/// Chef's model row leads to `/model`.
+#[test]
+fn the_settings_screen_edits_and_saves_config() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "settings"), [Cmd::GetConfig]);
+    app.update(Msg::Config(Box::new(office_config())));
+    insta::assert_snapshot!(screen(&app, 100, 24));
+
+    app.update(key(KeyCode::Right)); // claude: 2 → 3
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Left)); // codex stays at 1, the least
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down)); // auto start
+    app.update(key(KeyCode::Right)); // → on
+    app.update(key(KeyCode::Down)); // merge
+    app.update(key(KeyCode::Right)); // → ask
+    app.update(key(KeyCode::Down)); // reserve
+    for _ in 0..40 {
+        app.update(key(KeyCode::Right));
+    }
+    let cmds = app.update(key(KeyCode::Enter));
+    let [Cmd::SetConfig(c)] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (c.pools[0].max_concurrent, c.pools[1].max_concurrent),
+        (3, 1)
+    );
+    assert!(c.auto_start);
+    assert_eq!(c.merge, "ask");
+    assert_eq!(c.reserve_percent, 49, "the reserve stops below half");
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("openchef daemon stop"),
+        "{:?}",
+        app.notice
+    );
+    assert!(matches!(
+        app.update(key(KeyCode::Char('s'))).as_slice(),
+        [Cmd::SetConfig(_)]
+    ));
+
+    for _ in 0..3 {
+        app.update(key(KeyCode::Up)); // Chef's model
+    }
+    assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::GetSettings]);
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
 }

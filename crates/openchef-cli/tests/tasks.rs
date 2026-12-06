@@ -310,7 +310,9 @@ fn start_daemon(
                     .await?;
                     *quota_slot.lock().unwrap() = Some(quota.clone());
                     let stopping = service.clone();
+                    let chat = openchef_daemon::Chat::new(service.clone());
                     let mut methods = service_methods(service);
+                    methods.extend(openchef_daemon::chat_methods(chat.clone(), fake_chef(chat)));
                     methods.extend(quota_methods(quota.clone(), Arc::new(|_| None)));
                     Ok(Services {
                         methods,
@@ -339,6 +341,19 @@ fn start_daemon(
         });
     });
     (shutdown, thread)
+}
+
+/// Chef for these tests: answers every message in its conversation, as `say` would.
+fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
+    Arc::new(move |said| {
+        let chat = chat.clone();
+        Box::pin(async move {
+            let text = format!("chef heard: {}", said.text);
+            chat.chef_said(said.conversation, &text, Vec::new())
+                .await
+                .unwrap();
+        })
+    })
 }
 
 /// Waits until the daemon accepts a connection. The socket file alone is not enough:
@@ -2193,5 +2208,30 @@ fn tui_approves_a_plan() {
             .lines()
             .iter()
             .any(|l| l.to_string().contains("✔ done"))
+    );
+}
+
+/// R7.O6: `openchef chat` says one thing in the folder's latest conversation and
+/// prints Chef's answer; the next message continues the same conversation.
+#[test]
+fn chat_prints_chefs_answer() {
+    let e = CliEnv::new();
+    let (code, out, err) = e.cli(&["chat", "add", "a", "dark", "mode"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (exit::OK, "chef heard: add a dark mode\n"),
+        "{err}"
+    );
+    let (code, out, err) = e.cli(&["chat", "--json", "dark by default"]);
+    assert_eq!(code, exit::OK, "{err}");
+    let m: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(m["role"], "chef");
+    assert_eq!(m["text"], "chef heard: dark by default");
+    let first = m["conversation"].clone();
+    let (_, out, _) = e.cli(&["chat", "--json", "and a toggle"]);
+    let m: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        m["conversation"], first,
+        "the latest conversation continues"
     );
 }

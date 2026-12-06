@@ -259,6 +259,7 @@ impl App {
             }
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
+            Command::Settings => return self.open_settings(),
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),

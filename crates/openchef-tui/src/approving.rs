@@ -156,7 +156,7 @@ impl App {
                 self.notice = Some(format!("plan of {id} waits · /plan to open"));
                 self.dismissed_plans.insert(id);
             }
-            Some(Modal::Model { .. }) | None => {}
+            Some(Modal::Model { .. } | Modal::Settings { .. }) | None => {}
         }
         self.modal_opened = None;
     }
@@ -225,6 +225,7 @@ impl App {
                 row,
                 column,
             }) => self.model_key(k, settings, row, column),
+            Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             None => Vec::new(),
         }
     }
@@ -261,7 +262,7 @@ impl App {
                 })
             }
             Some(Modal::Plan { .. }) => true,
-            Some(Modal::Model { .. }) | None => false,
+            Some(Modal::Model { .. } | Modal::Settings { .. }) | None => false,
         }
     }
 

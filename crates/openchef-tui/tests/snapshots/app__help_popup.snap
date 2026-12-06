@@ -19,7 +19,7 @@ expression: "screen(&app, 100, 24)"
          │ /events                      notable events of every task (ctrl+e)            │
          │ /debate                      the opened task's debate, or its events (ctrl+o) │
          │ /model                       model and effort per profile and CLI             │
-         └ 1–15 of 31 ───────────────────────────────────────────────────────────────────┘
+         └ 1–15 of 32 ───────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands

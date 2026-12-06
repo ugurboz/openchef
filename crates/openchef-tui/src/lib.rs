@@ -17,6 +17,7 @@ pub mod picker;
 mod prompting;
 pub mod report;
 mod runtime;
+pub mod settings;
 pub mod side;
 pub mod transcript;
 pub mod tree;
