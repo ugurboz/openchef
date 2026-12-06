@@ -204,6 +204,12 @@ fn capability_aces(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether `check` refuses this machine because its null device is closed to
+/// `AppContainer`s, as on the Windows Server images.
+fn null_device_closed() -> bool {
+    check().is_err_and(|e| e.to_string().contains("null device"))
+}
+
 #[test]
 fn windows_enforces_the_policy() {
     let f = fixture();
@@ -235,7 +241,13 @@ fn windows_enforces_the_policy() {
     assert!(text(&ok.stdout).contains("a toolchain file"));
     let ok = confined(&f, r"type %SystemRoot%\System32\drivers\etc\hosts");
     succeeds(&ok, "a system read");
-    succeeds(&confined(&f, "echo x> nul"), "a write to the null device");
+    let nul = confined(&f, "echo x> nul");
+    if null_device_closed() {
+        // Windows Server: `check` and `wrap` refuse this machine for it (D-051).
+        assert!(!nul.status.success(), "the null device opened");
+    } else {
+        succeeds(&nul, "a write to the null device");
+    }
 
     // Files the confined process created are its own to change and delete.
     let ok = confined(

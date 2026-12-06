@@ -12,11 +12,12 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-    INHERITED_ACE, NO_INHERITANCE, PSECURITY_DESCRIPTOR, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    WinBuiltinAnyPackageSid,
+    INHERIT_ONLY_ACE, INHERITED_ACE, NO_INHERITANCE, PSECURITY_DESCRIPTOR,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, WinBuiltinAnyPackageSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
@@ -195,6 +196,21 @@ pub(crate) fn revoke(path: &Path, sid: &Sid) -> io::Result<()> {
         return Ok(());
     }
     apply(path, sid, 0, REVOKE_ACCESS)
+}
+
+/// Whether `path` lets `cap` (or every `AppContainer`) read its attributes: an allow ACE
+/// on `path` itself for `cap` or `ALL APPLICATION PACKAGES`, or no DACL at all.
+pub(crate) fn attributes_open_to(path: &Path, cap: &Sid) -> io::Result<bool> {
+    let any = Sid::well_known(WinBuiltinAnyPackageSid)?;
+    let read = FILE_READ_ATTRIBUTES | GENERIC_READ | GENERIC_ALL;
+    Ok(Dacl::of(path)?
+        .allowed()
+        .into_iter()
+        .any(|(s, mask, flags)| {
+            mask & read != 0
+                && u32::from(flags) & INHERIT_ONLY_ACE == 0
+                && s.is_none_or(|s| same(s, &any) || same(s, cap))
+        }))
 }
 
 /// Whether `path` lets every `AppContainer` read or list it: an allow ACE for

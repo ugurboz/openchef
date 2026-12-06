@@ -149,15 +149,33 @@ fn container() -> Result<Sid, Error> {
     Sid::app_container_profile(CONTAINER).map_err(|e| unavailable("AppContainer SID", &e))
 }
 
-/// Opens every existing path of `policy` to its capability and returns the
-/// capabilities the confined process needs: its paths' and the network's.
-fn open(policy: &Policy) -> Result<Vec<Sid>, Error> {
-    let grants = grants(policy)?;
-    let mut caps = vec![
+/// The Win32 app isolation capability that Windows 11 24H2 and later grant on the root
+/// of the system volume, and nowhere else (D-051): list, traverse and read attributes,
+/// which `cmd.exe` needs (it asks for the volume's information before every program it
+/// starts). Without it the root is closed to every `AppContainer`.
+const VOLUME_ROOT: &str = "isolatedWin32-volumeRootMinimal";
+
+/// The `AppSilo` capability (`SECURITY_CAPABILITY_APP_SILO_RID`): the kernel accepts an
+/// `isolatedWin32-` capability only in a token that also holds this one. No ACL on the
+/// system grants it anything by itself (D-051).
+const APP_SILO: &str = "S-1-15-3-65536";
+
+/// The capabilities every confined process holds: the network's and the volume root's.
+fn base_capabilities() -> Result<Vec<Sid>, Error> {
+    Ok(vec![
         Sid::well_known(WinCapabilityInternetClientSid).map_err(|e| unavailable("SID", &e))?,
         Sid::well_known(WinCapabilityPrivateNetworkClientServerSid)
             .map_err(|e| unavailable("SID", &e))?,
-    ];
+        Sid::parse(APP_SILO).map_err(|e| unavailable("capability SID", &e))?,
+        Sid::capability(VOLUME_ROOT).map_err(|e| unavailable("capability SID", &e))?,
+    ])
+}
+
+/// Opens every existing path of `policy` to its capability and returns the
+/// capabilities the confined process needs: its paths' and the base ones.
+fn open(policy: &Policy) -> Result<Vec<Sid>, Error> {
+    let grants = grants(policy)?;
+    let mut caps = base_capabilities()?;
     let _lock = Lock::take()?;
     for (path, access) in grants {
         // Landlock skips missing paths too: an ACE needs an object to live on.
@@ -187,11 +205,31 @@ pub(crate) fn release(policy: &Policy) -> Result<(), Error> {
     Ok(())
 }
 
+/// The null device (`> nul`, Git Bash's `/dev/null`, a child's ignored stdio).
+const NULL_DEVICE: &str = r"\\.\NUL";
+
+/// Why confined programs could not use the null device here, given whether its ACL
+/// lets every `AppContainer` read it. Windows 11 grants `ALL APPLICATION PACKAGES`
+/// access to `\Device\Null`; the Windows Server 2025 image does not, and there every
+/// `> nul` fails with "Access is denied".
+fn null_device_refusal(open: std::io::Result<bool>) -> Option<String> {
+    match open {
+        Ok(true) => None,
+        Ok(false) => Some(
+            "the null device (NUL) is closed to AppContainers on this Windows (as on \
+             Windows Server), so sandboxed tools would fail on every write to it"
+                .to_owned(),
+        ),
+        Err(e) => Some(format!("the null device's ACL: {e}")),
+    }
+}
+
 /// The reasons this machine cannot confine a process to `home`'s policy: `volumes`
-/// without ACLs, or `paths` (the home directory, private files) open to every
-/// `AppContainer`.
+/// without ACLs, a null device closed to `AppContainer`s (`null`: whether it is open),
+/// or `paths` (the home directory, private files) open to every `AppContainer`.
 fn refusals<'a>(
     volumes: &[volumes::Unconfined],
+    null: std::io::Result<bool>,
     paths: impl IntoIterator<Item = &'a Path>,
 ) -> Vec<String> {
     let mut out: Vec<String> = volumes
@@ -204,6 +242,7 @@ fn refusals<'a>(
             )
         })
         .collect();
+    out.extend(null_device_refusal(null));
     for p in paths {
         match acl::open_to_app_containers(p) {
             Ok(false) => {}
@@ -227,12 +266,62 @@ fn refuse(reasons: &[String]) -> Result<(), Error> {
     }
 }
 
+/// Why confined programs could not start programs on `root`'s volume, given whether its
+/// DACL lets the container read its attributes: `cmd.exe` asks for the volume's
+/// information before it starts a program from it, and fails with "Access is denied".
+fn volume_root_refusal(root: &Path, open: std::io::Result<bool>) -> Option<String> {
+    match open {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "{} does not let AppContainers read its attributes (Windows 11 24H2 and later \
+             open only the system volume's root), so sandboxed shells could not start \
+             programs from that volume",
+            root.display()
+        )),
+        Err(e) => Some(format!("{}: {e}", root.display())),
+    }
+}
+
+/// The refusals for the volume roots of System32 and of `paths`, each root once.
+fn volume_root_refusals<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
+    let cap = match Sid::capability(VOLUME_ROOT) {
+        Ok(cap) => cap,
+        Err(e) => return vec![format!("the volume root capability: {e}")],
+    };
+    // The prefix and the root directory: `C:\`, or `\\?\C:\` for a canonical path.
+    let root_of = |p: &Path| -> PathBuf { p.components().take(2).collect() };
+    let mut roots = vec![root_of(&system32())];
+    for p in paths {
+        let root = root_of(p);
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+        .iter()
+        .filter_map(|r| volume_root_refusal(r, acl::attributes_open_to(r, &cap)))
+        .collect()
+}
+
 /// What `wrap` checks before it hands out a confined spec.
 pub(crate) fn preflight(policy: &Policy) -> Result<(), Error> {
     grants(policy)?;
     let paths =
         std::iter::once(policy.home.as_path()).chain(policy.private.iter().map(PathBuf::as_path));
-    refuse(&refusals(&unconfined_volumes()?, paths))
+    let mut reasons = refusals(&unconfined_volumes()?, null_device_open(), paths);
+    reasons.extend(volume_root_refusals(
+        policy
+            .writable
+            .iter()
+            .chain(&policy.readable)
+            .map(PathBuf::as_path),
+    ));
+    refuse(&reasons)
+}
+
+/// Whether the null device lets every `AppContainer` read it.
+fn null_device_open() -> std::io::Result<bool> {
+    acl::open_to_app_containers(Path::new(NULL_DEVICE))
 }
 
 /// The volumes without ACLs; failing to list them fails closed.
@@ -246,10 +335,13 @@ fn system32() -> PathBuf {
     PathBuf::from(root).join("System32")
 }
 
-/// Starts `cmd /d /c exit 7` in the `AppContainer`: the APIs exist and work here.
+/// Starts `cmd /d /c exit 7` in the `AppContainer` with the capabilities every confined
+/// process holds: the APIs exist and work here, and the kernel accepts the capabilities.
 pub(crate) fn check() -> Result<Support, Error> {
     let home = std::env::home_dir();
-    refuse(&refusals(&unconfined_volumes()?, home.as_deref()))?;
+    let mut reasons = refusals(&unconfined_volumes()?, null_device_open(), home.as_deref());
+    reasons.extend(volume_root_refusals([]));
+    refuse(&reasons)?;
     let container = container()?;
     let dir = system32();
     let cmd = dir.join("cmd.exe");
@@ -258,7 +350,7 @@ pub(crate) fn check() -> Result<Support, Error> {
         program: &cmd,
         command_line: crate::cmdline::command_line(&cmd, &args)?,
         container: &container,
-        capabilities: &[],
+        capabilities: &base_capabilities()?,
         dir: Some(&dir),
         stdio: false,
     };
@@ -340,7 +432,7 @@ mod tests {
             mount: r"E:\".to_owned(),
             fs: "FAT32".to_owned(),
         };
-        let reasons = refusals(&[fat], []);
+        let reasons = refusals(&[fat], Ok(true), []);
         assert_eq!(reasons.len(), 1, "{reasons:?}");
         assert!(
             reasons[0].contains(r"E:\ (FAT32)") && reasons[0].contains("drive letter"),
@@ -358,13 +450,17 @@ mod tests {
         std::fs::write(&secret, "s").unwrap_or_else(|e| panic!("{e}"));
         let missing = home.join("missing");
         assert_eq!(
-            refusals(&[], [home.as_path(), secret.as_path(), missing.as_path()]),
+            refusals(
+                &[],
+                Ok(true),
+                [home.as_path(), secret.as_path(), missing.as_path()]
+            ),
             Vec::<String>::new(),
             "a profile directory is closed to AppContainers"
         );
         let any = Sid::well_known(WinBuiltinAnyPackageSid).unwrap_or_else(|e| panic!("{e}"));
         acl::grant(&home, &any, Access::Read).unwrap_or_else(|e| panic!("{e}"));
-        let reasons = refusals(&[], [home.as_path(), secret.as_path()]);
+        let reasons = refusals(&[], Ok(true), [home.as_path(), secret.as_path()]);
         assert_eq!(
             reasons.len(),
             2,
@@ -375,6 +471,60 @@ mod tests {
                 .iter()
                 .all(|r| r.contains("ALL APPLICATION PACKAGES"))
         );
+    }
+
+    /// Windows Server's `\Device\Null` grants `AppContainer`s nothing: refused, as is
+    /// an ACL that cannot be read; this machine's own null device is checked too.
+    #[test]
+    fn a_null_device_closed_to_app_containers_is_refused() {
+        let closed = refusals(&[], Ok(false), []);
+        assert_eq!(closed.len(), 1, "{closed:?}");
+        assert!(closed[0].contains("null device"), "{}", closed[0]);
+        let unreadable = refusals(&[], Err(std::io::Error::other("denied")), []);
+        assert!(unreadable[0].contains("denied"), "{unreadable:?}");
+        assert_eq!(refusals(&[], Ok(true), []), Vec::<String>::new());
+        assert!(
+            super::null_device_open().is_ok(),
+            "the null device's ACL can be read"
+        );
+    }
+
+    /// The SID Windows 11 24H2 grants on `C:\` (`icacls C:\`), derived from its name.
+    #[test]
+    fn the_volume_root_capability_is_the_one_windows_grants() {
+        let sid = Sid::capability(super::VOLUME_ROOT).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            sid.to_string(),
+            "S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-\
+             1296943325-355587736-700089176"
+        );
+    }
+
+    /// A volume root closed to the capability is refused with the reason; a directory
+    /// opens once it grants the capability; this machine's system root can be read.
+    #[test]
+    fn a_volume_root_closed_to_app_containers_is_refused() {
+        let root = PathBuf::from(r"E:\");
+        let closed = super::volume_root_refusal(&root, Ok(false));
+        assert!(
+            closed
+                .as_deref()
+                .is_some_and(|r| r.contains(r"E:\") && r.contains("start programs")),
+            "{closed:?}"
+        );
+        assert_eq!(super::volume_root_refusal(&root, Ok(true)), None);
+        let failed = super::volume_root_refusal(&root, Err(std::io::Error::other("denied")));
+        assert!(failed.is_some_and(|r| r.contains("denied")));
+
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let cap = Sid::capability(super::VOLUME_ROOT).unwrap_or_else(|e| panic!("{e}"));
+        let open = |p| acl::attributes_open_to(p, &cap).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!open(dir.path()), "a profile directory is closed");
+        acl::grant(dir.path(), &cap, Access::Read).unwrap_or_else(|e| panic!("{e}"));
+        assert!(open(dir.path()), "an ACE for the capability opens it");
+        let system = super::system32();
+        let system_root: PathBuf = system.components().take(2).collect();
+        assert!(acl::attributes_open_to(&system_root, &cap).is_ok());
     }
 
     #[test]

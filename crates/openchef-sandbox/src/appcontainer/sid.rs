@@ -5,7 +5,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 
 use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
@@ -135,6 +135,20 @@ impl Sid {
             }
         }
         first
+    }
+
+    /// The SID written as `text` (`S-1-…`).
+    pub(crate) fn parse(text: &str) -> io::Result<Self> {
+        let mut p: PSID = std::ptr::null_mut();
+        // SAFETY: `text` is NUL-terminated; `p` is a valid out pointer.
+        if unsafe { ConvertStringSidToSidW(wide(text).as_ptr(), &raw mut p) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call succeeded, so `p` is a valid SID.
+        let sid = unsafe { Self::copy(p) };
+        // SAFETY: allocated with LocalAlloc by the call above, freed once.
+        let _freed = unsafe { LocalFree(p as HLOCAL) };
+        sid
     }
 
     /// A well-known SID (`internetClient`, `ALL APPLICATION PACKAGES`).
