@@ -174,7 +174,13 @@ pub(crate) fn run(launch: &Launch<'_>) -> io::Result<u32> {
         .collect();
     let security = SECURITY_CAPABILITIES {
         AppContainerSid: launch.container.as_psid(),
-        Capabilities: caps.as_mut_ptr(),
+        // An empty list must be null: `CreateProcessW` rejects a dangling pointer with
+        // ERROR_INVALID_PARAMETER.
+        Capabilities: if caps.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            caps.as_mut_ptr()
+        },
         CapabilityCount: u32::try_from(caps.len()).map_err(io::Error::other)?,
         Reserved: 0,
     };
