@@ -87,6 +87,11 @@ pub type ConfineVerify = Arc<
         + Sync,
 >;
 
+/// Decides whether a verification command the planner wrote may run in `task`'s
+/// workspace (#206), with the checks an agent's shell command gets: `Err` says why not,
+/// and the command does not run.
+pub type CheckVerify = Arc<dyn Fn(&Task, &str) -> Result<(), String> + Send + Sync>;
+
 /// Learns that a pool ran out of quota until a time (`None`: unknown), so routing can
 /// cool it down (§10.3).
 pub type PoolExhausted = Arc<dyn Fn(&str, Option<OffsetDateTime>) + Send + Sync>;
@@ -111,6 +116,9 @@ pub struct Config {
     /// The sandbox for a sandboxed task's verification commands, with the variables
     /// it adds (private `TMPDIR`, redirected caches); `None` runs them unconfined.
     pub confine_verify: Option<ConfineVerify>,
+    /// Checks a pipeline's verification commands, which the planner wrote, before each
+    /// run; `None` runs them unchecked.
+    pub check_verify: Option<CheckVerify>,
     /// `~/.openchef/worktrees`.
     pub worktree_root: PathBuf,
     /// `~/.openchef/shadow`: private git directories of folder tasks (D-049).
@@ -150,6 +158,7 @@ impl Config {
             spec_for,
             verify_env: Vec::new(),
             confine_verify: None,
+            check_verify: None,
             worktree_root: home.join("worktrees"),
             shadow_root: home.join("shadow"),
             user_home: std::env::home_dir(),
@@ -202,6 +211,9 @@ pub enum Error {
     /// Verification could not run.
     #[error("engine: {0}")]
     Verify(#[from] crate::verify::Error),
+    /// A verification command was refused before it ran.
+    #[error("engine: {0}")]
+    VerifyRefused(String),
     /// A session could not be used.
     #[error("engine: {0}")]
     Session(String),

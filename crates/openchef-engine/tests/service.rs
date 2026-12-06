@@ -1288,6 +1288,50 @@ async fn approved_pipeline(e: &Env, s: &Service, importance: &str) -> TaskId {
     t.id
 }
 
+/// #206: a pipeline's verification command, written by the planner, is checked before
+/// it runs; a refused one does not run and the task waits for a person. A run's command
+/// is the user's own and is not checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn planner_verification_is_checked_before_it_runs() {
+    let e = env().await;
+    let checked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = e.service_deps(|d| {
+        let checked = Arc::clone(&checked);
+        d.engine.check_verify = Some(Arc::new(move |_: &Task, command: &str| {
+            checked.lock().unwrap().push(command.to_owned());
+            Err("it is not routine".to_owned())
+        }));
+    });
+    let id = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    let _approved = s.approve(&id).await.unwrap();
+    let t = e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(
+        reason.contains("did not run") && reason.contains("git --version"),
+        "{reason}"
+    );
+    assert_eq!(*checked.lock().unwrap(), ["git --version"]);
+    assert!(
+        events_of(&s, &id, EventKind::VerifyStarted)
+            .await
+            .is_empty(),
+        "the refused command ran"
+    );
+
+    let mut req = e.run("by hand");
+    req.verify = Some("git --version".into());
+    e.claude.push([Turn::editing("done", write_file)]);
+    let run = s.run(req).await.unwrap();
+    e.wait_status(&run.id, TaskStatus::Done).await;
+    assert_eq!(
+        checked.lock().unwrap().len(),
+        1,
+        "a run's command was checked"
+    );
+    stop(&s).await;
+}
+
 /// R5.2: a blocker from the other provider's reviewer gets one fix turn in the
 /// implementer's session, re-verification, then the commit; the finding is fixed and the
 /// reviewer's attempt has the `review` role.

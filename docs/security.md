@@ -89,6 +89,20 @@ refuse. It is not in `openchef init`'s template or `--help`; the daemon log and
 `openchef doctor` warn while it is on. If you set it, everything an agent can do on
 that machine is your responsibility.
 
+## Verification commands
+
+A pipeline checks each step with a shell command that the planner, an agent, wrote.
+Before such a command runs, OpenChef checks it as it checks an agent's command (#206):
+
+- The invariants and your deny rules refuse it; an `allow` rule of yours or a
+  read-only command lets it run.
+- Otherwise the unattended risk classes decide: a routine command (builds, tests,
+  linters) runs; a critical one (network, installs, anything OpenChef cannot parse)
+  does not run, and the task waits for you in `needs_attention`. With
+  `i_take_full_responsibility` it runs.
+- OpenChef cannot yet ask you to approve such a command; run it yourself if you trust
+  it. The `--verify` command of a `run` task is yours and runs as given.
+
 ## Chef reads text that agents wrote
 
 Chef is the agent that answers the others' permission requests and steers them
