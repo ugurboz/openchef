@@ -61,6 +61,19 @@ D-036):
 - **OpenChef's own git** in a task worktree (with or without `--sandbox`) is pinned to
   those same directories and runs no git hooks and no file system monitor, so a
   rewritten `.git` file or a hook does not make OpenChef run an agent's command.
+- **The agent CLI's own files:** a sandboxed session may write the CLI's state
+  (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`: transcripts, logins,
+  caches), but not what makes the CLI run a command in later, unconfined sessions:
+  Claude Code's `settings.json` and `settings.local.json`, its hooks, agents, commands,
+  skills and plugins; Codex's `config.toml`, rules, prompts, skills and plugins; agy's
+  settings (and OpenChef's own agy settings), extensions and binaries. On Linux the
+  CLI also cannot create new entries directly in those state folders during the
+  session; OpenChef creates the session folders beforehand.
+- **Known gap:** `~/.claude.json` stays writable. Claude Code rewrites this one file
+  during a session, and it also holds user-scope MCP servers. A sandboxed Claude
+  session could add one, which a later unconfined Claude session would start.
+- **Known gap on Windows:** the AppContainer sandbox does not keep the CLI's settings,
+  hooks and rules read-only yet; the whole state folder is writable (#290).
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 
