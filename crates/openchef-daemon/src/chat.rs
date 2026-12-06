@@ -7,9 +7,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use openchef_api::{
-    ChatGetParams, ChatListParams, ChatSendParams, ChatSent, ChatWire, ConversationWire,
-    ConversationsWire, DEFAULT_MESSAGES, METHOD_CHAT_GET, METHOD_CHAT_LIST, METHOD_CHAT_SEND,
-    METHOD_CHAT_UNWATCH, METHOD_CHAT_WATCH, MessageWire, NOTIFY_CHAT_MESSAGE,
+    ChatGetParams, ChatListParams, ChatSendParams, ChatSent, ChatWatchEnded, ChatWire,
+    ConversationWire, ConversationsWire, DEFAULT_MESSAGES, METHOD_CHAT_GET, METHOD_CHAT_LIST,
+    METHOD_CHAT_SEND, METHOD_CHAT_UNWATCH, METHOD_CHAT_WATCH, MessageWire, NOTIFY_CHAT_MESSAGE,
+    NOTIFY_CHAT_WATCH_ENDED,
 };
 use openchef_engine::service::Service;
 use openchef_runtime::BoxFuture;
@@ -24,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 use crate::tasks::{decode, decode_required, encode, rpc_err};
 use crate::{Conn, Method};
 
-/// How many new messages a slow viewer may miss before its watch ends; it can watch
-/// again, the store has everything.
+/// How many new messages a slow viewer may miss before its watch ends (it is told,
+/// [`NOTIFY_CHAT_WATCH_ENDED`]); it can watch again, the store has everything.
 const LIVE_BUFFER: usize = 256;
 /// `chat/list`'s default.
 const DEFAULT_CONVERSATIONS: u32 = 50;
@@ -245,8 +246,21 @@ impl Hub {
                 () = closed.cancelled() => break,
                 msg = rx.recv() => msg,
             };
-            // Lagged or closed: the viewer watches again and reads the store.
-            let Ok(msg) = msg else { break };
+            let msg = match msg {
+                Ok(msg) => msg,
+                // The viewer watches again and reads the store; told, so it knows to.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    ended(
+                        &conn,
+                        key.1,
+                        "the viewer fell behind; watch again to catch up",
+                    )
+                    .await;
+                    break;
+                }
+                // The chat is gone: the daemon is stopping.
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
             if msg.conversation != key.1 || msg.id <= seen {
                 continue;
             }
@@ -272,6 +286,18 @@ impl Hub {
     }
 }
 
+/// Tells the client the daemon ended its watch of `conversation`.
+async fn ended(conn: &Conn, conversation: i64, reason: &str) {
+    let ended = ChatWatchEnded {
+        id: conversation,
+        reason: reason.to_owned(),
+    };
+    if let Ok(params) = serde_json::to_value(&ended) {
+        // Best effort: the client may be gone already.
+        let _sent = conn.notify(NOTIFY_CHAT_WATCH_ENDED, params).await;
+    }
+}
+
 fn rfc3339(t: OffsetDateTime) -> String {
     t.format(&Rfc3339).unwrap_or_default()
 }
@@ -294,5 +320,70 @@ fn message_wire(m: &MessageRow) -> MessageWire {
         text: m.text.clone(),
         tasks: m.tasks.clone(),
         at: rfc3339(m.at),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use openchef_api::{MessageWire, NOTIFY_CHAT_WATCH_ENDED};
+    use openchef_runtime::BoxFuture;
+    use openchef_runtime::linerpc::{LineSink, Options, Peer};
+    use serde_json::Value;
+    use tokio::sync::{broadcast, mpsc};
+    use tokio_util::sync::CancellationToken;
+
+    use super::{Chat, Hub};
+    use crate::Conn;
+
+    /// Captures the lines the daemon sends to the client.
+    struct Capture(mpsc::UnboundedSender<Value>);
+
+    impl LineSink for Capture {
+        fn send_line(&self, line: Vec<u8>) -> BoxFuture<'static, io::Result<()>> {
+            let v: Value = serde_json::from_slice(&line).unwrap();
+            drop(self.0.send(v));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn message(conversation: i64, id: i64) -> MessageWire {
+        MessageWire {
+            id,
+            conversation,
+            role: "chef".into(),
+            text: format!("line {id}"),
+            tasks: Vec::new(),
+            at: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_falls_behind_is_told_its_watch_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, _fake) = crate::chef::tests::service(dir.path()).await;
+        let hub = Hub {
+            service: service.clone(),
+            chat: Chat::new(service),
+            on_said: Arc::new(|_| Box::pin(async {})),
+            watches: Mutex::default(),
+        };
+        let (sent_tx, mut sent) = mpsc::unbounded_channel();
+        // The client never writes, and never closes while the test runs.
+        let (reader, _writer) = io::pipe().unwrap();
+        let (peer, _notes) = Peer::new(reader, Arc::new(Capture(sent_tx)), Options::default());
+        let conn = Conn::for_test(1, peer);
+        // One message more than the viewer's buffer holds: it has fallen behind.
+        let (live, rx) = broadcast::channel(1);
+        for id in 1..=2 {
+            live.send(message(7, id)).unwrap();
+        }
+        hub.forward(conn, (1, 7), 1, 0, rx, CancellationToken::new())
+            .await;
+        let told = sent.try_recv().expect("the watch ended silently");
+        assert_eq!(told["method"], NOTIFY_CHAT_WATCH_ENDED);
+        assert_eq!(told["params"]["id"], 7);
     }
 }

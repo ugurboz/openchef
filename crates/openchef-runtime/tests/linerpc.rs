@@ -211,6 +211,27 @@ async fn close_fails_pending_and_future_calls() {
     assert_eq!(peer.stop_error(), None, "clean EOF");
 }
 
+/// A call that races the peer closing never waits forever: it either fails with
+/// `Closed` before it is registered or is failed by the close (#206).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_racing_close_all_end() {
+    for round in 0..300 {
+        let (peer, _notes, mut remote) = start(Options::default());
+        let calls: Vec<_> = (0..8)
+            .map(|_| {
+                let peer = peer.clone();
+                tokio::spawn(async move { peer.call::<Value>("x", Value::Null, &never()).await })
+            })
+            .collect();
+        remote.hang_up();
+        for call in calls {
+            let ended = tokio::time::timeout(Duration::from_secs(5), call).await;
+            let result = ended.unwrap_or_else(|_| panic!("round {round}: a call never ended"));
+            assert!(matches!(result.unwrap(), Err(Error::Closed { .. })));
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn call_cancel_and_late_response() {
     let reported = Arc::new(Mutex::new(Vec::<String>::new()));

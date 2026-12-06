@@ -126,5 +126,6 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         unattended: crate::model::Unattended::default(),
         workspace: crate::model::Workspace::default(),
         chef: crate::model::Chef::default(),
+        sandbox: crate::model::Sandbox::default(),
     }
 }
