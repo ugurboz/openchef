@@ -48,6 +48,19 @@ pub enum Msg {
     },
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
+    /// What the user said, as the daemon recorded it, and its conversation.
+    ChatSent(Box<openchef_api::ChatSent>),
+    /// A conversation's history: a watch began.
+    Chat(Box<openchef_api::ChatWire>),
+    /// A message said in a watched conversation.
+    ChatMessage(Box<openchef_api::MessageWire>),
+    /// The folder's conversations, for `/resume` (`resume`) or `--continue`.
+    Conversations {
+        /// The last spoken in first.
+        list: Vec<openchef_api::ConversationWire>,
+        /// For the `/resume` picker; else the first is reopened.
+        resume: bool,
+    },
     /// The `/settings` values in `config.toml`.
     Config(Box<openchef_api::ConfigWire>),
     /// Whether this machine can sandbox, for `/sandbox`.
@@ -178,6 +191,26 @@ pub enum Cmd {
         /// Write the config file too.
         persist: bool,
     },
+    /// Say something to Chef; `conversation` `None` opens a new one.
+    ChatSend {
+        /// The folder the conversation belongs to.
+        dir: String,
+        /// The conversation to continue.
+        conversation: Option<i64>,
+        /// What the user said.
+        text: String,
+    },
+    /// Follow a conversation: its history, then each new message.
+    ChatWatch(i64),
+    /// Stop following a conversation.
+    ChatUnwatch(i64),
+    /// The folder's conversations, for `/resume` (`resume`) or `--continue`.
+    ChatList {
+        /// The folder.
+        dir: String,
+        /// For the picker.
+        resume: bool,
+    },
     /// Read the `/settings` values from `config.toml`.
     GetConfig,
     /// Write the `/settings` values into `config.toml`.
@@ -253,6 +286,13 @@ pub enum Modal {
         row: usize,
         /// The column of a matrix row.
         column: usize,
+    },
+    /// `/resume`: the folder's conversations and the selected one.
+    Resume {
+        /// The last spoken in first.
+        list: Vec<openchef_api::ConversationWire>,
+        /// The selected one.
+        at: usize,
     },
     /// `/settings`: the values, once read; the selected row.
     Settings {
@@ -390,6 +430,11 @@ pub struct App {
     pub zoom: bool,
     /// Sandbox mode: the tasks the TUI starts run in the sandbox (D-067).
     pub sandbox: bool,
+    /// The agents' board (the grid, tabs or list) replaces the conversation: `enter`
+    /// on the strip under it (R7.O4).
+    pub board: bool,
+    /// The conversation with Chef in the centre (R7.O4).
+    pub chat: crate::chat::Chat,
     /// The time now, set by the runtime before each update; countdowns use it.
     pub now: Option<time::OffsetDateTime>,
     /// Ticks since start: the quota refresh period and the stage tree's pulse.
@@ -479,6 +524,8 @@ impl Default for App {
             cell: 0,
             zoom: false,
             sandbox: false,
+            board: false,
+            chat: crate::chat::Chat::default(),
             now: None,
             ticks: 0,
             quota: None,
@@ -583,6 +630,7 @@ impl App {
             cmds.push(Cmd::Watch(o.id.clone()));
             cmds.push(Cmd::Get(o.id.clone()));
         }
+        cmds.extend(self.chat_connected());
         cmds
     }
 
@@ -621,6 +669,10 @@ impl App {
                 self.got_settings(*s);
                 Vec::new()
             }
+            Msg::ChatSent(s) => self.chat_sent(*s),
+            Msg::Chat(c) => self.chat_history(*c),
+            Msg::ChatMessage(m) => self.chat_message(*m),
+            Msg::Conversations { list, resume } => self.got_conversations(list, resume),
             Msg::Config(c) => self.got_config(*c),
             Msg::SandboxCheck(w) => self.got_sandbox_check(*w),
             Msg::SandboxSet(on) => self.sandbox_saved(on),
@@ -1030,7 +1082,7 @@ impl App {
         } else if !self.tasks.is_empty() {
             Focus::List
         } else {
-            self.notice = Some("nothing to move to yet: type a request".to_owned());
+            self.notice = Some("nothing to move to yet: tell Chef what to build".to_owned());
             Focus::Input
         };
     }
@@ -1186,8 +1238,11 @@ impl App {
             KeyCode::Right | KeyCode::Down => {
                 self.cell = (at + 1).min(count.saturating_sub(1));
             }
+            // The strip under the conversation opens the board, the board one agent.
+            KeyCode::Enter if count > 0 && !self.board => self.board = true,
             KeyCode::Enter if count > 0 => self.zoom = true,
             KeyCode::Esc if self.zoom => self.zoom = false,
+            KeyCode::Esc if self.board => self.board = false,
             KeyCode::Esc => self.focus = Focus::Input,
             KeyCode::Tab => self.focus = Focus::List,
             _ => {}

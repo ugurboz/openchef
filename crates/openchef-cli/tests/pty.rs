@@ -210,7 +210,7 @@ probes = false
     .unwrap();
     let cwd = tempfile::tempdir().unwrap(); // not a git repository: a tracked folder
     let mut t = Term::spawn(home.path(), cwd.path());
-    t.wait_for("type a request, or / for commands");
+    t.wait_for("talk to Chef, or / for commands");
     t.wait_for("folder — changes tracked by OpenChef");
 
     // No prefix key: letters go straight to the input.

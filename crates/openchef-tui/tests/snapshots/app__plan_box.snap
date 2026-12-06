@@ -22,7 +22,7 @@ waiting for event│ Rate limiting                                              
                                                                 │ 8/15 stages
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
  ◉ Chef — · grid · 0 agents

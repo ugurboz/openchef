@@ -23,6 +23,9 @@ pub(crate) struct Cli {
     /// The folder the TUI's new tasks run in (default: the current directory).
     #[arg(long, value_name = "DIR")]
     pub(crate) dir: Option<PathBuf>,
+    /// Reopen this folder's last conversation with Chef in the TUI.
+    #[arg(short = 'c', long = "continue")]
+    pub(crate) continue_last: bool,
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }

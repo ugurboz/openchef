@@ -4,15 +4,15 @@ expression: "screen(&app, 120, 24)"
 ---
  ◉ OpenChef · /r                                                                                    ● 1 task · 0 agents
                                                                                     │ Quota
- no agent is running┌ /sandbox — normal or sandbox mode ───────────────────────────────────────────┐
- type a request belo│ Now: normal mode · applies to new tasks only                                 │
+                    ┌ /sandbox — normal or sandbox mode ───────────────────────────────────────────┐
+                    │ Now: normal mode · applies to new tasks only                                 │
                     │                                                                              │
                     │           normal (on the host)            sandbox                            │dd rate limiting
                     │ writes    where your rules allow          only the task's worktree           │lder but finished
                     │ network   where your rules allow          as the sandbox policy allows       │
                     │ requests  routine → Chef, critical → you  Chef decides all, in the sandbox   │
                     │ overrule  2 s window after Chef allows    pending requests shown to you      │
-                    │                                                                              │
+         What should│                                                                              │
                     │ 1 running task(s) keep normal mode until they finish.                        │
                     │                                                                              │
                     │   1. Yes, switch to sandbox mode                                             │
@@ -22,7 +22,7 @@ expression: "screen(&app, 120, 24)"
                                                                                     │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
  ◉ Chef — · grid · 0 agents

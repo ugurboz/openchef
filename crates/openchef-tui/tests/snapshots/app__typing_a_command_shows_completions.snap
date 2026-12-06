@@ -3,11 +3,11 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 90, 14)"
 ---
  ◉ OpenChef                                                           ● 1 task · 0 agents
-
- no agent is running
- type a request below, or open a task on the right
-
-
+                                             ○
+                                         ╭───┴───╮
+                                         ○       ○
+                                       ╭─┴─╮   ╭─┴─╮
+                                       ◉   ○   ○   ○
 ›/mode        isolated|team                     workspace mode of new pipelines
  /model                                         model and effort per profile and CLI
  /merge                                         bring the opened task into your branch

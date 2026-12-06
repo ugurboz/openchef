@@ -43,7 +43,8 @@ fn permission_badge(mode: &str) -> (&'static str, String, Style) {
 fn keys(app: &App) -> &'static str {
     match app.focus {
         Focus::Agents if app.zoom => "esc all agents · tab tasks",
-        Focus::Agents => "←→ agent · enter full · tab tasks · esc input",
+        Focus::Agents if app.board => "←→ agent · enter full · tab tasks · esc chat",
+        Focus::Agents => "↑↓ agent · enter board · tab tasks · esc chat",
         Focus::List => "↑↓ select · enter open · tab next · esc input",
         Focus::Task => "↑↓ scroll · ctrl+o debate · ← tasks · esc input",
         Focus::Input if !app.menu().is_empty() => "↑↓ choose · tab complete · enter run · esc hide",
