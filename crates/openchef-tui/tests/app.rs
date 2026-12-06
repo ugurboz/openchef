@@ -436,6 +436,18 @@ fn slash_commands_act_on_the_opened_task_and_report_mistakes() {
     );
 }
 
+/// #247: a line the user sends clears the notice an earlier one left.
+#[test]
+fn a_new_line_clears_an_old_notice() {
+    let mut app = connected();
+    typed(&mut app, "/nope");
+    assert!(app.notice.as_deref().unwrap().contains("unknown command"));
+    typed(&mut app, "/quota");
+    assert_eq!(app.notice, None, "the old mistake is gone");
+    typed(&mut app, "/mode solo");
+    assert!(app.notice.as_deref().unwrap().contains("isolated, team"));
+}
+
 fn type_only(app: &mut App, text: &str) {
     for c in text.chars() {
         app.update(key(KeyCode::Char(c)));
