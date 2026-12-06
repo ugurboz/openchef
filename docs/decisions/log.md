@@ -43,7 +43,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   events, `Close` must return).
 
 ## D-003 — Codex: one sandbox/approval setting for all modes except `plan`
-*2026-11-25 · M2.2*
+*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions*
 
 - **Context:** Codex has `approvalPolicy` × `sandbox`, not Claude's six modes.
 - **Decision:** every mode except `plan` uses `approvalPolicy: "untrusted"` +
@@ -125,7 +125,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   future model drift is visible to routing and cost accounting.
 
 ## D-009 — Claude turns are correlated by per-process result counting
-*2026-11-25 · M2.3*
+*2026-11-25 · M2.3 · the `still_queued` rule is superseded by D-012*
 
 - **Context:** Claude messages carry no turn id; an interrupted turn's late `result`
   could be credited to the next turn (the D-005 failure mode). Spikes: exactly one
@@ -210,7 +210,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   turn.
 
 ## D-015 — agy: sandbox always on, `proceed-in-sandbox`, ACP mode always `default`
-*2026-11-25 · M2.4 · evidence: m1-findings §11*
+*2026-11-25 · M2.4 · evidence: m1-findings §11 · amended by D-036 for sandboxed sessions*
 
 - **Context:** agy ignores `permissions.deny` entirely, and its `auto`/`accept-edits`
   modes act without consulting the host, so OpenChef rules would silently stop
@@ -234,6 +234,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   there. Approval requests carry `BypassSandbox` so the approver and the UI can show
   that a command leaves the sandbox. agy's `plan` mode is never used (it writes outside
   the workspace).
+- **Amended (2026-12-05, security audit, #206):** under OpenChef's sandbox (D-032)
+  agy's own cannot apply, and agy then runs commands unasked and unsandboxed (S1). A
+  confined session therefore starts without `--sandbox`, with `request-review` in a
+  `--cli_dir_name` of its own (`openchef-confined`): every command and edit asks
+  OpenChef (m1-findings §11, "no sandbox, `request-review`"), and in plan mode the
+  approver decides, letting reads run (D-056).
 
 ## D-016 — agy protocol rules: options by kind, swallow load replay, cancel by notification
 *2026-11-25 · M2.4*
@@ -320,7 +326,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   adapter, respawn coverage in `TestStubbornInterruptKillsAndResumes`.
 
 ## D-020 — M3 permission policy: file edits inside the worktree only
-*2026-11-25 · M3.8*
+*2026-11-25 · M3.8 · superseded by D-023 (the evaluator replaced this approver)*
 
 - **Context:** `openchef run` drives real CLIs from M3 on, but the permission evaluator,
   shell parsing and approval queue (§9) are M4. Something must answer approval requests
@@ -984,7 +990,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   report shows audit blockers next to the fix step's commit rather than claiming them
   fixed, because no second review confirms them.
 ## D-043 — TUI: an Elm-style client with a connection actor and an input thread
-*2026-11-30 · R6.1*
+*2026-11-30 · R6.1 · key list superseded by D-047*
 
 - **Context:** §12.2 asks for a `ratatui` TUI that is only a client (§3): closing it never
   stops work. Go had no TUI. The daemon API offers calls and per-task event
@@ -1105,7 +1111,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   modal (D-043).
 
 ## D-046 — Chef: one supervising agent that approves and steers the others
-*2026-11-30 · R7 (Chef cards)*
+*2026-11-30 · R7 (Chef cards) · partly superseded: `/chef off` and the fall back by D-062, the reserve default (0.15) and the ladder by D-063*
 
 - **Context:** the maintainer wants an agent that actively manages the others: it
   answers their permission requests and watches how they are doing, so the user is only
@@ -1295,6 +1301,92 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a long `waiting_quota` (a weekly limit) keeps an unattended
   machine awake until the reset; `doctor` says what still sleeps it (lid, sleep
   button).
+
+## D-051 — Windows sandbox: AppContainer with one capability per path, in the Job Object
+*2026-12-02 · R4.7 (#112) · implements D-028, D-036 on Windows*
+
+- **Context:** `--sandbox` was refused on Windows. The §21.3 intent is the same as on
+  macOS and Linux: writes only in the worktree, the session's temp dir, caches and the
+  agent CLI's state; no reads of private files under the home directory; every child
+  confined too. S3 Part D measured the candidates on a real machine.
+- **Options:** (a) a restricted token; (b) a Low integrity token; (c) an AppContainer
+  with ACEs for the container SID; (d) an AppContainer with a capability SID per policy
+  path and ACEs for those capabilities.
+- **Challenge:** (a) leaves Users-writable locations open and breaks schannel TLS, so
+  Codex cannot reach its API. (b) stops writes but not reads. (c) enforced the whole
+  policy and kept TLS, git and the logins of Claude and Codex, but every ACE for the one
+  container SID opens that path to every sandboxed process, so a kept ACE on one task's
+  worktree would open it to the next task. (d) keeps (c)'s enforcement, and a process
+  holds only the capabilities of its own policy's paths, so a kept ACE opens nothing to
+  anyone else. ACEs must be kept: propagating one through a large tree takes seconds to
+  minutes (S3 D.12 item 6).
+- **Decision:** (d). `wrap` turns the spec into `openchef __sandbox --policy <json> --
+  CMD…` as on Linux; the helper runs in the task's Job Object, grants the policy's
+  existing paths (inheritable modify for writable, read/execute for readable; skipped
+  when the ACE is there; a named mutex serializes grants), and starts the command in
+  the AppContainer `openchef.sandbox` with its capabilities plus `internetClient` and
+  `privateNetworkClientServer`, the standard handles and the spec's environment, then
+  exits with its code. The helper quotes the command line with `std`'s rules and looks
+  the program up itself, and starts it in the long form of its working directory (a
+  confined process cannot expand a short name such as `RUNNER~1`: that lists directories
+  closed to it, and `cmd.exe` then fails every `nul` redirection and child). Fail
+  closed: a writable mounted volume without ACLs, a home or
+  private path that grants `ALL APPLICATION PACKAGES` read, a grant containing a private
+  path, a `.bat`/`.cmd` program (also with trailing dots or spaces, which Win32 drops),
+  a grant that is or sits below a junction or symbolic link inside a writable path (a
+  confined process can turn an empty directory it may write into a junction, and the
+  next canonicalization would grant its target; checked by `wrap` and again by the
+  helper), and agy sessions (login in Credential Manager). Codex
+  gets `CODEX_HOME` and `HOME`, and its `auth.json` an ACE of its own.
+- **Consequences:** ACEs stay on disk until `release(policy)` removes them; each opens
+  its path only to a process whose policy names it. The container's profile is created
+  on first use (`CreateProcessW` needs it); its directory
+  (`%LOCALAPPDATA%\Packages\openchef.sandbox`) is writable by every sandboxed process,
+  the one write outside the policy, shared between tasks. Not handled, as the card
+  lists: the network
+  (open in v1; loopback servers of other processes are unreachable), volumes mounted
+  after a process started, toolchains outside the home whose ACL lacks
+  `ALL APPLICATION PACKAGES` (an administrator grants them once), MSVC, Git Bash and
+  PowerShell's start directory (follow-up issues).
+- **Volume roots and the null device** *(2026-12-06, maintainer decision on #117:
+  option C, A as the fallback; no admin rights, no change to system ACLs)*:
+  - *The problem.* Before `cmd.exe` starts a program it calls
+    `GetVolumeInformationW` on the root of the program's volume (`IsDriveLocked`). The
+    root of `C:\` grants `AppContainer`s nothing, so every confined `cmd` failed to start
+    children with "Access is denied", on Windows 11 and on the Windows Server 2025
+    runners. The Server image's `\Device\Null` also grants `AppContainer`s nothing (the
+    client's grants `ALL APPLICATION PACKAGES`), so every `> nul` fails there.
+  - *The capability.* Windows 11 24H2 puts one ACE on `C:\`:
+    `(A;;0x1000a1;;;S-1-15-3-65536-1888954469-…-700089176)`, list directory, traverse,
+    read attributes and synchronize, on the root itself only (no inheritance flags).
+    `DeriveCapabilitySidsFromName("isolatedWin32-volumeRootMinimal")` gives exactly this
+    SID. It is a Win32 app isolation ("AppSilo") capability, documented by Microsoft as
+    minimal access to the volume root for isolated apps that cannot prompt
+    (`SE_APP_SILO_VOLUME_ROOT_MINIMAL_CAPABILITY` in the SDK).
+  - *What else it opens.* A read-only scan (`Get-Acl`) found the SID on nothing but
+    `C:\`: not on the other volume roots, the top two levels of `C:\`, `C:\Windows`,
+    `System32`, `ProgramData`, `Program Files`, `Users`, the user profile and
+    `AppData`, the main registry roots (`HKLM\SOFTWARE`, `HKLM\SYSTEM` and their
+    `Microsoft`, `Control`, `Services`, `Classes`, `Policies` keys, `HKCU`), or any
+    service's security descriptor. What it adds is the list of names at the top of
+    `C:\` and the root's attributes; no file there becomes readable.
+  - *The AppSilo marker.* The kernel refuses an `isolatedWin32-` capability in an
+    ordinary `AppContainer` token (`NtCreateLowBoxToken` returns
+    `STATUS_INVALID_PARAMETER`) unless the token also holds the AppSilo capability
+    `S-1-15-3-65536` (`SECURITY_CAPABILITY_APP_SILO_RID`), which makes it an AppSilo
+    token (`TokenIsAppSilo`). The same scan found no ACE for `S-1-15-3-65536` itself.
+    The sandbox does not take `isolatedWin32-promptForAccess`, so a denial never turns
+    into a consent prompt; the enforcement tests (`confine_windows`) pass unchanged with
+    the AppSilo token.
+  - *Decision.* Every confined process, and `check`'s test process, holds
+    `S-1-15-3-65536` and `isolatedWin32-volumeRootMinimal`, derived at run time.
+    Fallback A for what this does not cover: `check` and `wrap` refuse, naming the
+    reason, when `\\.\NUL` does not grant `ALL APPLICATION PACKAGES` (Windows Server)
+    or when the root of System32's volume or of a policy path's volume grants neither
+    `ALL APPLICATION PACKAGES` nor the capability (older Windows, a second NTFS volume:
+    `cmd` could not start programs stored there). A sandboxed task is refused there,
+    never run unconfined. On CI's Server runners `check` therefore refuses; the
+    enforcement tests still run through the helper directly.
 
 ## D-052 — Approving a deferred request: a deferred turn on a stopped task
 *2026-12-02 · R7.2*

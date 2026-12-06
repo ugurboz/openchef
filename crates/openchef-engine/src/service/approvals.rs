@@ -333,8 +333,13 @@ impl Service {
         self.inner.chef_gone.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Hands a request Chef has not decided to the user, unless it was settled.
-    async fn hand_over(&self, id: i64) -> Result<(), Error> {
+    /// Hands a request Chef has not decided to the user, unless it was settled. Chef
+    /// does this itself for a request it may not refuse (#246).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn hand_over(&self, id: i64) -> Result<(), Error> {
         let _announcing = self.inner.announce.lock().await;
         if self.inner.state().held.contains_key(&id) {
             return Ok(()); // Chef decided in time; the hold settles it (D-068)

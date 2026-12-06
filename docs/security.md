@@ -24,7 +24,8 @@ These cannot be turned off by any mode, rule or setting (architecture §9.2):
   a folder task, D-049).
 - **OpenChef's own files:** agents may not read OpenChef's state and secrets in
   `~/.openchef` (the daemon token, the store), and may not edit `.openchef`, `.git` or
-  `.claude` directories.
+  `.claude` directories. A command that reads a folder holding those files (`grep -r
+  token ~`) never runs without your approval, whatever the mode or rules say.
 - **Git history:** agents may not commit, push, reset, rebase, check out, switch,
   merge, tag or delete branches. OpenChef owns the task's git history: it commits each
   verified step and merges finished work through `openchef merge`.
@@ -45,7 +46,7 @@ D-036):
 |---|---|---|
 | macOS | Seatbelt profile per session (`sandbox-exec`) | Available |
 | Linux | Landlock (and a seccomp deny list) applied by a helper before the agent starts | Available where the kernel enforces Landlock |
-| Windows | AppContainer inside the task's Job Object | Not yet (#117): `--sandbox` is refused |
+| Windows | AppContainer inside the task's Job Object (D-051) | Available on Windows 11 24H2 and later; refused on Windows Server, whose null device is closed to AppContainers |
 
 - **Fail closed:** when the sandbox cannot be enforced (an old kernel, an unsupported
   platform), a `--sandbox` task is refused, and `openchef doctor` says why. It never
@@ -54,6 +55,12 @@ D-036):
   For that reason, network commands stay *critical* in unattended mode (they are
   deferred, see below). A Docker backend (v0.2, D-054) and network allowlists later
   address this.
+- **Git directories:** a sandboxed session may write its worktree's own git admin
+  directory and read the repository's objects and refs. OpenChef finds both from your
+  repository, never from the worktree's `.git` file, which the agent can rewrite.
+- **OpenChef's own git** in a task worktree (with or without `--sandbox`) is pinned to
+  those same directories and runs no git hooks and no file system monitor, so a
+  rewritten `.git` file or a hook does not make OpenChef run an agent's command.
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 
@@ -82,6 +89,20 @@ refuse. It is not in `openchef init`'s template or `--help`; the daemon log and
 `openchef doctor` warn while it is on. If you set it, everything an agent can do on
 that machine is your responsibility.
 
+## Verification commands
+
+A pipeline checks each step with a shell command that the planner, an agent, wrote.
+Before such a command runs, OpenChef checks it as it checks an agent's command (#206):
+
+- The invariants and your deny rules refuse it; an `allow` rule of yours or a
+  read-only command lets it run.
+- Otherwise the unattended risk classes decide: a routine command (builds, tests,
+  linters) runs; a critical one (network, installs, anything OpenChef cannot parse)
+  does not run, and the task waits for you in `needs_attention`. With
+  `i_take_full_responsibility` it runs.
+- OpenChef cannot yet ask you to approve such a command; run it yourself if you trust
+  it. The `--verify` command of a `run` task is yours and runs as given.
+
 ## Chef reads text that agents wrote
 
 Chef is the agent that answers the others' permission requests and steers them
@@ -104,7 +125,9 @@ steer Chef with text (prompt injection). This is bounded:
   refused ones included, is recorded on the task with its reason.
 - **Consent is a recorded message** (D-061): Chef can approve a plan or merge work
   (with `merge = "ask"`) only by naming a message *you* wrote after Chef presented that
-  task. Agent text cannot stand in for it. The report quotes the words Chef took as a
+  task. Agent text cannot stand in for it. A yes counts once, for the one task Chef
+  presented last before it: your yes to the plan does not also merge the result, and
+  your yes to another task does not count. The report quotes the words Chef took as a
   yes.
 - **Out of sight, not out of reach** (D-057): requests Chef is deciding do not open a
   box, but `/approvals` and `openchef approvals` list them, and you can decide them
@@ -121,6 +144,10 @@ Agents run as your user, so they could connect to the daemon's socket like any c
 - Each agent session gets an **ask-only token** for its own task. With it, the session
   can only ask for an approval for that task. It cannot decide one, start tasks or stop
   the daemon.
+- A session's token reaches its CLI in a config file that only that session can
+  read: beside its log in `~/.openchef` (Chef's in `~/.openchef/chef`), or in its
+  own private temp folder when it runs in the sandbox. It is owner-only on Unix and
+  removed when the session closes; it never goes in the shared system temp folder.
 - Inside the sandbox an agent cannot read `user.token`. A client without the token is
   refused. `openchef daemon stop` keeps that refusal (#194): it stops a daemon by
   signal only when the daemon wrote no token at all (an OpenChef from before tokens,

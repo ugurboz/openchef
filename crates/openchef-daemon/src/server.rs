@@ -42,6 +42,14 @@ pub struct Conn {
     peer: Peer,
 }
 
+#[cfg(test)]
+impl Conn {
+    /// A connection over `peer`, for handlers' unit tests.
+    pub(crate) fn for_test(id: u64, peer: Peer) -> Self {
+        Self { id, peer }
+    }
+}
+
 impl Conn {
     /// Identifies the connection within this daemon.
     #[must_use]

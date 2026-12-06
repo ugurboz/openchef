@@ -127,6 +127,8 @@ openchef report <task>              # what a task did
 openchef projects myapp             # find a project by name
 ```
 
+A first task from request to merged result, step by step: [user guide](docs/user-guide.md#a-first-task-from-request-to-merged-result).
+
 <p align="center">
   <img src="docs/assets/tui-done.png" width="900" alt="A finished pipeline in the TUI: implementation, verification, cross-provider review and the completed stage tree">
   <br><sub>A finished pipeline: Codex's change, the passing verification and Gemini's review, all in the task's events.</sub>

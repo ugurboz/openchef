@@ -1,6 +1,7 @@
 //! The TUI's I/O (D-043): the terminal, a thread reading keys, an actor owning the
 //! daemon connection, and the loop that feeds their messages to [`App::update`].
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -43,8 +44,8 @@ pub enum Control {
 
 /// Messages waiting for the loop at most.
 const QUEUE: usize = 1024;
-/// Daemon calls waiting for the actor at most; more are dropped (they are refreshes or
-/// watches a reconnect repeats).
+/// Daemon calls waiting for the actor at most; more wait in the session, never dropped
+/// (#206). Refreshes queue apart, see [`Outbox`].
 const CMD_QUEUE: usize = 64;
 /// The slowest redial.
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -70,17 +71,39 @@ where
     B::Error: std::fmt::Display,
 {
     let stop = CancellationToken::new();
-    let (cmds, cmd_rx) = mpsc::channel(CMD_QUEUE);
+    let (calls, call_rx) = mpsc::channel(CMD_QUEUE);
+    // One refresh waits at most: a slow daemon skips ticks instead of piling them up.
+    let (refreshes, refresh_rx) = mpsc::channel(1);
+    let mut outbox = Outbox::new(calls, refreshes);
     let sender_for_observer = sender.clone();
-    let actor = tokio::spawn(connection(connect, cmd_rx, sender, stop.clone()));
+    let actor = tokio::spawn(connection(
+        connect,
+        Inbox {
+            calls: call_rx,
+            refreshes: refresh_rx,
+        },
+        sender,
+        stop.clone(),
+    ));
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = async {
+        // Waits for room apart from `outbox`, which the loop changes meanwhile.
+        let room_for = outbox.calls.clone();
         loop {
             crate::view::draw(terminal, &mut app).map_err(|e| Error::Terminal(e.to_string()))?;
             let first = tokio::select! {
-                m = messages.recv() => m,
-                _ = tick.tick() => Some(Msg::Tick),
+                m = messages.recv() => Some(m),
+                _ = tick.tick() => Some(Some(Msg::Tick)),
+                // Never `send().await`: the actor may itself wait for this loop to take
+                // its messages, and both would wait for ever (#206).
+                room = room_for.reserve(), if outbox.waiting() => {
+                    outbox.room(room);
+                    None
+                }
+            };
+            let Some(first) = first else {
+                continue;
             };
             let Some(first) = first else {
                 return Ok(());
@@ -92,6 +115,8 @@ where
             }
             app.now = Some(time::OffsetDateTime::now_utc());
             for m in batch {
+                let tick = matches!(m, Msg::Tick);
+                let mut calls = Vec::new();
                 for c in app.update(m) {
                     if let Cmd::StatusLine(input) = c {
                         // Off the daemon actor: a slow command must not hold up calls.
@@ -127,10 +152,9 @@ where
                         drop(sender_for_observer.try_send(Msg::Edited { id, result }));
                         continue;
                     }
-                    // A full queue means the daemon is slow or gone; the dropped call is
-                    // a refresh or a watch the next tick or reconnect repeats.
-                    drop(cmds.try_send(c));
+                    calls.push(c);
                 }
+                outbox.send(tick, calls);
             }
             if app.quit {
                 return Ok(());
@@ -145,10 +169,137 @@ where
     }
     .await;
     stop.cancel();
-    drop(cmds);
+    drop(outbox);
     // The actor ends at once on `stop`; a panic in it changes nothing for the user now.
     drop(actor.await);
     result.map(|()| app)
+}
+
+/// Where the session sends daemon calls (#206). Sending never waits: the actor may be
+/// waiting for the session to take its messages. A user's action that finds the
+/// actor's queue full waits in `queued`, in order, and is never dropped; a tick's
+/// refresh goes as one batch, skipped while another one still waits, so a daemon
+/// slower than the tick cannot fill the queue.
+struct Outbox {
+    calls: mpsc::Sender<Cmd>,
+    refreshes: mpsc::Sender<Vec<Cmd>>,
+    /// User calls the actor's queue had no room for yet; the session sends them as
+    /// room appears. Grows only with what the user does, not with the ticks.
+    queued: VecDeque<Cmd>,
+}
+
+impl Outbox {
+    fn new(calls: mpsc::Sender<Cmd>, refreshes: mpsc::Sender<Vec<Cmd>>) -> Self {
+        Self {
+            calls,
+            refreshes,
+            queued: VecDeque::new(),
+        }
+    }
+
+    /// Sends the calls one message produced; `tick` when that was the one-second tick.
+    fn send(&mut self, tick: bool, cmds: Vec<Cmd>) {
+        let mut refresh = Vec::new();
+        for c in cmds {
+            if tick && repeated(&c) {
+                refresh.push(c);
+            } else {
+                self.queued.push_back(c);
+            }
+        }
+        self.flush();
+        if !refresh.is_empty() {
+            // Full: the previous refresh has not started yet; the next tick catches up.
+            drop(self.refreshes.try_send(refresh));
+        }
+    }
+
+    /// Moves queued calls to the actor while its queue has room.
+    fn flush(&mut self) {
+        while let Some(c) = self.queued.pop_front() {
+            match self.calls.try_send(c) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(c)) => {
+                    self.queued.push_front(c);
+                    return;
+                }
+                // The actor has ended, which it does only when the session ends.
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.queued.clear();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Sends the first queued call with the room the actor's queue made, then as many
+    /// more as fit.
+    fn room(&mut self, room: Result<mpsc::Permit<'_, Cmd>, mpsc::error::SendError<()>>) {
+        match room {
+            Ok(permit) => {
+                if let Some(c) = self.queued.pop_front() {
+                    permit.send(c);
+                }
+                self.flush();
+            }
+            // The actor has ended, which it does only when the session ends.
+            Err(_) => self.queued.clear(),
+        }
+    }
+
+    /// Whether calls wait for room in the actor's queue.
+    fn waiting(&self) -> bool {
+        !self.queued.is_empty()
+    }
+}
+
+/// The two queues [`connection`] reads, the ends of an [`Outbox`].
+struct Inbox {
+    calls: mpsc::Receiver<Cmd>,
+    refreshes: mpsc::Receiver<Vec<Cmd>>,
+}
+
+/// A read that every tick makes again, so a skipped one loses nothing.
+const fn repeated(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::RefreshTasks | Cmd::RefreshApprovals | Cmd::Get(_) | Cmd::Quota | Cmd::Chef => true,
+        Cmd::Watch(_)
+        | Cmd::Unwatch(_)
+        | Cmd::Start { .. }
+        | Cmd::Cancel(_)
+        | Cmd::Retry(_)
+        | Cmd::Merge(_)
+        | Cmd::Report(_)
+        | Cmd::Decide(_)
+        | Cmd::GetPlan(_)
+        | Cmd::ApprovePlan(_)
+        | Cmd::RejectPlan(_)
+        | Cmd::EditPlan { .. }
+        | Cmd::SavePlan(_)
+        | Cmd::GetSettings
+        | Cmd::SetSettings { .. }
+        | Cmd::ChatSend { .. }
+        | Cmd::ChatWatch(_)
+        | Cmd::ChatUnwatch(_)
+        | Cmd::ChatList { .. }
+        | Cmd::GetConfig
+        | Cmd::SetConfig(_)
+        | Cmd::SandboxCheck
+        | Cmd::SetSandbox(_)
+        | Cmd::StatusLine(_)
+        | Cmd::Remember(_)
+        | Cmd::FindProject { .. }
+        | Cmd::FolderKind(_) => false,
+    }
+}
+
+/// What the actor does next.
+enum Step {
+    Stop,
+    Call(Cmd),
+    Note(Option<openchef_runtime::linerpc::Notification>),
+    Refresh,
+    Batch(Vec<Cmd>),
 }
 
 /// Finds out what kind of folder `dir` is in a task of its own and sends the answer
@@ -162,10 +313,11 @@ fn spawn_folder_kind(dir: String, back: mpsc::Sender<Msg>) {
 }
 
 /// Owns the daemon connection: dials (with backoff), runs calls one at a time and
-/// forwards notifications, all as messages.
+/// forwards notifications, all as messages. A user's call, a notification and `stop`
+/// go before the next call of a refresh (#206); `stop` also ends a call in flight.
 async fn connection(
     connect: Connect,
-    mut cmds: mpsc::Receiver<Cmd>,
+    mut inbox: Inbox,
     msgs: mpsc::Sender<Msg>,
     stop: CancellationToken,
 ) {
@@ -190,25 +342,43 @@ async fn connection(
             }
         };
         backoff = Duration::from_millis(250);
+        // Quitting must not wait for a slow daemon's answer (#206).
+        client.cancel_calls_with(stop.clone());
         if msgs.send(Msg::Connected).await.is_err() {
             client.close();
             return;
         }
+        // The refresh being run, one call per turn of the loop.
+        let mut refresh = VecDeque::new();
         loop {
             let next = tokio::select! {
-                () = stop.cancelled() => None,
-                n = client.notification() => Some(n.map_or_else(
-                    || Some(Msg::Disconnected("the daemon closed the connection".into())),
-                    |n| notification(&n.method, n.params),
-                )),
-                c = cmds.recv() => match c {
-                    Some(c) => Some(Some(call(&client, c).await)),
+                biased;
+                () = stop.cancelled() => Step::Stop,
+                c = inbox.calls.recv() => c.map_or(Step::Stop, Step::Call),
+                n = client.notification() => Step::Note(n),
+                () = std::future::ready(()), if !refresh.is_empty() => Step::Refresh,
+                b = inbox.refreshes.recv(), if refresh.is_empty() => {
+                    b.map_or(Step::Stop, Step::Batch)
+                }
+            };
+            let msg = match next {
+                Step::Stop => {
+                    client.close();
+                    return;
+                }
+                Step::Call(c) => Some(call(&client, c).await),
+                Step::Refresh => match refresh.pop_front() {
+                    Some(c) => Some(call(&client, c).await),
                     None => None,
                 },
-            };
-            let Some(msg) = next else {
-                client.close();
-                return;
+                Step::Note(n) => n.map_or_else(
+                    || Some(Msg::Disconnected("the daemon closed the connection".into())),
+                    |n| notification(&n.method, n.params),
+                ),
+                Step::Batch(b) => {
+                    refresh.extend(b);
+                    None
+                }
             };
             let Some(msg) = msg else {
                 continue;
@@ -890,7 +1060,64 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use super::run_status_line;
+    use tokio::sync::mpsc;
+
+    use super::{CMD_QUEUE, Outbox, run_status_line};
+    use crate::app::Cmd;
+
+    /// #206: with a daemon too slow to keep up, a hundred ticks queue one refresh, and
+    /// a user's action (or a plan a tick opens) still reaches the daemon.
+    #[test]
+    fn a_slow_daemon_never_loses_a_user_action() {
+        let (calls, mut call_rx) = mpsc::channel(CMD_QUEUE);
+        let (refreshes, mut refresh_rx) = mpsc::channel(1);
+        let mut outbox = Outbox::new(calls, refreshes);
+        for _ in 0..100 {
+            let reads = vec![
+                Cmd::RefreshTasks,
+                Cmd::RefreshApprovals,
+                Cmd::Get("t1".into()),
+            ];
+            outbox.send(true, reads);
+        }
+        outbox.send(true, vec![Cmd::GetPlan("t2".into())]);
+        outbox.send(false, vec![Cmd::Cancel("t1".into())]);
+        assert_eq!(call_rx.try_recv().unwrap(), Cmd::GetPlan("t2".into()));
+        assert_eq!(call_rx.try_recv().unwrap(), Cmd::Cancel("t1".into()));
+        assert!(call_rx.try_recv().is_err(), "no refresh among the calls");
+        assert_eq!(refresh_rx.try_recv().unwrap().len(), 3, "one refresh waits");
+        assert!(
+            refresh_rx.try_recv().is_err(),
+            "the other ticks were skipped"
+        );
+    }
+
+    /// #206: with the actor's queue full, sending never waits (the loop that drains the
+    /// actor's messages must not block on the actor), and the calls that did not fit go
+    /// later, in order, none lost.
+    #[test]
+    fn a_full_call_queue_never_blocks_and_keeps_the_order() {
+        let (calls, mut call_rx) = mpsc::channel(2);
+        let (refreshes, _refresh_rx) = mpsc::channel(1);
+        let mut outbox = Outbox::new(calls, refreshes);
+        let cancels: Vec<Cmd> = (0..5).map(|i| Cmd::Cancel(i.to_string())).collect();
+        outbox.send(false, cancels.clone());
+        assert!(outbox.waiting(), "three wait in the session");
+        let mut got = Vec::new();
+        while let Ok(c) = call_rx.try_recv() {
+            got.push(c);
+        }
+        outbox.flush();
+        while let Ok(c) = call_rx.try_recv() {
+            got.push(c);
+        }
+        outbox.flush();
+        while let Ok(c) = call_rx.try_recv() {
+            got.push(c);
+        }
+        assert_eq!(got, cancels);
+        assert!(!outbox.waiting());
+    }
 
     #[cfg(unix)]
     #[tokio::test]

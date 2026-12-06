@@ -70,7 +70,7 @@ impl App {
             return Vec::new();
         }
         self.focus = Focus::Input;
-        self.edited_with(|l| line.chars().for_each(|c| l.insert(c)));
+        self.edited_with(|l| l.insert_str(&line));
         Vec::new()
     }
 

@@ -89,6 +89,26 @@ pub struct ToolResult {
     pub output: String,
 }
 
+/// The most bytes of a tool's output a [`ToolResult`] carries.
+const MAX_TOOL_OUTPUT: usize = 4 << 10;
+
+/// `s` cut to [`MAX_TOOL_OUTPUT`] bytes, keeping its head and its tail around `…`
+/// (on character boundaries): what every adapter puts in a [`ToolResult`].
+pub(crate) fn clip_output(s: &str) -> String {
+    if s.len() <= MAX_TOOL_OUTPUT {
+        return s.to_owned();
+    }
+    let half = MAX_TOOL_OUTPUT / 2;
+    let head_end = (0..=half)
+        .rev()
+        .find(|i| s.is_char_boundary(*i))
+        .unwrap_or(0);
+    let tail_start = (s.len() - half..s.len())
+        .find(|i| s.is_char_boundary(*i))
+        .unwrap_or(s.len());
+    format!("{}\n…\n{}", &s[..head_end], &s[tail_start..])
+}
+
 /// Quota information observed in-stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuotaSignal {
@@ -227,5 +247,21 @@ impl Failure {
             resets_at: None,
             usage: Usage::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TOOL_OUTPUT, clip_output};
+
+    #[test]
+    fn long_output_keeps_its_head_and_tail() {
+        assert_eq!(clip_output("short"), "short");
+        let got = clip_output(&format!("{}{}", "a".repeat(5000), "z".repeat(5000)));
+        assert!(got.len() <= MAX_TOOL_OUTPUT + 8, "{}", got.len());
+        assert!(got.starts_with('a') && got.ends_with('z') && got.contains('…'));
+        // Two-byte characters are never cut in half.
+        let wide = clip_output(&"é".repeat(5000));
+        assert!(wide.len() <= MAX_TOOL_OUTPUT + 8 && wide.contains('…'));
     }
 }

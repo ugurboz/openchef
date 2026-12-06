@@ -55,6 +55,14 @@ impl Line {
         self.cursor += 1;
     }
 
+    /// Inserts `s` at the cursor in one piece: a paste inserted a character at a time
+    /// takes time that grows with the square of its length (#206).
+    pub fn insert_str(&mut self, s: &str) {
+        let at = self.byte(self.cursor);
+        self.text.insert_str(at, s);
+        self.cursor += s.chars().count();
+    }
+
     /// Deletes the character before the cursor.
     pub fn backspace(&mut self) {
         if self.cursor == 0 {
@@ -346,6 +354,21 @@ mod tests {
         assert_eq!(l.text(), "çb");
         l.step(10);
         assert_eq!(l.cursor(), 2);
+    }
+
+    /// #206: a paste goes in as one piece at the cursor, counted in characters.
+    #[test]
+    fn a_pasted_text_is_inserted_at_once() {
+        let mut l = Line::default();
+        l.set("ağ");
+        l.step(-1);
+        l.insert_str("çöx");
+        assert_eq!((l.text(), l.cursor()), ("açöxğ", 4));
+        // Large enough that inserting it a character at a time would take minutes.
+        let big = "ş".repeat(1 << 20);
+        l.insert_str(&big);
+        assert_eq!(l.cursor(), 4 + (1 << 20));
+        assert!(l.text().starts_with("açöxş") && l.text().ends_with("şğ"));
     }
 
     #[test]

@@ -900,6 +900,62 @@ fn requests_are_answered_in_their_box() {
     assert!(app.modal.is_none(), "nothing left to answer");
 }
 
+/// #206: when the shown request is settled elsewhere, the box shows the next one with
+/// the default choice highlighted, and an Enter pressed just then is dropped: it was
+/// meant for the request the user read.
+#[test]
+fn a_request_settled_elsewhere_resets_the_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    let at = |app: &mut App, ms: i64| app.now = Some(t0 + time::Duration::milliseconds(ms));
+    at(&mut app, 0);
+    app.update(Msg::Approvals(vec![
+        request(7, "command", "cargo test", &[]),
+        request(8, "command", "rm -rf target", &[]),
+    ]));
+    at(&mut app, 1_000);
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals {
+            index: 0,
+            choice: 2,
+            ..
+        })
+    ));
+    at(&mut app, 2_000);
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "command",
+        "rm -rf target",
+        &[],
+    )]));
+    assert!(
+        matches!(
+            app.modal,
+            Some(openchef_tui::Modal::Approvals {
+                index: 0,
+                choice: 0,
+                ..
+            })
+        ),
+        "{:?}",
+        app.modal
+    );
+    at(&mut app, 2_100);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        Vec::new(),
+        "too soon: dropped"
+    );
+    at(&mut app, 2_600);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(8, openchef_api::Verdict::Allow, None)]
+    );
+}
+
 #[test]
 fn request_box() {
     let mut app = connected();
@@ -2312,6 +2368,28 @@ fn long_lines_in_the_task_pane_wrap() {
     insta::assert_snapshot!("task_pane_wraps", shown);
 }
 
+/// #146 round 3: the task pane wraps (#248), so an event's message is shown whole, and
+/// the header's request line, which cannot wrap, ends with `…` where it is cut.
+#[test]
+fn event_messages_are_shown_whole_and_the_request_line_is_marked_cut() {
+    let mut app = connected();
+    app.focus = Focus::List;
+    app.update(key(KeyCode::Enter));
+    let mut d = detail(A);
+    d.task.prompt = "add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused".into();
+    app.update(Msg::Detail(Box::new(d)));
+    let long = "integration audit review skipped: no provider that implemented none of the steps: no agent outside providers claude: no eligible agent for high importance (tiers frontier); a step is never silently downgraded";
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![notice(A, long)],
+        omitted: 0,
+    });
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("silently downgraded"), "{shown}");
+    assert!(shown.contains("unknown cod…"), "{shown}");
+    insta::assert_snapshot!("whole_event_messages", shown);
+}
+
 fn said(id: i64, conversation: i64, role: &str, text: &str) -> openchef_api::MessageWire {
     serde_json::from_value(json!({
         "id": id, "conversation": conversation, "role": role, "text": text,
@@ -2456,4 +2534,18 @@ fn new_resume_and_continue() {
         }),
         [Cmd::ChatWatch(4)]
     );
+}
+
+/// A transcript keeps the newest `MAX_LINES` lines, so a long-running task does not grow
+/// the TUI without limit; `openchef logs` has the whole log (#206).
+#[test]
+fn a_transcript_keeps_its_newest_lines() {
+    use openchef_tui::transcript::{MAX_LINES, Transcript};
+    let mut t = Transcript::default();
+    for i in 0..MAX_LINES * 2 {
+        t.note(&format!("line {i}"));
+    }
+    assert!(t.len() <= MAX_LINES, "{} lines kept", t.len());
+    let last = t.lines().last().unwrap().to_string();
+    assert_eq!(last, format!("· line {}", MAX_LINES * 2 - 1));
 }
