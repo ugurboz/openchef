@@ -527,8 +527,13 @@ fn a_long_popup_scrolls() {
     assert!(last.contains("ctrl+c twice /quit"), "{last}");
     assert!(last.contains("/quit"), "{last}");
     assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
+    let end = app.popup.as_ref().unwrap().scroll;
     app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::Up));
+    assert!(
+        app.popup.as_ref().unwrap().scroll < end,
+        "page up scrolls back"
+    );
+    app.update(key(KeyCode::Home));
     assert_eq!(app.popup.as_ref().unwrap().scroll, 0);
     assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
     app.update(key(KeyCode::Down));
@@ -862,6 +867,7 @@ fn a_finished_task_stays_in_view() {
         back: 0,
         debate: false,
         report: None,
+        decisions: false,
     });
     let shown = screen(&app, 120, 24);
     assert!(shown.contains("created hello.txt"), "{shown}");
@@ -1980,4 +1986,41 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     let s = screen(&app, 60, 20);
     let header = s.lines().next().unwrap();
     assert!(header.contains("… ●"), "{header:?}");
+}
+
+/// R7.C4: `/decisions` shows what Chef did to the opened task and why, from the top;
+/// again, or `ctrl+o`, goes back to its events.
+#[test]
+fn the_chef_tab_lists_chefs_decisions() {
+    let mut app = connected();
+    typed(&mut app, "/decisions");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("open a task to see Chef's decisions")
+    );
+    app.focus = Focus::List;
+    app.update(key(KeyCode::Enter)); // open the selected task
+    let mut d = detail(A);
+    d.chef = serde_json::from_value(json!([
+        {"at": "2026-11-30T10:02:11Z", "agent": "opus", "tool": "approve",
+         "message": "request 7 (cargo test): a read-only check, routine"},
+        {"at": "2026-11-30T10:05:40Z", "agent": "opus", "tool": "restart",
+         "message": "attempt 3: no event for 4 minutes, stuck on a prompt"}
+    ]))
+    .unwrap();
+    app.update(Msg::Detail(Box::new(d)));
+    typed(&mut app, "/decisions");
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.decisions && !o.debate && o.report.is_none());
+    assert_eq!(app.focus, Focus::Task);
+    insta::assert_snapshot!("chef_tab", screen(&app, 120, 16));
+    app.update(ctrl('o'));
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.debate && !o.decisions, "the debate replaces it");
+    typed(&mut app, "/decisions");
+    typed(&mut app, "/decisions");
+    assert!(
+        !app.opened.as_ref().unwrap().decisions,
+        "back to the events"
+    );
 }

@@ -159,6 +159,8 @@ pub enum Command {
     Debate,
     /// `/model`.
     Model,
+    /// `/decisions`: Chef's decisions on the opened task (R7.C4).
+    Decisions,
     /// `/approvals`: the requests waiting for the user.
     Approvals,
     /// `/plan`: the plan waiting for approval.
@@ -213,6 +215,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "/report",
         "",
         "what the opened task did, or back to its events",
+    ),
+    (
+        "/decisions",
+        "",
+        "Chef's decisions on the opened task, or its events",
     ),
     ("/help", "", "this list"),
     ("/quit", "", "leave (tasks keep running)"),
@@ -278,6 +285,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
         "model" | "models" => Ok(Command::Model),
+        "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),

@@ -3,23 +3,23 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
-         ┌ help — ↑↓ pgup pgdn scroll · other keys close ────────────────────────────────┐
- no agent│ Type a request and press Enter to start a pipeline.                           │
- type a r│                                                                               │
-         │ /run <prompt>                start a single-step task (no plan)               │
-         │ /agent <name>|auto           pin an agent for new tasks, or route again       │miting
-         │ /mode isolated|team          workspace mode of new pipelines                  │inished
-         │ /importance low|normal|high|critical                                          │
-         │                              debate depth of new tasks                        │
-         │ /permissions manual|acceptEdits|plan|auto|dontAsk|bypassPermissions           │
-         │                              permission mode of new tasks                     │
-         │ /quota                       each pool's health and resets                    │
-         │ /layout grid|tabs|list       how the running agents are arranged              │
-         │ /side                        show or hide the right column (ctrl+b)           │
-         │ /events                      notable events of every task (ctrl+e)            │
-         │ /debate                      the opened task's debate, or its events (ctrl+o) │
-         │ /model                       model and effort per profile and CLI             │
-         └ 1–15 of 31 ───────────────────────────────────────────────────────────────────┘
+        ┌ help — ↑↓ pgup pgdn scroll · other keys close ──────────────────────────────────┐
+ no agen│ Type a request and press Enter to start a pipeline.                             │
+ type a │                                                                                 │
+        │ /run <prompt>                start a single-step task (no plan)                 │
+        │ /agent <name>|auto           pin an agent for new tasks, or route again         │iting
+        │ /mode isolated|team          workspace mode of new pipelines                    │nished
+        │ /importance low|normal|high|critical                                            │
+        │                              debate depth of new tasks                          │
+        │ /permissions manual|acceptEdits|plan|auto|dontAsk|bypassPermissions             │
+        │                              permission mode of new tasks                       │
+        │ /quota                       each pool's health and resets                      │
+        │ /layout grid|tabs|list       how the running agents are arranged                │
+        │ /side                        show or hide the right column (ctrl+b)             │
+        │ /events                      notable events of every task (ctrl+e)              │
+        │ /debate                      the opened task's debate, or its events (ctrl+o)   │
+        │ /model                       model and effort per profile and CLI               │
+        └ 1–15 of 32 ─────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › type a request, or / for commands
