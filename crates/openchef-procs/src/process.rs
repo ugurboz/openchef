@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
-use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, PoisonError, RwLock, mpsc as std_mpsc};
 use std::thread;
 use std::time::Duration;
@@ -405,11 +405,7 @@ fn supervise(
     let (token, stdin, stdout) = match started {
         Ok(parts) => parts,
         Err(e) => {
-            // Undo the start: kill the domain, reap, report the original error.
-            if shared.platform.kill(pid).is_err() {
-                best_effort(child.kill());
-            }
-            best_effort(child.wait());
+            undo_start(&shared.platform, &mut child);
             shared.platform.release();
             report(ready, Err(e));
             return;
@@ -454,6 +450,18 @@ fn supervise(
     }));
 }
 
+/// Undoes a failed start: kills the kill domain and the child itself, then reaps the
+/// child; the caller then reports the original error. The child is killed directly too:
+/// one that never joined its domain (a failed job assignment on Windows leaves it
+/// suspended outside the job) survives the domain kill, and the wait would never end.
+fn undo_start(platform: &sys::Platform, child: &mut Child) {
+    // Both kills are best effort: whichever reaches the child ends it, and the start is
+    // reported as failed either way.
+    best_effort(platform.kill(child.id()));
+    best_effort(child.kill());
+    best_effort(child.wait());
+}
+
 fn report(ready: &std_mpsc::SyncSender<Result<Started, Error>>, result: Result<Started, Error>) {
     // The receiver only disappears if `Process::start` itself is gone; nothing to do then.
     best_effort(ready.send(result));
@@ -492,4 +500,38 @@ fn spawn_stdin_writer(
 /// site says why in a comment.
 fn best_effort<T, E>(result: Result<T, E>) {
     drop(result);
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::{sys, undo_start};
+
+    /// #206: a child whose job assignment failed is suspended outside the job, so killing
+    /// the job misses it. Undoing the start must still end and reap it.
+    #[test]
+    fn undo_start_ends_a_child_outside_its_kill_domain() {
+        let platform = sys::Platform::new().unwrap();
+        let root = std::env::var_os("SYSTEMROOT").unwrap();
+        let mut cmd = Command::new(std::path::Path::new(&root).join("System32/cmd.exe"));
+        let _ = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        platform.configure(&mut cmd); // created suspended, never attached
+        let mut child = cmd.spawn().unwrap();
+        let (done, ended) = mpsc::channel();
+        let _undo = thread::spawn(move || {
+            undo_start(&platform, &mut child);
+            done.send(()).unwrap();
+        });
+        assert!(
+            ended.recv_timeout(Duration::from_secs(30)).is_ok(),
+            "undoing the start hung on a suspended child"
+        );
+    }
 }
