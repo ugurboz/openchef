@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use openchef_core::text::short_sha;
+pub use openchef_core::text::{first_line, sanitize};
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
 use ratatui::style::{Color, Modifier, Style};
@@ -33,29 +35,6 @@ fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
 
-/// Drops control characters a terminal would act on.
-#[must_use]
-pub fn sanitize(s: &str) -> String {
-    s.chars()
-        .filter(|&c| {
-            c == '\t' || !(c < '\u{20}' || c == '\u{7f}' || ('\u{80}'..'\u{a0}').contains(&c))
-        })
-        .collect()
-}
-
-/// The first line, sanitized and cut to `limit` characters.
-#[must_use]
-pub fn first_line(s: &str, limit: usize) -> String {
-    let line = s.trim().lines().next().unwrap_or("");
-    let clean = sanitize(line);
-    if clean.chars().count() > limit {
-        let cut: String = clean.chars().take(limit.saturating_sub(1)).collect();
-        format!("{cut}…")
-    } else {
-        clean
-    }
-}
-
 /// The most telling argument of a tool call: the command for Bash, the path for file
 /// tools.
 fn tool_summary(tc: &ToolCall) -> String {
@@ -63,12 +42,6 @@ fn tool_summary(tc: &ToolCall) -> String {
         .iter()
         .find_map(|k| tc.input[*k].as_str().filter(|v| !v.is_empty()))
         .map_or_else(String::new, |v| first_line(v, 100))
-}
-
-fn short_sha(s: &str) -> String {
-    let (sha, rest) = s.split_once(' ').map_or((s, None), |(a, b)| (a, Some(b)));
-    let sha = sha.get(..12).unwrap_or(sha);
-    rest.map_or_else(|| sha.to_owned(), |r| format!("{sha} {r}"))
 }
 
 /// What an approval event asks: the tool and the request's summary.
@@ -94,6 +67,10 @@ fn decided(ev: &Event, msg: &str) -> String {
         },
     )
 }
+
+/// The most lines a transcript keeps; older ones are dropped (`openchef logs` reads the
+/// whole log). A watch's replay and an agent's long output stay within it.
+pub const MAX_LINES: usize = 10_000;
 
 impl Transcript {
     /// How many lines there are.
@@ -122,7 +99,17 @@ impl Transcript {
     fn add(&mut self, line: Line<'static>) -> usize {
         self.mid_text = false;
         self.lines.push(line);
+        self.keep_newest();
         1
+    }
+
+    /// Drops the oldest lines past [`MAX_LINES`], a tenth at a time so a busy stream
+    /// does not shift the whole list on every line.
+    fn keep_newest(&mut self) {
+        if self.lines.len() > MAX_LINES {
+            let over = self.lines.len() - (MAX_LINES - MAX_LINES / 10);
+            drop(self.lines.drain(..over));
+        }
     }
 
     fn text(&mut self, s: &str, style: Style) -> usize {
@@ -372,6 +359,7 @@ impl Transcript {
                 Some(last) if self.mid_text => last.spans.push(Span::raw(clean)),
                 _ => {
                     self.lines.push(Line::raw(format!("  {clean}")));
+                    self.keep_newest();
                     added += 1;
                     self.mid_text = true;
                 }

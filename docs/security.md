@@ -55,6 +55,12 @@ D-036):
   For that reason, network commands stay *critical* in unattended mode (they are
   deferred, see below). A Docker backend (v0.2, D-054) and network allowlists later
   address this.
+- **Git directories:** a sandboxed session may write its worktree's own git admin
+  directory and read the repository's objects and refs. OpenChef finds both from your
+  repository, never from the worktree's `.git` file, which the agent can rewrite.
+- **OpenChef's own git** in a task worktree (with or without `--sandbox`) is pinned to
+  those same directories and runs no git hooks and no file system monitor, so a
+  rewritten `.git` file or a hook does not make OpenChef run an agent's command.
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 
@@ -82,6 +88,20 @@ it, the invariants, your deny rules, your ask rules and mode changes still defer
 refuse. It is not in `openchef init`'s template or `--help`; the daemon log and
 `openchef doctor` warn while it is on. If you set it, everything an agent can do on
 that machine is your responsibility.
+
+## Verification commands
+
+A pipeline checks each step with a shell command that the planner, an agent, wrote.
+Before such a command runs, OpenChef checks it as it checks an agent's command (#206):
+
+- The invariants and your deny rules refuse it; an `allow` rule of yours or a
+  read-only command lets it run.
+- Otherwise the unattended risk classes decide: a routine command (builds, tests,
+  linters) runs; a critical one (network, installs, anything OpenChef cannot parse)
+  does not run, and the task waits for you in `needs_attention`. With
+  `i_take_full_responsibility` it runs.
+- OpenChef cannot yet ask you to approve such a command; run it yourself if you trust
+  it. The `--verify` command of a `run` task is yours and runs as given.
 
 ## Chef reads text that agents wrote
 

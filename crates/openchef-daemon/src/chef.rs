@@ -109,6 +109,9 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// Records what Chef's session on `pool` reported for quota tracking: quota signals,
+    /// a turn's cost, a quota failure (#206).
+    fn metered(&self, pool: &str, ev: &openchef_runtime::Event);
     /// Records that Chef moved from `from` to `to`, for the reports (#167).
     fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str);
     /// The next cheaper model on `agent`'s pool that may be Chef (D-063).
@@ -220,6 +223,11 @@ enum Command {
     Event(Box<Event>),
     Said(crate::chat::Said),
     Nominate(String, String),
+    /// What a call with this key did in the turn under way, or in the failed turns it
+    /// retries.
+    Ran(String, oneshot::Sender<Option<String>>),
+    /// A call of the turn under way ran: its key and what it did.
+    Acted(String, String, oneshot::Sender<()>),
     Status(oneshot::Sender<Status>),
     Stop(oneshot::Sender<()>),
 }
@@ -232,8 +240,9 @@ type Opening = BoxFuture<'static, Result<Box<dyn DynSession>, String>>;
 enum Session {
     Open(Box<dyn DynSession>),
     New(Opening),
-    /// The old session writes its summary and closes; the new one starts from it.
-    Move(Box<dyn DynSession>, Opening),
+    /// The old session, on the pool named, writes its summary and closes; the new one
+    /// starts from it.
+    Move(Box<dyn DynSession>, String, Opening),
 }
 
 /// A session ready for a turn: whether it is new, and the summary it starts from when
@@ -251,6 +260,7 @@ impl Session {
         self,
         fallback: Option<String>,
         stop: &CancellationToken,
+        kitchen: &dyn Kitchen,
     ) -> Result<Ready, (String, Option<String>)> {
         match self {
             Self::Open(session) => Ok(Ready {
@@ -263,8 +273,8 @@ impl Session {
                 fresh: true,
                 moved: None,
             }),
-            Self::Move(mut old, open) => {
-                let summary = ask(&mut old, SUMMARY_PROMPT, stop)
+            Self::Move(mut old, pool, open) => {
+                let summary = ask(&mut old, SUMMARY_PROMPT, stop, (kitchen, &pool))
                     .await
                     .map(|(s, _)| s)
                     .ok()
@@ -342,6 +352,7 @@ impl Chef {
             pending: BTreeSet::new(),
             said: Vec::new(),
             in_flight: Vec::new(),
+            acted: BTreeMap::new(),
             leave: None,
             successor_open: None,
             wait_until: None,
@@ -352,6 +363,7 @@ impl Chef {
             summary: None,
             tools: BTreeMap::new(),
             attempts: BTreeMap::new(),
+            deciding: BTreeMap::new(),
             stalled: BTreeSet::new(),
             user_waits: waits::UserWaits::default(),
             last_turn: None,
@@ -395,6 +407,24 @@ impl Chef {
     pub(crate) async fn nominate(&self, agent: String, reason: String) {
         // A stopped actor has no successor to keep.
         let _sent = self.tx.send(Command::Nominate(agent, reason)).await;
+    }
+
+    /// What the call `key` did earlier in this turn, or in a failed turn this one
+    /// retries (#206): such a call is not run twice.
+    async fn ran(&self, key: String) -> Option<String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Command::Ran(key, reply)).await.ok()?;
+        rx.await.ok().flatten()
+    }
+
+    /// Records a call that ran; it returns once the actor holds it, so the turn cannot
+    /// end before.
+    async fn acted(&self, key: String, done: String) {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Command::Acted(key, done, reply)).await.is_ok() {
+            // A stopped actor has no turn left to retry.
+            let _held = rx.await;
+        }
     }
 
     /// Ends the session and the actor.
@@ -442,22 +472,49 @@ pub(crate) struct CapacityTap(pub(crate) Arc<crate::router::QuotaRouter>);
 
 impl Sink for CapacityTap {
     fn publish(&self, ev: Event) {
-        match (ev.kind, ev.attempt, ev.agent.as_deref()) {
-            (EventKind::AttemptStarted, Some(a), Some(agent)) => {
-                self.0.attempt_started(&ev.task, a, agent);
+        match ev.kind {
+            EventKind::AttemptStarted => {
+                if let (Some(a), Some(agent)) = (ev.attempt, ev.agent.as_deref()) {
+                    self.0.attempt_started(&ev.task, a, agent);
+                }
             }
-            (EventKind::AttemptEnded, Some(a), _) => self.0.attempt_ended(a),
+            EventKind::AttemptEnded => {
+                if let Some(a) = ev.attempt {
+                    self.0.attempt_ended(a);
+                }
+            }
             // #245: a task that ended frees its slots, whatever its attempts reported.
-            (EventKind::TaskStatus, ..)
+            EventKind::TaskStatus => {
                 if ev
                     .status
                     .as_deref()
                     .and_then(|s| s.parse::<TaskStatus>().ok())
-                    .is_some_and(StateMachine::is_terminal) =>
-            {
-                self.0.task_ended(&ev.task);
+                    .is_some_and(StateMachine::is_terminal)
+                {
+                    self.0.task_ended(&ev.task);
+                }
             }
-            _ => {}
+            EventKind::StepStarted
+            | EventKind::Agent
+            | EventKind::VerifyStarted
+            | EventKind::VerifyFinished
+            | EventKind::StepFinished
+            | EventKind::Notice
+            | EventKind::ApprovalRequested
+            | EventKind::ApprovalDecided
+            | EventKind::ReviewStarted
+            | EventKind::ReviewFinished
+            | EventKind::CouncilStarted
+            | EventKind::CouncilFinished
+            | EventKind::ArbitrationStarted
+            | EventKind::ArbitrationFinished
+            | EventKind::Stagnated
+            | EventKind::StepIntegrated
+            | EventKind::AuditStarted
+            | EventKind::AuditFinished
+            | EventKind::ChefAction
+            | EventKind::DeferredResumed
+            | EventKind::DeferredFinished => {}
         }
     }
 }
@@ -513,6 +570,9 @@ struct Actor {
     /// The messages of the turn under way: back in `said` if the turn fails, so a
     /// message is never lost to a failed session.
     in_flight: Vec<crate::chat::Said>,
+    /// The calls Chef's tools carried out since its last turn that answered, by key, with
+    /// what each did: a retried turn hears them and does not run them again (#206).
+    acted: BTreeMap<String, String>,
     /// Chef must leave its agent before the next turn, and why (D-062).
     leave: Option<String>,
     /// The successor's session to open for the next turn.
@@ -532,8 +592,11 @@ struct Actor {
     /// The state summary a rotated session starts from.
     summary: Option<String>,
     tools: BTreeMap<String, VecDeque<String>>,
-    /// Running attempts: their task and where they belong (`task step N`).
-    attempts: BTreeMap<i64, (String, String)>,
+    /// Running attempts: their task, where they belong (`task step N`) and their agent.
+    attempts: BTreeMap<i64, (String, String, String)>,
+    /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
+    /// agent waits for one is not stalled (#206).
+    deciding: BTreeMap<i64, (String, String, time::OffsetDateTime)>,
     /// Attempts already reported as stalled; cleared when they speak again.
     stalled: BTreeSet<i64>,
     /// The user's open requests, told in the conversation (#172).
@@ -562,6 +625,17 @@ impl Actor {
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
+                    }
+                    Some(Command::Ran(key, reply)) => {
+                        drop(reply.send(self.acted.get(&key).cloned()));
+                    }
+                    Some(Command::Acted(key, done, reply)) => {
+                        // Only a turn's calls can be repeated by its retry.
+                        if self.busy {
+                            self.acted.insert(key, done);
+                        }
+                        // The caller may have gone; the call is recorded either way.
+                        let _held = reply.send(());
                     }
                     Some(Command::Stop(reply)) => {
                         self.stop.cancel();
@@ -608,7 +682,8 @@ impl Actor {
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
-                    self.attempts.insert(a, (ev.task.to_string(), place));
+                    let agent = ev.agent.clone().unwrap_or_default();
+                    self.attempts.insert(a, (ev.task.to_string(), place, agent));
                 }
             }
             EventKind::AttemptEnded => {
@@ -645,6 +720,8 @@ impl Actor {
             EventKind::ApprovalRequested => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.requested(a, Instant::now());
+                    let waits = (a.task_id.to_string(), a.agent.clone(), a.expires_at);
+                    self.deciding.insert(a.id, waits);
                 }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
                     self.want(format!(
@@ -659,6 +736,7 @@ impl Actor {
             EventKind::ApprovalDecided => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.decided(a.id);
+                    self.deciding.remove(&a.id);
                 }
             }
             EventKind::TaskStatus
@@ -703,10 +781,17 @@ impl Actor {
         if self.attempts.is_empty() {
             return;
         }
+        // An expired request settles by itself, even if its event was lost.
+        let wall = time::OffsetDateTime::now_utc();
+        self.deciding.retain(|_, (_, _, until)| *until > wall);
         let mut stalls = Vec::new();
-        for (a, (_, place)) in &self.attempts {
+        for (a, (task, place, agent)) in &self.attempts {
             let silent = heard.get(a).map_or(Duration::ZERO, |t| now - *t);
-            if silent >= self.settings.stall_after {
+            let waiting = self
+                .deciding
+                .values()
+                .any(|(t, g, _)| t == task && g == agent);
+            if silent >= self.settings.stall_after && !waiting {
                 if !self.stalled.contains(a) {
                     stalls.push((
                         *a,
@@ -746,6 +831,11 @@ impl Actor {
     /// Starts a turn on the pending triggers, opening a session first when there is
     /// none (the first turn, or after a rotation or a failure).
     fn begin(&mut self, done: mpsc::Sender<Done>) {
+        // The pool of the session Chef may leave now, which its summary uses.
+        let before = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |a| a.pool.clone());
         if let Some(why) = self.leaving()
             && !self.take_over(&why)
         {
@@ -759,12 +849,12 @@ impl Actor {
             .collect();
         self.last_turn = Some(Instant::now());
         let session = match (self.successor_open.take(), self.session.take()) {
-            (Some(open), Some(old)) => Session::Move(old, open),
+            (Some(open), Some(old)) => Session::Move(old, before, open),
             (Some(open), None) => Session::New(open),
             (None, Some(s)) => match self.move_to() {
                 Some((agent, open)) => {
                     self.switch(agent);
-                    Session::Move(s, open)
+                    Session::Move(s, before, open)
                 }
                 None => Session::Open(s),
             },
@@ -793,14 +883,19 @@ impl Actor {
         // This digest still shows them; tasks with nothing running are dropped after.
         let attempts = &self.attempts;
         self.tools
-            .retain(|t, _| attempts.values().any(|(task, _)| task == t));
+            .retain(|t, _| attempts.values().any(|(task, _, _)| task == t));
         self.stop = CancellationToken::new();
         let stop = self.stop.clone();
         let summary = self.summary.take();
         let fallback = self.status.note.clone();
+        let ran = already_ran(&self.acted);
         let kitchen = Arc::clone(&self.kitchen);
+        let pool = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |a| a.pool.clone());
         drop(tokio::spawn(async move {
-            let out = match session.ready(fallback, &stop).await {
+            let out = match session.ready(fallback, &stop, &*kitchen).await {
                 Err((e, moved)) => Done {
                     session: None,
                     note: Err(e),
@@ -809,7 +904,7 @@ impl Actor {
                 },
                 Ok(r) => {
                     let digest = format!(
-                        "{}{}",
+                        "{ran}{}{}",
                         user_messages(&said),
                         kitchen.digest(why, tools).await
                     );
@@ -820,7 +915,7 @@ impl Actor {
                         (true, None) => format!("{SYSTEM}\n\n{digest}"),
                         (false, None) => digest,
                     };
-                    turn(r.session, &text, &stop).await
+                    turn(r.session, &text, &stop, (&*kitchen, &pool)).await
                 }
             };
             // The actor outlives its turns; if it stopped, nobody needs the result.
@@ -1027,6 +1122,7 @@ impl Actor {
                 self.wait_until = None;
                 self.told_waiting = false;
                 self.failures = 0;
+                self.acted.clear();
             }
             Err(e) => {
                 self.status.note = Some(format!("turn failed: {e}"));
@@ -1129,6 +1225,23 @@ fn user_messages(said: &[crate::chat::Said]) -> String {
     out
 }
 
+/// What the failed turns before this one already did, put first (#206).
+fn already_ran(acted: &BTreeMap<String, String>) -> String {
+    if acted.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "Your last turn failed, but these calls already ran and their effects stand; do not repeat them:\n",
+    );
+    for done in acted.values() {
+        out.push_str("- ");
+        out.push_str(done);
+        out.push('\n');
+    }
+    out.push('\n');
+    out
+}
+
 /// One line, at most 120 characters, for the digest.
 fn one_line(s: &str) -> String {
     let line = s.lines().next().unwrap_or("");
@@ -1136,8 +1249,13 @@ fn one_line(s: &str) -> String {
 }
 
 /// Sends `text` and waits for the answer; rotates when the context is mostly used.
-async fn turn(mut session: Box<dyn DynSession>, text: &str, stop: &CancellationToken) -> Done {
-    let answer = ask(&mut session, text, stop).await;
+async fn turn(
+    mut session: Box<dyn DynSession>,
+    text: &str,
+    stop: &CancellationToken,
+    meter: Meter<'_>,
+) -> Done {
+    let answer = ask(&mut session, text, stop, meter).await;
     let (note, used) = match answer {
         Ok(a) => a,
         Err(e) => {
@@ -1162,6 +1280,7 @@ async fn turn(mut session: Box<dyn DynSession>, text: &str, stop: &CancellationT
         "Your context is nearly full. Write the state summary your successor needs: \
          open concerns per task, decisions made and why. At most 20 lines.",
         stop,
+        meter,
     )
     .await
     .map_or_else(|_| note.clone(), |(s, _)| s);
@@ -1174,11 +1293,16 @@ async fn turn(mut session: Box<dyn DynSession>, text: &str, stop: &CancellationT
     }
 }
 
-/// One turn: the final text and the context it used. `stop` cancels it.
+/// Where a session's own use is recorded: the kitchen and the session's pool (#206).
+type Meter<'a> = (&'a dyn Kitchen, &'a str);
+
+/// One turn: the final text and the context it used. `stop` cancels it; what the
+/// session reports for quota goes to `meter`.
 async fn ask(
     session: &mut Box<dyn DynSession>,
     text: &str,
     stop: &CancellationToken,
+    (kitchen, pool): Meter<'_>,
 ) -> Result<(String, u64), String> {
     let cancel = stop.child_token();
     let mut rx = session
@@ -1189,7 +1313,7 @@ async fn ask(
     tokio::pin!(deadline);
     loop {
         tokio::select! {
-            ev = rx.recv() => match ev.map(|e| e.body) {
+            ev = rx.recv() => match ev.map(|e| { kitchen.metered(pool, &e); e.body }) {
                 Some(EventBody::TurnCompleted(r)) => {
                     // The turn's usage adds up every model call; the last call's
                     // prompt is the context, where the CLI reports it.
@@ -1413,6 +1537,20 @@ impl Kitchen for DaemonKitchen {
         }
     }
 
+    fn metered(&self, pool: &str, ev: &openchef_runtime::Event) {
+        // The engine reports its agents' quota failures itself; Chef's are reported here.
+        if let EventBody::TurnFailed(f) = &ev.body
+            && matches!(
+                f.kind,
+                openchef_runtime::FailureKind::QuotaExhausted
+                    | openchef_runtime::FailureKind::RateLimited
+            )
+        {
+            self.quota.exhausted(pool, f.resets_at);
+        }
+        self.quota.metered(pool, ev.at, &ev.body);
+    }
+
     fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str) {
         let Some(service) = self.service.get().cloned() else {
             return;
@@ -1528,6 +1666,19 @@ fn text_of(tool: &str, what: &str, field: Option<&str>) -> Result<String, String
     Ok(t.to_owned())
 }
 
+/// What a call is known by across a failed turn and its retry (#206): the tool and its
+/// arguments without the reason, which a retry words anew. `None` for a read.
+fn repeat_key(tool: &str, args: &serde_json::Value) -> Option<String> {
+    if tool == "task_status" {
+        return None;
+    }
+    let mut args = args.clone();
+    if let Some(o) = args.as_object_mut() {
+        drop(o.remove("reason"));
+    }
+    Some(format!("{tool} {args}"))
+}
+
 fn task_of(tool: &str, a: &Args) -> Result<openchef_core::TaskId, String> {
     a.task
         .as_deref()
@@ -1558,15 +1709,29 @@ impl Hands {
         tool: &str,
         args: serde_json::Value,
     ) -> openchef_api::ChefActResult {
+        let key = repeat_key(tool, &args);
+        if let Some(key) = &key
+            && let Some(done) = self.chef.ran(key.clone()).await
+        {
+            return openchef_api::ChefActResult {
+                text: format!("{done} (done earlier in this turn; not run again)"),
+                refused: false,
+            };
+        }
         let task = args
             .get("task")
             .and_then(serde_json::Value::as_str)
             .and_then(|t| t.parse::<openchef_core::TaskId>().ok());
         match self.run(tool, args).await {
-            Ok(text) => openchef_api::ChefActResult {
-                text,
-                refused: false,
-            },
+            Ok(text) => {
+                if let Some(key) = key {
+                    self.chef.acted(key, format!("{tool}: {text}")).await;
+                }
+                openchef_api::ChefActResult {
+                    text,
+                    refused: false,
+                }
+            }
             Err(text) => {
                 // A refused call on a task is recorded too (D-046: Chef cannot widen
                 // what it may do, and people can see it tried).
@@ -2148,6 +2313,8 @@ pub(crate) mod tests {
         empty: Arc<Mutex<Option<String>>>,
         /// Chef's moves: kind, from, to.
         moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
+        /// What Chef's sessions reported for quota tracking, by pool.
+        metered: Arc<Mutex<Vec<(String, openchef_runtime::EventBody)>>>,
     }
 
     fn chef_agent(name: &str, pool: &str) -> Agent {
@@ -2231,6 +2398,13 @@ pub(crate) mod tests {
         }
 
         fn release(&self) {}
+
+        fn metered(&self, pool: &str, ev: &openchef_runtime::Event) {
+            self.metered
+                .lock()
+                .unwrap()
+                .push((pool.to_owned(), ev.body.clone()));
+        }
     }
 
     struct Rig {
@@ -2244,6 +2418,7 @@ pub(crate) mod tests {
         told: Arc<Mutex<Vec<(i64, String)>>>,
         empty: Arc<Mutex<Option<String>>>,
         moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
+        metered: Arc<Mutex<Vec<(String, openchef_runtime::EventBody)>>>,
         task: TaskId,
     }
 
@@ -2262,6 +2437,7 @@ pub(crate) mod tests {
         let told = Arc::new(Mutex::new(Vec::new()));
         let empty = Arc::new(Mutex::new(None));
         let moves = Arc::new(Mutex::new(Vec::new()));
+        let metered = Arc::new(Mutex::new(Vec::new()));
         let kitchen = TestKitchen {
             dir: tempfile::tempdir().unwrap(),
             whys: Arc::clone(&whys),
@@ -2272,6 +2448,7 @@ pub(crate) mod tests {
             told: Arc::clone(&told),
             empty: Arc::clone(&empty),
             moves: Arc::clone(&moves),
+            metered: Arc::clone(&metered),
         };
         Rig {
             chef: Chef::start(Arc::new(kitchen), runtimes, settings),
@@ -2284,6 +2461,7 @@ pub(crate) mod tests {
             told,
             empty,
             moves,
+            metered,
             task: TaskId::generate().unwrap(),
         }
     }
@@ -2369,6 +2547,60 @@ pub(crate) mod tests {
         let before = r.until("settled", |s| s.state == "idle").await.turns;
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(r.chef.status().await.turns, before, "idle again: no turns");
+        r.chef.stop().await;
+    }
+
+    /// #206: an attempt whose agent waits for a decision is not stalled, however long the
+    /// wait; once the request is settled, its silence counts again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_for_a_decision_is_not_a_stall() {
+        let r = rig(settings(600, 1));
+        r.fake
+            .push((0..5).map(|i| Turn::completed(format!("note {i}"))));
+        let now = time::OffsetDateTime::now_utc();
+        let request = openchef_core::Approval {
+            id: 1,
+            task_id: r.task.clone(),
+            agent: "opus".into(),
+            kind: openchef_core::ApprovalKind::Command,
+            status: openchef_core::ApprovalStatus::Pending,
+            tool: Some("Bash".into()),
+            summary: "cargo test".into(),
+            options: Vec::new(),
+            answer: None,
+            decided_by: None,
+            chef: false,
+            resumed: false,
+            created_at: now,
+            expires_at: now + time::Duration::hours(1),
+            decided_at: None,
+        };
+        let publish = |kind: EventKind, attempt: Option<i64>| {
+            let mut ev = Event::new(&r.task, time::OffsetDateTime::now_utc(), kind);
+            ev.step = Some(1);
+            ev.attempt = attempt;
+            ev.agent = Some("opus".into());
+            if attempt.is_none() {
+                ev.approval = Some(request.clone());
+            }
+            ChefTap(r.chef.clone()).publish(ev);
+        };
+        let stalls = || {
+            r.whys
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .filter(|w| w.starts_with("stall:"))
+                .count()
+        };
+        publish(EventKind::AttemptStarted, Some(7));
+        publish(EventKind::ApprovalRequested, None);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(stalls(), 0, "{:?}", r.whys.lock().unwrap());
+        publish(EventKind::ApprovalDecided, None);
+        r.until("a stall after the decision", |_| stalls() == 1)
+            .await;
         r.chef.stop().await;
     }
 
@@ -2546,6 +2778,57 @@ pub(crate) mod tests {
             .filter(|t| t.contains("fix the login"))
             .count();
         assert_eq!(with_message, 2, "the failed turn's message came again");
+        r.chef.stop().await;
+    }
+
+    /// #206: Chef's own turns reach quota tracking on its pool: the stream's quota
+    /// signals, a turn's cost and a quota failure.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chefs_own_turns_reach_quota_tracking() {
+        use openchef_runtime::{EventBody, Failure, FailureKind, QuotaSignal};
+        let r = rig(settings(60, 60));
+        let signal = QuotaSignal {
+            windows: Vec::new(),
+            exhausted: false,
+        };
+        r.fake.push([
+            Turn {
+                events: vec![EventBody::Quota(signal.clone())],
+                usage: Usage {
+                    cost_usd: Some(0.25),
+                    ..Usage::default()
+                },
+                ..Turn::completed("one")
+            },
+            Turn {
+                fail: Some(Failure::new(FailureKind::RateLimited, "slow down")),
+                ..Turn::default()
+            },
+        ]);
+        let said = |text: &str| crate::chat::Said {
+            conversation: 2,
+            folder: "/p".into(),
+            text: text.into(),
+        };
+        r.chef.said(said("hi")).await;
+        r.until("first turn", |s| s.turns == 1).await;
+        r.chef.said(said("again")).await;
+        r.until("second turn", |s| s.turns >= 2).await;
+        let metered = r.metered.lock().unwrap().clone();
+        assert!(metered.len() >= 3, "{metered:?}");
+        assert!(
+            metered.iter().all(|(pool, _)| pool == "claude-max"),
+            "{metered:?}"
+        );
+        assert_eq!(metered[0].1, EventBody::Quota(signal));
+        assert!(
+            matches!(&metered[1].1, EventBody::TurnCompleted(t) if t.usage.cost_usd == Some(0.25)),
+            "{metered:?}"
+        );
+        assert!(
+            matches!(&metered[2].1, EventBody::TurnFailed(f) if f.kind == FailureKind::RateLimited),
+            "{metered:?}"
+        );
         r.chef.stop().await;
     }
 
@@ -3397,6 +3680,83 @@ pub(crate) mod tests {
             "the service refuses an unknown agent: {ghost:?}"
         );
 
+        d.close().await;
+    }
+
+    /// A scripted Chef turn that holds until the test lets it end: `started` fires once
+    /// the turn is under way.
+    fn gated(
+        fail: bool,
+    ) -> (
+        Turn,
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (started, on) = tokio::sync::oneshot::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let turn = Turn {
+            edit: Some(Box::new(move |_| {
+                let _started = started.send(());
+                wait.recv_timeout(Duration::from_secs(20))
+                    .map_err(|e| e.to_string())
+            })),
+            fail: fail.then(|| {
+                openchef_runtime::Failure::new(openchef_runtime::FailureKind::Crashed, "boom")
+            }),
+            text: "answered".into(),
+            ..Turn::default()
+        };
+        (turn, on, go)
+    }
+
+    /// #206: a failed turn's message comes again, but what that turn already did is not
+    /// done twice: the retry hears what ran, and the same call answers with what it did.
+    // The gate blocks one worker while Chef's tools run on the others.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_failed_turn_does_not_run_its_tools_again() {
+        use serde_json::json;
+        let d = Desk::open().await;
+        let other = d.task.repo_root.with_file_name("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (conv, _) = d.s.user_said(&other, None, "tidy up").await.unwrap();
+        let (first, first_on, first_go) = gated(true);
+        let (retry, retry_on, retry_go) = gated(false);
+        d.rig.fake.push([first, retry]);
+        d.rig
+            .chef
+            .said(crate::chat::Said {
+                conversation: conv.id,
+                folder: other.display().to_string(),
+                text: "tidy up".into(),
+            })
+            .await;
+        let start = |reason: &str| json!({"conversation": conv.id, "prompt": "tidy up", "kind": "run", "reason": reason});
+        first_on.await.unwrap();
+        let started = d.hands.act("start_task", start("small")).await;
+        assert!(!started.refused, "{started:?}");
+        first_go.send(()).unwrap();
+
+        retry_on.await.unwrap();
+        let sent = d.rig.fake.turns();
+        assert!(
+            sent[1].contains("already ran") && sent[1].contains(&started.text),
+            "the retry hears what ran: {}",
+            sent[1]
+        );
+        let again = d.hands.act("start_task", start("small change")).await;
+        assert!(
+            !again.refused && again.text.contains(&started.text),
+            "{again:?}"
+        );
+        let tasks =
+            d.s.list(openchef_store::TaskFilter::default())
+                .await
+                .unwrap();
+        assert_eq!(tasks.len(), 2, "the desk's task and one started: {tasks:?}");
+        retry_go.send(()).unwrap();
+        d.rig
+            .until("answered", |s| s.note.as_deref() == Some("answered"))
+            .await;
         d.close().await;
     }
 

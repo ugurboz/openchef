@@ -32,19 +32,26 @@ struct Term {
 
 impl Term {
     fn spawn(home: &Path, cwd: &Path) -> Self {
+        Self::spawn_on_path(home, cwd, None)
+    }
+
+    /// [`Term::spawn`] with `PATH` set to `path` alone, when given.
+    fn spawn_on_path(home: &Path, cwd: &Path, path: Option<&Path>) -> Self {
         let var =
             |k: &str, v: Option<&Path>| (OsString::from(k), v.map(|p| p.as_os_str().to_owned()));
+        let mut env = vec![
+            var("OPENCHEF_HOME", Some(home)),
+            var("NO_COLOR", None),
+            // Not Windows Terminal: the console glyphs, as in conhost.
+            var("WT_SESSION", None),
+            var("TERM_PROGRAM", None),
+        ];
+        env.extend(path.map(|p| var("PATH", Some(p))));
         let mut console = PseudoConsole::spawn(&Spawn {
             program: PathBuf::from(env!("CARGO_BIN_EXE_openchef")),
             args: Vec::new(),
             dir: cwd.to_owned(),
-            env: vec![
-                var("OPENCHEF_HOME", Some(home)),
-                var("NO_COLOR", None),
-                // Not Windows Terminal: the console glyphs, as in conhost.
-                var("WT_SESSION", None),
-                var("TERM_PROGRAM", None),
-            ],
+            env,
             cols: COLS,
             rows: ROWS,
         })
@@ -200,6 +207,43 @@ fn first_run_offers_to_create_the_configuration() {
         !home.path().join("config.toml").exists(),
         "declining writes nothing"
     );
+}
+
+/// #163: yes to the first-run offer runs `init`, whose own questions must read the
+/// keys typed next. `agy` on `PATH` is a copy of `openchef`: its `--version` succeeds,
+/// so detection finds one usable CLI without a real one installed.
+#[test]
+fn first_run_yes_reads_the_init_answers() {
+    let home = tempfile::tempdir().unwrap();
+    let _daemon = Daemon(home.path().to_owned());
+    let cwd = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_openchef"), bin.path().join("agy.exe")).unwrap();
+    let mut t = Term::spawn_on_path(home.path(), cwd.path(), Some(bin.path()));
+    t.wait_for("Create it now? [Y/n]");
+    t.send("y\r");
+    t.wait_for("Enable usage probes? [Y/n]");
+    t.send("n\r");
+    t.wait_for("Choose [1]:");
+    t.send("\r");
+    t.wait_for("plan) [");
+    t.send("\r");
+    t.wait_for("Chef's reserve in %");
+    t.send("\r");
+    wait_for_file(&home.path().join("config.toml"), "probes = false");
+}
+
+/// Waits until the file at `path` holds `needle`.
+fn wait_for_file(path: &Path, needle: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !std::fs::read_to_string(path).is_ok_and(|s| s.contains(needle)) {
+        assert!(
+            Instant::now() < deadline,
+            "{} never held {needle:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
