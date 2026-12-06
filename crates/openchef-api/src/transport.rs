@@ -149,11 +149,7 @@ pub async fn dial(socket: &Path, options: Options) -> Result<Connection, Error> 
                 source: io::Error::other(e),
             })?
             .map_err(|e| {
-                // Windows reports a stale socket file as WSAECONNREFUSED as well (S3).
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) {
+                if nothing_listens(&e) {
                     Error::NotRunning
                 } else {
                     Error::Io {
@@ -171,5 +167,45 @@ pub async fn dial(socket: &Path, options: Options) -> Result<Connection, Error> 
     {
         drop(options);
         Err(Error::Unsupported)
+    }
+}
+
+/// `WSAEINVAL`: Windows' answer to a connect while a starting daemon replaces the
+/// socket file (removes the stale one and binds anew), #189.
+const WSAEINVAL: i32 = 10022;
+
+/// Whether a failed connect means no daemon listens at the socket. Windows reports a
+/// stale socket file as `WSAECONNREFUSED` as well (S3), and a file being replaced as
+/// `WSAEINVAL`; a dial then must say "not running", so a caller waiting for a starting
+/// daemon keeps waiting instead of failing.
+fn nothing_listens(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    ) || (cfg!(windows) && e.raw_os_error() == Some(WSAEINVAL))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::nothing_listens;
+
+    #[test]
+    fn a_missing_or_refusing_socket_means_nothing_listens() {
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            assert!(nothing_listens(&io::Error::from(kind)), "{kind:?}");
+        }
+        assert!(!nothing_listens(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+    }
+
+    /// #189: a connect racing a starting daemon's remove-and-bind of the socket file
+    /// fails with `WSAEINVAL` (about 1 in 50 connects in a tight loop locally).
+    #[cfg(windows)]
+    #[test]
+    fn a_socket_file_being_replaced_means_nothing_listens() {
+        assert!(nothing_listens(&io::Error::from_raw_os_error(10022)));
     }
 }
