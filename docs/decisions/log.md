@@ -43,7 +43,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   events, `Close` must return).
 
 ## D-003 — Codex: one sandbox/approval setting for all modes except `plan`
-*2026-11-25 · M2.2*
+*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions*
 
 - **Context:** Codex has `approvalPolicy` × `sandbox`, not Claude's six modes.
 - **Decision:** every mode except `plan` uses `approvalPolicy: "untrusted"` +
@@ -125,7 +125,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   future model drift is visible to routing and cost accounting.
 
 ## D-009 — Claude turns are correlated by per-process result counting
-*2026-11-25 · M2.3*
+*2026-11-25 · M2.3 · the `still_queued` rule is superseded by D-012*
 
 - **Context:** Claude messages carry no turn id; an interrupted turn's late `result`
   could be credited to the next turn (the D-005 failure mode). Spikes: exactly one
@@ -210,7 +210,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   turn.
 
 ## D-015 — agy: sandbox always on, `proceed-in-sandbox`, ACP mode always `default`
-*2026-11-25 · M2.4 · evidence: m1-findings §11*
+*2026-11-25 · M2.4 · evidence: m1-findings §11 · amended by D-036 for sandboxed sessions*
 
 - **Context:** agy ignores `permissions.deny` entirely, and its `auto`/`accept-edits`
   modes act without consulting the host, so OpenChef rules would silently stop
@@ -320,7 +320,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   adapter, respawn coverage in `TestStubbornInterruptKillsAndResumes`.
 
 ## D-020 — M3 permission policy: file edits inside the worktree only
-*2026-11-25 · M3.8*
+*2026-11-25 · M3.8 · superseded by D-023 (the evaluator replaced this approver)*
 
 - **Context:** `openchef run` drives real CLIs from M3 on, but the permission evaluator,
   shell parsing and approval queue (§9) are M4. Something must answer approval requests
@@ -984,7 +984,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   report shows audit blockers next to the fix step's commit rather than claiming them
   fixed, because no second review confirms them.
 ## D-043 — TUI: an Elm-style client with a connection actor and an input thread
-*2026-11-30 · R6.1*
+*2026-11-30 · R6.1 · key list superseded by D-047*
 
 - **Context:** §12.2 asks for a `ratatui` TUI that is only a client (§3): closing it never
   stops work. Go had no TUI. The daemon API offers calls and per-task event
@@ -1105,7 +1105,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   modal (D-043).
 
 ## D-046 — Chef: one supervising agent that approves and steers the others
-*2026-11-30 · R7 (Chef cards)*
+*2026-11-30 · R7 (Chef cards) · partly superseded: `/chef off` and the fall back by D-062, the reserve default (0.15) and the ladder by D-063*
 
 - **Context:** the maintainer wants an agent that actively manages the others: it
   answers their permission requests and watches how they are doing, so the user is only
