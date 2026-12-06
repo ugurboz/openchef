@@ -148,7 +148,7 @@ pub(crate) struct Actor {
 /// The handle the engine holds.
 pub struct AgySession {
     session: SessionRef,
-    tx: mpsc::UnboundedSender<Cmd>,
+    tx: mpsc::Sender<Cmd>,
 }
 
 impl std::fmt::Debug for AgySession {
@@ -189,7 +189,7 @@ impl AgySession {
             drop(actor.shutdown().await);
             return Err(e);
         }
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
         drop(tokio::spawn(actor.run(rx)));
         Ok(Self { session, tx })
@@ -211,6 +211,7 @@ impl AgySession {
                 cancel,
                 reply,
             })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
@@ -220,13 +221,14 @@ impl AgySession {
         let (reply, result) = oneshot::channel();
         self.tx
             .send(Cmd::Interrupt { reply })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
     pub(crate) async fn close(self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
-        if self.tx.send(Cmd::Close { reply }).is_err() {
+        if self.tx.send(Cmd::Close { reply }).await.is_err() {
             return Ok(());
         }
         result.await.unwrap_or(Ok(()))
@@ -575,7 +577,7 @@ impl Actor {
 
     // --- the actor loop ------------------------------------------------------------
 
-    async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>) {
         loop {
             tokio::select! {
                 biased;
