@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::KeyEvent;
 use openchef_api::{
     DecideParams, PlanResult, QuotaResult, Report, RunParams, TaskDetail, TaskWire,
 };
@@ -48,6 +48,25 @@ pub enum Msg {
     },
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
+    /// What the user said, as the daemon recorded it, and its conversation.
+    ChatSent(Box<openchef_api::ChatSent>),
+    /// A conversation's history: a watch began.
+    Chat(Box<openchef_api::ChatWire>),
+    /// A message said in a watched conversation.
+    ChatMessage(Box<openchef_api::MessageWire>),
+    /// The folder's conversations, for `/resume` (`resume`) or `--continue`.
+    Conversations {
+        /// The last spoken in first.
+        list: Vec<openchef_api::ConversationWire>,
+        /// For the `/resume` picker; else the first is reopened.
+        resume: bool,
+    },
+    /// The `/settings` values in `config.toml`.
+    Config(Box<openchef_api::ConfigWire>),
+    /// Whether this machine can sandbox, for `/sandbox`.
+    SandboxCheck(Box<openchef_api::SandboxCheckWire>),
+    /// The sandbox mode was saved: on or off (D-067).
+    SandboxSet(bool),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -172,6 +191,34 @@ pub enum Cmd {
         /// Write the config file too.
         persist: bool,
     },
+    /// Say something to Chef; `conversation` `None` opens a new one.
+    ChatSend {
+        /// The folder the conversation belongs to.
+        dir: String,
+        /// The conversation to continue.
+        conversation: Option<i64>,
+        /// What the user said.
+        text: String,
+    },
+    /// Follow a conversation: its history, then each new message.
+    ChatWatch(i64),
+    /// Stop following a conversation.
+    ChatUnwatch(i64),
+    /// The folder's conversations, for `/resume` (`resume`) or `--continue`.
+    ChatList {
+        /// The folder.
+        dir: String,
+        /// For the picker.
+        resume: bool,
+    },
+    /// Read the `/settings` values from `config.toml`.
+    GetConfig,
+    /// Write the `/settings` values into `config.toml`.
+    SetConfig(Box<openchef_api::ConfigWire>),
+    /// Ask whether this machine can sandbox.
+    SandboxCheck,
+    /// Save the sandbox mode for new tasks (`[sandbox] default`, D-067).
+    SetSandbox(bool),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
@@ -240,6 +287,27 @@ pub enum Modal {
         /// The column of a matrix row.
         column: usize,
     },
+    /// `/resume`: the folder's conversations and the selected one.
+    Resume {
+        /// The last spoken in first.
+        list: Vec<openchef_api::ConversationWire>,
+        /// The selected one.
+        at: usize,
+    },
+    /// `/settings`: the values, once read; the selected row.
+    Settings {
+        /// The values in `config.toml`.
+        values: Option<Box<openchef_api::ConfigWire>>,
+        /// The selected row.
+        row: usize,
+    },
+    /// `/sandbox`: the machine's check, once read, and the highlighted choice.
+    Sandbox {
+        /// Whether this machine can sandbox.
+        check: Option<openchef_api::SandboxCheckWire>,
+        /// 0 "Yes, switch", 1 "No, keep".
+        choice: usize,
+    },
     /// A pipeline's plan.
     Plan {
         /// The task.
@@ -289,6 +357,8 @@ pub struct Opened {
     pub debate: bool,
     /// The task's report, shown instead of the events once read (`/report`, §21.4).
     pub report: Option<Box<Report>>,
+    /// Chef's decisions on the task instead of the events (`/decisions`, R7.C4).
+    pub decisions: bool,
 }
 
 /// The whole TUI state.
@@ -360,6 +430,13 @@ pub struct App {
     pub cell: usize,
     /// The focused agent fills the centre.
     pub zoom: bool,
+    /// Sandbox mode: the tasks the TUI starts run in the sandbox (D-067).
+    pub sandbox: bool,
+    /// The agents' board (the grid, tabs or list) replaces the conversation: `enter`
+    /// on the strip under it (R7.O4).
+    pub board: bool,
+    /// The conversation with Chef in the centre (R7.O4).
+    pub chat: crate::chat::Chat,
     /// The time now, set by the runtime before each update; countdowns use it.
     pub now: Option<time::OffsetDateTime>,
     /// Ticks since start: the quota refresh period and the stage tree's pulse.
@@ -403,13 +480,10 @@ pub const QUOTA_EVERY: u64 = 15;
 pub const QUOTA_EVERY_EARLY: u64 = 3;
 
 /// The second `ctrl+c` must come within this long of the first.
-const QUIT_WINDOW: time::Duration = time::Duration::seconds(2);
+pub(crate) const QUIT_WINDOW: time::Duration = time::Duration::seconds(2);
 
 /// A box opens by itself only after the input was left alone this long.
 pub(crate) const IDLE_BEFORE_BOX: time::Duration = time::Duration::seconds(1);
-
-/// Keys in a box's first moments are dropped: they were meant for the input.
-const BOX_DEAF: time::Duration = time::Duration::milliseconds(500);
 
 /// What `ctrl+c` on an empty input says first.
 pub const QUIT_HINT: &str = "press ctrl+c again to exit (tasks keep running)";
@@ -448,6 +522,9 @@ impl Default for App {
             watching: BTreeSet::new(),
             cell: 0,
             zoom: false,
+            sandbox: false,
+            board: false,
+            chat: crate::chat::Chat::default(),
             now: None,
             ticks: 0,
             quota: None,
@@ -495,7 +572,7 @@ impl App {
     }
 
     /// Lines one page scrolls: the rows of the event stream, at least one.
-    fn page(&self) -> usize {
+    pub(crate) fn page(&self) -> usize {
         usize::from(self.rows.saturating_sub(8)).max(1)
     }
 
@@ -505,34 +582,6 @@ impl App {
     pub fn popup_page(&self) -> usize {
         let around = 7 + crate::footer::extra_lines(self).len() + 2;
         usize::from(self.rows).saturating_sub(around).max(1)
-    }
-
-    /// A key while a box is open: the arrows and page keys scroll one that does not fit;
-    /// any other key, or any key on one that fits, closes it.
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "crossterm's KeyCode: every key without a scroll binding closes the box"
-    )]
-    fn popup_key(&mut self, code: KeyCode) {
-        let page = self.popup_page();
-        let Some(p) = self.popup.as_mut() else {
-            return;
-        };
-        let last = p.lines.len().saturating_sub(page);
-        let to = match code {
-            _ if last == 0 => None,
-            KeyCode::Up => Some(p.scroll.saturating_sub(1)),
-            KeyCode::Down => Some(p.scroll.saturating_add(1)),
-            KeyCode::PageUp => Some(p.scroll.saturating_sub(page)),
-            KeyCode::PageDown => Some(p.scroll.saturating_add(page)),
-            KeyCode::Home => Some(0),
-            KeyCode::End => Some(last),
-            _ => None,
-        };
-        match to {
-            Some(to) => p.scroll = to.min(last),
-            None => self.popup = None,
-        }
     }
 
     /// A new connection: everything is read again; it has no watches, so the opened
@@ -552,6 +601,7 @@ impl App {
             cmds.push(Cmd::Watch(o.id.clone()));
             cmds.push(Cmd::Get(o.id.clone()));
         }
+        cmds.extend(self.chat_connected());
         cmds
     }
 
@@ -590,6 +640,13 @@ impl App {
                 self.got_settings(*s);
                 Vec::new()
             }
+            Msg::ChatSent(s) => self.chat_sent(*s),
+            Msg::Chat(c) => self.chat_history(*c),
+            Msg::ChatMessage(m) => self.chat_message(*m),
+            Msg::Conversations { list, resume } => self.got_conversations(list, resume),
+            Msg::Config(c) => self.got_config(*c),
+            Msg::SandboxCheck(w) => self.got_sandbox_check(*w),
+            Msg::SandboxSet(on) => self.sandbox_saved(on),
             Msg::StatusLine(out) => self.status_line_done(out),
             Msg::FolderKind { dir, kind } => {
                 // An answer for a folder the user has left since is stale.
@@ -827,112 +884,6 @@ impl App {
         Some(self.now? - t?)
     }
 
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "crossterm's KeyCode: keys without a binding do nothing"
-    )]
-    fn key(&mut self, k: KeyEvent) -> Vec<Cmd> {
-        if k.kind == KeyEventKind::Release {
-            return Vec::new();
-        }
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let quit_key = ctrl
-            && (k.code == KeyCode::Char('c')
-                || (k.code == KeyCode::Char('d') && self.input.text().is_empty()));
-        if !quit_key {
-            self.quit_armed = None;
-        }
-        if quit_key {
-            return self.quit_key();
-        }
-        if self.popup.is_some() {
-            self.popup_key(k.code);
-            return Vec::new();
-        }
-        if self.offer.is_some() {
-            return self.offer_key(k.code);
-        }
-        if k.code == KeyCode::BackTab && self.modal.is_none() {
-            self.cycle_permissions();
-            return Vec::new();
-        }
-        if ctrl && self.modal.is_none() {
-            match k.code {
-                KeyCode::Char('t') => {
-                    self.toggle_mode();
-                    return Vec::new();
-                }
-                KeyCode::Char('l') => {
-                    self.set_layout(next_layout(self.layout));
-                    return Vec::new();
-                }
-                KeyCode::Char('b') => {
-                    self.side = !self.side;
-                    return Vec::new();
-                }
-                // On a typed line ctrl+e moves to its end, as in a shell.
-                KeyCode::Char('e')
-                    if self.focus != Focus::Input || self.input.text().is_empty() =>
-                {
-                    self.show_happenings();
-                    return Vec::new();
-                }
-                KeyCode::Char('o') => {
-                    self.toggle_debate();
-                    return Vec::new();
-                }
-                _ => {}
-            }
-        }
-        if self.modal.is_some() {
-            if self.since(self.modal_opened).is_some_and(|d| d < BOX_DEAF) {
-                return Vec::new(); // typed before the box appeared
-            }
-            return self.modal_key(k);
-        }
-        // Every printable key belongs to the input, whatever is focused (D-047).
-        let typed =
-            matches!(k.code, KeyCode::Char(_)) && !ctrl && !k.modifiers.contains(KeyModifiers::ALT);
-        if self.focus != Focus::Input && typed {
-            self.focus = Focus::Input;
-        }
-        match self.focus {
-            Focus::Agents => self.agents_key(k.code),
-            Focus::List => self.list_key(k.code),
-            Focus::Task => {
-                self.task_key(k.code);
-                Vec::new()
-            }
-            Focus::Input => self.input_key(k),
-        }
-    }
-
-    /// `ctrl+c` (or `ctrl+d` on an empty input): close a box, clear the input, or —
-    /// pressed twice — leave. Leaving never stops work (§3).
-    fn quit_key(&mut self) -> Vec<Cmd> {
-        if self.popup.take().is_some() {
-            return Vec::new();
-        }
-        if self.modal.is_some() {
-            self.dismiss_modal();
-            return Vec::new();
-        }
-        if !self.input.text().is_empty() {
-            self.input.set("");
-            self.quit_armed = None;
-            return Vec::new();
-        }
-        let armed = self.quit_armed.is_some()
-            && self.since(self.quit_armed).is_none_or(|d| d <= QUIT_WINDOW);
-        if armed {
-            self.quit = true;
-        } else {
-            self.quit_armed = Some(self.now.unwrap_or(time::OffsetDateTime::UNIX_EPOCH));
-            self.notice = Some(QUIT_HINT.to_owned());
-        }
-        Vec::new()
-    }
-
     /// `ctrl+e`: every notable event, newest first.
     pub(crate) fn show_happenings(&mut self) {
         self.popup = Some(crate::app::Popup {
@@ -954,6 +905,7 @@ impl App {
         };
         o.debate = !o.debate;
         o.report = None;
+        o.decisions = false;
         // The debate reads from the top, the events from the newest.
         o.back = if o.debate {
             o.detail
@@ -962,6 +914,27 @@ impl App {
         } else {
             0
         };
+    }
+
+    /// `/decisions`: Chef's decisions on the opened task instead of its events, and
+    /// back.
+    pub(crate) fn toggle_decisions(&mut self) {
+        let Some(o) = self.opened.as_mut() else {
+            self.notice = Some("open a task to see Chef's decisions".to_owned());
+            return;
+        };
+        o.decisions = !o.decisions;
+        o.debate = false;
+        o.report = None;
+        // The log reads from the top, the events from the newest.
+        o.back = if o.decisions {
+            o.detail
+                .as_ref()
+                .map_or(0, |d| crate::decisions::lines(d).len())
+        } else {
+            0
+        };
+        self.focus = Focus::Task;
     }
 
     /// `/report`: ask for the opened task's report, or go back to its events when it
@@ -985,6 +958,7 @@ impl App {
         };
         o.back = crate::report::lines(&r).len();
         o.debate = false;
+        o.decisions = false;
         o.report = Some(r);
         self.focus = Focus::Task;
     }
@@ -996,63 +970,9 @@ impl App {
         } else if !self.tasks.is_empty() {
             Focus::List
         } else {
-            self.notice = Some("nothing to move to yet: type a request".to_owned());
+            self.notice = Some("nothing to move to yet: tell Chef what to build".to_owned());
             Focus::Input
         };
-    }
-
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "crossterm's KeyCode: keys without a binding do nothing"
-    )]
-    fn list_key(&mut self, code: KeyCode) -> Vec<Cmd> {
-        match code {
-            KeyCode::Up => {
-                self.selected = self.selected.saturating_sub(1);
-            }
-            KeyCode::Down => {
-                if self.selected + 1 < self.tasks.len() {
-                    self.selected += 1;
-                }
-            }
-            KeyCode::Enter | KeyCode::Right => return self.open(),
-            KeyCode::Tab if self.opened.is_some() => self.focus = Focus::Task,
-            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Input,
-            _ => {}
-        }
-        Vec::new()
-    }
-
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "crossterm's KeyCode: keys without a binding do nothing"
-    )]
-    fn task_key(&mut self, code: KeyCode) {
-        let page = self.page();
-        let Some(o) = self.opened.as_mut() else {
-            self.focus = Focus::List;
-            return;
-        };
-        let max = if let Some(r) = &o.report {
-            crate::report::lines(r).len()
-        } else if o.debate {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::debate::lines(d).len())
-        } else {
-            o.transcript.len()
-        };
-        match code {
-            KeyCode::Left => self.focus = Focus::List,
-            KeyCode::Esc | KeyCode::Tab => self.focus = Focus::Input,
-            KeyCode::Up => o.back = (o.back + 1).min(max),
-            KeyCode::Down => o.back = o.back.saturating_sub(1),
-            KeyCode::PageUp => o.back = (o.back + page).min(max),
-            KeyCode::PageDown => o.back = o.back.saturating_sub(page),
-            KeyCode::Home => o.back = max,
-            KeyCode::End => o.back = 0,
-            _ => {}
-        }
     }
 
     /// One second passed: refresh, now and then the quota, and the status line command
@@ -1111,7 +1031,7 @@ impl App {
     }
 
     /// `shift+tab`: the next permission mode for new tasks, as Claude Code cycles.
-    fn cycle_permissions(&mut self) {
+    pub(crate) fn cycle_permissions(&mut self) {
         let at = PERMISSION_CYCLE
             .iter()
             .position(|m| *m == self.permissions());
@@ -1120,7 +1040,7 @@ impl App {
     }
 
     /// `ctrl+t`: isolated ↔ team for new pipelines; running tasks keep theirs.
-    fn toggle_mode(&mut self) {
+    pub(crate) fn toggle_mode(&mut self) {
         let next = if self.mode() == "team" {
             "isolated"
         } else {
@@ -1138,31 +1058,8 @@ impl App {
         self.notice = Some(format!("layout: {layout}"));
     }
 
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "crossterm's KeyCode: keys without a binding do nothing"
-    )]
-    fn agents_key(&mut self, code: KeyCode) -> Vec<Cmd> {
-        let count = self.agents().len();
-        let at = self.cell_index(count);
-        match code {
-            KeyCode::Left | KeyCode::Up => {
-                self.cell = at.saturating_sub(1);
-            }
-            KeyCode::Right | KeyCode::Down => {
-                self.cell = (at + 1).min(count.saturating_sub(1));
-            }
-            KeyCode::Enter if count > 0 => self.zoom = true,
-            KeyCode::Esc if self.zoom => self.zoom = false,
-            KeyCode::Esc => self.focus = Focus::Input,
-            KeyCode::Tab => self.focus = Focus::List,
-            _ => {}
-        }
-        Vec::new()
-    }
-
     /// Opens the selected task: watch it (and stop watching the previous one).
-    fn open(&mut self) -> Vec<Cmd> {
+    pub(crate) fn open(&mut self) -> Vec<Cmd> {
         let Some(id) = self.selected_task().map(|t| t.id.clone()) else {
             return Vec::new();
         };
@@ -1194,6 +1091,7 @@ impl App {
             back: 0,
             debate: false,
             report: None,
+            decisions: false,
         });
         self.notice = None;
         if self.watching.insert(id.clone()) {
@@ -1205,14 +1103,5 @@ impl App {
         }
         cmds.push(Cmd::Get(id));
         cmds
-    }
-}
-
-/// The layout `ctrl+l` switches to.
-const fn next_layout(l: Layout) -> Layout {
-    match l {
-        Layout::Grid => Layout::Tabs,
-        Layout::Tabs => Layout::List,
-        Layout::List => Layout::Grid,
     }
 }

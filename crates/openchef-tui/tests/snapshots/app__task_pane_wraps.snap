@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: shown
+---
+ ◉ OpenChef                                                 ● 1 task · 0 agents
+ task aaaaaaaaa1 · Chef's decisions
+● running  pipeline, team, high importance
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8
+add rate limiting
+10:02  wait        opus  waiting for quota: no eligible agent: pinned agent haik
+u cannot take the step because claude is full (2/2 sessions)
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate
+ ◉ Chef — · grid · 0 agents

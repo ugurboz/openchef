@@ -31,7 +31,7 @@ pub fn rules_for(req: &Request) -> Vec<String> {
         "WebFetch" => req
             .url
             .as_deref()
-            .and_then(host)
+            .and_then(crate::rule::host_of)
             .map(|h| format!("WebFetch(domain:{h})"))
             .into_iter()
             .collect(),
@@ -67,20 +67,12 @@ fn bash_rules(command: &str) -> Vec<String> {
         .collect()
 }
 
-/// `Read(//folder/**)` for the folder holding `p` (`//` marks an absolute path).
+/// `Read(//folder/**)` for the folder holding `p` (`//` marks an absolute path), with
+/// `/` separators, the form the matcher compares (`//C:/x/**` on Windows).
 fn folder_rule(p: &Path) -> Option<String> {
-    let folder = p.parent()?.to_str()?;
+    let folder = p.parent()?.to_str()?.replace('\\', "/");
     let folder = folder.trim_start_matches('/');
     (!folder.is_empty()).then(|| format!("Read(//{folder}/**)"))
-}
-
-/// The host of an `http(s)://host[:port]/…` address.
-fn host(url: &str) -> Option<&str> {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let host = rest.split(['/', '?', '#']).next()?;
-    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
-    let host = host.split(':').next()?;
-    (!host.is_empty()).then_some(host)
 }
 
 fn settings_error(path: &Path, problem: String) -> Error {
@@ -192,6 +184,56 @@ mod tests {
             rules_for(&tool("mcp__github__create_issue", &[], None)),
             ["mcp__github__create_issue"]
         );
+    }
+
+    fn web(url: &str) -> Request {
+        Request {
+            tool: "WebFetch".into(),
+            url: Some(url.into()),
+            ..Request::default()
+        }
+    }
+
+    /// A remembered host is the one the matcher compares: lower case, and an IPv6
+    /// address without its brackets and port.
+    #[test]
+    fn remembered_hosts_match_their_urls() {
+        for (url, rule, again) in [
+            (
+                "https://Docs.RS/a",
+                "WebFetch(domain:docs.rs)",
+                "https://docs.rs/b",
+            ),
+            (
+                "http://[::1]:8080/x",
+                "WebFetch(domain:::1)",
+                "http://[::1]:9000/y",
+            ),
+        ] {
+            assert_eq!(rules_for(&web(url)), [rule], "{url}");
+            let r = Rule::parse(rule).unwrap();
+            assert!(r.matches_url(again), "{rule} matches {again}");
+        }
+    }
+
+    /// A remembered read rule for a folder outside the workspace matches the next read
+    /// there, also with Windows paths.
+    #[cfg(windows)]
+    #[test]
+    fn remembered_windows_read_rule_matches() {
+        let read = Request {
+            tool: "Read".into(),
+            paths: vec![PathBuf::from(r"C:\Users\al\notes\a.txt")],
+            ..Request::default()
+        };
+        let rules = rules_for(&read);
+        assert_eq!(rules, ["Read(//C:/Users/al/notes/**)"]);
+        let r = Rule::parse(&rules[0]).unwrap();
+        assert!(r.matches_path(
+            Path::new(r"C:\Users\al\notes\b.txt"),
+            Path::new(r"C:\work"),
+            Path::new(r"C:\Users\al"),
+        ));
     }
 
     #[test]

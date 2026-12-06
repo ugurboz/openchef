@@ -288,3 +288,32 @@ fn recorded_server_requests_decode() {
         assert!(seen.contains(want), "fixtures contain no {want}");
     }
 }
+
+/// A file change's paths are kept for its approval requests only while its turn
+/// runs; an ended turn leaves none behind (#206).
+#[tokio::test]
+async fn file_change_items_end_with_their_turn() {
+    let mut actor = Actor::detached(spec());
+    actor.session.id = "th".to_owned();
+    let mut rx = actor.open_turn(false);
+    actor.set_turn_id("t1");
+    let note = |method: &str, params: Value| Notification {
+        method: method.to_owned(),
+        params,
+    };
+    actor.on_notification(&note(
+        "item/started",
+        serde_json::json!({
+            "threadId": "th",
+            "turnId": "t1",
+            "item": {"id": "i1", "type": "fileChange", "changes": [{"path": "a.rs"}]},
+        }),
+    ));
+    assert_eq!(actor.file_items(), 1);
+    actor.on_notification(&note(
+        "turn/completed",
+        serde_json::json!({"threadId": "th", "turn": {"id": "t1", "status": "completed"}}),
+    ));
+    drop(collect(&mut rx).await);
+    assert_eq!(actor.file_items(), 0);
+}

@@ -22,7 +22,8 @@ pub struct Policy {
     /// Never readable or writable: OpenChef's own state and secrets.
     pub private: Vec<PathBuf>,
     /// Read-only even inside a writable path, and never created there: the files of an
-    /// agent CLI's state home that make it run a command (see [`agent_state`]).
+    /// agent CLI's state home that make it run a command (see [`agent_state`]). Linux
+    /// and macOS only: the `AppContainer` backend does not enforce it yet (#290).
     #[serde(default)]
     pub protected: Vec<PathBuf>,
 }
@@ -97,6 +98,19 @@ impl Policy {
         if cfg!(target_os = "macos") {
             // Claude Code reads its login from the Keychain through securityd.
             out.push(home.join("Library/Keychains"));
+        }
+        if cfg!(windows) {
+            // Per-user installs on Windows (S3 D.12): npm's global packages (Codex),
+            // Python from python.org, scoop.
+            out.extend(
+                [
+                    "AppData/Roaming/npm",
+                    "AppData/Local/Programs/Python",
+                    "scoop",
+                ]
+                .iter()
+                .map(|rel| home.join(rel)),
+            );
         }
         out
     }
@@ -224,6 +238,9 @@ fn under(home: &Path, rel: &[&str]) -> Vec<PathBuf> {
 /// those S1 and S3 §A.5 found each CLI needs; the protected paths are those that define
 /// commands, hooks, MCP servers, rules or instructions.
 ///
+/// On Windows Claude uses the session's private `TEMP` instead of a per-user temp
+/// directory.
+///
 /// Known gap: `~/.claude.json` stays writable. Claude Code rewrites that one file during
 /// a session, and it holds both its state and user-scope MCP servers, so it cannot be
 /// split.
@@ -231,26 +248,34 @@ fn under(home: &Path, rel: &[&str]) -> Vec<PathBuf> {
 pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
     match cli {
         AgentCli::Claude => {
-            let tmp = if cfg!(target_os = "macos") {
-                "/private/tmp"
-            } else {
-                "/tmp"
-            };
+            let mut writable = vec![home.join(".claude"), home.join(".claude.json")];
+            if !cfg!(windows) {
+                let tmp = if cfg!(target_os = "macos") {
+                    "/private/tmp"
+                } else {
+                    "/tmp"
+                };
+                writable.push(PathBuf::from(tmp).join(format!("claude-{uid}")));
+            }
             AgentState {
-                writable: vec![
-                    home.join(".claude"),
-                    home.join(".claude.json"),
-                    PathBuf::from(tmp).join(format!("claude-{uid}")),
-                ],
+                writable,
                 protected: under(home, CLAUDE_PROTECTED),
                 dirs: under(home, CLAUDE_DIRS),
             }
         }
-        AgentCli::Codex => AgentState {
-            writable: vec![home.join(".codex")],
-            protected: under(home, CODEX_PROTECTED),
-            dirs: under(home, CODEX_DIRS),
-        },
+        AgentCli::Codex => {
+            let mut writable = vec![home.join(".codex")];
+            if cfg!(windows) {
+                // Codex gives its login file a DACL of its own, which the directory's
+                // inherited ACE does not reach (S3 D.12), so it gets an ACE itself.
+                writable.push(home.join(".codex").join("auth.json"));
+            }
+            AgentState {
+                writable,
+                protected: under(home, CODEX_PROTECTED),
+                dirs: under(home, CODEX_DIRS),
+            }
+        }
         AgentCli::Agy => AgentState {
             writable: vec![home.join(".gemini")],
             protected: under(home, AGY_PROTECTED),
@@ -259,11 +284,28 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
     }
 }
 
+/// Variables an agent CLI needs to find its state inside the sandbox. On Windows the
+/// profile known-folder lookup fails in an `AppContainer`, so Codex is told where its
+/// home is (S3 D.12 item 7); elsewhere nothing is needed.
+#[must_use]
+pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
+    match cli {
+        AgentCli::Codex if cfg!(windows) => vec![
+            (
+                "CODEX_HOME".to_owned(),
+                home.join(".codex").to_string_lossy().into_owned(),
+            ),
+            ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+        ],
+        AgentCli::Claude | AgentCli::Codex | AgentCli::Agy => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{AgentCli, Policy, agent_state};
+    use super::{AgentCli, Policy, agent_env, agent_state};
 
     #[test]
     fn canonical_resolves_and_refuses_relative() {
@@ -308,16 +350,38 @@ mod tests {
         let home = Path::new("/h");
         let claude = agent_state(AgentCli::Claude, home, 501);
         assert!(claude.writable.contains(&home.join(".claude.json")));
-        assert!(claude.writable.iter().any(|p| p.ends_with("claude-501")));
+        // Claude's Unix temp directory; on Windows it uses the private TEMP.
         assert_eq!(
-            agent_state(AgentCli::Codex, home, 0).writable,
-            [home.join(".codex")]
+            claude.writable.iter().any(|p| p.ends_with("claude-501")),
+            !cfg!(windows)
+        );
+        let codex = agent_state(AgentCli::Codex, home, 0).writable;
+        assert_eq!(codex[0], home.join(".codex"));
+        assert_eq!(
+            codex.contains(&home.join(".codex/auth.json")),
+            cfg!(windows)
         );
         assert_eq!(
             agent_state(AgentCli::Agy, home, 0).writable,
             [home.join(".gemini")]
         );
         assert!(Policy::toolchains(home).contains(&home.join(".rustup")));
+        assert_eq!(
+            Policy::toolchains(home).contains(&home.join("AppData/Roaming/npm")),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn agent_env_tells_codex_its_home_on_windows() {
+        let home = Path::new("/h");
+        let env = agent_env(AgentCli::Codex, home);
+        let codex = home.join(".codex").to_string_lossy().into_owned();
+        assert_eq!(
+            env.contains(&("CODEX_HOME".to_owned(), codex)),
+            cfg!(windows)
+        );
+        assert_eq!(agent_env(AgentCli::Claude, home).len(), 0);
     }
 
     /// What makes an unconfined CLI run a command stays read-only inside its writable

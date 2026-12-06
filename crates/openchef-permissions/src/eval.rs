@@ -372,22 +372,7 @@ impl Evaluator {
 
     /// A path a command names, made absolute.
     fn abs(&self, p: &str) -> PathBuf {
-        if let Some(rest) = p.strip_prefix("~/") {
-            return self.home.join(rest);
-        }
-        let path = Path::new(p);
-        // Absolute first: on Windows a verbatim (`\\?\C:\x`) or UNC path also starts
-        // with `\` but has its own prefix.
-        if path.is_absolute() {
-            return path.components().collect();
-        }
-        if cfg!(windows) && (p.starts_with('/') || p.starts_with('\\')) {
-            // Rooted but without a drive (/etc/x in Git Bash, \x in cmd): never inside
-            // the workspace. Resolve it on the workspace's volume so it counts as outside.
-            let volume: PathBuf = self.workspace.components().take(2).collect();
-            return volume.join(p.trim_start_matches(['/', '\\']));
-        }
-        self.workspace.join(path)
+        pathguard::absolute(p, &self.workspace, &self.home)
     }
 
     /// Why a folder task asks about a path despite working anywhere (D-049): the
@@ -406,6 +391,12 @@ impl Evaluator {
 
     fn private(&self, p: &Path) -> bool {
         self.private.iter().any(|dir| within(p, dir))
+    }
+
+    /// Whether `p` is a folder that holds OpenChef's own files (the home folder, `/`):
+    /// a recursive read of it reaches them although it names none of them.
+    fn holds_private(&self, p: &Path) -> bool {
+        self.private.iter().any(|dir| within(dir, p))
     }
 
     /// File tools on their paths: invariants, then rules; inside the workspace reads are
@@ -474,6 +465,15 @@ impl Evaluator {
                     format!("{shown} is denied by {}", r.raw),
                 ));
             }
+        }
+        if self.holds_private(&resolved) || self.holds_private(&given) {
+            // Asked, never allowed by a rule, a mode or a sandbox: `ls ~` is harmless,
+            // `grep -r token ~` is not, and only a person can tell them apart.
+            return Ok(Verdict::by(
+                Decision::Ask,
+                "invariant: private",
+                format!("{shown} holds OpenChef's own files"),
+            ));
         }
         if let Some(r) = first(&self.policy.ask, matcher(&judged)) {
             return Ok(Verdict::by(

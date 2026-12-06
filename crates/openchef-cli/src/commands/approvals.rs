@@ -10,7 +10,8 @@ use crate::cli::ApprovalsArgs;
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, report};
 use crate::exit;
 use crate::output::table;
-use crate::render::{first_line, since, what};
+use crate::render::{since, what};
+use openchef_core::text::first_line;
 
 async fn dial(paths: &Paths) -> anyhow::Result<openchef_api::Client> {
     Ok(openchef_api::Client::dial(&paths.socket, CLIENT_NAME).await?)

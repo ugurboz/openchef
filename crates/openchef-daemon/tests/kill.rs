@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use openchef_api::{Client, InitializeResult, RunParams, finished};
 use openchef_config::Paths;
 use openchef_core::TaskId;
-use openchef_daemon::{Detached, start_detached};
+use openchef_daemon::{Detached, Lock, start_detached};
 use openchef_procs::{Identity, alive, start_token};
 use openchef_store::Store;
 
@@ -42,8 +42,8 @@ async fn wait_until(what: &str, limit: Duration, mut cond: impl AsyncFnMut() -> 
 
 /// Bounds one call to the daemon: a hang fails the test with the daemon's log and its
 /// threads' stacks instead of stalling it until the runner kills it without a trace.
-/// (A dial once hung here for 20 s on macOS under stress and never again in about
-/// 48 000 starts, #103: the stacks are what a next time must show.)
+/// (The 20 s dial hangs on macOS, #103 and #189, were probes accepted by a killed
+/// daemon that had not finished dying; see [`wait_for_death`].)
 async fn bounded<T>(paths: &Paths, what: &str, f: impl std::future::Future<Output = T>) -> T {
     match tokio::time::timeout(Duration::from_secs(20), f).await {
         Ok(v) => v,
@@ -276,14 +276,12 @@ async fn kill_the_daemon_with(stubborn: bool) {
         None
     };
 
+    let daemon = Identity {
+        pid: first.pid,
+        start_token: start_token(first.pid).unwrap(),
+    };
     hard_kill(first.pid);
-    wait_until("the daemon to die", Duration::from_secs(10), async || {
-        matches!(
-            bounded(&paths, "dial", Client::dial(&paths.socket, "probe")).await,
-            Err(openchef_api::Error::NotRunning)
-        )
-    })
-    .await;
+    wait_for_death(&paths, &daemon).await;
     let child = after_kill(&agents[0], stubborn_child).await;
 
     std::fs::write(&flag, "").unwrap();
@@ -303,6 +301,55 @@ async fn kill_the_daemon_with(stubborn: bool) {
         );
     }
     assert_finished_in_same_conversation(&paths, &id).await;
+}
+
+/// Waits until the killed daemon is gone: its process has exited, its lock is free, and
+/// its socket refuses. A killed process is not gone at once. It closes its descriptors
+/// one by one, and on the macOS runner under stress closing a written file can stall
+/// for over 20 s (#189). Until then a restart fails with "another OpenChef daemon is
+/// running", and a dial may be accepted by the dying daemon's listener and never
+/// answered, so the socket is probed only once the lock is free.
+async fn wait_for_death(paths: &Paths, daemon: &Identity) {
+    // A hang guard only: the wait ends on the event; the stall above can be long.
+    const LIMIT: Duration = Duration::from_secs(60);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let gone = !is_alive(daemon) && matches!(Lock::holder(&paths.lock), Ok(None));
+        if gone
+            && matches!(
+                bounded(paths, "dial", Client::dial(&paths.socket, "probe")).await,
+                Err(openchef_api::Error::NotRunning)
+            )
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the killed daemon is not gone after {LIMIT:?}: alive {}, lock holder {:?}\n{}",
+            is_alive(daemon),
+            Lock::holder(&paths.lock),
+            process_state(daemon.pid)
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The kernel's view of `pid`: `ps` state and wait channel on Unix (`E`: exiting, `Z`:
+/// zombie), the process line on Windows.
+#[cfg(unix)]
+fn process_state(pid: u32) -> String {
+    match std::process::Command::new("ps")
+        .args(["-o", "pid,stat,wchan,command", "-p", &pid.to_string()])
+        .output()
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(e) => format!("pid {pid}: {e}"),
+    }
+}
+
+#[cfg(windows)]
+fn process_state(pid: u32) -> String {
+    threads(pid)
 }
 
 /// Unix: a stubborn agent and its grandchild survive the daemon, which is the point of
