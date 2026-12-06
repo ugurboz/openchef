@@ -2045,6 +2045,52 @@ async fn fix_turn_out_of_quota_fails_over_and_review_continues() {
     stop(&s).await;
 }
 
+/// out.txt and the good.txt it must match. A failover resets the worktree to the last
+/// verified state, so the next agent writes both again.
+fn write_both(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("good.txt"), "x\n").map_err(|e| e.to_string())?;
+    write_file(dir)
+}
+
+/// #206: a retry turn of the verification after a review fix that runs out of quota
+/// fails over like the fix turn itself, instead of failing the step.
+#[tokio::test(flavor = "multi_thread")]
+async fn reverify_turn_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.service_deps(|d| without_audit(&mut d.engine.debate));
+    // Verification passes while out.txt matches good.txt.
+    let plan = serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
+        "files": ["out.txt", "good.txt"], "verify": "git diff --no-index --quiet good.txt out.txt",
+        "size": "small", "importance": "high", "reason": "r"}]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let mut req = e.run("reviewed");
+    req.importance = Some("high".parse().unwrap());
+    let id = s.pipeline(req, false).await.unwrap().id;
+    e.wait_status(&id, TaskStatus::AwaitingApproval).await;
+    let broken =
+        |dir: &Path| std::fs::write(dir.join("out.txt"), "broken\n").map_err(|e| e.to_string());
+    e.claude.push([
+        Turn::editing("done", write_both),
+        Turn::editing("fixed F1", broken),
+        Turn::failing(FailureKind::QuotaExhausted, "out of quota"),
+        Turn::completed(review_answer(&[])),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[("F1", "blocker", Some("out.txt"))])),
+        Turn::editing("took over", write_both),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let attempts = e.store.attempts(&id).await.unwrap();
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a.agent == "opus" && a.status == openchef_core::AttemptStatus::FailedOver),
+        "{attempts:?}"
+    );
+    stop(&s).await;
+}
+
 /// A used-up budget stops the debate, not the step.
 #[tokio::test(flavor = "multi_thread")]
 async fn debate_budget_stops_debate_but_not_the_commit() {
