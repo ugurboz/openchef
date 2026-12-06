@@ -954,7 +954,7 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [title_area, inner] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     f.render_widget(Paragraph::new(self::title(&title, focused)), title_area);
-    let header = header(app, &o.id);
+    let header = header(app, &o.id, usize::from(inner.width));
     let rows = u16::try_from(header.len()).unwrap_or(u16::MAX);
     let [head, stream] =
         Layout::vertical([Constraint::Length(rows), Constraint::Min(1)]).areas(inner);
@@ -1048,8 +1048,9 @@ fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// The opened task's status, kind and mode, branch and debate spending.
-fn header(app: &App, id: &str) -> Vec<Line<'static>> {
+/// The opened task's status, kind and mode, branch and debate spending; the request
+/// cut to `width` with `…`, since the header's rows do not wrap.
+fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let Some(d) = app.opened.as_ref().and_then(|o| o.detail.as_ref()) else {
         return vec![Line::raw(""), Line::raw(""), Line::raw("")];
     };
@@ -1098,7 +1099,7 @@ fn header(app: &App, id: &str) -> Vec<Line<'static>> {
         Line::from(status),
         Line::from(second),
         Line::styled(
-            first_line(&t.prompt, 200),
+            first_line(&t.prompt, width.max(1)),
             Style::new().add_modifier(Modifier::ITALIC),
         ),
     ]
