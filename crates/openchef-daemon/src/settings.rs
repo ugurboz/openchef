@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use openchef_api::{
-    CODE_INVALID_PARAMS, METHOD_SETTINGS_GET, METHOD_SETTINGS_SET, PinWire, SetSettingsParams,
-    SettingsWire, rpc_error,
+    CODE_INVALID_PARAMS, ConfigWire, METHOD_CONFIG_GET, METHOD_CONFIG_SET, METHOD_SETTINGS_GET,
+    METHOD_SETTINGS_SET, PinWire, PoolLimitWire, SetSettingsParams, SettingsWire, rpc_error,
 };
 use openchef_config::{Column, Config, EffortProfile, Models, Pin, Strategy, Target};
 use openchef_runtime::linerpc::RpcError;
@@ -117,6 +117,109 @@ fn persist(path: &std::path::Path, models: &Models) -> Result<(), RpcError> {
         .map_err(|e| RpcError::server(format!("write {}: {e}", path.display())))
 }
 
+/// A share (0 to 1, as the configuration checks) in whole percent.
+fn percent(share: f64) -> u32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0..=100 after the clamp"
+    )]
+    let p = (share * 100.0).round().clamp(0.0, 100.0) as u32;
+    p
+}
+
+/// The `/settings` values of `cfg`.
+fn config_wire(cfg: &Config) -> ConfigWire {
+    ConfigWire {
+        pools: cfg
+            .pools
+            .iter()
+            .map(|(pool, p)| PoolLimitWire {
+                pool: pool.clone(),
+                max_concurrent: p.max_concurrent,
+            })
+            .collect(),
+        reserve_percent: percent(cfg.chef.reserve),
+        spare_below_percent: percent(cfg.chef.spare_below),
+        auto_start: cfg.chef.auto_start,
+        merge: cfg.chef.merge.as_str().to_owned(),
+        sandbox: cfg.sandbox.default,
+    }
+}
+
+/// The keys of `w` that differ from `cfg`, as `with_values` takes them.
+fn config_changes(
+    w: &ConfigWire,
+    cfg: &Config,
+) -> Result<Vec<(String, &'static str, toml::Value)>, RpcError> {
+    let mut changes = Vec::new();
+    for limit in &w.pools {
+        let Some(pool) = cfg.pools.get(&limit.pool) else {
+            return Err(invalid(format!("no pool {:?}", limit.pool)));
+        };
+        if pool.max_concurrent != limit.max_concurrent {
+            changes.push((
+                format!("pools.{}", limit.pool),
+                "max_concurrent",
+                toml::Value::Integer(i64::from(limit.max_concurrent)),
+            ));
+        }
+    }
+    let chef = &cfg.chef;
+    let share = |p: u32| toml::Value::Float(f64::from(p) / 100.0);
+    if w.reserve_percent != percent(chef.reserve) {
+        changes.push(("chef".into(), "reserve", share(w.reserve_percent)));
+    }
+    if w.spare_below_percent != percent(chef.spare_below) {
+        changes.push(("chef".into(), "spare_below", share(w.spare_below_percent)));
+    }
+    if w.auto_start != chef.auto_start {
+        changes.push((
+            "chef".into(),
+            "auto_start",
+            toml::Value::Boolean(w.auto_start),
+        ));
+    }
+    if w.merge != chef.merge.as_str() {
+        changes.push(("chef".into(), "merge", toml::Value::String(w.merge.clone())));
+    }
+    if w.sandbox != cfg.sandbox.default {
+        changes.push(("sandbox".into(), "default", toml::Value::Boolean(w.sandbox)));
+    }
+    Ok(changes)
+}
+
+/// Writes the changed `/settings` values into the config file; answers the file's
+/// values after it. A value the configuration refuses writes nothing.
+fn save_config(path: &std::path::Path, w: &ConfigWire) -> Result<ConfigWire, RpcError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| RpcError::server(format!("read {}: {e}", path.display())))?;
+    let cfg = Config::parse(&text).map_err(|e| RpcError::server(e.to_string()))?;
+    let changes = config_changes(w, &cfg)?;
+    if changes.is_empty() {
+        return Ok(config_wire(&cfg));
+    }
+    let values: Vec<(&str, &str, toml::Value)> = changes
+        .iter()
+        .map(|(table, key, value)| (table.as_str(), *key, value.clone()))
+        .collect();
+    let updated = openchef_config::with_values(&text, &values)
+        .map_err(|e| invalid(format!("not saved: {e}")))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, &updated)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| RpcError::server(format!("write {}: {e}", path.display())))?;
+    let saved = Config::parse(&updated).map_err(|e| RpcError::server(e.to_string()))?;
+    Ok(config_wire(&saved))
+}
+
+/// The config file's `/settings` values, read now (it may have changed since start).
+fn load_config(path: &std::path::Path) -> Result<ConfigWire, RpcError> {
+    Config::load(path)
+        .map(|cfg| config_wire(&cfg))
+        .map_err(|e| RpcError::server(e.to_string()))
+}
+
 /// The `settings/*` methods over `router`; `config` is the file `persist` writes.
 pub(crate) fn settings_methods(
     router: Arc<QuotaRouter>,
@@ -124,6 +227,33 @@ pub(crate) fn settings_methods(
     config: PathBuf,
 ) -> HashMap<String, Method> {
     let mut methods: HashMap<String, Method> = HashMap::new();
+    let path = config.clone();
+    methods.insert(
+        METHOD_CONFIG_GET.into(),
+        Arc::new(move |_conn, _params, _cancel| {
+            let path = path.clone();
+            Box::pin(async move {
+                let w = tokio::task::spawn_blocking(move || load_config(&path))
+                    .await
+                    .map_err(|e| RpcError::server(format!("read task: {e}")))??;
+                encode(&w)
+            })
+        }),
+    );
+    let path = config.clone();
+    methods.insert(
+        METHOD_CONFIG_SET.into(),
+        Arc::new(move |_conn, params, _cancel| {
+            let path = path.clone();
+            Box::pin(async move {
+                let w: ConfigWire = decode_required(params)?;
+                let saved = tokio::task::spawn_blocking(move || save_config(&path, &w))
+                    .await
+                    .map_err(|e| RpcError::server(format!("write task: {e}")))??;
+                encode(&saved)
+            })
+        }),
+    );
     let (r, c) = (Arc::clone(&router), cfg.clone());
     methods.insert(
         METHOD_SETTINGS_GET.into(),
@@ -162,7 +292,7 @@ mod tests {
     use openchef_api::{PinWire, SettingsWire};
     use openchef_config::{Column, Config, Runtime, Target};
 
-    use super::{from_wire, persist};
+    use super::{from_wire, load_config, persist, save_config};
 
     const CFG: &str = "# keep this comment\n[pools.p]\nprovider = \"anthropic\"\nbilling = \"subscription\"\n\
         [agents.opus]\nruntime = \"claude\"\nmodel = \"opus\"\npool = \"p\"\ntier = \"frontier\"\n";
@@ -248,5 +378,55 @@ mod tests {
                 .effort,
             Some(openchef_core::Effort::High)
         );
+    }
+
+    #[test]
+    fn saving_config_writes_only_the_changed_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let mut w = load_config(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            CFG,
+            "a read writes nothing"
+        );
+        assert_eq!(save_config(&path, &w).unwrap(), w, "nothing changed");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), CFG);
+
+        w.pools[0].max_concurrent = 3;
+        w.reserve_percent = 25;
+        w.merge = "ask".into();
+        w.sandbox = true;
+        let saved = save_config(&path, &w).unwrap();
+        assert_eq!(saved, w);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# keep this comment\n"), "{text}");
+        assert!(
+            !text.contains("auto_start"),
+            "unchanged keys stay out: {text}"
+        );
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.pools["p"].max_concurrent, 3);
+        assert_eq!(cfg.chef.merge.as_str(), "ask");
+        assert!(cfg.sandbox.default, "[sandbox] default is written");
+    }
+
+    #[test]
+    fn a_refused_config_value_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let mut w = load_config(&path).unwrap();
+        w.reserve_percent = 50;
+        let err = save_config(&path, &w).unwrap_err();
+        assert!(err.message.contains("chef.reserve"), "{}", err.message);
+        w.reserve_percent = 20;
+        w.pools[0].pool = "nope".into();
+        assert_eq!(
+            save_config(&path, &w).unwrap_err().message,
+            "no pool \"nope\""
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), CFG);
     }
 }

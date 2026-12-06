@@ -293,13 +293,18 @@ impl Peer {
         let closed = || Error::Closed {
             method: method.to_owned(),
         };
-        if self.inner.closed.is_cancelled() {
-            return Err(closed());
-        }
         let n = self.inner.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let id = n.to_string();
         let (tx, rx) = oneshot::channel();
-        let _previous = self.pending().insert(id.clone(), tx);
+        {
+            // Checked under the lock `finish` clears `pending` with, after it marks the
+            // peer closed: a sender inserted after that clear would never resolve.
+            let mut pending = self.pending();
+            if self.inner.closed.is_cancelled() {
+                return Err(closed());
+            }
+            let _previous = pending.insert(id.clone(), tx);
+        }
         let message = Message {
             id: Some(Value::from(n)),
             method: method.to_owned(),
@@ -498,7 +503,8 @@ impl Peer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = stop;
         self.inner.closed.cancel();
-        // Dropping the senders fails every pending call with `Closed`.
+        // Dropping the senders fails every pending call with `Closed`. Calls register
+        // under this lock only while `closed` is not cancelled, so none is missed.
         self.pending().clear();
         let last = self
             .inner
