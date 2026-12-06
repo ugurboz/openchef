@@ -234,6 +234,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   there. Approval requests carry `BypassSandbox` so the approver and the UI can show
   that a command leaves the sandbox. agy's `plan` mode is never used (it writes outside
   the workspace).
+- **Amended (2026-12-05, security audit, #206):** under OpenChef's sandbox (D-032)
+  agy's own cannot apply, and agy then runs commands unasked and unsandboxed (S1). A
+  confined session therefore starts without `--sandbox`, with `request-review` in a
+  `--cli_dir_name` of its own (`openchef-confined`): every command and edit asks
+  OpenChef (m1-findings §11, "no sandbox, `request-review`"), and in plan mode the
+  approver decides, letting reads run (D-056).
 
 ## D-016 — agy protocol rules: options by kind, swallow load replay, cancel by notification
 *2026-11-25 · M2.4*
