@@ -1147,7 +1147,7 @@ impl Inner {
         // Chef works for every task: the moves it made while this one ran.
         let until = task.status.is_terminal().then_some(task.updated_at);
         let chef_moves = self.store.chef_moves(task.created_at, until).await?;
-        Ok(report::assemble(report::Facts {
+        let mut r = report::assemble(report::Facts {
             task: &task,
             steps: &steps,
             attempts: &attempts,
@@ -1155,7 +1155,16 @@ impl Inner {
             findings: &findings,
             events: &events,
             chef_moves: &chef_moves,
-        }))
+        });
+        if let Some(report::Merge::Branch { branch, .. }) = &r.merge
+            && let Some(into) = merged_into(&task.repo_root, branch).await
+        {
+            r.merge = Some(report::Merge::Merged {
+                branch: branch.clone(),
+                into,
+            });
+        }
+        Ok(r)
     }
 
     /// Tells the user an unattended task reached a final state (§21.4): done, failed
@@ -1494,6 +1503,21 @@ fn leftovers_killed(result: Result<usize, crate::engine::Error>, on_fail: &OnFai
         ));
         0
     })
+}
+
+/// The branch `branch` was merged into (#288), asking git, so a merge by Chef, by
+/// `openchef merge` or by hand all count. `None` when it is not merged or the repository
+/// cannot be read: the report then shows how to merge.
+async fn merged_into(repo_root: &Path, branch: &str) -> Option<String> {
+    let repo = Repo::open(repo_root).await.ok()?;
+    if !repo.contains(branch).await.ok()? {
+        return None;
+    }
+    Some(
+        repo.current_branch()
+            .await
+            .unwrap_or_else(|| "HEAD".to_owned()),
+    )
 }
 
 #[cfg(test)]
