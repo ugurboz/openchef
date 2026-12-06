@@ -61,8 +61,8 @@ fn ready(out: &mut dyn Write, deps: &Deps, paths: &openchef_config::Paths) -> an
     if paths.config.exists() {
         return Ok(true);
     }
-    let mut input = std::io::stdin().lock();
-    init::offer(out, &mut input, paths, |out| {
+    // `Stdin::read_line` locks only while it reads; init's questions read it after.
+    init::offer(out, &mut |l| std::io::stdin().read_line(l), paths, |out| {
         init::run(out, deps, paths, &crate::cli::InitArgs::default())
     })
 }
