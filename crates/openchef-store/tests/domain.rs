@@ -75,6 +75,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         mode: Mode::Isolated,
         backend: Backend::Local,
         importance: Importance::Normal,
+        verify: None,
         agent_pin: None,
         unattended: false,
         workspace: openchef_core::Workspace::Git,

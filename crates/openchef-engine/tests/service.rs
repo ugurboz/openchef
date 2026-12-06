@@ -1147,6 +1147,49 @@ async fn pipeline_plans_and_runs_after_approval() {
     stop(&s).await;
 }
 
+/// #287: a pipeline's `--verify` reaches the planner and runs on the finished work;
+/// when it fails (and no audit runs) the task waits for the user instead of being done.
+#[tokio::test(flavor = "multi_thread")]
+async fn pipeline_runs_the_users_verify_after_the_last_step() {
+    let e = env().await;
+    let s = e.service();
+    for (users, done) in [("exit 0", true), ("exit 1", false)] {
+        e.claude
+            .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+        let t = s
+            .pipeline(
+                RunRequest {
+                    verify: Some(format!("  {users} ")),
+                    ..e.run("build it")
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            t.verify.as_deref(),
+            Some(users),
+            "kept on the task, trimmed"
+        );
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+        let planner = e.claude.turns().last().cloned().unwrap_or_default();
+        assert!(planner.contains(users), "the planner's hint: {planner}");
+        e.claude.push([Turn::editing("one", write_file)]);
+        s.approve(&t.id).await.unwrap();
+        if done {
+            e.wait_status(&t.id, TaskStatus::Done).await;
+        } else {
+            let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+            let reason = t.reason.unwrap_or_default();
+            assert!(
+                reason.contains("your verification `exit 1` fails"),
+                "{reason}"
+            );
+        }
+    }
+    stop(&s).await;
+}
+
 /// An invalid plan gets one repair turn quoting its problems; a second invalid answer
 /// parks the task with the raw answer in its log.
 #[tokio::test(flavor = "multi_thread")]

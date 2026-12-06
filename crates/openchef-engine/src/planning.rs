@@ -164,7 +164,7 @@ impl Run<'_> {
         let schema = plan::schema();
         let (mut kind, mut msg) = (
             TurnKind::Prompt,
-            plan::planner_prompt(&self.task.prompt, None),
+            plan::planner_prompt(&self.task.prompt, self.task.verify.as_deref()),
         );
         for turn in 0..2 {
             let Some(l) = live.as_mut() else {

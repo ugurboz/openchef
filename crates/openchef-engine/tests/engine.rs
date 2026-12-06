@@ -255,6 +255,7 @@ impl Harness {
             mode: Mode::Isolated,
             backend: Backend::Local,
             importance: Importance::Normal,
+            verify: None,
             agent_pin: pin.map(str::to_owned),
             unattended: false,
             workspace: openchef_core::Workspace::Git,

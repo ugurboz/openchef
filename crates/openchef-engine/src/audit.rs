@@ -188,6 +188,7 @@ mod tests {
             mode: openchef_core::Mode::Isolated,
             backend: openchef_core::Backend::Local,
             importance: Importance::High,
+            verify: None,
             agent_pin: None,
             unattended: false,
             workspace: openchef_core::Workspace::Git,

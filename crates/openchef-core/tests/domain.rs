@@ -263,6 +263,7 @@ fn valid_task() -> Task {
         mode: Mode::Isolated,
         backend: Backend::Local,
         importance: Importance::Normal,
+        verify: None,
         agent_pin: None,
         unattended: false,
         workspace: openchef_core::Workspace::Git,

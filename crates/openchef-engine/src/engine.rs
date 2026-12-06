@@ -484,6 +484,7 @@ impl<'e> Run<'e> {
                     return self.set_status(TaskStatus::Done, "", None).await;
                 }
                 crate::auditing::AfterSteps::Fix => {}
+                crate::auditing::AfterSteps::Parked => return Ok(()),
             }
         }
     }

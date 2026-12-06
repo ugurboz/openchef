@@ -25,6 +25,9 @@ pub struct Task {
     pub status: TaskStatus,
     /// The user's request as typed.
     pub prompt: String,
+    /// A pipeline's own verification command (`--verify`, #287): the planner's hint,
+    /// and run on the integrated work after the last step. A `run` keeps it on its step.
+    pub verify: Option<String>,
     /// The absolute path of the user's repository, or of the folder a non-git task
     /// works in.
     pub repo_root: PathBuf,

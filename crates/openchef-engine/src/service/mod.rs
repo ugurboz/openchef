@@ -510,6 +510,12 @@ impl Service {
             kind,
             status: kind.initial_status(),
             prompt: prompt.clone(),
+            // A pipeline keeps the user's command for its planner and its last check
+            // (#287); a run's is on its one step.
+            verify: match kind {
+                Kind::Pipeline => trimmed(req.verify.as_deref()),
+                Kind::Run => None,
+            },
             repo_root: root,
             workspace,
             base_commit: None,
@@ -536,10 +542,7 @@ impl Service {
             title: title(&prompt),
             prompt,
             files: Vec::new(),
-            verify: req
-                .verify
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty()),
+            verify: trimmed(req.verify.as_deref()),
             importance,
             status: StepStatus::Pending,
             retries: 0,
@@ -1494,6 +1497,13 @@ fn leftovers_killed(result: Result<usize, crate::engine::Error>, on_fail: &OnFai
         ));
         0
     })
+}
+
+/// `v` without surrounding blanks; `None` when nothing is left.
+fn trimmed(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

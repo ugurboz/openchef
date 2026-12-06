@@ -338,6 +338,7 @@ async fn eventful(e: &Env) -> TaskId {
         mode: Mode::Isolated,
         backend: Backend::Local,
         importance: Importance::High,
+        verify: None,
         agent_pin: None,
         unattended: true,
         permissions: PermissionMode::Manual,
