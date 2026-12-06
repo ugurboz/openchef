@@ -4,21 +4,21 @@ expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
                                                                 │ Quota
- no agent is ┌ request 7 ────────────────────────────────────────────────────────────┐
- type a reque│ Bash command · opus · task aaaaaaaaa1                                 │
+             ┌ request 7 ────────────────────────────────────────────────────────────┐
+             │ Bash command · opus · task aaaaaaaaa1                                 │
              │                                                                       │ /approvals
              │   npm test                                                            │e limiting
              │                                                                       │ut finished
              │ Do you want to proceed?                                               │
-             │ ❯ 1. Yes                                                              │
+What should w│ ❯ 1. Yes                                                              │
              │   2. Yes, and don't ask again for npm test commands in this project   │
-             │   3. No, and tell opus what to do differently (esc)                   │
-             │   4. Yes, and never ask again (any project)                           │
-             └───────────────────────────────────────────────────────────────────────┘
+           › │   3. No, and tell opus what to do differently (esc)                   │
+           › │   4. Yes, and never ask again (any project)                           │
+           › └───────────────────────────────────────────────────────────────────────┘
                                                                 │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ↑↓ select · enter open · tab next · esc input
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next · esc input
  ◉ Chef — · grid · 0 agents · ⚠ 1 waiting · /approvals

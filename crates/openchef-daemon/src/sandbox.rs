@@ -155,6 +155,39 @@ pub(crate) fn with_env(
     env
 }
 
+/// `sandbox/check` (D-067): whether tasks can be sandboxed here, from `check` (the
+/// platform's own check in the daemon).
+pub fn check_methods(
+    check: impl Fn() -> Result<String, String> + Send + Sync + 'static,
+) -> std::collections::HashMap<String, crate::Method> {
+    let check = Arc::new(check);
+    let mut methods: std::collections::HashMap<String, crate::Method> =
+        std::collections::HashMap::new();
+    methods.insert(
+        openchef_api::METHOD_SANDBOX_CHECK.into(),
+        Arc::new(move |_conn, _params, _cancel| {
+            let check = Arc::clone(&check);
+            Box::pin(async move {
+                let checked = tokio::task::spawn_blocking(move || check())
+                    .await
+                    .unwrap_or_else(|e| Err(format!("check task: {e}")));
+                let wire = match checked {
+                    Ok(how) => openchef_api::SandboxCheckWire {
+                        supported: true,
+                        reason: Some(how),
+                    },
+                    Err(why) => openchef_api::SandboxCheckWire {
+                        supported: false,
+                        reason: Some(why),
+                    },
+                };
+                crate::tasks::encode(&wire)
+            })
+        }),
+    );
+    methods
+}
+
 #[cfg(test)]
 mod tests {
     use openchef_config::Paths;
