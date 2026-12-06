@@ -165,6 +165,8 @@ pub enum Command {
     Resume,
     /// `/settings`: the office's values in `config.toml` (R7.O6).
     Settings,
+    /// `/decisions`: Chef's decisions on the opened task (R7.C4).
+    Decisions,
     /// `/approvals`: the requests waiting for the user.
     Approvals,
     /// `/plan`: the plan waiting for approval.
@@ -222,6 +224,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "/report",
         "",
         "what the opened task did, or back to its events",
+    ),
+    (
+        "/decisions",
+        "",
+        "Chef's decisions on the opened task, or its events",
     ),
     ("/help", "", "this list"),
     ("/quit", "", "leave (tasks keep running)"),
@@ -290,6 +297,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "new" => Ok(Command::New),
         "resume" => Ok(Command::Resume),
         "settings" => Ok(Command::Settings),
+        "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),

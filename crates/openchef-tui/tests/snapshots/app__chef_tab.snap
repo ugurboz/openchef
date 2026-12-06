@@ -1,0 +1,20 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 16)"
+---
+ ◉ OpenChef                                                                                         ● 1 task · 0 agents
+ task aaaaaaaaa1 · Chef's decisions                                                 │ Quota
+● running  pipeline, team, high importance                                          │
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │ Tasks
+add rate limiting                                                                   │ ● aaaaaaaaa1 add rate limiting
+10:02  approve     opus  request 7 (cargo test): a read-only check, routine         │ ✓ bbbbbbbbb2 older but finished
+10:05  restart     opus  attempt 3: no event for 4 minutes, stuck on a prompt       │ Stage tree · aaaaaaaaa1
+                                                                                    │                 ○
+                                                                                    │         ╭───────┴───────╮
+                                                                                    │         ●               ○
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
+ ◉ Chef — · grid · 0 agents
