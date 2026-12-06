@@ -66,12 +66,13 @@ pub fn terminate_own(pid: u32) -> Result<Terminate, Error> {
     sys::terminate_own(pid)
 }
 
-/// Force-kills the kill domain of `id` if that exact instance is still running. The daemon
-/// uses it at startup to remove processes left behind by a crashed instance. Returns
-/// whether anything was killed.
+/// Force-kills the kill domain of `id` if that exact instance is still running, or, on
+/// Unix, if its leader is gone but the rest of its process group is not. The daemon uses
+/// it at startup to remove processes left behind by a crashed instance. Returns whether
+/// anything was killed.
 pub fn kill_if_alive(id: &Identity) -> Result<bool, Error> {
     if !alive(id)? {
-        return Ok(false);
+        return sys::kill_leaderless_group(id);
     }
     sys::kill_orphan(id.pid)?;
     Ok(true)

@@ -4,7 +4,7 @@
 //!   `signal_term`, `kill`, `release`);
 //! - `SUPPORTS_TERM_SIGNAL`: whether a graceful termination signal exists;
 //! - `wait_exit_no_reap(pid)`: block until the process exits, leaving it unreaped;
-//! - `start_token(pid)`, `probe(pid)`, `kill_orphan(pid)`.
+//! - `start_token(pid)`, `probe(pid)`, `kill_orphan(pid)`, `kill_leaderless_group(id)`.
 
 /// What the kernel reports about a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
