@@ -125,8 +125,6 @@ async fn services(
     ));
     let hands = crate::chef::Hands {
         chat: Some(chat.clone()),
-        auto_start: cfg.chef.auto_start,
-        merge: cfg.chef.merge,
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
@@ -153,6 +151,7 @@ async fn services(
     ));
     methods.extend(crate::settings::settings_methods(
         router,
+        chef.clone(),
         cfg.clone(),
         paths.config.clone(),
     ));
