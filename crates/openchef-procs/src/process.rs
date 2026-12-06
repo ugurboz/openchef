@@ -18,8 +18,11 @@ use crate::{Error, sys};
 /// The grace period [`Process::close`] gives each stage before escalating.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 
-/// How long to wait for the exit after a forced kill.
-const KILL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for the exit after a forced kill. The kill itself cannot be refused
+/// (SIGKILL, `TerminateJobObject`); this only bounds the wait for the OS to finish it.
+/// A loaded Windows CI runner once stalled every process exit on the machine for about
+/// 7 s, so 5 s reported a kill that was in fact under way (#206).
+const KILL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Identifies one process instance across daemon restarts. PIDs are recycled, so a PID
 /// alone is never trusted: `start_token` only matches the same instance.
