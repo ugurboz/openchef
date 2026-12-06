@@ -14,7 +14,7 @@ add rate limiting                                               │ ● aaaaaaaa
                                                                 │         ●               ○
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
  ◙ Chef — · grid · 0 agents

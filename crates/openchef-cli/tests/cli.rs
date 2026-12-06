@@ -285,11 +285,15 @@ fn init_recommends_the_sandbox_and_writes_unattended_examples() {
 #[test]
 fn dir_is_only_for_the_tui() {
     let env = fake_env(&[], &[]);
-    for args in [&["--dir", ".", "version"][..], &["--dir", ".", "status"]] {
+    for args in [
+        &["--dir", ".", "version"][..],
+        &["--dir", ".", "status"],
+        &["--continue", "status"],
+    ] {
         let (code, _, err) = run_with(&env, args);
         assert_eq!(code, exit::FAILURE, "{args:?}");
         assert!(
-            err.contains("--dir only sets the folder"),
+            err.contains("--dir and --continue only set how the TUI starts"),
             "{args:?}: {err}"
         );
     }

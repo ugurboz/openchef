@@ -12,13 +12,17 @@ pub const METHOD_CHAT_LIST: &str = "chat/list";
 /// One conversation and its latest messages: [`ChatGetParams`] → [`ChatWire`].
 pub const METHOD_CHAT_GET: &str = "chat/get";
 /// [`METHOD_CHAT_GET`]'s answer, then every new message of the conversation as
-/// [`NOTIFY_CHAT_MESSAGE`] until [`METHOD_CHAT_UNWATCH`] or the connection closes.
+/// [`NOTIFY_CHAT_MESSAGE`] until [`METHOD_CHAT_UNWATCH`], the connection closing or
+/// [`NOTIFY_CHAT_WATCH_ENDED`].
 pub const METHOD_CHAT_WATCH: &str = "chat/watch";
 /// Ends a conversation's watch: [`ChatGetParams`] (only `id`).
 pub const METHOD_CHAT_UNWATCH: &str = "chat/unwatch";
 /// Carries a [`MessageWire`]: the user said something (`role` `user`) or Chef did
 /// (`chef`).
 pub const NOTIFY_CHAT_MESSAGE: &str = "chat/message";
+/// Carries [`ChatWatchEnded`] when the daemon ends a conversation's watch: the viewer
+/// fell behind and watches again to catch up.
+pub const NOTIFY_CHAT_WATCH_ENDED: &str = "chat/watch_ended";
 
 /// How many messages `chat/get` and `chat/watch` return when the caller sets no limit.
 pub const DEFAULT_MESSAGES: u32 = 200;
@@ -111,6 +115,15 @@ pub struct MessageWire {
     pub tasks: Vec<String>,
     /// When (RFC 3339).
     pub at: String,
+}
+
+/// Tells a client the daemon ended its watch of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatWatchEnded {
+    /// The conversation.
+    pub id: i64,
+    /// Why.
+    pub reason: String,
 }
 
 impl Client {

@@ -38,6 +38,20 @@ struct RawConfig {
     workspace: RawWorkspace,
     #[serde(default, skip_serializing_if = "RawChef::is_empty")]
     chef: RawChef,
+    #[serde(default, skip_serializing_if = "RawSandbox::is_empty")]
+    sandbox: RawSandbox,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawSandbox {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default: Option<bool>,
+}
+
+impl RawSandbox {
+    const fn is_empty(&self) -> bool {
+        self.default.is_none()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -350,6 +364,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("models", MODELS),
     ("unattended", UNATTENDED),
     ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
+    ("sandbox", Schema::Keys(&[("default", Schema::Leaf)])),
     (
         "chef",
         Schema::Keys(&[
@@ -482,6 +497,9 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             crate::model::Workspace { roots }
         });
     let chef = validate_chef(&raw.chef, &mut p);
+    let sandbox = crate::model::Sandbox {
+        default: raw.sandbox.default.unwrap_or(false),
+    };
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -494,6 +512,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             unattended,
             workspace,
             chef,
+            sandbox,
         })
     } else {
         Err(p.0)
@@ -1091,6 +1110,9 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         workspace: RawWorkspace {
             roots: (config.workspace != crate::model::Workspace::default())
                 .then(|| config.workspace.roots.clone()),
+        },
+        sandbox: RawSandbox {
+            default: config.sandbox.default.then_some(true),
         },
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
