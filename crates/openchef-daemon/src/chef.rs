@@ -349,6 +349,7 @@ impl Chef {
             summary: None,
             tools: BTreeMap::new(),
             attempts: BTreeMap::new(),
+            deciding: BTreeMap::new(),
             stalled: BTreeSet::new(),
             user_waits: waits::UserWaits::default(),
             last_turn: None,
@@ -517,8 +518,11 @@ struct Actor {
     /// The state summary a rotated session starts from.
     summary: Option<String>,
     tools: BTreeMap<String, VecDeque<String>>,
-    /// Running attempts: their task and where they belong (`task step N`).
-    attempts: BTreeMap<i64, (String, String)>,
+    /// Running attempts: their task, where they belong (`task step N`) and their agent.
+    attempts: BTreeMap<i64, (String, String, String)>,
+    /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
+    /// agent waits for one is not stalled (#206).
+    deciding: BTreeMap<i64, (String, String, time::OffsetDateTime)>,
     /// Attempts already reported as stalled; cleared when they speak again.
     stalled: BTreeSet<i64>,
     /// The user's open requests, told in the conversation (#172).
@@ -593,7 +597,8 @@ impl Actor {
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
-                    self.attempts.insert(a, (ev.task.to_string(), place));
+                    let agent = ev.agent.clone().unwrap_or_default();
+                    self.attempts.insert(a, (ev.task.to_string(), place, agent));
                 }
             }
             EventKind::AttemptEnded => {
@@ -630,6 +635,8 @@ impl Actor {
             EventKind::ApprovalRequested => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.requested(a, Instant::now());
+                    let waits = (a.task_id.to_string(), a.agent.clone(), a.expires_at);
+                    self.deciding.insert(a.id, waits);
                 }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
                     self.want(format!(
@@ -644,6 +651,7 @@ impl Actor {
             EventKind::ApprovalDecided => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.decided(a.id);
+                    self.deciding.remove(&a.id);
                 }
             }
             EventKind::TaskStatus
@@ -688,10 +696,17 @@ impl Actor {
         if self.attempts.is_empty() {
             return;
         }
+        // An expired request settles by itself, even if its event was lost.
+        let wall = time::OffsetDateTime::now_utc();
+        self.deciding.retain(|_, (_, _, until)| *until > wall);
         let mut stalls = Vec::new();
-        for (a, (_, place)) in &self.attempts {
+        for (a, (task, place, agent)) in &self.attempts {
             let silent = heard.get(a).map_or(Duration::ZERO, |t| now - *t);
-            if silent >= self.settings.stall_after {
+            let waiting = self
+                .deciding
+                .values()
+                .any(|(t, g, _)| t == task && g == agent);
+            if silent >= self.settings.stall_after && !waiting {
                 if !self.stalled.contains(a) {
                     stalls.push((
                         *a,
@@ -778,7 +793,7 @@ impl Actor {
         // This digest still shows them; tasks with nothing running are dropped after.
         let attempts = &self.attempts;
         self.tools
-            .retain(|t, _| attempts.values().any(|(task, _)| task == t));
+            .retain(|t, _| attempts.values().any(|(task, _, _)| task == t));
         self.stop = CancellationToken::new();
         let stop = self.stop.clone();
         let summary = self.summary.take();
@@ -2251,6 +2266,60 @@ pub(crate) mod tests {
         let before = r.until("settled", |s| s.state == "idle").await.turns;
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(r.chef.status().await.turns, before, "idle again: no turns");
+        r.chef.stop().await;
+    }
+
+    /// #206: an attempt whose agent waits for a decision is not stalled, however long the
+    /// wait; once the request is settled, its silence counts again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_for_a_decision_is_not_a_stall() {
+        let r = rig(settings(600, 1));
+        r.fake
+            .push((0..5).map(|i| Turn::completed(format!("note {i}"))));
+        let now = time::OffsetDateTime::now_utc();
+        let request = openchef_core::Approval {
+            id: 1,
+            task_id: r.task.clone(),
+            agent: "opus".into(),
+            kind: openchef_core::ApprovalKind::Command,
+            status: openchef_core::ApprovalStatus::Pending,
+            tool: Some("Bash".into()),
+            summary: "cargo test".into(),
+            options: Vec::new(),
+            answer: None,
+            decided_by: None,
+            chef: false,
+            resumed: false,
+            created_at: now,
+            expires_at: now + time::Duration::hours(1),
+            decided_at: None,
+        };
+        let publish = |kind: EventKind, attempt: Option<i64>| {
+            let mut ev = Event::new(&r.task, time::OffsetDateTime::now_utc(), kind);
+            ev.step = Some(1);
+            ev.attempt = attempt;
+            ev.agent = Some("opus".into());
+            if attempt.is_none() {
+                ev.approval = Some(request.clone());
+            }
+            ChefTap(r.chef.clone()).publish(ev);
+        };
+        let stalls = || {
+            r.whys
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .filter(|w| w.starts_with("stall:"))
+                .count()
+        };
+        publish(EventKind::AttemptStarted, Some(7));
+        publish(EventKind::ApprovalRequested, None);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(stalls(), 0, "{:?}", r.whys.lock().unwrap());
+        publish(EventKind::ApprovalDecided, None);
+        r.until("a stall after the decision", |_| stalls() == 1)
+            .await;
         r.chef.stop().await;
     }
 
