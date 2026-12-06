@@ -139,7 +139,7 @@ pub(crate) struct Actor {
 /// The handle the engine holds.
 pub struct ClaudeSession {
     session: SessionRef,
-    tx: mpsc::UnboundedSender<Cmd>,
+    tx: mpsc::Sender<Cmd>,
 }
 
 impl std::fmt::Debug for ClaudeSession {
@@ -176,7 +176,7 @@ impl ClaudeSession {
             actor.mcp_config = Some(McpFile::write(path, &mcp_config_json(&server))?);
         }
         actor.spawn(None, false).await?;
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
         drop(tokio::spawn(actor.run(rx)));
         Ok(Self { session, tx })
@@ -198,6 +198,7 @@ impl ClaudeSession {
                 cancel,
                 reply,
             })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
@@ -206,13 +207,14 @@ impl ClaudeSession {
         let (reply, result) = oneshot::channel();
         self.tx
             .send(Cmd::Interrupt { reply })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
     pub(crate) async fn close(self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
-        if self.tx.send(Cmd::Close { reply }).is_err() {
+        if self.tx.send(Cmd::Close { reply }).await.is_err() {
             return Ok(()); // the actor is already gone
         }
         result.await.unwrap_or(Ok(()))
@@ -326,7 +328,7 @@ impl Actor {
         }
     }
 
-    async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>) {
         loop {
             tokio::select! {
                 biased;
