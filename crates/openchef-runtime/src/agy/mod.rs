@@ -81,7 +81,8 @@ impl AgyRuntime {
         if !self.options.allow_temp_dir {
             refuse_temp_dir(&spec.dir)?;
         }
-        write_settings(&settings_dir(&self.options, &spec.env)?)?;
+        let confined = spec.confine.is_some();
+        write_settings(&settings_dir(&self.options, &spec.env, confined)?, confined)?;
         AgySession::begin(Arc::clone(&self.options), spec, id).await
     }
 }
@@ -136,9 +137,31 @@ impl Session for AgySession {
     }
 }
 
-fn settings_dir(options: &AgyOptions, env: &[(String, String)]) -> Result<PathBuf, Error> {
+/// agy's `--cli_dir_name` for a session. A confined session gets a directory of its
+/// own: its settings differ, and agy reads them from there.
+fn cli_dir_name(options: &AgyOptions, confined: bool) -> String {
+    if confined {
+        format!("{}{CONFINED_SUFFIX}", options.cli_dir_name)
+    } else {
+        options.cli_dir_name.clone()
+    }
+}
+
+/// Appended to the directory names of confined sessions.
+const CONFINED_SUFFIX: &str = "-confined";
+
+fn settings_dir(
+    options: &AgyOptions,
+    env: &[(String, String)],
+    confined: bool,
+) -> Result<PathBuf, Error> {
     if let Some(dir) = &options.settings_dir {
-        return Ok(dir.clone());
+        if !confined {
+            return Ok(dir.clone());
+        }
+        let mut name = dir.file_name().unwrap_or_default().to_os_string();
+        name.push(CONFINED_SUFFIX);
+        return Ok(dir.with_file_name(name));
     }
     let home = env
         .iter()
@@ -152,17 +175,24 @@ fn settings_dir(options: &AgyOptions, env: &[(String, String)]) -> Result<PathBu
     Ok(home
         .join(".gemini")
         .join("antigravity-cli")
-        .join(&options.cli_dir_name))
+        .join(cli_dir_name(options, confined)))
 }
 
 /// OpenChef's own agy settings (D-015): commands run unasked only inside the read-only,
-/// offline sandbox; every escape reaches OpenChef. Written atomically, and only when
-/// the content differs, so concurrent sessions never see a partial file.
-fn write_settings(dir: &Path) -> Result<(), Error> {
-    let want = serde_json::to_vec_pretty(
-        &json!({ "enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox" }),
-    )
-    .map_err(|e| start_error(format!("encode settings: {e}")))?;
+/// offline sandbox; every escape reaches OpenChef. Confined by OpenChef's sandbox,
+/// agy's own cannot apply and agy would run those commands unasked and unsandboxed
+/// (S1): there agy's sandbox is off and every command and edit asks OpenChef
+/// (`request-review`, m1-findings §11), whose approver applies the mode. Written
+/// atomically, and only when the content differs, so concurrent sessions never see a
+/// partial file.
+fn write_settings(dir: &Path, confined: bool) -> Result<(), Error> {
+    let settings = if confined {
+        json!({ "enableTerminalSandbox": false, "toolPermission": "request-review" })
+    } else {
+        json!({ "enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox" })
+    };
+    let want = serde_json::to_vec_pretty(&settings)
+        .map_err(|e| start_error(format!("encode settings: {e}")))?;
     let path = dir.join("settings.json");
     if std::fs::read(&path).is_ok_and(|have| have == want) {
         return Ok(());
@@ -220,9 +250,9 @@ mod tests {
             ),
             ("PATH".to_owned(), "/bin".to_owned()),
         ];
-        let dir = settings_dir(&AgyOptions::default(), &env).unwrap();
+        let dir = settings_dir(&AgyOptions::default(), &env, false).unwrap();
         assert_eq!(dir, home.path().join(".gemini/antigravity-cli/openchef"));
-        write_settings(&dir).unwrap();
+        write_settings(&dir, false).unwrap();
         let path = dir.join("settings.json");
         let got: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -231,14 +261,14 @@ mod tests {
             serde_json::json!({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": true})
         );
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-        write_settings(&dir).unwrap();
+        write_settings(&dir, false).unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             modified,
             "identical settings were rewritten"
         );
         std::fs::write(&path, r#"{"toolPermission":"always-proceed"}"#).unwrap();
-        write_settings(&dir).unwrap();
+        write_settings(&dir, false).unwrap();
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
@@ -255,7 +285,36 @@ mod tests {
             settings_dir: Some(custom.clone()),
             ..AgyOptions::default()
         };
-        assert_eq!(settings_dir(&options, &[]).unwrap(), custom);
+        assert_eq!(settings_dir(&options, &[], false).unwrap(), custom);
+        assert_eq!(
+            settings_dir(&options, &[], true).unwrap(),
+            home.path().join("custom-confined")
+        );
+    }
+
+    /// Inside OpenChef's sandbox agy's own cannot apply, and `proceed-in-sandbox` would
+    /// run commands unasked and unconfined by agy: a confined session has settings of
+    /// its own, in a directory of its own, where every command asks OpenChef.
+    #[test]
+    fn confined_settings_ask_for_every_command() {
+        let home = tempfile::tempdir().unwrap();
+        let env = vec![(
+            "HOME".to_owned(),
+            home.path().to_string_lossy().into_owned(),
+        )];
+        let dir = settings_dir(&AgyOptions::default(), &env, true).unwrap();
+        assert_eq!(
+            dir,
+            home.path()
+                .join(".gemini/antigravity-cli/openchef-confined")
+        );
+        write_settings(&dir, true).unwrap();
+        let got: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(
+            got,
+            serde_json::json!({"toolPermission": "request-review", "enableTerminalSandbox": false})
+        );
     }
 
     #[test]

@@ -85,7 +85,8 @@ pub struct Deps {
     pub event_dir: PathBuf,
     /// A repository's default permission mode; `None` means manual.
     pub default_permissions: Option<DefaultPermissions>,
-    /// Operational problems (event log writes); `None` drops them.
+    /// Operational problems (event log writes, leftover processes that could not be
+    /// stopped); `None` drops them.
     pub on_fail: Option<OnFail>,
     /// How long a request waits for the user; `None` is `APPROVAL_TIMEOUT` (§9.2).
     pub approval_timeout: Option<Duration>,
@@ -155,6 +156,29 @@ impl Located {
     }
 }
 
+/// A folder request between its "one active task per folder" check and its task row
+/// (#206). Its shadow baseline can take minutes; while it holds this, no other request
+/// claims the folder or one around it. Dropping it (row written or request refused)
+/// frees the folder for the store's check alone.
+struct Admission<'a> {
+    inner: &'a Inner,
+    id: TaskId,
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        let _freed = self.inner.state().admitting.remove(&self.id);
+    }
+}
+
+/// The refusal of a folder that task `id` works in, at or around `folder`.
+fn folder_busy(id: &TaskId, folder: &Path) -> Error {
+    Error::Invalid(format!(
+        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes)",
+        folder.display()
+    ))
+}
+
 /// `p` without the verbatim prefix `canonicalize` gives on Windows (`\\?\C:\x` is
 /// `C:\x`, `\\?\UNC\host\share` is `\\host\share`): agents, tools and the user's own
 /// rules use the plain spelling.
@@ -218,6 +242,8 @@ struct State {
     /// The final state (its time) each unattended task last notified the user of, so
     /// one final state is told once (§21.4).
     notified: HashMap<TaskId, OffsetDateTime>,
+    /// Folders of requests being admitted, by request (#206): see [`Admission`].
+    admitting: HashMap<TaskId, PathBuf>,
 }
 
 struct Inner {
@@ -246,6 +272,8 @@ struct Inner {
     chef_gone: tokio::sync::watch::Sender<u64>,
     /// How long the user may stop what Chef allows; unset holds nothing (D-068).
     overrule: std::sync::OnceLock<OverruleWindow>,
+    /// Where operational problems go (`Deps::on_fail`).
+    on_fail: OnFail,
 }
 
 /// What a folder task's shadow leaves out, for `status` and `undo` (D-049, #105): files
@@ -306,7 +334,7 @@ impl Service {
     /// When the engine configuration is unusable.
     pub fn new(deps: Deps) -> Result<Self, Error> {
         let on_fail: OnFail = deps.on_fail.unwrap_or_else(|| Arc::new(|_| {}));
-        let events = Arc::new(EventLog::new(deps.event_dir, on_fail));
+        let events = Arc::new(EventLog::new(deps.event_dir, on_fail.clone()));
         let mut cfg = deps.engine;
         cfg.sink = match deps.tap {
             Some(tap) => Arc::new(Tee(tap, events.clone())),
@@ -334,6 +362,7 @@ impl Service {
                 announce: tokio::sync::Mutex::new(()),
                 chef_gone: tokio::sync::watch::Sender::new(0),
                 overrule: std::sync::OnceLock::new(),
+                on_fail,
             }),
         })
     }
@@ -347,7 +376,10 @@ impl Service {
     /// When the store cannot be read.
     pub async fn start(&self) -> Result<usize, Error> {
         self.expire_stale().await?;
-        let killed = self.inner.engine.kill_leftovers().await.unwrap_or(0);
+        let killed = leftovers_killed(
+            self.inner.engine.kill_leftovers().await,
+            &self.inner.on_fail,
+        );
         let active = self
             .inner
             .store
@@ -468,7 +500,8 @@ impl Service {
     async fn create(&self, req: RunRequest, kind: Kind, approve: bool) -> Result<Task, Error> {
         let (prompt, mode) = self.check_request(&req, kind)?;
         let id = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
-        let located = self.inner.locate(&req.dir, mode, req.sandbox).await?;
+        // Held until the task row is written, so no other request takes the folder.
+        let (located, _admission) = self.inner.locate(&id, &req.dir, mode, req.sandbox).await?;
         let root = located.root().to_path_buf();
         let permissions = self.inner.permissions(&root, req.permissions)?;
         Self::check_permissions(&req, mode, permissions)?;
@@ -608,6 +641,16 @@ impl Service {
     ///
     /// [`Error::Invalid`] when the task already ended.
     pub async fn cancel(&self, id: &TaskId) -> Result<Task, Error> {
+        self.cancel_by(id, "cancelled by the user").await
+    }
+
+    /// [`Service::cancel`] with the reason the task shows, so a cancel by Chef is not
+    /// reported as the user's (#246).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::cancel`].
+    pub async fn cancel_by(&self, id: &TaskId, reason: &str) -> Result<Task, Error> {
         loop {
             let t = self.inner.store.task(id).await?;
             if t.status.is_terminal() {
@@ -627,7 +670,7 @@ impl Service {
                 }
             }
             let change = TaskChange {
-                reason: Some("cancelled by the user".into()),
+                reason: Some(reason.to_owned()),
                 resume_at: None,
             };
             let got = match self
@@ -1135,9 +1178,15 @@ impl Inner {
     /// around it (each would take the other's edits, and undo them), when it holds
     /// OpenChef's own files, and for `--sandbox` when it is a whole home or root folder,
     /// which the sandbox would leave entirely writable.
-    async fn locate(&self, dir: &Path, mode: Mode, sandbox: bool) -> Result<Located, Error> {
+    async fn locate(
+        &self,
+        id: &TaskId,
+        dir: &Path,
+        mode: Mode,
+        sandbox: bool,
+    ) -> Result<(Located, Option<Admission<'_>>), Error> {
         match Repo::open(dir).await {
-            Ok(repo) => return Ok(Located::Git(repo.root)),
+            Ok(repo) => return Ok((Located::Git(repo.root), None)),
             Err(openchef_gitws::Error::NotRepository { .. }) => {}
             Err(e) => return Err(Error::Invalid(e.to_string())),
         }
@@ -1171,6 +1220,9 @@ impl Inner {
                 folder.display()
             )));
         }
+        // Claimed before the store is read: a request that claims after another's row
+        // is written sees that row, one that claims before it sees the claim.
+        let admission = self.admit(id, &folder)?;
         let active = self
             .store
             .tasks(TaskFilter {
@@ -1182,13 +1234,27 @@ impl Inner {
             t.workspace != Workspace::Git
                 && (t.repo_root.starts_with(&folder) || folder.starts_with(&t.repo_root))
         }) {
-            return Err(Error::Invalid(format!(
-                "task {} is working in {}; wait for it or cancel it (two tasks in one folder                  would take, and undo, each other's changes)",
-                t.id,
-                t.repo_root.display()
-            )));
+            return Err(folder_busy(&t.id, &t.repo_root));
         }
-        Ok(Located::Folder(folder))
+        Ok((Located::Folder(folder), Some(admission)))
+    }
+
+    /// Claims `folder` for request `id`, unless another request being admitted works in
+    /// it or around it.
+    fn admit(&self, id: &TaskId, folder: &Path) -> Result<Admission<'_>, Error> {
+        let mut state = self.state();
+        if let Some((other, path)) = state
+            .admitting
+            .iter()
+            .find(|(_, p)| p.starts_with(folder) || folder.starts_with(p))
+        {
+            return Err(folder_busy(other, path));
+        }
+        let _replaced = state.admitting.insert(id.clone(), folder.to_path_buf());
+        Ok(Admission {
+            inner: self,
+            id: id.clone(),
+        })
     }
 
     /// The workspace kind of a located request; a folder gets its shadow now, with the
@@ -1387,5 +1453,45 @@ impl Inner {
                 }
             }
         }));
+    }
+}
+
+/// How many processes of a previous daemon were killed. A failure does not stop
+/// recovery, but it is reported (#206): such a process may still be writing into a
+/// worktree that a resumed task now works in too.
+fn leftovers_killed(result: Result<usize, crate::engine::Error>, on_fail: &OnFail) -> usize {
+    result.unwrap_or_else(|e| {
+        on_fail(format!(
+            "a process left by a previous daemon may still be running: {e}"
+        ));
+        0
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::{OnFail, leftovers_killed};
+    use crate::engine::Error;
+
+    /// #206: a leftover process that could not be stopped is reported, and recovery
+    /// goes on.
+    #[test]
+    fn leftover_kill_failure_is_reported() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&seen);
+        let on_fail: OnFail = Arc::new(move |m| sink.lock().unwrap().push(m));
+        assert_eq!(leftovers_killed(Ok(2), &on_fail), 2);
+        assert!(seen.lock().unwrap().is_empty());
+        let denied = Error::Session("kill leftover pid 7 of session 3: access denied".into());
+        assert_eq!(leftovers_killed(Err(denied), &on_fail), 0);
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.len() == 1
+                && seen[0].contains("left by a previous daemon")
+                && seen[0].contains("pid 7"),
+            "{seen:?}"
+        );
     }
 }

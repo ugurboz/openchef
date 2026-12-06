@@ -18,8 +18,11 @@ use crate::{Error, sys};
 /// The grace period [`Process::close`] gives each stage before escalating.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 
-/// How long to wait for the exit after a forced kill.
-const KILL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for the exit after a forced kill. The kill itself cannot be refused
+/// (SIGKILL, `TerminateJobObject`); this only bounds the wait for the OS to finish it.
+/// A loaded Windows CI runner once stalled every process exit on the machine for about
+/// 7 s, so 5 s reported a kill that was in fact under way (#206).
+const KILL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Identifies one process instance across daemon restarts. PIDs are recycled, so a PID
 /// alone is never trusted: `start_token` only matches the same instance.
@@ -51,7 +54,8 @@ pub enum Stderr {
 pub struct Spec {
     /// The program to run.
     pub program: PathBuf,
-    /// Arguments after the program name.
+    /// Arguments after the program name. On Windows, arguments to `cmd.exe` are passed
+    /// verbatim: the caller quotes them for `cmd.exe` itself.
     pub args: Vec<OsString>,
     /// The working directory; the daemon's when `None`.
     pub dir: Option<PathBuf>,
@@ -362,8 +366,8 @@ fn supervise(
         }
     };
     let mut cmd = Command::new(&spec.program);
+    add_args(&mut cmd, &spec);
     let _ = cmd
-        .args(&spec.args)
         .env_clear()
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
@@ -452,6 +456,30 @@ fn supervise(
         Ok(status) => Exit::Status(status),
         Err(e) => Exit::WaitFailed(e.to_string()),
     }));
+}
+
+/// Adds `spec.args` to `cmd`. `cmd.exe` does not split its command line with the C
+/// runtime rules that `Command::args` quotes for: it would see `\"` where the caller wrote
+/// `"`. So its arguments go through verbatim, as `raw_arg` is meant for.
+#[cfg(windows)]
+fn add_args(cmd: &mut Command, spec: &Spec) {
+    use std::os::windows::process::CommandExt as _;
+    let is_cmd = spec.program.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd")
+    });
+    if !is_cmd {
+        let _ = cmd.args(&spec.args);
+        return;
+    }
+    for arg in &spec.args {
+        let _ = cmd.raw_arg(arg);
+    }
+}
+
+/// Adds `spec.args` to `cmd`.
+#[cfg(not(windows))]
+fn add_args(cmd: &mut Command, spec: &Spec) {
+    let _ = cmd.args(&spec.args);
 }
 
 fn report(ready: &std_mpsc::SyncSender<Result<Started, Error>>, result: Result<Started, Error>) {

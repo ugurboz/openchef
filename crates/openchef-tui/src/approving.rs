@@ -16,11 +16,23 @@ impl App {
             _ => None,
         };
         self.approvals = list;
-        if let Some(Modal::Approvals { index, .. }) = &mut self.modal {
+        if let Some(Modal::Approvals {
+            index,
+            answer,
+            choice,
+        }) = &mut self.modal
+        {
             match shown.and_then(|id| self.approvals.iter().position(|a| a.id == id)) {
                 Some(i) => *index = i,
                 None if self.approvals.is_empty() => self.modal = None,
-                None => *index = (*index).min(self.approvals.len() - 1),
+                None => {
+                    // Another request takes the box: what was picked or typed, and a
+                    // key pressed just now, were meant for the one that left (#206).
+                    *index = (*index).min(self.approvals.len() - 1);
+                    *answer = input::Line::default();
+                    *choice = 0;
+                    self.modal_opened = self.now;
+                }
             }
         }
     }
@@ -33,7 +45,10 @@ impl App {
             .filter(|x| x.id != a.id)
             .cloned()
             .collect();
+        // The user settled it in this box: the next request needs no new key guard.
+        let opened = self.modal_opened;
         self.set_approvals(rest);
+        self.modal_opened = opened;
         vec![Cmd::RefreshApprovals]
     }
 
@@ -246,7 +261,7 @@ impl App {
             .get(*index)
             .is_some_and(|a| a.kind == ApprovalKind::Question);
         if question {
-            line.chars().for_each(|c| answer.insert(c));
+            answer.insert_str(line);
         }
     }
 

@@ -49,3 +49,7 @@ pub(crate) fn probe(_pid: u32) -> Result<Option<Probe>, Error> {
 pub(crate) fn kill_orphan(_pid: u32) -> Result<(), Error> {
     Err(Error::Unsupported)
 }
+
+pub(crate) fn kill_leaderless_group(_id: &crate::Identity) -> Result<bool, Error> {
+    Err(Error::Unsupported)
+}

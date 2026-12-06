@@ -746,6 +746,17 @@ impl Run<'_> {
         let Some(command) = s.verify.clone() else {
             return Ok(None);
         };
+        // A pipeline's commands come from the planner, which reads the repository and
+        // may be steered by it; a run's come from the user.
+        if self.task.kind == openchef_core::Kind::Pipeline
+            && let Some(check) = &self.e.cfg.check_verify
+            && let Err(why) = check(task, &command)
+        {
+            return Err(Error::VerifyRefused(format!(
+                "step {}: OpenChef did not run the plan's verification command `{command}`: {why}.                  A command the planner wrote runs only when it is read-only or routine; run it                  yourself if you trust it",
+                s.index
+            )));
+        }
         let mut ev = self.event(EventKind::VerifyStarted);
         ev.step = Some(s.index);
         ev.message = Some(command.clone());
