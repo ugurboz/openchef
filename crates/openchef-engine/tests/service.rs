@@ -1097,17 +1097,24 @@ async fn pipeline_plans_and_runs_after_approval() {
     let t = s.pipeline(e.run("build it"), false).await.unwrap();
     assert_eq!(t.status, TaskStatus::Planning);
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-    let (past, sub) = s.watch(&t.id, true).await.unwrap();
+    // The run writes the status, then publishes its event: wait for the event (#270).
+    let plan_ready = |ev: &Event| {
+        ev.status.as_deref() == Some("awaiting_approval")
+            && ev
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("Build it (2 steps)"))
+    };
+    let (past, mut sub) = s.watch(&t.id, true).await.unwrap();
+    let mut ready = past.iter().any(plan_ready);
+    while !ready {
+        let ev = tokio::time::timeout(WAIT, sub.rx.recv())
+            .await
+            .expect("the plan-ready event")
+            .expect("the subscription ended");
+        ready = plan_ready(&ev);
+    }
     s.unwatch(&sub);
-    assert!(
-        past.iter()
-            .any(|ev| ev.status.as_deref() == Some("awaiting_approval")
-                && ev
-                    .message
-                    .as_deref()
-                    .is_some_and(|m| m.contains("Build it (2 steps)"))),
-        "the plan-ready event"
-    );
     let d = s.get(&t.id).await.unwrap();
     assert_eq!(
         d.steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
@@ -1185,6 +1192,35 @@ async fn pipeline_repairs_once_then_needs_attention() {
     let again = s.retry(&t.id).await.unwrap();
     assert_eq!(again.status, TaskStatus::Planning);
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    stop(&s).await;
+}
+
+/// A planner out of quota hands planning to the next pool, like a step does; the task
+/// waits for quota only when no pool is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn planner_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.service();
+    e.claude
+        .push([Turn::failing(FailureKind::RateLimited, "rate limited")]);
+    e.codex
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let t = s.pipeline(e.run("plan elsewhere"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let d = s.get(&t.id).await.unwrap();
+    let planners: Vec<(String, openchef_core::AttemptStatus)> = d
+        .attempts
+        .iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Plan)
+        .map(|a| (a.agent.clone(), a.status))
+        .collect();
+    assert_eq!(
+        planners,
+        [
+            ("opus".to_owned(), openchef_core::AttemptStatus::FailedOver),
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Succeeded),
+        ]
+    );
     stop(&s).await;
 }
 

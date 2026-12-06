@@ -10,8 +10,6 @@ use crate::{
     nearest_effort,
 };
 
-const MAX_TOOL_OUTPUT: usize = 4 << 10;
-
 #[derive(Debug, Default, Clone, Deserialize)]
 pub(crate) struct OptionValue {
     #[serde(default)]
@@ -229,7 +227,7 @@ impl Update {
         ToolResult {
             id: self.tool_call_id.clone(),
             is_error: self.status == "failed" || exit_code.is_some_and(|c| c != 0),
-            output: truncate(&text),
+            output: crate::event::clip_output(&text),
         }
     }
 }
@@ -249,21 +247,6 @@ fn content_text(raw: &Value) -> String {
         }
     }
     parts.join("\n")
-}
-
-pub(crate) fn truncate(s: &str) -> String {
-    if s.len() <= MAX_TOOL_OUTPUT {
-        return s.to_owned();
-    }
-    let half = MAX_TOOL_OUTPUT / 2;
-    let head_end = (0..=half)
-        .rev()
-        .find(|i| s.is_char_boundary(*i))
-        .unwrap_or(0);
-    let tail_start = (s.len() - half..s.len())
-        .find(|i| s.is_char_boundary(*i))
-        .unwrap_or(s.len());
-    format!("{}\n…\n{}", &s[..head_end], &s[tail_start..])
 }
 
 /// agy tool names in Claude Code vocabulary, so permission rules apply uniformly (§9.1).
@@ -426,7 +409,7 @@ mod tests {
 
     use super::{
         ConfigOption, OptionValue, PermissionParams, PromptResult, Update, add_usage,
-        classify_error, mcp_servers, signature, stop_failure, thought_level, tool_name, truncate,
+        classify_error, mcp_servers, signature, stop_failure, thought_level, tool_name,
     };
     use crate::{FailureKind, McpServer, RequestKind, SessionRef, Usage};
 
@@ -695,16 +678,6 @@ mod tests {
         assert_eq!(
             mcp_servers(Some(&m)),
             json!([{"args": [], "command": "/bin/oc", "env": [{"name": "A", "value": "1"}, {"name": "B", "value": "2"}], "name": "openchef"}])
-        );
-    }
-
-    #[test]
-    fn truncates() {
-        let got = truncate(&"x".repeat(3 * (4 << 10)));
-        assert!(
-            got.len() <= (4 << 10) + 8 && got.contains('…'),
-            "{}",
-            got.len()
         );
     }
 }

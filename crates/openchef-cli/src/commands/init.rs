@@ -306,14 +306,16 @@ pub(crate) fn run(
 }
 
 /// The TUI's first start without a configuration (D-047): says so, asks, and runs
-/// `create` (init's detection) on yes. Whether the TUI should open.
+/// `create` (init's detection) on yes. Whether the TUI should open. `read_line` reads
+/// one answer and must not hold standard input locked: `create` asks its own
+/// questions on it, and a held `Stdin` lock blocks them for good (#163).
 ///
 /// # Errors
 ///
 /// When the answer cannot be read or `create` fails.
 pub(crate) fn offer(
     out: &mut dyn Write,
-    input: &mut dyn std::io::BufRead,
+    read_line: &mut dyn FnMut(&mut String) -> std::io::Result<usize>,
     paths: &Paths,
     create: impl FnOnce(&mut dyn Write) -> anyhow::Result<i32>,
 ) -> anyhow::Result<bool> {
@@ -326,7 +328,7 @@ pub(crate) fn offer(
     )?;
     out.flush()?;
     let mut answer = String::new();
-    let _bytes = input.read_line(&mut answer).context("read answer")?;
+    let _bytes = read_line(&mut answer).context("read answer")?;
     if !matches!(answer.trim().to_lowercase().as_str(), "" | "y" | "yes") {
         writeln!(out, "Run `openchef init` when you are ready.")?;
         return Ok(false);
@@ -342,6 +344,8 @@ pub(crate) fn offer(
 #[cfg(test)]
 mod offer_tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use std::io::BufRead as _;
 
     use super::offer;
 
@@ -367,10 +371,14 @@ mod offer_tests {
 
     #[test]
     fn yes_creates_and_opens_no_explains() {
+        /// `text` as the typed answer.
+        fn typed(text: &'static str) -> impl FnMut(&mut String) -> std::io::Result<usize> {
+            move |line| text.as_bytes().read_line(line)
+        }
         let (_dir, p) = paths();
         let mut out = Vec::new();
         let mut called = false;
-        let open = offer(&mut out, &mut "\n".as_bytes(), &p, |_| {
+        let open = offer(&mut out, &mut typed("\n"), &p, |_| {
             called = true;
             Ok(crate::exit::OK)
         })
@@ -383,14 +391,11 @@ mod offer_tests {
         );
 
         let mut out = Vec::new();
-        let open = offer(&mut out, &mut "n\n".as_bytes(), &p, |_| {
-            panic!("not asked to")
-        })
-        .unwrap();
+        let open = offer(&mut out, &mut typed("n\n"), &p, |_| panic!("not asked to")).unwrap();
         assert!(!open);
         assert!(String::from_utf8(out).unwrap().contains("openchef init"));
 
-        let err = offer(&mut Vec::new(), &mut "y\n".as_bytes(), &p, |_| {
+        let err = offer(&mut Vec::new(), &mut typed("y\n"), &p, |_| {
             anyhow::bail!("no usable agent CLI found")
         })
         .unwrap_err();
