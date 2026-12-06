@@ -1966,7 +1966,8 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     assert!(hint.ends_with("tab next"), "whole items only: {hint:?}");
 
     app.update(key(KeyCode::Char('/')));
-    let s = screen(&app, 80, 24);
+    // Tall enough that the whole command list fits; only the width matters here.
+    let s = screen(&app, 80, 40);
     let run = s.lines().find(|l| l.contains("/run")).unwrap();
     assert!(run.ends_with('…') && run.chars().count() <= 80, "{run:?}");
     let help = s.lines().find(|l| l.contains("/help")).unwrap();
