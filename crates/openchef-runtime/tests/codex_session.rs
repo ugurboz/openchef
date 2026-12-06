@@ -437,6 +437,34 @@ async fn context_timeout_interrupts_turn() {
     s.close().await.unwrap();
 }
 
+/// A deadline that fires while `turn/start` is in flight: Codex has started the turn,
+/// so OpenChef interrupts it by its id and the turn ends as a timeout (#206).
+#[tokio::test(flavor = "multi_thread")]
+async fn deadline_during_turn_start_interrupts_the_started_turn() {
+    let h = harness("slowstart");
+    let mut s = h.open().await;
+    let cancel = CancellationToken::new();
+    let gate = async {
+        let deadline = Instant::now() + DRAIN;
+        while h.requests("turn/start").is_empty() {
+            assert!(Instant::now() < deadline, "turn/start was not sent");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cancel.cancel();
+        std::fs::write(h.log.with_extension("gate"), "").unwrap();
+    };
+    let (started, ()) = tokio::join!(s.turn(TurnInput::text("x"), cancel.clone()), gate);
+    let mut rx = started.unwrap();
+    assert_eq!(
+        failed(terminal(&drain(&mut rx).await)).kind,
+        FailureKind::Timeout
+    );
+    let interrupts = h.requests("turn/interrupt");
+    assert_eq!(interrupts.len(), 1, "{interrupts:?}");
+    assert_eq!(interrupts[0]["turnId"], "turn-1");
+    s.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn second_turn_while_running() {
     let h = harness("hang");

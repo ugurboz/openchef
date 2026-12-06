@@ -9,12 +9,14 @@ openchef/aaaaaaaaa1  steps 1/2  debate 2/8                      │ Tasks
 add rate limiting                                               │ ● aaaaaaaaa1 add rate limiting
   ? gpt asks Chef: Bash /bin/zsh -lc 'pytest -q'                │ ✓ bbbbbbbbb2 older but finished
   ? gpt asks you (Chef passed it on): Bash /bin/zsh -lc 'pytest │ Stage tree · aaaaaaaaa1
-  · decided: allowed by user: /bin/zsh -lc 'pytest -q'          │                 ○
-  ◇ review by gpt (round 1)                                     │         ╭───────┴───────╮
-  ◇ review: no blockers (1 nit(s))                              │         ●               ○
+-q'                                                             │                 ○
+  · decided: allowed by user: /bin/zsh -lc 'pytest -q'          │         ╭───────┴───────╮
+  ◇ review by gpt (round 1)                                     │         ●               ○
+  ◇ review: no blockers (1 nit(s))                              │     ╭───┴───╮       ╭───┴───╮
+                                                                │     ●       ●       ○       ○
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
  ◉ Chef — · grid · 0 agents

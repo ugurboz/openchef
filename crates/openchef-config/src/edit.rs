@@ -20,6 +20,29 @@ use crate::{Config, Error};
 /// When the result is not a valid configuration ([`Config::parse`]): a value the rules
 /// refuse, or a file this cannot edit safely.
 pub fn with_value(text: &str, table: &str, key: &str, value: &Value) -> Result<String, Error> {
+    with_values(text, &[(table, key, value.clone())])
+}
+
+/// [`with_value`] for several `(table, key, value)` at once, checked only after the
+/// last: one change may be valid only with another (`chef.reserve` must stay at or
+/// below `chef.spare_below`).
+///
+/// # Errors
+///
+/// As [`with_value`].
+pub fn with_values(text: &str, values: &[(&str, &str, Value)]) -> Result<String, Error> {
+    let edited = values
+        .iter()
+        .fold(text.to_owned(), |t, (table, key, value)| {
+            set(&t, table, key, value)
+        });
+    // Checked before anyone writes it: a broken config would stop the next start.
+    Config::parse(&edited)?;
+    Ok(edited)
+}
+
+/// `text` with `key = value` in `[table]`, unchecked.
+fn set(text: &str, table: &str, key: &str, value: &Value) -> String {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
     if let Some((start, end)) = section(&lines, table) {
@@ -40,10 +63,7 @@ pub fn with_value(text: &str, table: &str, key: &str, value: &Value) -> Result<S
         }
         lines.push(format!("[{table}]{newline}{key} = {value}{newline}"));
     }
-    let edited = lines.concat();
-    // Checked before anyone writes it: a broken config would stop the next start.
-    Config::parse(&edited)?;
-    Ok(edited)
+    lines.concat()
 }
 
 /// The line indexes of `[table]`: its header and the first line after it (the next

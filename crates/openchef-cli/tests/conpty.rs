@@ -208,7 +208,7 @@ fn typing_history_popup_and_leaving_work_like_claude_code() {
     let _daemon = Daemon(home.path().to_owned());
     let cwd = tempfile::tempdir().unwrap(); // not a git repository: a tracked folder
     let mut t = Term::spawn(home.path(), cwd.path());
-    t.wait_for("type a request, or / for commands");
+    t.wait_for("talk to Chef, or / for commands");
     t.wait_for("folder — changes tracked by OpenChef");
 
     // No prefix key: letters go straight to the input, once each (Windows also
@@ -262,7 +262,7 @@ fn a_pasted_burst_and_a_resize() {
     let _daemon = Daemon(home.path().to_owned());
     let cwd = tempfile::tempdir().unwrap();
     let mut t = Term::spawn(home.path(), cwd.path());
-    t.wait_for("type a request, or / for commands");
+    t.wait_for("talk to Chef, or / for commands");
     t.wait_for("0 agents");
 
     // A clipboard's CR LF line ends; under ConPTY each LF is ctrl+enter.
