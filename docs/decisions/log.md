@@ -1776,3 +1776,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `run`/`pipeline` take it too, with `--sandbox` / `--no-sandbox` to override.
 - **Consequences:** the status line always shows the mode. A sandboxed task on a
   machine that cannot sandbox is still refused, never run on the host (§21.3).
+
+## D-071 — `config/reload`: `/settings` values apply without a restart
+*2026-12-07 · maintainer decision (#148)*
+
+- **Context:** `/settings` writes `config.toml` through `config/set`, but the daemon read
+  the file only when it started, so a saved pool limit or Chef policy waited for
+  `openchef daemon stop`.
+- **Decision:** `config/reload` re-reads and validates the file; an invalid file changes
+  nothing and returns the error. The values that apply live are every pool's
+  `max_concurrent`, `[chef]` (`reserve`, `spare_below`, `auto_start`, `merge`,
+  `heartbeat`, `stall_after`), `[models]` (replacing the `/model` pins only when the
+  file's tables changed) and `[sandbox] default` (already read at each task start,
+  D-067). The router swaps the configuration it reads, a pointer behind a leaf lock
+  like its pins (D-030); Chef's actor takes its new `[chef]` values as a command, and
+  Chef's tools ask it for `auto_start` and `merge`. The answer lists the dotted keys
+  that took effect (`live`) and those that differ from the file but need a restart
+  (`restart`): pools, agents, routing, quota probes and budgets, `decide_within`,
+  workspace roots and the rest.
+- **Consequences:** running tasks keep going and keep their slots; new limits apply to
+  the next routing decision. The quota monitor's probes and budgets stay restart-only
+  until a user needs them live.
