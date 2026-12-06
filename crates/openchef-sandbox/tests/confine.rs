@@ -53,11 +53,17 @@ fn policy(f: &Fixture) -> Policy {
         writable: vec![f.ws.clone(), f.tmp.clone()],
         readable: Vec::new(),
         private: vec![f.state.clone()],
+        protected: Vec::new(),
     }
 }
 
 /// Runs `sh -c script` confined; returns success and stderr.
 fn confined(f: &Fixture, script: &str) -> (bool, String) {
+    confined_with(f, &policy(f), script)
+}
+
+/// Runs `sh -c script` confined by `policy`; returns success and stderr.
+fn confined_with(f: &Fixture, policy: &Policy, script: &str) -> (bool, String) {
     let spec = Spec {
         program: PathBuf::from("/bin/sh"),
         args: vec!["-c".into(), script.into()],
@@ -66,7 +72,7 @@ fn confined(f: &Fixture, script: &str) -> (bool, String) {
         stderr: Stderr::Discard,
     };
     let helper = Path::new(env!("CARGO_BIN_EXE_sandbox-test-helper"));
-    let w = wrap(&policy(f), spec, helper).unwrap();
+    let w = wrap(policy, spec, helper).unwrap();
     let out = Command::new(&w.program)
         .args(&w.args)
         .current_dir(w.dir.as_ref().unwrap())
@@ -110,4 +116,47 @@ fn kernel_enforces_the_policy() {
     );
     assert!(ok, "worktree, temp dir and system reads must work: {err}");
     assert!(f.ws.join("out.txt").exists());
+}
+
+/// An agent CLI's state home is writable, but the files in it that make the CLI run a
+/// command are not: they can be read, not changed, replaced, removed or created.
+#[test]
+fn protected_paths_stay_read_only() {
+    match check() {
+        Ok(_) => {}
+        // As in `kernel_enforces_the_policy`: only Linux without Landlock may skip.
+        Err(e) if cfg!(target_os = "linux") => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        Err(e) => panic!("sandbox unavailable: {e}"),
+    }
+    let f = fixture();
+    let cli = f.home.join(".claude");
+    std::fs::create_dir_all(cli.join("projects")).unwrap();
+    std::fs::write(cli.join("settings.json"), "{}").unwrap();
+    let mut p = policy(&f);
+    p.writable.push(cli.clone());
+    p.protected = vec![cli.join("settings.json"), cli.join("hooks")];
+    let c = cli.display();
+    let (ok, err) = confined_with(
+        &f,
+        &p,
+        &format!("echo x > '{c}/projects/t.jsonl' && cat '{c}/settings.json'"),
+    );
+    assert!(ok, "session state must stay writable: {err}");
+    for denied in [
+        format!("echo x > '{c}/settings.json'"),
+        format!("rm '{c}/settings.json'"),
+        format!("mv '{c}/settings.json' '{c}/projects/s'"),
+        format!("mkdir '{c}/hooks'"),
+    ] {
+        let (ok, _) = confined_with(&f, &p, &denied);
+        assert!(!ok, "allowed: {denied}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(cli.join("settings.json")).unwrap(),
+        "{}"
+    );
+    assert!(!cli.join("hooks").exists());
 }
