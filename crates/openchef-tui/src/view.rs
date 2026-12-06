@@ -127,7 +127,10 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     }
     notice(app, f, notice_area);
     input(app, f, prompt);
-    f.render_widget(Paragraph::new(crate::footer::mode_line(app)), keys_area);
+    f.render_widget(
+        Paragraph::new(crate::footer::mode_line(app, keys_area.width)),
+        keys_area,
+    );
     let mut status = vec![crate::footer::status_line(app)];
     status.extend(extra);
     f.render_widget(Paragraph::new(status), bottom);
@@ -174,7 +177,7 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     );
     let name = " ◉ OpenChef";
     let room =
-        usize::from(area.width).saturating_sub(name.chars().count() + right.chars().count() + 5);
+        usize::from(area.width).saturating_sub(name.chars().count() + right.chars().count() + 6);
     let dir = short_dir(&app.cwd);
     let place = if dir.is_empty() {
         String::new()
@@ -745,7 +748,14 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
                         Span::styled(mark.to_owned(), Style::new().fg(ACCENT)),
                         Span::styled(format!("{name:<13}"), name_style),
                         Span::raw(format!("{:<32}", first_line(arg, 32))),
-                        Span::styled(format!("  {what}"), dim()),
+                        // 1 mark + 13 name + 32 argument + 2 spaces before it (#152).
+                        Span::styled(
+                            format!(
+                                "  {}",
+                                first_line(what, usize::from(area.width).saturating_sub(48))
+                            ),
+                            dim(),
+                        ),
                     ])
                 })
                 .collect();
