@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use openchef_core::ChefMoveKind;
+use openchef_core::{ChefMoveKind, StateMachine, TaskStatus};
 use openchef_engine::{Agent, DynSession, Event, EventKind, Runtimes, Sink};
 use openchef_quota::Health;
 use openchef_runtime::{BoxFuture, EventBody, SessionSpec, TurnInput};
@@ -475,7 +475,7 @@ impl Sink for CapacityTap {
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let (Some(a), Some(agent)) = (ev.attempt, ev.agent.as_deref()) {
-                    self.0.attempt_started(a, agent);
+                    self.0.attempt_started(&ev.task, a, agent);
                 }
             }
             EventKind::AttemptEnded => {
@@ -483,8 +483,18 @@ impl Sink for CapacityTap {
                     self.0.attempt_ended(a);
                 }
             }
-            EventKind::TaskStatus
-            | EventKind::StepStarted
+            // #245: a task that ended frees its slots, whatever its attempts reported.
+            EventKind::TaskStatus => {
+                if ev
+                    .status
+                    .as_deref()
+                    .and_then(|s| s.parse::<TaskStatus>().ok())
+                    .is_some_and(StateMachine::is_terminal)
+                {
+                    self.0.task_ended(&ev.task);
+                }
+            }
+            EventKind::StepStarted
             | EventKind::Agent
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished

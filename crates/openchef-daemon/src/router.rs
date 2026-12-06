@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openchef_config::{Billing, Config, Phase, Strategy};
-use openchef_core::{Importance, Step, Task};
+use openchef_core::{Importance, Step, Task, TaskId};
 use openchef_engine::{Agent, Avoid, NoAgent, Router};
 use openchef_quota::{Admission, Health, admit, headroom};
 use openchef_router::{Candidate, Counters, EffortInput, Request, choose, resolve_effort};
@@ -58,9 +58,9 @@ pub(crate) struct QuotaRouter {
     /// The pool Chef works on now, whose last `[chef] reserve` workers may not use
     /// (D-046). A small leaf value, never held across `.await` (D-030).
     chef_pool: Mutex<Option<String>>,
-    /// Running attempts and their pools, for `max_concurrent` (D-064). A small leaf
-    /// value, never held across `.await` (D-030).
-    running: Mutex<HashMap<i64, String>>,
+    /// Running attempts with their task and pool, for `max_concurrent` (D-064). A
+    /// small leaf value, never held across `.await` (D-030).
+    running: Mutex<HashMap<i64, (TaskId, String)>>,
 }
 
 /// How long a step waits before routing again when every pool it may use is full.
@@ -94,16 +94,25 @@ impl QuotaRouter {
         }
     }
 
-    /// Counts `attempt` on `agent`'s pool until it ends (D-064).
-    pub(crate) fn attempt_started(&self, attempt: i64, agent: &str) {
+    /// Counts `attempt` of `task` on `agent`'s pool until it or its task ends (D-064).
+    pub(crate) fn attempt_started(&self, task: &TaskId, attempt: i64, agent: &str) {
         if let Some(a) = self.agents.iter().find(|a| a.name == agent) {
             drop(
                 self.running
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(attempt, a.pool.clone()),
+                    .insert(attempt, (task.clone(), a.pool.clone())),
             );
         }
+    }
+
+    /// `task` ended: every slot it held is free, also one whose `attempt_ended` never
+    /// came (#245), so a lost event cannot block a pool until the daemon restarts.
+    pub(crate) fn task_ended(&self, task: &TaskId) {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, (t, _)| t != task);
     }
 
     /// `attempt` ended: its slot is free.
@@ -123,7 +132,7 @@ impl QuotaRouter {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .filter(|p| *p == pool)
+            .filter(|(_, p)| p == pool)
             .count();
         let chef = self
             .chef_pool
@@ -718,7 +727,7 @@ mod tests {
         Agent as AgentConfig, Billing, Config, EffortProfile, Phase, PhaseRouting, PlanTier, Pool,
         Provider, Quota as QuotaSwitches, Runtime, Strategy,
     };
-    use openchef_core::{Effort, Importance, Step, StepStatus, Tier};
+    use openchef_core::{Effort, Importance, Step, StepStatus, TaskId, Tier};
     use openchef_engine::Router as _;
     use openchef_quota::{Observation, Source, Window};
     use time::OffsetDateTime;
@@ -1215,12 +1224,13 @@ mod tests {
         q.set("chatgpt", 0.1, H4);
         let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
         let worker = || route(&r, Importance::Normal, None, &[]);
+        let task: TaskId = "aaaaaaaaaa".parse().unwrap();
         let first = worker().unwrap();
-        r.attempt_started(1, &first.name);
+        r.attempt_started(&task, 1, &first.name);
         assert_eq!(r.busy(&first.pool), 1);
         let second = worker().unwrap();
         assert_ne!(second.pool, first.pool, "the full pool is skipped");
-        r.attempt_started(2, &second.name);
+        r.attempt_started(&task, 2, &second.name);
         let none = worker().unwrap_err();
         assert!(none.reason.contains("is full (1/1 sessions)"), "{none}");
         let wait = none.resume_at.unwrap() - q.now();
@@ -1234,6 +1244,59 @@ mod tests {
         // Chef's session counts on its pool.
         r.set_chef_pool(Some(first.pool.clone()));
         assert!(worker().is_err(), "Chef's session fills the last slot");
+    }
+
+    /// #245: a task that ends frees the slots of its attempts, also those whose
+    /// `attempt_ended` never came (a cancel during the attempt); other tasks keep theirs.
+    #[test]
+    fn an_ended_task_frees_its_slots() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 2;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let agent = route(&r, Importance::Normal, None, &[]).unwrap();
+        let cancelled: TaskId = "aaaaaaaaaa".parse().unwrap();
+        let other: TaskId = "bbbbbbbbbb".parse().unwrap();
+        r.attempt_started(&cancelled, 1, &agent.name);
+        r.attempt_started(&other, 2, &agent.name);
+        assert_eq!(r.busy(&agent.pool), 2);
+        r.task_ended(&cancelled);
+        assert_eq!(r.busy(&agent.pool), 1, "the cancelled task's slot is free");
+        r.task_ended(&other);
+        assert_eq!(r.busy(&agent.pool), 0);
+    }
+
+    /// #245 through the event tap: a cancelled task frees its slot although its attempt
+    /// sent no `attempt_ended`; a non-final status keeps it.
+    #[test]
+    fn capacity_tap_frees_the_slots_of_a_cancelled_task() {
+        use openchef_engine::{Event, EventKind, Sink as _};
+        let cfg = config(Strategy::Ordered);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        let r = Arc::new(QuotaRouter::new(
+            &cfg,
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        ));
+        let tap = crate::chef::CapacityTap(Arc::clone(&r));
+        let agent = route(&r, Importance::Normal, None, &[]).unwrap();
+        let task: TaskId = "aaaaaaaaaa".parse().unwrap();
+        let mut started = Event::new(&task, q.now(), EventKind::AttemptStarted);
+        started.attempt = Some(12);
+        started.agent = Some(agent.name.clone());
+        tap.publish(started);
+        let status = |s: &str| {
+            let mut ev = Event::new(&task, q.now(), EventKind::TaskStatus);
+            ev.status = Some(s.to_owned());
+            ev
+        };
+        tap.publish(status("waiting_quota"));
+        assert_eq!(r.busy(&agent.pool), 1, "not final: the slot stays");
+        tap.publish(status("cancelled"));
+        assert_eq!(r.busy(&agent.pool), 0, "cancelled: the slot is free");
     }
 
     /// D-063: the next cheaper model for Chef stays on its pool and below its tier.
