@@ -144,6 +144,11 @@ pub(crate) enum Command {
     /// Shows Chef's state, agent and last note; `on` and `off` turn it on or off until
     /// the daemon restarts (`[chef] enabled` in config.toml keeps it).
     Chef(ChefArgs),
+    /// Say something to Chef and print its answer.
+    ///
+    /// Continues the current folder's latest conversation (a new one if it has none),
+    /// the one the TUI shows. Ctrl-C stops waiting; Chef still answers there.
+    Chat(ChatArgs),
     /// MCP servers OpenChef gives its agents (started by the agents' CLIs).
     #[command(hide = true)]
     Mcp {
@@ -467,6 +472,16 @@ pub(crate) struct AnswerArgs {
     #[arg(required = true, num_args = 1.., value_name = "TEXT")]
     pub(crate) text: Vec<String>,
     /// Print the request as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ChatArgs {
+    /// What to say.
+    #[arg(required = true, num_args = 1..)]
+    pub(crate) text: Vec<String>,
+    /// Print Chef's answer as JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }

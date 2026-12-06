@@ -376,6 +376,14 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             },
             Err(e) => failed(&e),
         },
+        Cmd::GetConfig => match client.config().await {
+            Ok(c) => Msg::Config(Box::new(c)),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetConfig(c) => match client.set_config(&c).await {
+            Ok(c) => Msg::Config(Box::new(c)),
+            Err(e) => failed(&e),
+        },
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),

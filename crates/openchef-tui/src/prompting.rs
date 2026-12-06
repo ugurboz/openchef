@@ -264,6 +264,7 @@ impl App {
             Command::Model => return self.open_models(),
             Command::New => return self.new_conversation(),
             Command::Resume => return self.open_resume(),
+            Command::Settings => return self.open_settings(),
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),

@@ -61,6 +61,8 @@ pub enum Msg {
         /// For the `/resume` picker; else the first is reopened.
         resume: bool,
     },
+    /// The `/settings` values in `config.toml`.
+    Config(Box<openchef_api::ConfigWire>),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -205,6 +207,10 @@ pub enum Cmd {
         /// For the picker.
         resume: bool,
     },
+    /// Read the `/settings` values from `config.toml`.
+    GetConfig,
+    /// Write the `/settings` values into `config.toml`.
+    SetConfig(Box<openchef_api::ConfigWire>),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
@@ -279,6 +285,13 @@ pub enum Modal {
         list: Vec<openchef_api::ConversationWire>,
         /// The selected one.
         at: usize,
+    },
+    /// `/settings`: the values, once read; the selected row.
+    Settings {
+        /// The values in `config.toml`.
+        values: Option<Box<openchef_api::ConfigWire>>,
+        /// The selected row.
+        row: usize,
     },
     /// A pipeline's plan.
     Plan {
@@ -642,6 +655,7 @@ impl App {
             Msg::Chat(c) => self.chat_history(*c),
             Msg::ChatMessage(m) => self.chat_message(*m),
             Msg::Conversations { list, resume } => self.got_conversations(list, resume),
+            Msg::Config(c) => self.got_config(*c),
             Msg::StatusLine(out) => self.status_line_done(out),
             Msg::FolderKind { dir, kind } => {
                 // An answer for a folder the user has left since is stale.
