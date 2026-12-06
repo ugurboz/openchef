@@ -313,3 +313,21 @@ async fn terminate_own_signals_only_this_users_processes() {
         assert_eq!(terminate_own(1).unwrap(), Terminate::OtherUser);
     }
 }
+
+/// A child runs in a session of its own, so it has no controlling terminal (it cannot
+/// type into the terminal the daemon was started from), and its process group, the
+/// kill domain, is still the one it leads.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[allow(unsafe_code)]
+async fn child_leads_its_own_session() {
+    let mut p = start_helper("sleep");
+    let pid = libc::pid_t::try_from(p.identity().pid).unwrap();
+    // SAFETY: getsid(2) and getpgid(2) only read the kernel's process table.
+    let (session, group, ours) =
+        unsafe { (libc::getsid(pid), libc::getpgid(pid), libc::getsid(0)) };
+    assert_eq!(session, pid, "the child is not a session leader");
+    assert_ne!(session, ours, "the child shares this process's session");
+    assert_eq!(group, pid, "the kill domain is the child's group");
+    p.close().await.unwrap();
+}

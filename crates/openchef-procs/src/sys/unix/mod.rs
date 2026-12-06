@@ -31,10 +31,21 @@ impl Platform {
         Ok(Self)
     }
 
-    /// Puts the child in its own process group and, on Linux, asks for a parent-death
-    /// signal.
+    /// Starts the child in a session of its own and, on Linux, asks for a parent-death
+    /// signal. `setsid` also makes the child the leader of a new process group, the
+    /// kill domain. A new session has no controlling terminal: an agent cannot reach
+    /// the terminal the daemon was started from (`/dev/tty`, `TIOCSTI` keystrokes).
     pub(crate) fn configure(&self, cmd: &mut Command) {
-        let _ = cmd.process_group(0);
+        // SAFETY: the closure runs in the forked child before exec and only calls
+        // setsid(2), which is async-signal-safe; it allocates nothing.
+        unsafe {
+            let _ = cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         os::set_parent_death_signal(cmd);
     }
 
