@@ -139,8 +139,18 @@ impl App {
     }
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
-        if let Command::Pipeline(prompt) | Command::Run(prompt) = &c {
-            let text = prompt.clone();
+        // A new conversation belongs to a folder: the one the request names, if any.
+        let finds = if let Command::Run(text) = &c {
+            Some(text)
+        } else if let Command::Say(text) = &c
+            && self.chat.id.is_none()
+        {
+            Some(text)
+        } else {
+            None
+        };
+        if let Some(text) = finds {
+            let text = text.clone();
             return vec![Cmd::FindProject {
                 request: c,
                 text,
@@ -223,14 +233,7 @@ impl App {
                     Err(why) => self.notice = Some(why),
                 }
             }
-            Command::Pipeline(prompt) => {
-                let mut params = self.params(prompt);
-                params.mode.clone_from(&self.options.mode);
-                return vec![Cmd::Start {
-                    pipeline: true,
-                    params,
-                }];
-            }
+            Command::Say(text) => return self.say(text),
             Command::Run(prompt) => {
                 return vec![Cmd::Start {
                     pipeline: false,
@@ -259,6 +262,8 @@ impl App {
             }
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
+            Command::New => return self.new_conversation(),
+            Command::Resume => return self.open_resume(),
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),

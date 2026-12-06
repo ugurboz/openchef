@@ -14,7 +14,7 @@ expression: "screen(&app, 90, 16)"
 
 
 ──────────────────────────────────────────────────────────────────────────────────────────
- › type a request, or / for commands
+ › talk to Chef, or / for commands
 ──────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · esc input
+ manual (shift+tab) · isolated (ctrl+t)   ←→ agent · enter full · tab tasks · esc chat
  ◉ Chef — · grid · 3 agents

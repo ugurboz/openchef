@@ -123,8 +123,8 @@ impl Line {
 /// What a submitted line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Start a pipeline (plain text).
-    Pipeline(String),
+    /// Say something to Chef (plain text, R7.O4).
+    Say(String),
     /// `/run <prompt>`: a single-step task.
     Run(String),
     /// `/agent <name>` pins an agent; `/agent auto` routes again.
@@ -159,6 +159,10 @@ pub enum Command {
     Debate,
     /// `/model`.
     Model,
+    /// `/new`: a new conversation with Chef (R7.O4).
+    New,
+    /// `/resume`: an earlier conversation of this folder (R7.O4).
+    Resume,
     /// `/approvals`: the requests waiting for the user.
     Approvals,
     /// `/plan`: the plan waiting for approval.
@@ -172,6 +176,8 @@ pub enum Command {
 /// Every slash command with its argument and what it does, for `/help` and completion.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/run", "<prompt>", "start a single-step task (no plan)"),
+    ("/new", "", "a new conversation with Chef"),
+    ("/resume", "", "an earlier conversation of this folder"),
     (
         "/agent",
         "<name>|auto",
@@ -257,7 +263,7 @@ fn one_of(value: &str, allowed: &[&str], what: &str) -> Result<String, String> {
 pub fn parse(line: &str) -> Result<Command, String> {
     let line = line.trim();
     let Some(rest) = line.strip_prefix('/') else {
-        return Ok(Command::Pipeline(line.to_owned()));
+        return Ok(Command::Say(line.to_owned()));
     };
     let (name, arg) = rest
         .split_once(char::is_whitespace)
@@ -278,6 +284,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
         "model" | "models" => Ok(Command::Model),
+        "new" => Ok(Command::New),
+        "resume" => Ok(Command::Resume),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),
@@ -345,7 +353,7 @@ mod tests {
     fn commands_are_parsed_and_checked() {
         assert_eq!(
             parse(" add rate limiting "),
-            Ok(Command::Pipeline("add rate limiting".into()))
+            Ok(Command::Say("add rate limiting".into()))
         );
         assert_eq!(parse("/run fix it"), Ok(Command::Run("fix it".into())));
         assert_eq!(parse("/agent auto"), Ok(Command::Agent(None)));

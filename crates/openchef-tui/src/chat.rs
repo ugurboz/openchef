@@ -1,0 +1,325 @@
+//! The office (R7.O4, D-059): the centre is a conversation with Chef. What the user
+//! types goes to Chef; Chef answers in the same conversation. One conversation per
+//! folder at a time: each start opens a new one, `/resume` picks an earlier one,
+//! `openchef --continue` reopens the last one, `/new` starts again.
+
+use crossterm::event::KeyCode;
+use openchef_api::{ChatSent, ChatWire, ConversationWire, MessageWire};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::app::{App, Cmd, Modal};
+
+/// The conversation shown in the centre.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chat {
+    /// The conversation; `None` until the first message opens one.
+    pub id: Option<i64>,
+    /// Its messages, oldest first.
+    pub messages: Vec<MessageWire>,
+    /// `openchef --continue`: reopen the folder's last conversation once connected.
+    pub continue_last: bool,
+    /// A message is on its way to Chef: the next answer to it opens the conversation.
+    pub sending: bool,
+}
+
+impl Chat {
+    /// Adds `m` unless it is there already (the sender's copy and the watch's).
+    fn add(&mut self, m: MessageWire) {
+        if self.messages.iter().all(|old| old.id != m.id) {
+            let at = self.messages.partition_point(|old| old.id < m.id);
+            self.messages.insert(at, m);
+        }
+    }
+}
+
+impl App {
+    /// What the user typed, said to Chef in the open conversation (a new one first).
+    pub(crate) fn say(&mut self, text: String) -> Vec<Cmd> {
+        self.chat.sending = true;
+        vec![Cmd::ChatSend {
+            dir: self.cwd.clone(),
+            conversation: self.chat.id,
+            text,
+        }]
+    }
+
+    /// The daemon recorded what the user said: a new conversation is watched from now.
+    pub(crate) fn chat_sent(&mut self, sent: ChatSent) -> Vec<Cmd> {
+        self.chat.sending = false;
+        let id = sent.conversation.id;
+        let mut cmds = Vec::new();
+        if self.chat.id != Some(id) {
+            self.chat = Chat {
+                id: Some(id),
+                ..Chat::default()
+            };
+            cmds.push(Cmd::ChatWatch(id));
+        }
+        self.chat.add(sent.message);
+        cmds
+    }
+
+    /// A watch began: the conversation's history.
+    pub(crate) fn chat_history(&mut self, c: ChatWire) -> Vec<Cmd> {
+        // Another conversation's history is stale: the user moved on meanwhile.
+        if self.chat.id == Some(c.conversation.id) {
+            for m in c.messages {
+                self.chat.add(m);
+            }
+        }
+        Vec::new()
+    }
+
+    /// A message said in a watched conversation.
+    pub(crate) fn chat_message(&mut self, m: MessageWire) -> Vec<Cmd> {
+        if self.chat.id == Some(m.conversation) {
+            self.chat.add(m);
+        }
+        Vec::new()
+    }
+
+    /// Back on the daemon: watches end with a connection, so the open one starts again.
+    pub(crate) fn chat_connected(&mut self) -> Vec<Cmd> {
+        match self.chat.id {
+            Some(id) => vec![Cmd::ChatWatch(id)],
+            None if self.chat.continue_last => {
+                self.chat.continue_last = false;
+                vec![Cmd::ChatList {
+                    dir: self.cwd.clone(),
+                    resume: false,
+                }]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// `/new`: the next message opens a new conversation.
+    pub(crate) fn new_conversation(&mut self) -> Vec<Cmd> {
+        let old = self.chat.id.take();
+        self.chat = Chat::default();
+        self.notice = Some("new conversation: say something to Chef".to_owned());
+        old.map(Cmd::ChatUnwatch).into_iter().collect()
+    }
+
+    /// `/resume`: the folder's conversations to pick from arrive with the next answer.
+    pub(crate) fn open_resume(&mut self) -> Vec<Cmd> {
+        vec![Cmd::ChatList {
+            dir: self.cwd.clone(),
+            resume: true,
+        }]
+    }
+
+    /// The folder's conversations: a picker for `/resume`, or the last one reopened
+    /// (`--continue`).
+    pub(crate) fn got_conversations(
+        &mut self,
+        list: Vec<ConversationWire>,
+        resume: bool,
+    ) -> Vec<Cmd> {
+        if resume {
+            if list.is_empty() {
+                self.notice = Some("no earlier conversation in this folder".to_owned());
+            } else {
+                self.modal = Some(Modal::Resume { list, at: 0 });
+            }
+            return Vec::new();
+        }
+        if let Some(c) = list.into_iter().next() {
+            return self.switch_to(c.id);
+        }
+        self.notice = Some("no earlier conversation here: a new one starts".to_owned());
+        Vec::new()
+    }
+
+    /// Shows conversation `id`, its history arriving with the watch.
+    fn switch_to(&mut self, id: i64) -> Vec<Cmd> {
+        let mut cmds: Vec<Cmd> = self.chat.id.map(Cmd::ChatUnwatch).into_iter().collect();
+        self.chat = Chat {
+            id: Some(id),
+            ..Chat::default()
+        };
+        cmds.push(Cmd::ChatWatch(id));
+        cmds
+    }
+
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: keys without a binding do nothing"
+    )]
+    pub(crate) fn resume_key(
+        &mut self,
+        k: KeyCode,
+        list: Vec<ConversationWire>,
+        at: usize,
+    ) -> Vec<Cmd> {
+        match k {
+            KeyCode::Up => {
+                self.modal = Some(Modal::Resume {
+                    at: at.saturating_sub(1),
+                    list,
+                });
+            }
+            KeyCode::Down => {
+                self.modal = Some(Modal::Resume {
+                    at: (at + 1).min(list.len().saturating_sub(1)),
+                    list,
+                });
+            }
+            KeyCode::Enter => {
+                if let Some(c) = list.get(at) {
+                    return self.switch_to(c.id);
+                }
+            }
+            _ => self.modal = Some(Modal::Resume { list, at }),
+        }
+        Vec::new()
+    }
+}
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+
+/// `/resume`'s picker: one conversation per line, the last spoken in first.
+#[must_use]
+pub fn resume_lines(list: &[ConversationWire], at: usize) -> Vec<Line<'static>> {
+    let mut out = vec![Line::raw("")];
+    for (i, c) in list.iter().enumerate() {
+        let when = c
+            .updated_at
+            .get(..16)
+            .unwrap_or(&c.updated_at)
+            .replace('T', " ");
+        let title = crate::transcript::first_line(&c.title, 60);
+        out.push(if i == at {
+            Line::from(vec![
+                Span::styled(" › ", Style::new().fg(crate::view::ACCENT)),
+                Span::styled(
+                    format!("{title:<60}"),
+                    Style::new()
+                        .fg(crate::view::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  {when}"), dim()),
+            ])
+        } else {
+            Line::from(vec![
+                Span::raw("   "),
+                Span::raw(format!("{title:<60}")),
+                Span::styled(format!("  {when}"), dim()),
+            ])
+        });
+    }
+    out.push(Line::raw(""));
+    out.push(Line::styled("   ↑↓ choose · enter open · esc close", dim()));
+    out
+}
+
+/// The conversation as lines `width` wide: `you  › …` and `chef › …`, wrapped under
+/// their text; a Chef message about tasks names them.
+#[must_use]
+pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
+    const LABEL: usize = 7;
+    let text_width = width.saturating_sub(LABEL + 1).max(10);
+    let mut out = Vec::new();
+    for m in &chat.messages {
+        let chef = m.role == "chef";
+        let (label, style) = if chef {
+            (
+                "chef › ",
+                Style::new()
+                    .fg(crate::view::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("you  › ", Style::new().add_modifier(Modifier::BOLD))
+        };
+        let rows = wrap(&m.text, text_width);
+        for (i, row) in rows.into_iter().enumerate() {
+            let head = if i == 0 {
+                Span::styled(format!(" {label}"), style)
+            } else {
+                Span::raw(" ".repeat(LABEL + 1))
+            };
+            out.push(Line::from(vec![head, Span::raw(row)]));
+        }
+        if chef && !m.tasks.is_empty() {
+            out.push(Line::styled(
+                format!("{}↳ task {}", " ".repeat(LABEL + 1), m.tasks.join(", ")),
+                dim(),
+            ));
+        }
+    }
+    if chat.sending {
+        out.push(Line::styled(" sending…", dim()));
+    }
+    out
+}
+
+/// `text` in rows of at most `width` characters, broken between words where it can
+/// (a longer word is cut); its own line breaks are kept.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for para in text.lines() {
+        let mut row = String::new();
+        for word in para.split_whitespace() {
+            let mut word: Vec<char> = word.chars().collect();
+            while word.len() > width {
+                if !row.is_empty() {
+                    rows.push(std::mem::take(&mut row));
+                }
+                rows.push(word.drain(..width).collect());
+            }
+            let word: String = word.into_iter().collect();
+            let len = row.chars().count();
+            if len > 0 && len + 1 + word.chars().count() > width {
+                rows.push(std::mem::take(&mut row));
+            }
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            row.push_str(&word);
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        rows.push(String::new());
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use openchef_api::MessageWire;
+
+    use super::{Chat, wrap};
+
+    #[test]
+    fn text_wraps_between_words() {
+        assert_eq!(wrap("add a dark mode", 9), ["add a", "dark mode"]);
+        assert_eq!(wrap("abcdefghij x", 4), ["abcd", "efgh", "ij x"]);
+        assert_eq!(wrap("one\n\ntwo", 10), ["one", "", "two"]);
+    }
+
+    fn msg(id: i64, role: &str) -> MessageWire {
+        MessageWire {
+            id,
+            conversation: 1,
+            role: role.into(),
+            text: format!("m{id}"),
+            tasks: Vec::new(),
+            at: String::new(),
+        }
+    }
+
+    #[test]
+    fn messages_stay_in_order_and_once() {
+        let mut c = Chat::default();
+        c.add(msg(2, "chef"));
+        c.add(msg(1, "user"));
+        c.add(msg(2, "chef"));
+        let ids: Vec<i64> = c.messages.iter().map(|m| m.id).collect();
+        assert_eq!(ids, [1, 2]);
+    }
+}

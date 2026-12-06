@@ -339,10 +339,10 @@ fn answered(app: &mut App, text: &str, dirs: &[&str]) -> Vec<Cmd> {
         .collect()
 }
 
-/// R6.2: plain text starts a pipeline with the options set by slash commands, in the
-/// TUI's directory; the started task opens.
+/// R7.O4: plain text goes to Chef in the TUI's directory; `/run` starts a task with
+/// the options set by slash commands, and the started task opens.
 #[test]
-fn a_request_starts_a_pipeline_with_the_options() {
+fn a_request_goes_to_chef_and_run_takes_the_options() {
     let mut app = connected();
     app.cwd = "/work/repo".into();
     app.update(key(KeyCode::Char('/')));
@@ -351,10 +351,18 @@ fn a_request_starts_a_pipeline_with_the_options() {
     assert_eq!(app.focus, Focus::Input, "the input keeps the keys");
     app.update(key(KeyCode::Char('/')));
     typed(&mut app, "importance high");
-    let cmds = typed(&mut app, "add rate limiting");
+    assert_eq!(
+        typed(&mut app, "add rate limiting"),
+        [Cmd::ChatSend {
+            dir: "/work/repo".into(),
+            conversation: None,
+            text: "add rate limiting".into()
+        }]
+    );
+    let cmds = typed(&mut app, "/run add rate limiting");
     let [
         Cmd::Start {
-            pipeline: true,
+            pipeline: false,
             params,
         },
     ] = cmds.as_slice()
@@ -365,15 +373,9 @@ fn a_request_starts_a_pipeline_with_the_options() {
         (
             params.prompt.as_str(),
             params.dir.as_str(),
-            params.mode.as_deref(),
             params.importance.as_deref()
         ),
-        (
-            "add rate limiting",
-            "/work/repo",
-            Some("team"),
-            Some("high")
-        )
+        ("add rate limiting", "/work/repo", Some("high"))
     );
     assert_eq!(app.options_summary(), "team · high");
     let started = task(
@@ -527,8 +529,13 @@ fn a_long_popup_scrolls() {
     assert!(last.contains("ctrl+c twice /quit"), "{last}");
     assert!(last.contains("/quit"), "{last}");
     assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
+    let end = app.popup.as_ref().unwrap().scroll;
     app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::Up));
+    assert!(
+        app.popup.as_ref().unwrap().scroll < end,
+        "page up scrolls back"
+    );
+    app.update(key(KeyCode::Home));
     assert_eq!(app.popup.as_ref().unwrap().scroll, 0);
     assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
     app.update(key(KeyCode::Down));
@@ -1185,10 +1192,14 @@ fn agents_keys_move_zoom_and_switch_layouts() {
     app.update(key(KeyCode::Right));
     assert_eq!(app.cell, 2, "stops at the last agent");
     app.update(key(KeyCode::Enter));
-    assert!(app.zoom);
+    assert!(app.board && !app.zoom, "enter on the strip opens the board");
+    app.update(key(KeyCode::Enter));
+    assert!(app.zoom, "enter on the board opens the agent");
     app.update(key(KeyCode::Esc));
-    assert!(!app.zoom);
+    assert!(!app.zoom && app.board);
     assert_eq!(app.focus, Focus::Agents, "esc left full screen first");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.board, "then the board, back to the conversation");
     app.update(key(KeyCode::Esc));
     assert_eq!(app.focus, Focus::Input, "then goes back to the input");
     app.update(key(KeyCode::Tab));
@@ -1224,6 +1235,7 @@ fn agents_keys_move_zoom_and_switch_layouts() {
 fn agent_layouts() {
     let mut app = with_agents();
     app.cwd = "/work/repo".into();
+    app.board = true;
     insta::assert_snapshot!("agents_grid", screen(&app, 140, 24));
     app.layout = openchef_config::Layout::Tabs;
     insta::assert_snapshot!("agents_tabs", screen(&app, 140, 24));
@@ -1239,6 +1251,7 @@ fn agent_layouts() {
 fn a_grid_that_does_not_fit_shows_tabs() {
     let mut app = with_agents();
     app.cwd = "/work/repo".into();
+    app.board = true;
     insta::assert_snapshot!("agents_narrow_fallback", screen(&app, 90, 16));
     assert_eq!(
         app.layout,
@@ -1277,20 +1290,17 @@ fn shift_tab_and_ctrl_t_choose_the_modes_of_new_tasks() {
             .contains("running tasks keep theirs")
     );
     app.update(back_tab);
-    let cmds = typed(&mut app, "add a refund rule");
+    let cmds = typed(&mut app, "/run add a refund rule");
     let [
         Cmd::Start {
-            pipeline: true,
+            pipeline: false,
             params,
         },
     ] = cmds.as_slice()
     else {
         panic!("{cmds:?}");
     };
-    assert_eq!(
-        (params.permission_mode.as_deref(), params.mode.as_deref()),
-        (Some("acceptEdits"), Some("team"))
-    );
+    assert_eq!(params.permission_mode.as_deref(), Some("acceptEdits"));
 }
 
 #[test]
@@ -1351,6 +1361,7 @@ fn console_glyphs_without_colour() {
     assert_colourless(&app, 100, 16);
     let mut app = console(with_agents());
     app.cwd = "/work/repo".into();
+    app.board = true;
     insta::assert_snapshot!("agents_grid_console", screen(&app, 140, 24));
     assert_colourless(&app, 140, 24);
     app.options.permissions = Some("acceptEdits".into());
@@ -1408,6 +1419,7 @@ fn agent_cells_show_how_long_they_ran() {
 fn a_waiting_request_marks_its_agent() {
     let mut app = with_agents();
     app.cwd = "/work/repo".into();
+    app.board = true;
     let mut r = request(7, "file_change", "prisma/migrations/0012_refund.sql", &[]);
     r.agent = "codex".into();
     r.tool = Some("Edit".into());
@@ -1714,10 +1726,8 @@ fn a_named_project_is_offered_and_cd_moves() {
     app.cwd.clone_from(&here_dir);
     // Moving also asks for the new folder's kind first, off the input loop (#105).
     let dir_of = |cmds: &[Cmd]| match cmds {
-        [Cmd::Start { params, .. }] => params.dir.clone(),
-        [Cmd::FolderKind(kind_of), Cmd::Start { params, .. }] if *kind_of == params.dir => {
-            params.dir.clone()
-        }
+        [Cmd::ChatSend { dir, .. }] => dir.clone(),
+        [Cmd::FolderKind(kind_of), Cmd::ChatSend { dir, .. }] if kind_of == dir => dir.clone(),
         other => panic!("{other:?}"),
     };
     let found = [first.as_str(), second.as_str()];
@@ -1980,4 +1990,150 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     let s = screen(&app, 60, 20);
     let header = s.lines().next().unwrap();
     assert!(header.contains("… ●"), "{header:?}");
+}
+
+fn said(id: i64, conversation: i64, role: &str, text: &str) -> openchef_api::MessageWire {
+    serde_json::from_value(json!({
+        "id": id, "conversation": conversation, "role": role, "text": text,
+        "at": "2026-12-06T10:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn conversation(id: i64, title: &str) -> openchef_api::ConversationWire {
+    serde_json::from_value(json!({
+        "id": id, "folder": "/work/repo", "title": title,
+        "created_at": "2026-12-05T09:00:00Z", "updated_at": "2026-12-05T09:30:00Z"
+    }))
+    .unwrap()
+}
+
+/// R7.O4: the first message opens a conversation that is watched from then on;
+/// Chef's answers arrive on the watch, each message shown once and in order.
+#[test]
+fn the_conversation_with_chef() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    typed(&mut app, "add a dark mode");
+    let sent = openchef_api::ChatSent {
+        conversation: conversation(4, "add a dark mode"),
+        message: said(10, 4, "user", "add a dark mode"),
+    };
+    assert_eq!(
+        app.update(Msg::ChatSent(Box::new(sent))),
+        [Cmd::ChatWatch(4)]
+    );
+    // The watch's history repeats the user's message; another conversation's is stale.
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: conversation(4, "add a dark mode"),
+        messages: vec![said(10, 4, "user", "add a dark mode")],
+    })));
+    app.update(Msg::ChatMessage(Box::new(said(12, 9, "chef", "elsewhere"))));
+    let mut plan = said(
+        11,
+        4,
+        "chef",
+        "I planned it in two steps: codex builds the toggle, opus reviews it. Shall I start?",
+    );
+    plan.tasks = vec![A.into()];
+    app.update(Msg::ChatMessage(Box::new(plan)));
+    assert_eq!(app.chat.messages.len(), 2);
+    assert_eq!(
+        typed(&mut app, "başla"),
+        [Cmd::ChatSend {
+            dir: "/work/repo".into(),
+            conversation: Some(4),
+            text: "başla".into()
+        }],
+        "the next message continues it, without a project search"
+    );
+    insta::assert_snapshot!("chat", screen(&app, 100, 20));
+
+    // Back after a lost connection: the watch starts again.
+    let cmds = app.update(Msg::Connected);
+    assert!(cmds.contains(&Cmd::ChatWatch(4)), "{cmds:?}");
+}
+
+/// R7.O4: the running agents are one line each under the conversation; `tab` moves
+/// to them, `enter` opens the board, `esc` goes back step by step.
+#[test]
+fn the_agent_strip_under_the_conversation() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.chat.id = Some(4);
+    app.chat.messages = vec![
+        said(1, 4, "user", "add rate limiting"),
+        said(2, 4, "chef", "Started: three agents are on it."),
+    ];
+    insta::assert_snapshot!("chat_strip", screen(&app, 120, 24));
+    assert_eq!(app.focus, Focus::Agents);
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.cell, 1);
+    app.update(key(KeyCode::Enter));
+    assert!(app.board);
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Esc));
+    assert_eq!((app.board, app.focus), (false, Focus::Input));
+}
+
+/// R7.O4: `/new` leaves the conversation; `/resume` lists the folder's and opens the
+/// chosen one; `--continue` reopens the last one once connected.
+#[test]
+fn new_resume_and_continue() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.chat.id = Some(4);
+    app.chat.messages = vec![said(1, 4, "user", "hi")];
+    assert_eq!(typed(&mut app, "/new"), [Cmd::ChatUnwatch(4)]);
+    assert!(app.chat.id.is_none() && app.chat.messages.is_empty());
+
+    assert_eq!(
+        typed(&mut app, "/resume"),
+        [Cmd::ChatList {
+            dir: "/work/repo".into(),
+            resume: true
+        }]
+    );
+    app.update(Msg::Conversations {
+        list: vec![
+            conversation(4, "add a dark mode"),
+            conversation(2, "fix the flaky login test"),
+        ],
+        resume: true,
+    });
+    insta::assert_snapshot!("resume", screen(&app, 100, 16));
+    app.modal_opened = None;
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::ChatWatch(2)]);
+    assert_eq!(app.chat.id, Some(2));
+    assert!(app.modal.is_none());
+    app.update(Msg::Conversations {
+        list: Vec::new(),
+        resume: true,
+    });
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("no earlier conversation in this folder")
+    );
+
+    let mut app = App {
+        cwd: "/work/repo".into(),
+        ..App::default()
+    };
+    app.chat.continue_last = true;
+    let cmds = app.update(Msg::Connected);
+    assert!(
+        cmds.contains(&Cmd::ChatList {
+            dir: "/work/repo".into(),
+            resume: false
+        }),
+        "{cmds:?}"
+    );
+    assert_eq!(
+        app.update(Msg::Conversations {
+            list: vec![conversation(4, "add a dark mode")],
+            resume: false,
+        }),
+        [Cmd::ChatWatch(4)]
+    );
 }
