@@ -1943,7 +1943,7 @@ impl Hands {
         } else {
             consent(s, &id, a.consent).await?
         };
-        s.approve(&id).await.map_err(|e| e.to_string())?;
+        s.approve_by_chef(&id).await.map_err(|e| e.to_string())?;
         record(s.chef_action(&id, me, TOOL, &format!("{why}; {yes}")).await);
         Ok(format!("plan of {id} approved ({yes})"))
     }

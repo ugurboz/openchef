@@ -747,8 +747,11 @@ impl Run<'_> {
             return Ok(None);
         };
         // A pipeline's commands come from the planner, which reads the repository and
-        // may be steered by it; a run's come from the user.
+        // may be steered by it; a run's come from the user. So do a pipeline's own
+        // `--verify` (#287) and the commands of a plan the user approved on screen (#309).
+        let users = task.plan_approved_by_user || task.verify.as_deref() == Some(&command);
         if self.task.kind == openchef_core::Kind::Pipeline
+            && !users
             && let Some(check) = &self.e.cfg.check_verify
             && let Err(why) = check(task, &command)
         {

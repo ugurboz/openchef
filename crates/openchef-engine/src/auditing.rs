@@ -20,6 +20,9 @@ pub(crate) enum AfterSteps {
     Done,
     /// The audit appended a fix step; the task runs again.
     Fix,
+    /// The user's own `--verify` failed with no audit to fix it: the task waits for
+    /// the user (#287).
+    Parked,
 }
 
 /// How the audit's review went.
@@ -39,13 +42,13 @@ impl Run<'_> {
         }
         let mut level = Level::new(audit::importance(&self.task, &self.steps));
         if !self.depth(level).audit {
-            return Ok(AfterSteps::Done);
+            return self.users_verification().await;
         }
         if self.task.status == TaskStatus::Running {
             self.set_status(TaskStatus::Reviewing, "integration audit", None)
                 .await?;
         }
-        let commands = audit::commands(&self.steps);
+        let commands = with_users(audit::commands(&self.steps), self.task.verify.as_deref());
         let mut blockers = self.integrated_verification(&commands).await?;
         let reviewed = self.audit_review(&commands, &mut level).await?;
         let summary = match &reviewed {
@@ -93,6 +96,32 @@ impl Run<'_> {
         self.set_status(TaskStatus::Running, "fixing the audit's blockers", None)
             .await?;
         Ok(AfterSteps::Fix)
+    }
+
+    /// A pipeline without an audit still runs the user's own `--verify` on the
+    /// integrated work (#287); a failure parks the task for the user.
+    async fn users_verification(&mut self) -> Result<AfterSteps, Error> {
+        let Some(command) = self.task.verify.clone() else {
+            return Ok(AfterSteps::Done);
+        };
+        let dir = self.worktree()?.path.clone();
+        let probe = Step {
+            index: 0,
+            verify: Some(command.clone()),
+            ..self.steps[0].clone()
+        };
+        match self.verify_in(&self.task, &probe, &dir).await? {
+            Some(o) if !o.passed => {
+                let reason = format!(
+                    "your verification `{command}` fails on the finished work; its output \
+                     is in `openchef logs {}`",
+                    self.task.id
+                );
+                self.park(TaskStatus::NeedsAttention, &reason, None).await?;
+                Ok(AfterSteps::Parked)
+            }
+            Some(_) | None => Ok(AfterSteps::Done),
+        }
     }
 
     /// Whether step `i` is the audit's fix step: it gets no review of its own, it *is*
@@ -319,4 +348,14 @@ impl Run<'_> {
         ev.message = Some(message.to_owned());
         self.publish(ev);
     }
+}
+
+/// The plan's commands and the user's own `--verify` (#287), each once, the user's last.
+fn with_users(mut commands: Vec<String>, users: Option<&str>) -> Vec<String> {
+    if let Some(v) = users.map(str::trim).filter(|v| !v.is_empty())
+        && !commands.iter().any(|c| c == v)
+    {
+        commands.push(v.to_owned());
+    }
+    commands
 }

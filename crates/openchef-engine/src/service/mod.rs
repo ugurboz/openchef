@@ -520,6 +520,13 @@ impl Service {
             kind,
             status: kind.initial_status(),
             prompt: prompt.clone(),
+            // A pipeline keeps the user's command for its planner and its last check
+            // (#287); a run's is on its one step.
+            plan_approved_by_user: false,
+            verify: match kind {
+                Kind::Pipeline => trimmed(req.verify.as_deref()),
+                Kind::Run => None,
+            },
             repo_root: root,
             workspace,
             base_commit: None,
@@ -546,10 +553,7 @@ impl Service {
             title: title(&prompt),
             prompt,
             files: Vec::new(),
-            verify: req
-                .verify
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty()),
+            verify: trimmed(req.verify.as_deref()),
             importance,
             status: StepStatus::Pending,
             retries: 0,
@@ -676,7 +680,7 @@ impl Service {
             }
             let change = TaskChange {
                 reason: Some(reason.to_owned()),
-                resume_at: None,
+                ..TaskChange::default()
             };
             let got = match self
                 .inner
@@ -1034,7 +1038,18 @@ impl Service {
     ///
     /// [`Error::Invalid`] unless the task awaits approval.
     pub async fn approve(&self, id: &TaskId) -> Result<Task, Error> {
-        self.inner.approve(id, "plan approved").await
+        self.inner.approve(id, "plan approved", true).await
+    }
+
+    /// Approves a pipeline's plan for Chef (D-061): with the user's recorded consent or
+    /// `[chef] auto_start`. The user did not see the plan's commands in a plan box, so
+    /// they keep the planner-command check (#309).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::approve`].
+    pub async fn approve_by_chef(&self, id: &TaskId) -> Result<Task, Error> {
+        self.inner.approve(id, "plan approved by Chef", false).await
     }
 
     /// Rejects a pipeline's plan, cancelling the task.
@@ -1360,11 +1375,20 @@ impl Inner {
         Ok(t)
     }
 
-    async fn approve(self: &Arc<Self>, id: &TaskId, why: &str) -> Result<Task, Error> {
+    async fn approve(
+        self: &Arc<Self>,
+        id: &TaskId,
+        why: &str,
+        by_user: bool,
+    ) -> Result<Task, Error> {
         let t = self.awaiting(id).await?;
+        let change = TaskChange {
+            plan_approved_by_user: by_user,
+            ..TaskChange::default()
+        };
         let got = self
             .store
-            .transition_task(id, t.status, TaskStatus::Running, TaskChange::default())
+            .transition_task(id, t.status, TaskStatus::Running, change)
             .await?;
         let _was_auto = self.state().auto_approve.remove(id);
         self.status_event(id, TaskStatus::Running, why);
@@ -1423,7 +1447,7 @@ impl Inner {
             } else if t.status == TaskStatus::AwaitingApproval
                 && inner.state().auto_approve.remove(&id)
             {
-                if let Err(e) = inner.approve(&id, "approved by --yes").await {
+                if let Err(e) = inner.approve(&id, "approved by --yes", false).await {
                     let mut ev = Event::new(&id, inner.now(), EventKind::Notice);
                     ev.message = Some(format!("automatic approval failed: {e}"));
                     inner.events.publish(ev);
@@ -1506,6 +1530,13 @@ fn leftovers_killed(result: Result<usize, crate::engine::Error>, on_fail: &OnFai
         ));
         0
     })
+}
+
+/// `v` without surrounding blanks; `None` when nothing is left.
+fn trimmed(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
