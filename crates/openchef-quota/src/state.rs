@@ -88,7 +88,10 @@ pub fn from_signal(pool: &str, at: OffsetDateTime, signal: &QuotaSignal) -> Obse
         .windows
         .iter()
         .map(|w| Window {
-            name: canonical(&w.name),
+            name: w
+                .duration
+                .and_then(name_by_length)
+                .map_or_else(|| canonical(&w.name), str::to_owned),
             utilization: clamp(w.utilization),
             resets_at: w.resets_at,
             // A zero length is "unknown" in the runtime's vocabulary too.
@@ -101,6 +104,20 @@ pub fn from_signal(pool: &str, at: OffsetDateTime, signal: &QuotaSignal) -> Obse
         at,
         windows,
         exhausted: signal.exhausted,
+    }
+}
+
+/// A window's name from its length, where the length says it (live test 2026-12-07):
+/// up to 6 h `five_hour`, 6 to 8 days `weekly`, 28 to 31 days `monthly`. Sources name
+/// the same window differently; the length makes them one.
+pub(crate) fn name_by_length(d: Duration) -> Option<&'static str> {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    match d.as_secs() {
+        s if s > 0 && s <= 6 * HOUR => Some("five_hour"),
+        s if (6 * DAY..=8 * DAY).contains(&s) => Some("weekly"),
+        s if (28 * DAY..=31 * DAY).contains(&s) => Some("monthly"),
+        _ => None,
     }
 }
 
