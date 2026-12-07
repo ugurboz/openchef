@@ -1,0 +1,24 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 100, 20)"
+---
+ ◉ OpenChef                                                                     ● 1 task · 0 agents
+                                                                │ Quota
+                                ○                               │ reading…
+                         ┌ request 7 ─────────────────────────────────────┐
+                         │ Bash command · opus · task aaaaaaaaa1          │
+                         │                                                │aa1 add rate limiting
+                         │ Chef allowed: cargo test — tests are routine   │bb2 older but finished
+                         │                                                │
+What should we build? Tel│ ❯ 1. Let it run (1s)                           │
+                         │   2. Stop                                      │
+           › add a refund└────────────────────────────────────────────────┘
+           › /run fix the flaky login test                      │
+           › /layout tabs   /quota   /help                      │
+                                                                │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next · esc input
+ ◉ Chef — · grid · 0 agents · Chef deciding 1

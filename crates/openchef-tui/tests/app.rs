@@ -65,8 +65,10 @@ fn connected() -> App {
             Cmd::RefreshTasks,
             Cmd::RefreshApprovals,
             Cmd::Quota,
-            Cmd::Chef
-        ]
+            Cmd::Chef,
+            Cmd::WatchApprovals(String::new())
+        ],
+        "D-068: the TUI shows its folder's requests"
     );
     assert_eq!(
         app.update(Msg::Tasks(vec![
@@ -189,6 +191,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::RefreshApprovals,
             Cmd::Quota,
             Cmd::Chef,
+            Cmd::WatchApprovals(String::new()),
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
         ]
@@ -743,6 +746,74 @@ fn waiting_counts_only_the_users_requests() {
         Some("1 waiting · /approvals to open"),
         "Chef's request is not the user's to open"
     );
+}
+
+/// D-068: in a sandboxed task the user may decide a request Chef is still deciding:
+/// its box opens, says so, and decides as usual.
+#[test]
+fn a_sandboxed_tasks_request_opens_while_chef_decides() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let mut sandboxed = task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting");
+    sandboxed.sandbox = true;
+    app.update(Msg::Tasks(vec![sandboxed]));
+    let mut chefs = request(7, "command", "cargo test", &[]);
+    chefs.chef = true;
+    app.update(Msg::Approvals(vec![chefs]));
+    app.now = Some(t0 + time::Duration::seconds(5));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_some(), "the user may decide first");
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("Chef is deciding"), "{shown}");
+    app.now = Some(t0 + time::Duration::seconds(7));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [decide(7, openchef_api::Verdict::Allow, None)]
+    );
+}
+
+/// D-068: what Chef allowed on the host waits in a timed box with Chef's reason: "Let
+/// it run" runs it now, "Stop" and esc overrule Chef; the box goes with the request.
+#[test]
+fn chef_allowed_waits_in_a_timed_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let held = |id: i64| {
+        let mut r = request(id, "command", "cargo test", &[]);
+        r.chef = true;
+        r.answer = Some("Chef: tests are routine".into());
+        r.held_until = Some(t0 + time::Duration::seconds(3));
+        r
+    };
+    let open = |app: &mut App, id: i64| {
+        app.now = Some(t0);
+        app.update(Msg::Approvals(vec![held(id)]));
+        app.now = Some(t0 + time::Duration::milliseconds(1_200));
+        app.update(Msg::Tick);
+        assert!(app.modal.is_some(), "held for the user");
+        app.now = Some(t0 + time::Duration::milliseconds(2_400));
+    };
+    open(&mut app, 7);
+    insta::assert_snapshot!("held_box", screen(&app, 100, 20));
+    assert_eq!(
+        app.update(key(KeyCode::Char('2'))),
+        [decide(7, openchef_api::Verdict::Deny, None)]
+    );
+    open(&mut app, 8);
+    assert_eq!(
+        app.update(key(KeyCode::Esc)),
+        [decide(8, openchef_api::Verdict::Deny, None)],
+        "esc stops it, as it is No elsewhere"
+    );
+    open(&mut app, 9);
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [decide(9, openchef_api::Verdict::Allow, None)]
+    );
+    app.update(Msg::Approvals(Vec::new()));
+    assert!(app.modal.is_none(), "ran: the box is gone");
 }
 
 /// R6.3 + D-047: a waiting request opens its box by itself only on an empty input left
