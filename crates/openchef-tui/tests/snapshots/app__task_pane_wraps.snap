@@ -7,8 +7,8 @@ expression: shown
 ● running  pipeline, team, high importance
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8
 add rate limiting
-10:02  wait        opus  waiting for quota: no eligible agent: pinned agent haik
-u cannot take the step because claude is full (2/2 sessions)
+10:02  wait        opus  waiting for quota: no eligible agent: pinned agent
+  haiku cannot take the step because claude is full (2/2 sessions)
 
 
 
