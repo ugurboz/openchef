@@ -451,6 +451,8 @@ pub struct App {
     pub chat: crate::chat::Chat,
     /// The time now, set by the runtime before each update; countdowns use it.
     pub now: Option<time::OffsetDateTime>,
+    /// The configured agents, which `/agent` accepts (#318); empty accepts any name.
+    pub agent_names: Vec<String>,
     /// The user's UTC offset, read at start; event times are shown in it (#316).
     pub local_offset: time::UtcOffset,
     /// Ticks since start: the quota refresh period and the stage tree's pulse.
@@ -540,6 +542,7 @@ impl Default for App {
             board: false,
             chat: crate::chat::Chat::default(),
             now: None,
+            agent_names: Vec::new(),
             local_offset: time::UtcOffset::UTC,
             ticks: 0,
             quota: None,

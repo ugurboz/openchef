@@ -988,6 +988,8 @@ pub struct Start {
     pub sandbox: bool,
     /// `openchef --continue`: reopen the folder's last conversation (R7.O4).
     pub continue_last: bool,
+    /// The agents in `config.toml`, for `/agent` (#318).
+    pub agents: Vec<String>,
     /// The user's UTC offset for event times (#316); the caller reads it while it has
     /// one thread, as Unix requires. `None` is UTC.
     pub local_offset: Option<time::UtcOffset>,
@@ -1033,6 +1035,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             },
             notice: legacy.then(|| LEGACY_CONSOLE.to_owned()),
             sandbox: start.sandbox,
+            agent_names: start.agents,
             local_offset: start.local_offset.unwrap_or(time::UtcOffset::UTC),
             chat: crate::chat::Chat {
                 continue_last: start.continue_last,

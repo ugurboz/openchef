@@ -342,6 +342,27 @@ fn answered(app: &mut App, text: &str, dirs: &[&str]) -> Vec<Cmd> {
         .collect()
 }
 
+/// #318: `/agent` takes only a configured agent (or `auto`), as `/importance` takes
+/// only its words; an unknown name would start a task that stops at once.
+#[test]
+fn agent_must_be_configured() {
+    let mut app = connected();
+    app.agent_names = vec!["opus".into(), "gpt".into()];
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent nosuch");
+    assert_eq!(app.options.agent, None);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("/agent must be auto or one of: opus, gpt")
+    );
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent gpt");
+    assert_eq!(app.options.agent.as_deref(), Some("gpt"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent auto");
+    assert_eq!(app.options.agent, None);
+}
+
 /// R7.O4: plain text goes to Chef in the TUI's directory; `/run` starts a task with
 /// the options set by slash commands, and the started task opens.
 #[test]
