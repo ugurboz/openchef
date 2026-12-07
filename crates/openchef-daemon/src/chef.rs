@@ -89,7 +89,9 @@ user's own request: help it along, never cancel it, and leave refusing its reque
 the user. You never touch the user's files yourself: only tasks change code. A task \
 with workspace folder works in the user's folder itself: its work is already there, \
 there is nothing to merge, and `openchef undo <task>` puts the folder back; a git task \
-works on its own branch until it is merged. Offer only what your tools or a task can \
+works on its own branch until it is merged. plan_approved_by says who let a plan run \
+(user, chef, or auto by --yes or auto_start), and merged_into names the branch a done \
+task is already in: never offer to merge it again. Offer only what your tools or a task can \
 do. You cannot change permissions, rules or budgets. Answer a digest without user messages in at most three short \
 lines: what you see and what you did. Be brief.";
 
@@ -1221,6 +1223,7 @@ impl Actor {
 pub(crate) fn task_view(
     d: &openchef_engine::service::Detail,
     tools: &[String],
+    merged_into: Option<&str>,
     now: time::OffsetDateTime,
 ) -> serde_json::Value {
     let t = &d.task;
@@ -1254,7 +1257,29 @@ pub(crate) fn task_view(
         "last_tools": tools,
         "open_findings": open,
         "debate_turns": format!("{}/{}", d.debate_turns.0, d.debate_turns.1),
+        "plan_approved_by": plan_approved_by(d),
+        "merged_into": merged_into,
     })
+}
+
+/// Who let a pipeline's plan run (#312): `user` in the plan box or `openchef plan
+/// approve`, `chef` through `approve_plan`, `auto` by `--yes` or `[chef] auto_start`.
+/// `None` for a run, or a plan still being made or awaiting approval.
+fn plan_approved_by(d: &openchef_engine::service::Detail) -> Option<&'static str> {
+    let t = &d.task;
+    let waiting = matches!(
+        t.status,
+        TaskStatus::Planning | TaskStatus::AwaitingApproval
+    );
+    if t.kind != openchef_core::Kind::Pipeline || waiting || d.steps.is_empty() {
+        None
+    } else if t.plan_approved_by_user {
+        Some("user")
+    } else if d.chef.iter().any(|c| c.tool == "approve_plan") {
+        Some("chef")
+    } else {
+        Some("auto")
+    }
 }
 
 /// One pool's quota for the digest.
@@ -1528,7 +1553,7 @@ impl Kitchen for DaemonKitchen {
                 for t in s.list(filter).await.unwrap_or_default() {
                     if let Ok(d) = s.get(&t.id).await {
                         let calls = tools.get(t.id.as_str()).cloned().unwrap_or_default();
-                        tasks.push(task_view(&d, &calls, now));
+                        tasks.push(task_view(&d, &calls, None, now));
                     }
                 }
                 let open = openchef_store::ApprovalFilter {
@@ -2214,7 +2239,8 @@ async fn task_status(s: &Service, a: &Args) -> Result<String, String> {
         .iter()
         .map(|f| format!("{} +{} -{}", f.path, f.added, f.removed))
         .collect();
-    let mut view = task_view(&d, &[], time::OffsetDateTime::now_utc());
+    let merged = s.merged_into(&d.task).await;
+    let mut view = task_view(&d, &[], merged.as_deref(), time::OffsetDateTime::now_utc());
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));
@@ -2398,7 +2424,10 @@ async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String, String> {
     let text = a.plan.as_deref().ok_or("edit_plan needs a plan")?;
     let plan = openchef_engine::plan::parse(None, text)
         .map_err(|problems| format!("the plan is not valid: {}", problems.join("; ")))?;
-    let steps = s.edit_plan(&id, &plan).await.map_err(|e| e.to_string())?;
+    let steps = s
+        .edit_plan_by_chef(&id, &plan)
+        .await
+        .map_err(|e| e.to_string())?;
     record(
         s.chef_action(&id, me, tool, &format!("{} steps: {why}", steps.len()))
             .await,
@@ -2454,7 +2483,10 @@ async fn change_step(s: &Service, me: &str, tool: &str, a: &Args) -> Result<Stri
         let gone = plan.steps.remove(pos);
         format!("step {number} {:?}", gone.title)
     };
-    let steps = s.edit_plan(&id, &plan).await.map_err(|e| e.to_string())?;
+    let steps = s
+        .edit_plan_by_chef(&id, &plan)
+        .await
+        .map_err(|e| e.to_string())?;
     record(
         s.chef_action(&id, me, tool, &format!("{note}: {why}"))
             .await,
@@ -3268,13 +3300,64 @@ pub(crate) mod tests {
             driving: true,
             chef: Vec::new(),
         };
-        let view = super::task_view(&d, &["Bash:cargo test".into()], now);
+        let view = super::task_view(&d, &["Bash:cargo test".into()], None, now);
         assert_eq!(view["step"], "1/1 Add login");
         assert_eq!(view["elapsed_min"], 10);
         assert_eq!(view["last_tools"][0], "Bash:cargo test");
         let text = super::digest(&["stall: x".into()], &[view], &[], &[]);
         assert!(text.starts_with("Digest — stall: x\n"), "{text}");
         assert!(text.contains(t.id.as_str()) && !text.contains("a very long prompt"));
+    }
+
+    /// #312: the view says who let a plan run and where a done task was merged.
+    #[test]
+    fn task_view_names_the_plan_approver_and_the_merge() {
+        let now = time::OffsetDateTime::UNIX_EPOCH;
+        let mut t = crate::policy::tests::test_task(
+            std::path::Path::new("/w"),
+            openchef_core::PermissionMode::Manual,
+        );
+        t.kind = openchef_core::Kind::Pipeline;
+        t.status = openchef_core::TaskStatus::Running;
+        let step = openchef_core::Step {
+            task_id: t.id.clone(),
+            index: 1,
+            title: "s".into(),
+            prompt: "p".into(),
+            files: Vec::new(),
+            verify: None,
+            importance: openchef_core::Importance::Normal,
+            status: openchef_core::StepStatus::Running,
+            retries: 0,
+            verified_commit: None,
+            updated_at: now,
+        };
+        let mut d = openchef_engine::service::Detail {
+            task: t,
+            steps: vec![step],
+            attempts: Vec::new(),
+            findings: Vec::new(),
+            debate_turns: (0, 0),
+            driving: false,
+            chef: Vec::new(),
+        };
+        let by = |d: &openchef_engine::service::Detail| {
+            super::task_view(d, &[], None, now)["plan_approved_by"].clone()
+        };
+        assert_eq!(by(&d), "auto");
+        d.chef.push(openchef_store::ChefActionRow {
+            at: now,
+            agent: "opus".into(),
+            tool: "approve_plan".into(),
+            message: "ok".into(),
+        });
+        assert_eq!(by(&d), "chef");
+        d.task.plan_approved_by_user = true;
+        assert_eq!(by(&d), "user");
+        d.task.status = openchef_core::TaskStatus::AwaitingApproval;
+        assert_eq!(by(&d), serde_json::Value::Null, "not approved yet");
+        let view = super::task_view(&d, &[], Some("main"), now);
+        assert_eq!(view["merged_into"], "main");
     }
 
     /// A service over a fake agent whose turns hang, so a task stays running.
@@ -3533,7 +3616,7 @@ pub(crate) mod tests {
             (ApprovalStatus::Allowed, Some(DecidedBy::User))
         );
         let detail = d.s.get(&d.task.id).await.unwrap();
-        let view = super::task_view(&detail, &[], time::OffsetDateTime::now_utc());
+        let view = super::task_view(&detail, &[], None, time::OffsetDateTime::now_utc());
         assert_eq!(view["started_by"], "user");
         assert_eq!(view["workspace"], "folder", "#313: Chef sees a folder task");
         let ghost = d

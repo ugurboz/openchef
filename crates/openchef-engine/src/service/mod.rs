@@ -1038,7 +1038,9 @@ impl Service {
     ///
     /// [`Error::Invalid`] unless the task awaits approval.
     pub async fn approve(&self, id: &TaskId) -> Result<Task, Error> {
-        self.inner.approve(id, "plan approved", true).await
+        self.inner
+            .approve(id, "plan approved by the user", true)
+            .await
     }
 
     /// Approves a pipeline's plan for Chef (D-061): with the user's recorded consent or
@@ -1089,6 +1091,31 @@ impl Service {
     ///
     /// [`Error::Invalid`] for an invalid plan or a task that does not await approval.
     pub async fn edit_plan(&self, id: &TaskId, p: &Plan) -> Result<Vec<Step>, Error> {
+        self.replan(id, p, "the user").await
+    }
+
+    /// [`Service::edit_plan`] for Chef: the event names Chef, so Chef and the user can
+    /// tell their edits apart (#312).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::edit_plan`].
+    pub async fn edit_plan_by_chef(&self, id: &TaskId, p: &Plan) -> Result<Vec<Step>, Error> {
+        self.replan(id, p, "Chef").await
+    }
+
+    /// The branch a done task's work is in, when it was merged by anyone (#312), so
+    /// Chef does not offer a merge the user made. `None` for a folder task, a task that
+    /// is not done, or a branch not merged yet.
+    pub async fn merged_into(&self, t: &Task) -> Option<String> {
+        let branch = t
+            .branch
+            .as_deref()
+            .filter(|_| t.status == TaskStatus::Done)?;
+        merged_into(&t.repo_root, branch).await
+    }
+
+    async fn replan(&self, id: &TaskId, p: &Plan, by: &str) -> Result<Vec<Step>, Error> {
         let _t = self.inner.awaiting(id).await?;
         let problems = crate::plan::problems(p);
         if !problems.is_empty() {
@@ -1110,7 +1137,7 @@ impl Service {
                 }
             })?;
         let mut ev = Event::new(id, self.inner.now(), EventKind::Notice);
-        ev.message = Some(format!("plan edited: {} steps", steps.len()));
+        ev.message = Some(format!("plan edited by {by}: {} steps", steps.len()));
         self.inner.sink.publish(ev);
         Ok(steps)
     }
