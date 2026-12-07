@@ -216,6 +216,10 @@ pub struct TaskWire {
     /// Runs without waiting for a person (D-044).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
+    /// Runs inside OpenChef's OS sandbox (§21.3): the user may decide a request Chef
+    /// is still deciding (D-068).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     /// `git`, `folder` or `plain` (D-049).
     #[serde(default = "git_workspace")]
     pub workspace: String,
@@ -248,6 +252,7 @@ impl From<&Task> for TaskWire {
             created_at: time_text(t.created_at),
             updated_at: time_text(t.updated_at),
             unattended: t.unattended,
+            sandbox: t.backend == openchef_core::Backend::Sandbox,
             workspace: t.workspace.to_string(),
         }
     }
