@@ -608,6 +608,16 @@ fn approval_events_name_the_request() {
             "  · decided: allowed by user: chmod +x greet.sh"
         ]
     );
+    // #316: the event line and `ctrl+e` say the same, at the user's local time.
+    let utc3 = time::UtcOffset::from_hms(3, 0, 0).unwrap();
+    assert_eq!(
+        openchef_tui::footer::happening(&asked, utc3).as_deref(),
+        Some(format!("03:00 {A} sonnet asks: Bash chmod +x greet.sh").as_str())
+    );
+    assert_eq!(
+        openchef_tui::footer::happening(&decided, utc3).as_deref(),
+        Some(format!("03:00 {A} decided: allowed by user: chmod +x greet.sh").as_str())
+    );
 }
 
 /// #175: a request Chef hands to the user is one request, shown as handed over, not

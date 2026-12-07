@@ -975,6 +975,9 @@ pub struct Start {
     pub sandbox: bool,
     /// `openchef --continue`: reopen the folder's last conversation (R7.O4).
     pub continue_last: bool,
+    /// The user's UTC offset for event times (#316); the caller reads it while it has
+    /// one thread, as Unix requires. `None` is UTC.
+    pub local_offset: Option<time::UtcOffset>,
 }
 
 /// Opens the TUI on this terminal until the user quits, set up from `start`.
@@ -1017,6 +1020,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             },
             notice: legacy.then(|| LEGACY_CONSOLE.to_owned()),
             sandbox: start.sandbox,
+            local_offset: start.local_offset.unwrap_or(time::UtcOffset::UTC),
             chat: crate::chat::Chat {
                 continue_last: start.continue_last,
                 ..crate::chat::Chat::default()
