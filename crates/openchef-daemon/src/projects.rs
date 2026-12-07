@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use openchef_api::{FindProjectParams, METHOD_PROJECT_FIND, ProjectWire, ProjectsWire};
 use openchef_engine::service::Service;
 use openchef_runtime::linerpc::RpcError;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use crate::Method;
 use crate::tasks::{decode, encode, rpc_err};
@@ -22,6 +23,9 @@ const MEMORY: u32 = 200;
 const ANSWER: usize = 5;
 /// How many directory entries one disk scan reads before it stops.
 const SCAN_LIMIT: usize = 5_000;
+/// How long a scan of the roots answers again: a search as the user types reuses it
+/// instead of reading the roots for every keystroke (#206).
+const SCAN_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
 /// A word may carry this many letters after a project's name (`openchef'e`, `odakta`).
 const SUFFIX: usize = 4;
 /// A name shorter than this only matches a whole word.
@@ -124,11 +128,13 @@ pub(crate) fn project_methods(service: Service, roots: &[String]) -> HashMap<Str
     let home = std::env::home_dir();
     let roots: Arc<Vec<PathBuf>> =
         Arc::new(roots.iter().map(|r| expand(r, home.as_deref())).collect());
+    let cache = Arc::new(ScanCache::default());
     let mut methods: HashMap<String, Method> = HashMap::new();
     methods.insert(
         METHOD_PROJECT_FIND.into(),
         Arc::new(move |_conn, params, _cancel| {
             let (service, roots, home) = (service.clone(), Arc::clone(&roots), home.clone());
+            let cache = Arc::clone(&cache);
             Box::pin(async move {
                 let p: FindProjectParams = decode(params)?;
                 let known = remembered(&service).await?;
@@ -136,7 +142,7 @@ pub(crate) fn project_methods(service: Service, roots: &[String]) -> HashMap<Str
                     if p.text.trim().is_empty() {
                         return listed(&known);
                     }
-                    let disk = scan(&roots);
+                    let disk = cache.get(Instant::now(), || scan(&roots));
                     let cwd = Path::new(&p.cwd);
                     rank(&p.text, cwd, home.as_deref(), &roots, &known, &disk)
                 })
@@ -192,6 +198,25 @@ fn wire(path: &Path, known: Option<&Known>) -> ProjectWire {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         tasks: known.map_or(0, |k| k.tasks),
         last_used: known.map(|k| k.last_used.clone()),
+    }
+}
+
+/// The last scan of the roots and when it was made. A small leaf value, never held
+/// across `.await` (D-030); the scan itself runs outside the lock.
+#[derive(Default)]
+struct ScanCache(Mutex<Option<(Instant, Arc<Vec<PathBuf>>)>>);
+
+impl ScanCache {
+    /// The last scan while it is fresh, else a new one from `scan`.
+    fn get(&self, now: Instant, scan: impl FnOnce() -> Vec<PathBuf>) -> Arc<Vec<PathBuf>> {
+        if let Some((at, disk)) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner)
+            && now.saturating_duration_since(*at) < SCAN_FRESH
+        {
+            return Arc::clone(disk);
+        }
+        let disk = Arc::new(scan());
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, Arc::clone(&disk)));
+        disk
     }
 }
 
@@ -424,6 +449,24 @@ mod tests {
 
     fn words(s: &str) -> Vec<String> {
         fold(s).split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// #206: searches while the user types reuse one scan; after [`SCAN_FRESH`] the
+    /// roots are read again.
+    #[test]
+    fn a_fresh_scan_is_reused() {
+        let cache = super::ScanCache::default();
+        let scans = std::cell::Cell::new(0);
+        let scan = || {
+            scans.set(scans.get() + 1);
+            vec![PathBuf::from("/p")]
+        };
+        let t0 = std::time::Instant::now();
+        assert_eq!(*cache.get(t0, scan), [PathBuf::from("/p")]);
+        let _again = cache.get(t0 + super::SCAN_FRESH / 2, scan);
+        assert_eq!(scans.get(), 1, "reused while fresh");
+        let _later = cache.get(t0 + super::SCAN_FRESH, scan);
+        assert_eq!(scans.get(), 2, "read again once stale");
     }
 
     #[test]
