@@ -86,7 +86,11 @@ well, keep strong models for hard work, keep every CLI with quota busy in parall
 within its limits, stop a looping or stalled attempt early, and keep your own turns \
 short. A task with started_by user is the \
 user's own request: help it along, never cancel it, and leave refusing its requests to \
-the user. You cannot change permissions, rules or budgets. Answer a digest without user messages in at most three short \
+the user. You never touch the user's files yourself: only tasks change code. A task \
+with workspace folder works in the user's folder itself: its work is already there, \
+there is nothing to merge, and `openchef undo <task>` puts the folder back; a git task \
+works on its own branch until it is merged. Offer only what your tools or a task can \
+do. You cannot change permissions, rules or budgets. Answer a digest without user messages in at most three short \
 lines: what you see and what you did. Be brief.";
 
 /// What Chef needs from the daemon. The daemon implements it over the service, the
@@ -1240,6 +1244,7 @@ pub(crate) fn task_view(
     serde_json::json!({
         "task": t.id.to_string(),
         "started_by": if started_by_chef(&d.chef) { "chef" } else { "user" },
+        "workspace": t.workspace.to_string(),
         "status": t.status.to_string(),
         "reason": t.reason,
         "step": step,
@@ -3530,6 +3535,7 @@ pub(crate) mod tests {
         let detail = d.s.get(&d.task.id).await.unwrap();
         let view = super::task_view(&detail, &[], time::OffsetDateTime::now_utc());
         assert_eq!(view["started_by"], "user");
+        assert_eq!(view["workspace"], "folder", "#313: Chef sees a folder task");
         let ghost = d
             .hands
             .act(
