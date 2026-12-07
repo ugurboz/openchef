@@ -60,6 +60,20 @@ pub trait Router: Send + Sync {
             .ok_or_else(|| format!("no agent named {name}"))
     }
 
+    /// The agent for `task`'s step among those of `runtime` (Chef's `reassign` by
+    /// runtime, D-069), under the task's pin and the rules [`Router::route`] applies.
+    ///
+    /// # Errors
+    ///
+    /// [`NoAgent`] when no agent of `runtime` may take the step now.
+    fn route_runtime(&self, task: &Task, _step: &Step, runtime: &str) -> Result<Agent, NoAgent> {
+        Err(NoAgent {
+            resume_at: None,
+            reason: format!("no {runtime} agent can be picked for task {}", task.id),
+            quota: false,
+        })
+    }
+
     /// An agent independent of the work it judges (reviewer, plan critic, arbiter,
     /// §7.5): its runtime is none of `avoid.runtimes` and its pool none of
     /// `avoid.pools`. A task's pin does not apply.
@@ -177,6 +191,29 @@ impl Router for Ordered {
 
     fn agent_named(&self, name: &str) -> Option<Agent> {
         self.agents.iter().find(|a| a.name == name).cloned()
+    }
+
+    fn route_runtime(&self, task: &Task, step: &Step, runtime: &str) -> Result<Agent, NoAgent> {
+        let only = Self {
+            agents: self
+                .agents
+                .iter()
+                .filter(|a| a.runtime == runtime)
+                .cloned()
+                .collect(),
+            cooldown: self.cooldown.clone(),
+        };
+        if only.agents.is_empty() {
+            return Err(NoAgent {
+                resume_at: None,
+                reason: format!("no {runtime} agent is configured"),
+                quota: false,
+            });
+        }
+        only.route(task, step, &[]).map_err(|e| NoAgent {
+            reason: format!("no {runtime} agent: {}", e.reason),
+            ..e
+        })
     }
 
     fn route_independent(

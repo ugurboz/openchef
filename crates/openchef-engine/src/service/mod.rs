@@ -250,6 +250,9 @@ struct Inner {
     store: Store,
     engine: Engine,
     events: Arc<EventLog>,
+    /// The engine's sink: the tap, then the event log. Status changes made here go
+    /// through it as the engine's do, so the daemon's taps see them (#245).
+    sink: Arc<dyn Sink>,
     now: Option<Clock>,
     sandbox_check: Option<SandboxCheck>,
     default_permissions: Option<DefaultPermissions>,
@@ -342,12 +345,14 @@ impl Service {
         };
         let now = cfg.now.clone();
         let store = cfg.store.clone();
+        let sink = cfg.sink.clone();
         let engine = Engine::new(cfg)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 store,
                 engine,
                 events,
+                sink,
                 now,
                 default_permissions: deps.default_permissions,
                 approval_timeout: deps
@@ -939,6 +944,39 @@ impl Service {
         Ok(())
     }
 
+    /// The agent of `runtime` the router picks now for `attempt`'s step, for Chef's
+    /// `reassign` by runtime (D-069).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an unknown attempt or step, or with the router's reason
+    /// when no agent of `runtime` may take the step.
+    pub async fn route_runtime(
+        &self,
+        task: &TaskId,
+        attempt: i64,
+        runtime: &str,
+    ) -> Result<String, Error> {
+        let attempts = self.inner.store.attempts(task).await?;
+        let a = attempts
+            .iter()
+            .find(|a| a.id == attempt)
+            .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
+        let t = self.inner.store.task(task).await?;
+        let steps = self.inner.store.steps(task).await?;
+        let step = steps
+            .iter()
+            .find(|s| s.index == a.step_index)
+            .ok_or_else(|| Error::Invalid(format!("attempt {attempt} has no step")))?;
+        self.inner
+            .engine
+            .cfg
+            .router
+            .route_runtime(&t, step, runtime)
+            .map(|agent| agent.name)
+            .map_err(|e| Error::Invalid(e.reason))
+    }
+
     /// Records what Chef did to a task and why, for `status`, the report and the
     /// task's viewers (D-046). The event goes out even when the record fails.
     ///
@@ -1170,7 +1208,7 @@ impl Inner {
         let mut ev = Event::new(id, self.now(), EventKind::TaskStatus);
         ev.status = Some(status.to_string());
         ev.message = (!message.is_empty()).then(|| message.to_owned());
-        self.events.publish(ev);
+        self.sink.publish(ev);
     }
 
     /// Where a request works (D-049): a git repository, or a folder outside any, which
@@ -1389,10 +1427,11 @@ impl Inner {
                     ev.message = Some(format!("automatic approval failed: {e}"));
                     inner.events.publish(ev);
                 }
-            } else if t.status == TaskStatus::Running && ok && !stopped {
-                // A retry landed while this run was still cleaning up: its drive was a
-                // no-op, so run again. A failed run is not restarted here, or a
-                // persistent error would spin; the next start recovers it.
+            } else if t.status.is_active() && ok && !stopped {
+                // A retry or approval landed while this run was still cleaning up: its
+                // drive was a no-op, so run again. A pipeline without a plan is retried
+                // to planning, not running (#269). A failed run is not restarted here,
+                // or a persistent error would spin; the next start recovers it.
                 inner.drive(&id);
             }
         }));

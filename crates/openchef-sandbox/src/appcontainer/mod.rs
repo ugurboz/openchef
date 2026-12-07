@@ -535,6 +535,7 @@ mod tests {
             writable: vec![home.clone()],
             readable: Vec::new(),
             private: vec![home.join(".openchef").join("state.db")],
+            protected: Vec::new(),
         };
         assert!(
             grants(&p).is_err(),
@@ -582,6 +583,7 @@ mod tests {
             writable,
             readable,
             private: Vec::new(),
+            protected: Vec::new(),
         };
         assert!(
             refuse_links(&policy(vec![ws.clone()], vec![ws.join("sub").join("x")])).is_ok(),

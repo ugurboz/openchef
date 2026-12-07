@@ -73,8 +73,9 @@ and tell the user. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \
-message, restart or reassign a running implementer attempt, cancel a task you \
-started, edit a plan awaiting approval, notify the user, and nominate your successor; use them only \
+message, restart or reassign a running implementer attempt (to an agent, or to a \
+runtime and the router picks), cancel a task you started, edit a plan awaiting \
+approval, notify the user, and nominate your successor; use them only \
 when clearly needed and give a one-sentence reason. The office runs on a fixed quota \
 budget: when it is spent all work stops, and every wasted turn is time taken from the \
 user's work. Use quota perfectly: give each task to the cheapest agent that can do it \
@@ -1665,6 +1666,7 @@ struct Args {
     task: Option<String>,
     plan: Option<String>,
     agent: Option<String>,
+    runtime: Option<String>,
     text: Option<String>,
     reason: Option<String>,
     conversation: Option<i64>,
@@ -2259,7 +2261,7 @@ async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, St
         }
         _ => {
             let why = text_of(tool, "reason", a.reason.as_deref())?;
-            let agent = a.agent.clone().ok_or("reassign needs an agent")?;
+            let agent = reassign_to(s, &id, attempt, a).await?;
             let note = format!("to {agent}: {why}");
             (
                 openchef_engine::Order::Reassign { agent, reason: why },
@@ -2275,6 +2277,26 @@ async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, St
             .await,
     );
     Ok(format!("attempt {attempt}: {tool} sent"))
+}
+
+/// The agent `reassign` moves the attempt to: the named `agent`, or the router's pick
+/// among `runtime`'s agents (D-069); exactly one of the two.
+async fn reassign_to(
+    s: &Service,
+    id: &openchef_core::TaskId,
+    attempt: i64,
+    a: &Args,
+) -> Result<String, String> {
+    match (&a.agent, &a.runtime) {
+        (Some(agent), None) => Ok(agent.clone()),
+        (None, Some(runtime)) => {
+            let runtime: openchef_config::Runtime = runtime.parse().map_err(|e| format!("{e}"))?;
+            s.route_runtime(id, attempt, runtime.as_str())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        _ => Err("reassign needs exactly one of agent or runtime".to_owned()),
+    }
 }
 
 /// `edit_plan`: the planner's validation applies.
@@ -4111,6 +4133,47 @@ pub(crate) mod tests {
                 "chef cancel"
             ],
             "stored for status"
+        );
+        d.close().await;
+    }
+
+    /// D-069: `reassign` takes exactly one of `agent` or `runtime`; by runtime the router
+    /// picks, and a runtime with no agent that fits is refused with the router's reason.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reassign_takes_an_agent_or_a_runtime() {
+        use serde_json::json;
+        let d = Desk::open().await;
+        let task = d.task.id.to_string();
+        let attempt = d.running_attempt().await;
+        let refusals = [
+            (json!({}), "exactly one of agent or runtime"),
+            (
+                json!({"agent": "opus", "runtime": "claude"}),
+                "exactly one of agent or runtime",
+            ),
+            (json!({"runtime": "gemini"}), "gemini"),
+            (json!({"runtime": "codex"}), "no codex agent"),
+        ];
+        for (form, why) in refusals {
+            let mut args = json!({"task": task, "attempt": attempt, "reason": "stuck"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(form.as_object().unwrap().clone());
+            let out = d.hands.act("reassign", args).await;
+            assert!(out.refused && out.text.contains(why), "{form}: {out:?}");
+        }
+        let moved = d
+            .hands
+            .act(
+                "reassign",
+                json!({"task": task, "attempt": attempt, "runtime": "claude", "reason": "stuck"}),
+            )
+            .await;
+        assert!(!moved.refused, "{moved:?}");
+        assert_eq!(
+            d.actions().await.last().unwrap(),
+            &format!("reassign: attempt {attempt}: to opus: stuck"),
+            "the router's pick is recorded"
         );
         d.close().await;
     }

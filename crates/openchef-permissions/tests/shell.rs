@@ -62,6 +62,22 @@ const KNOWN: &[(&str, &str)] = &[
         "select x in a; do rm; done",
         "fail closed: brush-parser has no `select`",
     ),
+    (
+        r#"sh -c 'sh -c "sh -c \"sh -c rm\""'"#,
+        "Rust correct: the shell drops an escape's backslash, so the innermost script is `rm`",
+    ),
+    (
+        r"ls a\ b",
+        "Rust correct: the shell drops an escape's backslash",
+    ),
+    (
+        r#"echo "a\"b""#,
+        "Rust correct: the shell drops an escape's backslash",
+    ),
+    (
+        "env -S 'rm x'",
+        "Rust correct: env -S splits its string into the command it runs",
+    ),
 ];
 
 #[test]

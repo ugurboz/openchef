@@ -72,6 +72,7 @@ fn policy(f: &Fixture) -> Policy {
         writable: vec![f.ws.clone(), f.tmp.clone()],
         readable: vec![f.tools.clone()],
         private: vec![f.state.clone()],
+        protected: Vec::new(),
     }
 }
 

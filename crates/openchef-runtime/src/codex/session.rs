@@ -135,7 +135,7 @@ pub(crate) struct Actor {
 /// The handle the engine holds.
 pub struct CodexSession {
     session: SessionRef,
-    tx: mpsc::UnboundedSender<Cmd>,
+    tx: mpsc::Sender<Cmd>,
 }
 
 impl std::fmt::Debug for CodexSession {
@@ -301,7 +301,7 @@ impl CodexSession {
             drop(actor.shutdown().await);
             return Err(e);
         }
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
         drop(tokio::spawn(actor.run(rx, notifications)));
         Ok(Self { session, tx })
@@ -323,6 +323,7 @@ impl CodexSession {
                 cancel,
                 reply,
             })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
@@ -331,13 +332,14 @@ impl CodexSession {
         let (reply, result) = oneshot::channel();
         self.tx
             .send(Cmd::Interrupt { reply })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
     pub(crate) async fn close(self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
-        if self.tx.send(Cmd::Close { reply }).is_err() {
+        if self.tx.send(Cmd::Close { reply }).await.is_err() {
             return Ok(());
         }
         result.await.unwrap_or(Ok(()))
@@ -473,11 +475,7 @@ impl Actor {
         Ok(())
     }
 
-    async fn run(
-        mut self,
-        mut cmds: mpsc::UnboundedReceiver<Cmd>,
-        mut notifications: Notifications,
-    ) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>, mut notifications: Notifications) {
         let mut stream_open = true;
         loop {
             tokio::select! {
