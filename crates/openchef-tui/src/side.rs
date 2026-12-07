@@ -35,12 +35,19 @@ fn parse_time(text: Option<&str>) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(text?, &time::format_description::well_known::Rfc3339).ok()
 }
 
-/// `5h`, `7d` or the window's own name, three columns wide.
-fn window_label(name: &str) -> String {
-    match name {
-        "five_hour" => "5h".to_owned(),
-        "weekly" | "seven_day" => "7d".to_owned(),
-        other => other.chars().take(3).collect(),
+/// A window's label, at most two columns so a space always parts it from the bar:
+/// `5h`, `7d`, a length (`1d`, `9h`), `mo` from four weeks up (Codex Plus reports a
+/// 30-day window), or the first letters of an unknown window without a length.
+fn window_label(w: &openchef_quota::Window) -> String {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    match (w.name.as_str(), w.duration.map(|d| d.as_secs())) {
+        ("five_hour", _) => "5h".to_owned(),
+        ("weekly" | "seven_day", _) => "7d".to_owned(),
+        (_, Some(s)) if s >= 28 * DAY => "mo".to_owned(),
+        (_, Some(s)) if (DAY..10 * DAY).contains(&s) => format!("{}d", s / DAY),
+        (_, Some(s)) if (HOUR..10 * HOUR).contains(&s) => format!("{}h", s / HOUR),
+        (name, _) => name.chars().take(2).collect(),
     }
 }
 
@@ -112,10 +119,7 @@ pub fn quota_lines(p: &PoolQuota, now: Option<OffsetDateTime>, chef: bool) -> Ve
             };
             let mut spans = vec![
                 Span::raw(format!("{mark}{who:<7} ")),
-                Span::styled(
-                    format!("{:<3}", window_label(&w.name)),
-                    Style::new().fg(DIM),
-                ),
+                Span::styled(format!("{:<3}", window_label(w)), Style::new().fg(DIM)),
             ];
             spans.extend(bar(w.utilization, reserve));
             spans.push(Span::styled(percent, usage_style(w.utilization)));
