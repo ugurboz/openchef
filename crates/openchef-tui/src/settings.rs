@@ -12,6 +12,9 @@ use crate::app::{App, Cmd, Modal};
 
 /// The highest reserve `/settings` offers: the configuration refuses half or more.
 const RESERVE_MAX: u32 = 49;
+/// The longest overrule window `/settings` offers: a hold of more than a few seconds
+/// only slows Chef down (D-068).
+const OVERRULE_MAX: u32 = 10;
 /// The label `openchef init` uses too (R7.O5): keep the two the same.
 pub const RESERVE_LABEL: &str = "Chef's reserve — the share of Chef's CLI quota kept for Chef";
 
@@ -26,6 +29,8 @@ enum Row {
     Merge,
     Reserve,
     SpareBelow,
+    /// `[chef] overrule_window` (D-068).
+    Overrule,
     /// Read-only: only `/sandbox` changes it, after a confirmation (D-067).
     Sandbox,
 }
@@ -38,6 +43,7 @@ fn rows(c: &ConfigWire) -> Vec<Row> {
         Row::Merge,
         Row::Reserve,
         Row::SpareBelow,
+        Row::Overrule,
         Row::Sandbox,
     ]);
     rows
@@ -77,6 +83,12 @@ fn shown(c: &ConfigWire, row: Row) -> (String, String) {
             "Workers ease off Chef's CLI below".into(),
             format!("{} % left", c.spare_below_percent),
         ),
+        Row::Overrule => ("Time to stop what Chef allows".into(), {
+            match c.overrule_window {
+                0 => "off".into(),
+                s => format!("{s} s"),
+            }
+        }),
         Row::Sandbox => (
             "New tasks run in".into(),
             format!(
@@ -106,6 +118,7 @@ fn change(c: &mut ConfigWire, row: Row, forward: bool) {
         }
         Row::Reserve => c.reserve_percent = stepped(c.reserve_percent, step, RESERVE_MAX),
         Row::SpareBelow => c.spare_below_percent = stepped(c.spare_below_percent, 5 * step, 100),
+        Row::Overrule => c.overrule_window = stepped(c.overrule_window, step, OVERRULE_MAX),
     }
 }
 

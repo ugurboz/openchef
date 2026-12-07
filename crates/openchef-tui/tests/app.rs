@@ -1831,7 +1831,8 @@ fn office_config() -> openchef_api::ConfigWire {
         "reserve_percent": 20,
         "spare_below_percent": 40,
         "auto_start": false,
-        "merge": "auto"
+        "merge": "auto",
+        "overrule_window": 2
     }))
     .unwrap()
 }
@@ -1906,7 +1907,28 @@ fn the_settings_screen_edits_and_saves_config() {
         [Cmd::SetConfig(_)]
     ));
 
+    // D-068's window: seconds, `off` at 0, at most a few seconds.
+    app.update(key(KeyCode::Down)); // spare below
+    app.update(key(KeyCode::Down)); // overrule window
     for _ in 0..3 {
+        app.update(key(KeyCode::Left));
+    }
+    assert!(screen(&app, 100, 24).contains(" off "), "0 is off");
+    let cmds = app.update(key(KeyCode::Enter));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::SetConfig(c)] if c.overrule_window == 0),
+        "{cmds:?}"
+    );
+    for _ in 0..40 {
+        app.update(key(KeyCode::Right));
+    }
+    let cmds = app.update(key(KeyCode::Enter));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::SetConfig(c)] if c.overrule_window == 10),
+        "{cmds:?}"
+    );
+
+    for _ in 0..5 {
         app.update(key(KeyCode::Up)); // Chef's model
     }
     assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::GetSettings]);
