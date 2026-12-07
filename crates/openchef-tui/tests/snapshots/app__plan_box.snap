@@ -5,7 +5,7 @@ expression: "screen(&app, 100, 24)"
  ◉ OpenChef                                                                     ● 1 task · 0 agents
  task aaaaaaaaa1                                                │ Quota
 ⏸ awaiting_approval  pipeline, team, high importance            │ reading…
-/plan to review the plan  openchef/aaaaaaaaa1  steps 1/2  debate│
+/plan to review the plan  openchef/aaaaaaaaa1  steps 1/2  debat…│
 add rate limiting┌ plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later ──┐
 waiting for event│ Rate limiting                                                  │rate limiting
                  │                                                                │r but finished
