@@ -193,6 +193,26 @@ mod tests {
     }
 
     #[test]
+    fn rules_never_name_a_windows_shell() {
+        // D-072: a plain `powershell -Command` script is split like `sh -c`; any other
+        // use of the interpreter is a run-time command, so no rule allows it wholesale.
+        let ps = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
+        assert_eq!(
+            rules_for(&bash(&format!(
+                "{ps} -Command 'npm install x; Get-Content a.txt'"
+            ))),
+            ["Bash(npm install:*)"]
+        );
+        for c in [
+            format!("{ps} -Command '$x = Get-Content a.txt'"),
+            format!("{ps} -EncodedCommand ZQBjAGgAbwA="),
+            "cmd.exe /c type a.txt".to_owned(),
+        ] {
+            assert!(rules_for(&bash(&c)).is_empty(), "{c}");
+        }
+    }
+
+    #[test]
     fn rules_for_other_tools() {
         let tool = |t: &str, paths: &[&str], url: Option<&str>| Request {
             tool: t.into(),
