@@ -1777,6 +1777,35 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the status line always shows the mode. A sandboxed task on a
   machine that cannot sandbox is still refused, never run on the host (§21.3).
 
+## D-068 — Overruling Chef: the user's decision wins while Chef decides; on the host, a short hold
+*2026-12-06 · maintainer decision (#107, item 5)*
+
+- **Context:** R7.C3 lets the user overrule "a pending or a just-made decision" of Chef
+  while the call has not run. Chef settles requests in a moment, so a just-made "allow"
+  has usually run before anyone sees it, and the request box skipped the requests Chef
+  was still deciding. What overruling means depends on the task's mode (D-067).
+- **Decision:** **sandboxed task:** the request box and `/approvals` also show the
+  requests Chef is still deciding, labelled "Chef is deciding". The user may decide one
+  first and their decision wins; Chef's later decision finds it settled, is not refused
+  and is recorded as `chef_action: … superseded by the user`. A decision Chef has made
+  is final. **Normal (host) task:** when Chef **allows** a request and a TUI shows the
+  task's folder, the request stays pending for `[chef] overrule_window` seconds
+  (default **2**, `0` turns it off). The TUI shows a timed box, `Chef allowed: <request>
+  — <Chef's reason>` with `1. Let it run (Ns)` / `2. Stop`. When the time runs out, or on
+  `1`, the request runs as Chef decided; on `2` it is denied with the reason "the user
+  overruled Chef", Chef's action is recorded as overruled, and Chef's next digest says
+  so (the overrule itself starts no turn). Nothing is held when Chef denies (the safe
+  side), when no TUI shows the folder, or for an unattended task.
+- **"A TUI shows the folder":** a connection holds `approval/watch {dir}` for that
+  project (the repository or folder of `dir`, as a task's `repo_root`); the daemon
+  counts these watches per connection and drops one when its connection closes. It is
+  never guessed from polling. A CLI that follows a task's events has no box to stop
+  anything with, so its `task/watch` does not count.
+- **Consequences:** a held request is pending in the store, with `held_until` and Chef's
+  reason in `answer` on `approval/list`, and only in the running daemon: a daemon that
+  stops during the hold leaves it pending, and the next start expires it as any other.
+  Chef cannot decide a held request again. `/settings` may later edit the window.
+
 ## D-069 — Chef's `reassign` takes an agent or a runtime
 *2026-12-06 · maintainer decision (#107 item 6)*
 
@@ -1790,3 +1819,44 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the router's reason. Neither or both is refused with a clear message.
 - **Consequences:** the router gains `route_runtime`; the recorded `chef_action` names
   the agent the router chose.
+
+## D-070 — `chat/send` carries the user's choices; Chef's `start_task` uses them
+*2026-12-07 · maintainer decision (#147)*
+
+- **Context:** plain text in the TUI goes to Chef (#241), so `/mode`, `ctrl+t`,
+  `/agent`, `/importance` and `/permissions` reached only `/run`. Work Chef started from
+  a message ignored them.
+- **Decision:** `chat/send` takes the same optional fields as `/run` on its object
+  (`agent`, `mode`, `importance`, `permissionMode`; `ChatChoices` beside
+  `ChatSendParams`), checked against their vocabularies before the message is recorded.
+  The daemon keeps the **latest** choices per conversation in memory; a message with
+  none forgets them. Chef's `start_task` in that conversation applies them over its own
+  arguments: the agent pin, importance and permission mode for any task, the workspace
+  mode for pipelines only (as `/mode`; a run is never team). Chef sees them above the
+  message in its prompt and picks an agent only when the user pinned none.
+- **Consequences:** kept per conversation, not per message: a later `start_task`
+  answering an older message uses the user's current choices, which is what they see
+  in the TUI. Not stored: after a daemon restart Chef no longer holds the pending
+  message either, and the next message brings the choices again. Old clients send none
+  and keep today's behaviour.
+
+## D-071 — `config/reload`: `/settings` values apply without a restart
+*2026-12-07 · maintainer decision (#148)*
+
+- **Context:** `/settings` writes `config.toml` through `config/set`, but the daemon read
+  the file only when it started, so a saved pool limit or Chef policy waited for
+  `openchef daemon stop`.
+- **Decision:** `config/reload` re-reads and validates the file; an invalid file changes
+  nothing and returns the error. The values that apply live are every pool's
+  `max_concurrent`, `[chef]` (`reserve`, `spare_below`, `auto_start`, `merge`,
+  `heartbeat`, `stall_after`), `[models]` (replacing the `/model` pins only when the
+  file's tables changed) and `[sandbox] default` (already read at each task start,
+  D-067). The router swaps the configuration it reads, a pointer behind a leaf lock
+  like its pins (D-030); Chef's actor takes its new `[chef]` values as a command, and
+  Chef's tools ask it for `auto_start` and `merge`. The answer lists the dotted keys
+  that took effect (`live`) and those that differ from the file but need a restart
+  (`restart`): pools, agents, routing, quota probes and budgets, `decide_within`,
+  workspace roots and the rest.
+- **Consequences:** running tasks keep going and keep their slots; new limits apply to
+  the next routing decision. The quota monitor's probes and budgets stay restart-only
+  until a user needs them live.

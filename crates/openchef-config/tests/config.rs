@@ -517,6 +517,23 @@ fn chef_settings() {
     }
 }
 
+/// D-068: `[chef] overrule_window`: 2 s by default, `0` turns it off, round trip.
+#[test]
+fn chef_overrule_window() {
+    assert_eq!(Config::parse(VALID).unwrap().chef.overrule_window, 2);
+    for (value, want) in [("0", 0), ("5", 5)] {
+        let cfg = Config::parse(&format!("{VALID}[chef]\noverrule_window = {value}\n")).unwrap();
+        assert_eq!(cfg.chef.overrule_window, want, "{value}");
+        let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+        assert_eq!(again.chef, cfg.chef, "round trip");
+    }
+    let bad = Config::parse(&format!("{VALID}[chef]\noverrule_window = -1\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["chef.overrule_window: must be a non-negative integer"]
+    );
+}
+
 /// R7.O2: `[chef] auto_start` and `merge`: defaults, overrides, validation, round trip.
 #[test]
 fn chef_office_settings() {

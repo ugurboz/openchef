@@ -5,8 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use openchef_core::{Approval, ApprovalKind, ApprovalStatus, DecidedBy, Decision, TaskId};
+use openchef_core::{Approval, ApprovalKind, ApprovalStatus, DecidedBy, Decision, Task, TaskId};
 use openchef_store::{ApprovalFilter, NewApproval};
+use time::OffsetDateTime;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -18,6 +19,21 @@ const RESTART_REASON: &str = "The daemon restarted while this request was waitin
 
 /// Shows the user a desktop notification: title, body. Best effort, never blocks.
 pub type Notify = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// How long the user may stop a request Chef allows on `task`; zero holds nothing
+/// (D-068).
+pub type OverruleWindow = Arc<dyn Fn(&Task) -> Duration + Send + Sync>;
+
+/// What the agent is told, and the request records, when the user stops a request Chef
+/// allowed (D-068).
+pub const OVERRULED: &str = "the user overruled Chef";
+
+/// A request Chef allowed, held for the user until `until` (D-068).
+pub(super) struct Held {
+    until: OffsetDateTime,
+    /// Chef's answer, written when the hold ends and the request runs.
+    answer: Option<String>,
+}
 
 /// One thing an agent wants from the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,17 +204,127 @@ impl Service {
             answer,
             decided_by: by,
         };
-        if by != DecidedBy::Chef {
-            return self.settle(id, d).await;
-        }
         let announcing = self.inner.announce.lock().await;
+        if by != DecidedBy::Chef {
+            let ends_hold = matches!(status, ApprovalStatus::Allowed | ApprovalStatus::Denied);
+            let held = ends_hold
+                .then(|| self.inner.state().held.remove(&id))
+                .flatten();
+            return match held {
+                Some(h) => self.end_hold(id, h, d, announcing).await,
+                None => self.settle_locked(id, d, announcing).await,
+            };
+        }
         let a = self.inner.store.approval(id).await?;
         if !a.chef {
             return Err(Error::Invalid(format!(
                 "request {id} is not Chef's to decide: the user decides it"
             )));
         }
+        if self.inner.state().held.contains_key(&id) {
+            // Chef's decision is made; only the user can change it now.
+            return Err(Error::Settled {
+                id,
+                status: ApprovalStatus::Allowed,
+            });
+        }
+        if status == ApprovalStatus::Allowed {
+            let window = self.overrule_window(&a.task_id).await?;
+            if !window.is_zero() {
+                return Ok(self.hold(a, d.answer, window));
+            }
+        }
         self.settle_locked(id, d, announcing).await
+    }
+
+    /// Sets how long the user may stop what Chef allows (D-068). The composition root
+    /// calls it once; a second call keeps the first.
+    pub fn set_overrule_window(&self, window: OverruleWindow) {
+        // Only the composition root sets it, once.
+        let _first = self.inner.overrule.set(window);
+    }
+
+    async fn overrule_window(&self, task: &TaskId) -> Result<Duration, Error> {
+        let Some(window) = self.inner.overrule.get() else {
+            return Ok(Duration::ZERO);
+        };
+        Ok(window(&self.inner.store.task(task).await?))
+    }
+
+    /// Holds Chef's "allow" for `window` (D-068): the request stays pending, and runs
+    /// when the window ends unless the user stops it first. Returns it as the user
+    /// sees it meanwhile.
+    fn hold(&self, mut a: Approval, answer: Option<String>, window: Duration) -> Approval {
+        let until = self.inner.now() + window;
+        let held = Held {
+            until,
+            answer: answer.clone(),
+        };
+        drop(self.inner.state().held.insert(a.id, held));
+        let (s, id) = (self.clone(), a.id);
+        drop(self.inner.tracker.spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(window) => s.release_held(id).await,
+                () = s.inner.life.cancelled() => {}
+            }
+        }));
+        a.held_until = Some(until);
+        a.answer = answer;
+        a
+    }
+
+    /// The window ended: what Chef allowed runs, unless the user acted meanwhile.
+    async fn release_held(&self, id: i64) {
+        let announcing = self.inner.announce.lock().await;
+        let Some(h) = self.inner.state().held.remove(&id) else {
+            return;
+        };
+        let d = Decision {
+            status: ApprovalStatus::Allowed,
+            answer: h.answer,
+            decided_by: DecidedBy::Chef,
+        };
+        // Settled meanwhile (expired, withdrawn) needs nothing; after a store failure
+        // the request stays pending and expires as any other.
+        let _settled = self.settle_locked(id, d, announcing).await;
+    }
+
+    /// The user answered a held request: "allow" runs it now as Chef decided, "deny"
+    /// overrules Chef, which its record and its next digest show (D-068).
+    async fn end_hold(
+        &self,
+        id: i64,
+        h: Held,
+        d: Decision,
+        announcing: tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<Approval, Error> {
+        if d.status == ApprovalStatus::Allowed {
+            let run = Decision {
+                answer: h.answer,
+                decided_by: DecidedBy::Chef,
+                ..d
+            };
+            return self.settle_locked(id, run, announcing).await;
+        }
+        let answer = match d.answer {
+            Some(text) => format!("{OVERRULED}: {text}"),
+            None => OVERRULED.to_owned(),
+        };
+        let overruled = Decision {
+            answer: Some(answer),
+            ..d
+        };
+        let got = self.settle_locked(id, overruled, announcing).await?;
+        let why = h.answer.as_deref().unwrap_or_default();
+        let why = why.strip_prefix("Chef: ").unwrap_or(why);
+        self.chef_action(
+            &got.task_id,
+            "chef",
+            "approve",
+            &format!("request {id}: {why}; overruled by the user"),
+        )
+        .await?;
+        Ok(got)
     }
 
     /// Every request now waiting for Chef goes to the user at once: Chef was turned
@@ -215,6 +341,9 @@ impl Service {
     /// Store failures.
     pub async fn hand_over(&self, id: i64) -> Result<(), Error> {
         let _announcing = self.inner.announce.lock().await;
+        if self.inner.state().held.contains_key(&id) {
+            return Ok(()); // Chef decided in time; the hold settles it (D-068)
+        }
         if let Some(released) = self.inner.store.release_chef(id).await? {
             self.inner
                 .approval_event(EventKind::ApprovalRequested, &released);
@@ -247,6 +376,7 @@ impl Service {
             Err(openchef_store::Error::Domain(e)) => return Err(Error::Invalid(e.to_string())),
             Err(e) => return Err(e.into()),
         };
+        drop(self.inner.state().held.remove(&id)); // settled: nothing is held any more
         if let Some(tx) = self.inner.state().waiting.remove(&id) {
             // The waiter may have stopped waiting at this moment; it then reads the store.
             let _sent = tx.send(got.clone());
@@ -386,7 +516,15 @@ impl Service {
     ///
     /// When the store fails.
     pub async fn approvals(&self, f: ApprovalFilter) -> Result<Vec<Approval>, Error> {
-        Ok(self.inner.store.approvals(f).await?)
+        let mut list = self.inner.store.approvals(f).await?;
+        let state = self.inner.state();
+        for a in &mut list {
+            if let Some(h) = state.held.get(&a.id) {
+                a.held_until = Some(h.until);
+                a.answer.clone_from(&h.answer);
+            }
+        }
+        Ok(list)
     }
 
     /// Settles requests a previous daemon left pending: nobody waits for them.
