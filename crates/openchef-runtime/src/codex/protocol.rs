@@ -11,8 +11,6 @@ use time::OffsetDateTime;
 
 use crate::{Failure, FailureKind, QuotaSignal, QuotaWindow, ToolCall, ToolResult, Usage};
 
-const MAX_TOOL_OUTPUT: usize = 4 << 10;
-
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct Id {
     #[serde(default)]
@@ -148,7 +146,7 @@ impl ThreadItem {
             "commandExecution" => Some(ToolResult {
                 id: self.id.clone(),
                 is_error: not_completed || self.exit_code.is_some_and(|c| c != 0),
-                output: truncate(self.aggregated_output.as_deref().unwrap_or("")),
+                output: crate::event::clip_output(self.aggregated_output.as_deref().unwrap_or("")),
             }),
             "fileChange" | "mcpToolCall" => Some(ToolResult {
                 id: self.id.clone(),
@@ -158,21 +156,6 @@ impl ThreadItem {
             _ => None,
         }
     }
-}
-
-fn truncate(s: &str) -> String {
-    if s.len() <= MAX_TOOL_OUTPUT {
-        return s.to_owned();
-    }
-    let half = MAX_TOOL_OUTPUT / 2;
-    let head_end = (0..=half)
-        .rev()
-        .find(|i| s.is_char_boundary(*i))
-        .unwrap_or(0);
-    let tail_start = (s.len() - half..s.len())
-        .find(|i| s.is_char_boundary(*i))
-        .unwrap_or(s.len());
-    format!("{}\n…\n{}", &s[..head_end], &s[tail_start..])
 }
 
 #[derive(Debug, Default, Deserialize)]

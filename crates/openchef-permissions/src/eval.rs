@@ -11,6 +11,9 @@ use crate::rule::{is_edit, is_read, within};
 use crate::shell::{Simple, split};
 use crate::{Error, Policy, Rule, pathguard};
 
+/// The rule name of a command line that only reads and prints (D-056).
+pub(crate) const READ_ONLY: &str = "read-only command";
+
 /// The evaluator's answer, from most to least permissive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Decision {
@@ -86,10 +89,25 @@ pub struct Request {
     pub url: Option<String>,
 }
 
+/// Where an agent may work without asking (D-049).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    /// A git task: inside its worktree; edits elsewhere are refused, reads ask.
+    #[default]
+    Workspace,
+    /// A folder task: anywhere, but system paths, and outside its folder the files that
+    /// run code or hold secrets, ask.
+    Anywhere,
+    /// A sandboxed folder task: the sandbox bounds where it reaches, so those paths do
+    /// not ask; the user's rules and the mode still do.
+    Sandboxed,
+}
+
 /// Decides requests for one workspace.
 #[derive(Debug, Clone)]
 pub struct Evaluator {
     policy: Policy,
+    scope: Scope,
     workspace: PathBuf,
     home: PathBuf,
     /// Directories no agent may read: OpenChef's own state and secrets.
@@ -134,11 +152,19 @@ impl Evaluator {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             policy,
+            scope: Scope::Workspace,
             workspace: workspace.components().collect(),
             home: home.to_path_buf(),
             private,
             invariant,
         })
+    }
+
+    /// The same evaluator for a task with `scope` (D-049).
+    #[must_use]
+    pub fn with_scope(mut self, scope: Scope) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// The effective permission mode.
@@ -170,7 +196,8 @@ impl Evaluator {
     ///   everything else asks, is denied in dontAsk, and is allowed in bypass.
     fn apply_mode(&self, req: &Request, v: Verdict) -> Verdict {
         let mode = self.policy.mode;
-        let read = is_read(&req.tool);
+        // A command that only reads is a read, in plan mode too (D-056).
+        let read = is_read(&req.tool) || v.rule.as_deref() == Some(READ_ONLY);
         if v.decision == Decision::Deny {
             return v;
         }
@@ -233,17 +260,27 @@ impl Evaluator {
         }
         let mut worst = Verdict::allow();
         let mut allowed_by_rule = true;
+        let mut only_reads = true;
         for s in &cmds {
             match self.simple(s) {
                 Step::Deny(v) => return v,
                 Step::Weigh { verdict, by_rule } => {
                     allowed_by_rule &= by_rule;
+                    only_reads = false;
                     worst = worse(worst, verdict);
                 }
+                Step::Reads(verdict) => worst = worse(worst, verdict),
             }
         }
+        if worst.decision == Decision::Allow && only_reads {
+            return Verdict::by(Decision::Allow, READ_ONLY, "the command only reads");
+        }
         if worst.decision == Decision::Allow && allowed_by_rule {
-            return Verdict::by(Decision::Allow, "allow rules", "every command is allowed");
+            return Verdict::by(
+                Decision::Allow,
+                "allow rules",
+                "every command is allowed or only reads",
+            );
         }
         worst
     }
@@ -251,7 +288,9 @@ impl Evaluator {
     /// One simple command of a line.
     fn simple(&self, s: &Simple) -> Step {
         let matches = |r: &Rule| r.matches_tool("Bash") && r.matches_command(s);
-        if let Some(r) = first(&self.invariant, matches) {
+        // Refusing and asking rules also see the command as the system runs it.
+        let guards = |r: &Rule| r.matches_tool("Bash") && r.guards_command(s);
+        if let Some(r) = first(&self.invariant, guards) {
             return Step::Deny(Verdict::by(
                 Decision::Deny,
                 format!("invariant: {}", r.raw),
@@ -261,7 +300,7 @@ impl Evaluator {
                 ),
             ));
         }
-        if let Some(r) = first(&self.policy.deny, matches) {
+        if let Some(r) = first(&self.policy.deny, guards) {
             return Step::Deny(Verdict::by(
                 Decision::Deny,
                 r.raw.clone(),
@@ -282,7 +321,7 @@ impl Evaluator {
                 return Step::Deny(v);
             }
         }
-        if let Some(r) = first(&self.policy.ask, matches) {
+        if let Some(r) = first(&self.policy.ask, guards) {
             let v = Verdict::by(
                 Decision::Ask,
                 r.raw.clone(),
@@ -293,7 +332,12 @@ impl Evaluator {
                 by_rule: true,
             };
         }
-        if s.dynamic {
+        // A bare `Bash` allow rule allows every command, as in Claude Code (D-056).
+        let any_command = first(&self.policy.allow, |r| {
+            r.matches_tool("Bash") && r.specifier.is_empty()
+        })
+        .is_some();
+        if s.dynamic && !any_command {
             let v = Verdict::new(
                 Decision::Ask,
                 format!("{:?} is only known at run time", s.line()),
@@ -304,6 +348,18 @@ impl Evaluator {
             };
         }
         if first(&self.policy.allow, matches).is_none() {
+            if let Some(reads) = crate::risk::read_only(s) {
+                // Reading and printing never asks (D-056); the files it names still do
+                // when they are outside the workspace or denied.
+                for r in &reads {
+                    let v = self.files("Read", &[self.abs(r)]);
+                    if v.decision == Decision::Deny {
+                        return Step::Deny(v);
+                    }
+                    worst = worse(worst, v);
+                }
+                return Step::Reads(worst);
+            }
             let v = Verdict::new(Decision::Ask, format!("no rule allows {:?}", s.line()));
             return Step::Weigh {
                 verdict: worse(worst, v),
@@ -318,25 +374,31 @@ impl Evaluator {
 
     /// A path a command names, made absolute.
     fn abs(&self, p: &str) -> PathBuf {
-        if let Some(rest) = p.strip_prefix("~/") {
-            return self.home.join(rest);
+        pathguard::absolute(p, &self.workspace, &self.home)
+    }
+
+    /// Why a folder task asks about a path despite working anywhere (D-049): the
+    /// operating system's files, and outside its folder the files that run code or hold
+    /// secrets.
+    fn guarded(&self, resolved: &Path, given: &Path, inside: bool) -> Option<&'static str> {
+        let any = |f: &dyn Fn(&Path) -> bool| f(resolved) || f(given);
+        if any(&|p| crate::system::is_system(p, &self.home)) {
+            return Some("a system path");
         }
-        if cfg!(windows) && (p.starts_with('/') || p.starts_with('\\')) {
-            // Rooted but without a drive (/etc/x in Git Bash, \x in cmd): never inside
-            // the workspace. Resolve it on the workspace's volume so it counts as outside.
-            let volume: PathBuf = self.workspace.components().take(2).collect();
-            return volume.join(p.trim_start_matches(['/', '\\']));
+        if !inside && any(&|p| crate::system::is_sensitive(p, &self.home)) {
+            return Some("outside the folder and runs code or holds secrets");
         }
-        let path = Path::new(p);
-        if path.is_absolute() {
-            path.components().collect()
-        } else {
-            self.workspace.join(path)
-        }
+        None
     }
 
     fn private(&self, p: &Path) -> bool {
         self.private.iter().any(|dir| within(p, dir))
+    }
+
+    /// Whether `p` is a folder that holds OpenChef's own files (the home folder, `/`):
+    /// a recursive read of it reaches them although it names none of them.
+    fn holds_private(&self, p: &Path) -> bool {
+        self.private.iter().any(|dir| within(dir, p))
     }
 
     /// File tools on their paths: invariants, then rules; inside the workspace reads are
@@ -377,7 +439,9 @@ impl Evaluator {
                 format!("OpenChef's own files are off limits: {}", given.display()),
             ));
         }
+        let anywhere = self.scope != Scope::Workspace;
         if is_edit(tool)
+            && (inside || !anywhere)
             && let Some(why) = pathguard::check(&self.workspace, &given).map_err(unchecked)?
         {
             return Err(Verdict::by(Decision::Deny, "invariant: workspace", why));
@@ -404,6 +468,15 @@ impl Evaluator {
                 ));
             }
         }
+        if self.holds_private(&resolved) || self.holds_private(&given) {
+            // Asked, never allowed by a rule, a mode or a sandbox: `ls ~` is harmless,
+            // `grep -r token ~` is not, and only a person can tell them apart.
+            return Ok(Verdict::by(
+                Decision::Ask,
+                "invariant: private",
+                format!("{shown} holds OpenChef's own files"),
+            ));
+        }
         if let Some(r) = first(&self.policy.ask, matcher(&judged)) {
             return Ok(Verdict::by(
                 Decision::Ask,
@@ -414,7 +487,18 @@ impl Evaluator {
         if let Some(r) = first(&self.policy.allow, matcher(&judged)) {
             return Ok(Verdict::by(Decision::Allow, r.raw.clone(), ""));
         }
-        if inside {
+        if anywhere && let Some(what) = self.guarded(&resolved, &given, inside) {
+            // A sandbox bounds what the agent can reach, so these paths need no
+            // question there; every other ask (the user's rules, the mode) stands.
+            if self.scope == Scope::Sandboxed {
+                return Ok(Verdict::new(
+                    Decision::Allow,
+                    format!("{shown} is {what} (the sandbox bounds this folder task)"),
+                ));
+            }
+            return Ok(Verdict::new(Decision::Ask, format!("{shown} is {what}")));
+        }
+        if inside || anywhere {
             Ok(Verdict::allow())
         } else {
             Ok(Verdict::new(
@@ -462,4 +546,6 @@ enum Step {
     Deny(Verdict),
     /// Joins the line's verdict; `by_rule` is false when no allow rule covered it.
     Weigh { verdict: Verdict, by_rule: bool },
+    /// Only reads and prints (D-056); the verdict covers the files it names.
+    Reads(Verdict),
 }

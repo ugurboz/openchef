@@ -33,8 +33,9 @@ const WRITABLE_FIXED: &str = r#"  (literal "/dev/null")
   (regex #"^/private/tmp/claude-[0-9a-f]+-cwd$")
 "#;
 
-/// The profile for a policy with `w` writable, `r` readable and `x` private paths.
-pub(crate) fn profile(w: usize, r: usize, x: usize) -> String {
+/// The profile for a policy with `w` writable, `r` readable, `x` private and `prot`
+/// protected paths.
+pub(crate) fn profile(w: usize, r: usize, x: usize, prot: usize) -> String {
     let rules = |prefix: &str, n: usize| -> String {
         (0..n).fold(String::new(), |mut s, i| {
             // Writing to a String cannot fail.
@@ -48,10 +49,18 @@ pub(crate) fn profile(w: usize, r: usize, x: usize) -> String {
     p.push_str("(deny file-write*)\n(allow file-write*\n");
     p.push_str(&rules("W", w));
     p.push_str(WRITABLE_FIXED);
+    p.push_str(")\n");
+    if prot > 0 {
+        // After the allow, so it wins inside a writable path; `subpath` also denies
+        // creating a protected path that does not exist yet.
+        p.push_str("(deny file-write*\n");
+        p.push_str(&rules("P", prot));
+        p.push_str(")\n");
+    }
     // Metadata (stat, realpath) stays readable everywhere: git and toolchains resolve
     // the directories above an allowed path. Contents and listings stay denied; Landlock
     // does not restrict metadata either, so both platforms agree.
-    p.push_str(")\n(deny file-read* (subpath (param \"HOME\")))\n(allow file-read-metadata)\n(allow file-read*\n  (literal (param \"HOME\"))\n");
+    p.push_str("(deny file-read* (subpath (param \"HOME\")))\n(allow file-read-metadata)\n(allow file-read*\n  (literal (param \"HOME\"))\n");
     p.push_str(&rules("W", w));
     p.push_str(&rules("R", r));
     p.push_str(")\n");
@@ -77,6 +86,7 @@ pub(crate) fn wrap(policy: &Policy, spec: Spec) -> Spec {
             policy.writable.len(),
             policy.readable.len(),
             policy.private.len(),
+            policy.protected.len(),
         )
         .into(),
     ];
@@ -85,6 +95,7 @@ pub(crate) fn wrap(policy: &Policy, spec: Spec) -> Spec {
         ("W", &policy.writable),
         ("R", &policy.readable),
         ("X", &policy.private),
+        ("P", &policy.protected),
     ] {
         for (i, p) in paths.iter().enumerate() {
             args.extend(define(&format!("{prefix}{i}"), p));
@@ -132,12 +143,13 @@ mod tests {
 
     #[test]
     fn profile_names_parameters_only() {
-        let p = profile(2, 1, 1);
+        let p = profile(2, 1, 1, 1);
         for want in [
             "(allow default)",
             "(deny file-write*)",
             "(subpath (param \"W1\"))",
             "(subpath (param \"R0\"))",
+            "(deny file-write*\n  (subpath (param \"P0\"))",
             "(deny file-read* (subpath (param \"HOME\")))\n(allow file-read-metadata)",
             "(deny file-read* file-write*\n  (subpath (param \"X0\"))",
         ] {
@@ -145,7 +157,10 @@ mod tests {
         }
         // The private deny is the last rule, so nothing re-allows it.
         assert!(p.rfind("X0") > p.rfind("R0"));
-        assert!(!profile(1, 0, 0).contains("X0"));
+        // Protected paths are denied after the writable allow, so they win inside it.
+        assert!(p.find("P0") > p.find("W1"));
+        assert!(!profile(1, 0, 0, 0).contains("X0"));
+        assert!(!profile(1, 0, 0, 0).contains("P0"));
     }
 
     #[test]
@@ -155,6 +170,7 @@ mod tests {
             writable: vec![PathBuf::from("/w/with \"quote\")")],
             readable: vec!["/Users/u/.cargo".into()],
             private: Vec::new(),
+            protected: vec!["/Users/u/.claude/settings.json".into()],
         };
         let spec = Spec {
             program: "/bin/agent".into(),
@@ -174,6 +190,8 @@ mod tests {
         assert!(!args[1].contains("quote"), "paths never enter the profile");
         assert!(args.contains(&"W0=/w/with \"quote\")".to_owned()));
         assert!(args.contains(&"HOME=/Users/u".to_owned()));
+        assert!(args.contains(&"P0=/Users/u/.claude/settings.json".to_owned()));
+        assert!(args[1].contains("(param \"P0\")"));
         assert_eq!(&args[args.len() - 2..], ["/bin/agent", "--x"]);
         assert_eq!(w.dir, Some(PathBuf::from("/w")));
         assert_eq!(w.env, vec![(OsString::from("A"), OsString::from("1"))]);

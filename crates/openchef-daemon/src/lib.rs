@@ -6,14 +6,20 @@
 mod app;
 mod approvals;
 mod approver;
+pub mod auth;
+mod awake;
+mod chat;
+mod chef;
 mod env;
 mod lock;
 mod notify;
 mod policy;
+mod projects;
 pub mod quota;
 mod router;
 mod sandbox;
 mod server;
+mod settings;
 mod spawn;
 mod tasks;
 
@@ -21,7 +27,9 @@ use std::path::PathBuf;
 
 pub use app::{agents, daemon_options};
 pub use approvals::{approval_methods, service_methods};
+pub use chat::{Chat, Choices, OnSaid, Said, chat_methods};
 pub use lock::Lock;
+pub use sandbox::check_methods as sandbox_check_methods;
 pub use server::{Conn, Init, Method, OnStop, Options, STOP_TIMEOUT, Services, run};
 pub use spawn::{Detached, start_detached};
 pub use tasks::{MAX_REPLAY, task_methods};
@@ -62,8 +70,8 @@ pub enum Error {
     /// Talking to the daemon failed.
     #[error(transparent)]
     Api(#[from] openchef_api::Error),
-    /// The daemon socket is not available on this platform yet (Windows: R3.3).
-    #[error("daemon: the daemon socket is not available on this platform yet")]
+    /// The daemon socket is not available on this platform (neither Unix nor Windows).
+    #[error("daemon: the daemon socket is not available on this platform")]
     Unsupported,
     /// A file system or socket operation failed.
     #[error("daemon: {context}: {source}")]

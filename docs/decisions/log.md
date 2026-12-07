@@ -43,7 +43,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   events, `Close` must return).
 
 ## D-003 — Codex: one sandbox/approval setting for all modes except `plan`
-*2026-11-25 · M2.2*
+*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions*
 
 - **Context:** Codex has `approvalPolicy` × `sandbox`, not Claude's six modes.
 - **Decision:** every mode except `plan` uses `approvalPolicy: "untrusted"` +
@@ -125,7 +125,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   future model drift is visible to routing and cost accounting.
 
 ## D-009 — Claude turns are correlated by per-process result counting
-*2026-11-25 · M2.3*
+*2026-11-25 · M2.3 · the `still_queued` rule is superseded by D-012*
 
 - **Context:** Claude messages carry no turn id; an interrupted turn's late `result`
   could be credited to the next turn (the D-005 failure mode). Spikes: exactly one
@@ -210,7 +210,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   turn.
 
 ## D-015 — agy: sandbox always on, `proceed-in-sandbox`, ACP mode always `default`
-*2026-11-25 · M2.4 · evidence: m1-findings §11*
+*2026-11-25 · M2.4 · evidence: m1-findings §11 · amended by D-036 for sandboxed sessions*
 
 - **Context:** agy ignores `permissions.deny` entirely, and its `auto`/`accept-edits`
   modes act without consulting the host, so OpenChef rules would silently stop
@@ -234,6 +234,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   there. Approval requests carry `BypassSandbox` so the approver and the UI can show
   that a command leaves the sandbox. agy's `plan` mode is never used (it writes outside
   the workspace).
+- **Amended (2026-12-05, security audit, #206):** under OpenChef's sandbox (D-032)
+  agy's own cannot apply, and agy then runs commands unasked and unsandboxed (S1). A
+  confined session therefore starts without `--sandbox`, with `request-review` in a
+  `--cli_dir_name` of its own (`openchef-confined`): every command and edit asks
+  OpenChef (m1-findings §11, "no sandbox, `request-review`"), and in plan mode the
+  approver decides, letting reads run (D-056).
 
 ## D-016 — agy protocol rules: options by kind, swallow load replay, cancel by notification
 *2026-11-25 · M2.4*
@@ -320,7 +326,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   adapter, respawn coverage in `TestStubbornInterruptKillsAndResumes`.
 
 ## D-020 — M3 permission policy: file edits inside the worktree only
-*2026-11-25 · M3.8*
+*2026-11-25 · M3.8 · superseded by D-023 (the evaluator replaced this approver)*
 
 - **Context:** `openchef run` drives real CLIs from M3 on, but the permission evaluator,
   shell parsing and approval queue (§9) are M4. Something must answer approval requests
@@ -957,8 +963,942 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the task's debate budget through its atomic counter (D-040); a restart rebuilds the
   queue from branches. `pipeline` gains `--mode` and `--importance` (#52).
 
-## D-043 — Distribution and documentation site: cargo-dist + Homebrew tap, Starlight on GitHub Pages
-*2026-11-30 · R8 (prepared early)*
+## D-042 — Integration audit: whole-task review, blockers fixed by one appended step
+*2026-11-30 · R5.6*
+
+- **Context:** §7.5 phase 5: after the last step of a `high`/`critical` task, the task's
+  verification runs on the integration branch and a reviewer from a provider that wrote
+  none of the steps reads the whole diff; blockers get one fix round. Go had no audit.
+  `reviewing` exists in the state machine but nothing enters it yet.
+- **Options (the fix round):** (a) a task-level fix loop with its own fixer role;
+  (b) reopen the last step; (c) append one fix step to the plan. **(audit state):**
+  (d) derived from attempts and findings, or (e) recorded on the task.
+- **Challenge:** (a) would duplicate what a step already has (retries, failover,
+  waiting for quota, recovery, the team queue) and needs a new write-capable role.
+  (b) breaks "verified is final" and makes step trailers ambiguous. (c) reuses all of
+  it, at the cost of an 8th step slot (a plan stays ≤ 7) and a marker so the fix step
+  is not reviewed again. A skipped review leaves no attempt, so (d) cannot tell
+  "audited, clean" from "never audited"; (e) can.
+- **Decision:** (c) and (e). The verification is every distinct step command in plan
+  order on the integration worktree; a failure is a blocker (contract
+  `verification`). The reviewer is routed independently of every implementing runtime,
+  or the review is skipped and recorded. Blockers become step N+1 (scope: their files;
+  verification: the commands joined with `&&`; importance: the task's; no review);
+  majors and nits are reported. Findings carry a phase (`council`, `review`, `audit`).
+- **Consequences:** one audit per task even across restarts; a fix step that fails
+  parks the task like any step; the debate budget pays for the audit review; the
+  report shows audit blockers next to the fix step's commit rather than claiming them
+  fixed, because no second review confirms them.
+## D-043 — TUI: an Elm-style client with a connection actor and an input thread
+*2026-11-30 · R6.1 · key list superseded by D-047*
+
+- **Context:** §12.2 asks for a `ratatui` TUI that is only a client (§3): closing it never
+  stops work. Go had no TUI. The daemon API offers calls and per-task event
+  notifications (`task/watch`); there is no task-list notification yet.
+- **Options (structure):** (a) widgets holding their own state and calling the daemon,
+  or (b) one `App` state changed only by `update(app, msg) -> Vec<Cmd>`, drawn by a pure
+  `view(app, frame)`, with side effects as commands. **(I/O):** (c) crossterm's
+  `EventStream` (needs a `futures` dependency), or (d) a thread on
+  `crossterm::event::poll/read` feeding a channel. **(task list freshness):** (e) a new
+  daemon notification, or (f) polling `task/list` while the TUI is open.
+- **Challenge:** (a) spreads I/O through drawing code and cannot be tested without a
+  daemon and a terminal. (b) makes every behaviour a unit test on plain data and every
+  screen a `TestBackend` snapshot, and keeps the daemon behind one actor (D-030). (c) adds
+  a dependency for what a 60-line thread does. (e) is the better end state but changes the
+  API for one client; (f) costs one local call per second.
+- **Decision:** (b), (d), (f). The connection actor owns the `Client`, executes `Cmd`s
+  one at a time and turns results and notifications into `Msg`s; the input thread stops
+  on a flag. The terminal is restored on every exit path, a panic included. Keys follow
+  Claude Code and Codex: arrows/`j` `k` move, Enter opens, Esc goes back, PgUp/PgDn
+  scroll, Ctrl-C quits (it never cancels a task). `openchef` with no arguments opens the
+  TUI when stdout is a terminal and prints help otherwise.
+- **Consequences:** the TUI and `logs -f` format events separately (styled lines versus
+  plain text) from the same event vocabulary; a `task/updated` notification can replace
+  the polling later without touching `update`.
+
+## D-044 — Unattended mode: deterministic risk classes, a deferred status, an away answer
+*2026-11-30 · R7.1*
+
+- **Context:** §21 lets a pipeline finish while the user is away: after plan approval
+  nothing may block on a person. Today every `ask` verdict and every `ask_user` question
+  waits in the queue (D-022) and expires after 15 min as a denial, so an overnight task
+  stalls or fails on the first unexpected command. Go had no unattended mode.
+- **Options (deciding an `ask`):** (a) an LLM judge, (b) allow everything inside the
+  sandbox, (c) deterministic classes over the parsed command and resolved paths.
+  **(Critical requests):** (d) deny and forget, (e) deny now, store as `deferred`, and
+  let the user approve later (R7.2). **(Questions):** (f) let them expire, (g) answer at
+  once with an "away" answer and record it.
+- **Challenge:** (a) is non-deterministic, costs quota and can be talked into approving
+  by the agent it judges. (b) leaves the network open (§21.3): `curl … | sh` and
+  `git push` would run. (c) is auditable and testable; anything it does not model is
+  `critical`, so it fails closed. (d) loses the work the request stood for; (e) keeps it
+  with its context, and the agent continues around it. (f) wastes 15 min per question.
+- **Decision:** (c), (e), (g).
+  - `openchef-permissions::risk::classify(request, workspace, classes)` → `Routine` or
+    `Critical`. A shell command is routine only when **every** simple command is
+    (parser of §9.2; unparseable → critical). Built-in routine: `Read`/`Glob`/`Grep`;
+    edits whose resolved paths stay in the workspace; build/test/lint/format commands
+    (`cargo build|test|check|clippy|fmt|nextest|doc`, `npm|pnpm|yarn test|run …`,
+    `go build|test|vet|fmt`, `pytest`, `ruff`, `tsc`, `eslint`, `prettier`, `make`
+    without `install`); read-only git (`status`, `diff`, `log`, `show`, `rev-parse`,
+    `ls-files`, `blame`, `branch` without flags); file utilities on workspace paths
+    (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `find` without `-exec`/`-delete`,
+    `sed` without `-i`, `mkdir`, `touch`, `cp`, `mv`, `rm` without `-r`). Everything
+    else is critical, explicitly: network (`curl`, `wget`, `ssh`, `scp`, `git
+    push|fetch|pull|clone`, `WebFetch`, `WebSearch`), installs and lockfile writes,
+    `sudo`/`su`/`chmod`/`chown`, `env`/`printenv`/`export`, recursive deletes, any path
+    outside the workspace, mode changes and MCP tools.
+  - `[unattended] routine = [...]` and `critical = [...]` (rule syntax of §9.1) are
+    checked before the built-ins; a request matching both is critical.
+  - A task carries `unattended` (`run|pipeline --unattended`). Plan approval stays up
+    front. `bypassPermissions` + `--unattended` requires `--sandbox` (§9.3).
+  - The approver, on `Ask` for an unattended task: routine → allow, recorded as an
+    approval settled `allowed` by `unattended`; critical → a new status `deferred`
+    (final for the agent, open for the user), recorded with the session's running
+    attempt, and the agent is told: "This needs the user, who is away; it has been
+    deferred. Continue with the remaining work and leave a clear TODO where it
+    belongs." Deny rules and invariants still decide first, unchanged.
+  - `ask_user` on an unattended task is answered at once: "The user is away. Make the
+    most reasonable assumption, state it in your final answer, and continue." The
+    question is recorded `answered` by `unattended`.
+  - `openchef deferred` lists deferred items; `openchef deferred reject <id>` closes
+    one (`rejected`). Approving resumes the work (R7.2).
+- **Consequences:** migration 0008 rebuilds `approvals` (statuses `deferred` and
+  `rejected`, decider `unattended`, nullable `attempt_id`) and adds
+  `tasks.unattended`. The report (R7.4) reads everything from the approvals table. A
+  routine classification is never stronger than a deny rule, and it never fires for an
+  attended task.
+- **Amended (2026-12-01, review of #97, owner's decisions):**
+  - Built-in routine commands accept only the options in their argument table
+    (`risk/commands.rs`); any other option is critical. Every path an argument names,
+    option values included, must stay in the workspace; written paths also pass
+    pathguard's protected directories; read and written paths also pass the session's
+    deny rules and private paths.
+  - A request the user's own `ask` rule names is critical while the user is away.
+  - A command known only at run time is critical before user `routine` rules apply.
+  - Only roles that work after plan approval (implement, review, arbiter, audit) are
+    settled unattended; the planner's and the council's requests and questions reach
+    the user. This also holds for `ask_user` over MCP, decided from the asking agent's
+    running attempt.
+  - `deferred reject` keeps the deferral's reason and appends the user's.
+
+## D-045 — TUI redesign: agents in the centre, quota and stage tree on the right, Claude Code footer
+*2026-11-30 · R6.7 (supersedes the R6.5 progress tree)*
+
+- **Context:** the maintainer tried R6.1–R6.4 and rejected the look: a task list with a
+  task view does not show several agents at once, the quota left per CLI is invisible,
+  and the footer does not feel like Claude Code. A mockup was iterated with the
+  maintainer (link in the R6.7 card).
+- **Options (centre):** (a) one focused task view, (b) a fixed agent grid, (c) grid,
+  tabs and list+focus, user-selectable. **(progress):** (d) the R6.5 tree that grows a
+  leaf per session, (e) a fixed four-level balanced tree with phases mapped to leaves.
+  **(model choice):** (h) keep §7.4 automatic only, (i) a user-editable
+  profile × runtime matrix of model and effort pins over §7.4.
+- **Challenge:** (a) is what was rejected; (b) breaks on narrow terminals. (d) changes
+  shape with the plan and cannot double as an icon; (e) is always the same picture, so
+  progress is read at a glance and the same tree is the logo. (h) hides choices users asked for; (i)
+  keeps `auto` as the default of every cell, so §7.4 is unchanged unless a user pins.
+- **Decision:** (c) with `grid` the default and a `tabs` fallback when it does not fit;
+  (e); (i), with importance's tier floor still binding, and a `chef` row for the
+  supervising agent of D-046, whose model and effort the status line shows.
+  Permission and workspace modes are chosen for the next task from the footer
+  (`shift+tab` cycles `manual → acceptEdits → plan → auto` like Claude Code; `ctrl+t`
+  toggles isolated/team); a running task keeps its modes. A custom status line command
+  works like Claude Code's `statusLine`.
+- **Consequences:** R6.5 is closed unmerged (its phase model is reused); new API calls
+  `settings/get`, `settings/set` and `route/preview`; `[tui]`, `[tui.statusline]` and
+  `[models.<profile>.<runtime|chef>]` config sections; approvals still need a focused
+  modal (D-043).
+
+## D-046 — Chef: one supervising agent that approves and steers the others
+*2026-11-30 · R7 (Chef cards) · partly superseded: `/chef off` and the fall back by D-062, the reserve default (0.15) and the ladder by D-063*
+
+- **Context:** the maintainer wants an agent that actively manages the others: it
+  answers their permission requests and watches how they are doing, so the user is only
+  asked about what matters. Until now orchestration was deterministic (§7) and every
+  `ask` reached the user (R4.2) or, in R7's draft, a fixed routine/critical split.
+- **Options:** (a) keep deterministic only; (b) a Chef per task; (c) one Chef per daemon.
+  **Approval authority:** (d) Chef only recommends, (e) Chef settles everything but deny
+  rules, (f) Chef settles routine and medium-risk requests, critical ones go to the user,
+  except in a sandboxed task where Chef settles those too. **Intervention:** (g) messages
+  only, (h) messages, restart, reassign, (i) full: also edit the plan, add/remove steps,
+  cancel the task.
+- **Challenge:** (a) is what the maintainer rejected. (b) multiplies the most expensive
+  sessions by the number of parallel tasks and cannot weigh tasks against shared quota;
+  (c) sees all tasks and all pools at once. (d) blocks whenever the user is away; (e)
+  lets a model push, install or reach the network unseen on the host; (f) keeps the
+  host-critical decisions human while the sandbox (§21.3) contains what Chef allows
+  there. (i) was the maintainer's explicit choice; its risk is bounded by the invariants
+  below, not by a smaller tool set.
+- **Decision:** (c), (f), (i). Order of authority for a request: invariants and deny
+  rules → `allow` rules → R7.1 risk class → Chef (routine and medium; critical too when
+  the task runs `--sandbox`) → user (critical on the host; deferred in `--unattended`).
+  Chef never sees raw agent output: the daemon sends it digests (task state, recent tool
+  calls, findings, quota, breaker signals) on triggers (a request, a stall, a breaker,
+  a step boundary) and at most every few minutes while work runs. Chef acts only through
+  OpenChef's own MCP tools (approve/deny with reason, message an attempt, restart or
+  reassign an attempt, edit the plan, add/remove a step, cancel a task, notify the
+  user), each recorded as an event with its reason and shown in the TUI. Invariants:
+  deny rules, sandbox limits, the debate budget and circuit breakers bind Chef as they
+  bind any agent; Chef cannot change permissions or its own authority; the user can
+  overrule or switch Chef off (`/chef off`) at any time. If Chef is unavailable (quota,
+  crash, switched off) requests fall back to the pre-Chef path (user, or deferred when
+  unattended). Its model and effort come from `[models.<profile>.chef]`.
+  **Chef's quota is managed automatically and protected** (maintainer, 2026-11-30: "Chef's
+  tokens must never run out; when little is left it goes to Chef, not to the workers"):
+  (1) a reserve on Chef's pool: once a window's remaining share drops to
+  `[chef] reserve` (default 15 %), admission stops starting worker turns on that pool
+  (they move to other pools or wait, `waiting_quota`), so what is left serves Chef;
+  (2) under pressure Chef economises before it ever stops: longer heartbeat, digests
+  limited to triggers, effort one level down, then a cheaper model of the same
+  provider; (3) if its provider still runs dry, OpenChef **forces the user to switch
+  Chef's provider** (maintainer, same day): a blocking Chef-provider dialog in the TUI
+  (a notice on every CLI command) lists the other providers with their remaining quota;
+  until one is chosen no new worker turn starts and requests go to the user. Chef
+  names its own successor ahead of time (when the economy ladder starts) and the dialog
+  preselects it; if the user does not answer within `[chef] switch_after` (default
+  2 min), or the run is `--unattended`, Chef moves to that successor by itself (or the
+  provider with the most headroom if none was named) and the event and report say so.
+  **A switch is temporary** (maintainer: "when the chosen Chef's tokens are renewed it must
+  switch back, above all overnight"): the user's chosen Chef stays recorded as the home
+  agent, and when its window resets (known reset time, or the next probe shows headroom
+  above the reserve) Chef rotates back to it with its state summary, also in unattended
+  runs; only an explicit choice with `ctrl+s` changes the home agent; (4) only when every provider is exhausted
+  does the pre-Chef fallback apply, and Chef resumes on the first reset.
+- **Consequences:** new crate-level actor `chef` in the daemon with one long-lived
+  session that is rotated with a state summary when its context fills; a Chef quota line
+  in the TUI; approvals gain `decided_by = chef` with a reason; R7.1's PolicyApprover
+  routes through Chef; the report lists every Chef decision.
+
+## D-047 — TUI controls follow Claude Code: an always-on input, board on `tab`
+*2026-12-01 · R6.7f (supersedes D-043's key list)*
+
+- **Context:** in a real terminal the maintainer could not type without pressing `i`
+  first and asked for Claude Code's controls everywhere: `↑` recalls earlier inputs,
+  `/` opens commands that arrows move through, `ctrl+c` twice leaves. D-043 had vim-like
+  panes (letters as shortcuts, `q` quits) and only snapshot tests, so nobody had used it.
+- **Options (navigation):** (a) arrows move the board when the input is empty, (b)
+  `tab` on an empty input enters the board, letters return to the input, (c) modifier
+  chords (`ctrl+arrows`, `alt+…`). **(approvals):** (d) keep `a` to open the box, (e)
+  open it on its own like Claude Code's permission prompt.
+- **Challenge:** (a) takes `↑` from history, which the maintainer named first. (c) is
+  eaten by macOS terminals and Mission Control. (b) costs one key and leaves every
+  printable key to the input. (d) needs a letter shortcut, which (b) gives up; (e) risks
+  a keystroke landing in the box and approving — so it opens only on an empty, idle
+  input and drops keys for its first 0.5 s, and its choices still need its own keys.
+- **Decision:** (b) and (e) with that guard; `ctrl+o` replaces `d` for the debate view;
+  history persists in `<home>/history`; a PTY test drives the real binary.
+- **Consequences:** no single global key approves anything (§12.2 still holds); help,
+  footer hints and the README key table change; Windows parity of the PTY test is part
+  of R6.6.
+
+## D-048 — Capability tokens on the daemon socket
+*2026-12-01 · R7.0 (#45)*
+
+- **Context:** the socket is owner-only, but agents run as the same user. Inside the
+  sandbox they can still connect (Seatbelt allows network by default; Landlock does not
+  govern connecting to pathname sockets) and, like any client, call
+  `approval/decide` on their own request. The `ask_user` MCP server runs inside the
+  sandbox and needs the socket, so denying it breaks questions. R7.1's unattended mode
+  makes self-approval fatal.
+- **Options:** (a) per-connection capability tokens: the user's token in an owner-only
+  file agents may not read, a task-bound ask-only token for `ask_user`; (b) a Seatbelt
+  rule denying the socket plus a second ask-only socket; (c) peer credentials
+  (`SO_PEERCRED` / `LOCAL_PEERPID`) and process ancestry.
+- **Challenge:** (b) is macOS-only and leaves Linux, Windows and unsandboxed agents
+  open. (c) cannot tell an agent from the user: both are the same uid, and ancestry is
+  racy and differs per OS. (a) is one mechanism everywhere; it rests on the token file
+  staying out of agents' reach, which the sandboxes and the permission evaluator
+  already enforce for OpenChef's private files.
+- **Decision:** (a). A new secret at every daemon start (agents die with the daemon, so
+  nothing outlives it); tokens are SHA-256(secret ‖ purpose) with the task in the ask
+  token, compared in constant time; `initialize` requires one; an ask-only connection
+  may call `approval/ask` for its own task and nothing else.
+- **Consequences:** an agent that runs unsandboxed with `bypassPermissions` can still
+  read the file — it can do anything the user can, and §9 documents that mode as such.
+  Old clients cannot talk to a new daemon until restarted; the error says so.
+
+## D-049 — Any folder: shadow tracking in place, system paths ask, folder switching
+*2026-12-01 · R7.G*
+
+- **Context:** the maintainer wants OpenChef for anything on the computer, not only git
+  projects. Every task needs a repository today: worktrees isolate, commits record
+  steps, reviews read the diff, `merge` brings work home. Claude Code itself works in
+  any folder.
+- **Options (non-git folders):** (a) refuse (today); (b) work in place untracked;
+  (c) work in place, tracked by a private git directory whose work tree is the folder;
+  (d) copy the folder to a scratch repository and copy results back.
+  **(Permissions):** (e) keep "outside the workspace asks"; (f) free outside the
+  sandbox except system paths, which ask; nothing asks inside the sandbox.
+- **Challenge:** (a) is what the maintainer rejected. (b) loses diffs, reviews and undo.
+  (d) doubles disk use and makes the user's folder stale while work runs. (c) keeps
+  every engine path (commits, diffs, failover patches, reviews) through git without
+  touching the folder; it fails only on huge trees, where it falls back to (b). For
+  permissions the maintainer chose (f): a general assistant must reach other folders,
+  but system files stay guarded; the sandbox already bounds what a sandboxed task can
+  touch.
+- **Decision:** (c) with a size guard to (b); (f) for folder tasks, (e) unchanged for
+  git tasks; folder switching by `/cd` and by offering the project a request names.
+- **Consequences:** tasks gain a workspace kind (migration); gitws learns shadow
+  worktrees; control files move outside work trees; team mode stays git-only; `undo`
+  appears for folder tasks; the R6.7f "not a git repository" refusal goes.
+- **Amended (2026-12-01, review of #102, owner's decisions):**
+  - A folder task works in the user's folder, so nothing is thrown away wholesale
+    there: failover continues in place (no reset), a restore removes only what the task
+    added and keeps the folder's own empty directories, and `undo` first keeps the
+    folder as it was in a commit it names. Undo after a finished task refuses when the
+    folder changed since (the user's work); after a cancelled or failed task it removes
+    the agent's unfinished work.
+  - Shadows are private to OpenChef and isolated from the user's git configuration
+    (line endings, signing, excludes, hooks, filters). A folder holding a git
+    repository, overlapping OpenChef's home, or overlapping an active folder task's
+    folder is refused.
+  - (f) is narrowed. Outside its folder a folder task also asks before touching files
+    that run code or hold secrets: home dotfiles and dot-directories, any `.git/`,
+    and on Windows `AppData` and the PowerShell profiles. A sandbox lifts only the
+    questions about system and such paths; the user's ask rules, the mode's asks and
+    commands no rule allows still ask. `--sandbox` is refused for a whole home or root
+    folder, which the sandbox would leave writable.
+- **Amended (2026-12-02, #105):**
+  - The size guard stops at the first limit passed: git's list ends the count once it
+    holds too many files, and the sizes are read on a blocking thread. Admission's
+    count and baseline take the daemon's cancel token, which kills git at once. It is
+    checked again before each step commit, each review round, the cycle check, a
+    failover's patch and `undo`'s copy: a folder that grew past it parks the task
+    (`needs attention`) instead of hashing the download.
+  - Undo gives back file permissions as the baseline found them (mode bits on Unix,
+    the read-only attribute on Windows), recorded beside the shadow. Owners,
+    timestamps, ACLs, alternate data streams and hard links are not restored; `undo`
+    and `status` say so, and name what the shadow never tracks (ignored files and the
+    default excludes).
+  - Every `.gitignore` is tracked, even one its own rules hide, so a change to the
+    ignore rules is a reviewed change, starts the reviewer's diff with a note, and is
+    undone (with the files it hid). Shadows started before this keep the old rule.
+
+## D-050 — Keep-awake: which tasks hold it, how it is counted, how helpers die
+*2026-12-02 · R7.3 (#110)*
+
+- **Context:** §21.1 keeps the machine awake "while the task is active", the card counts
+  unattended tasks up and down on status changes, and the Linux helper is
+  `systemd-inhibit … sleep infinity`. Three details are open: which statuses count, how
+  the count stays right when events are coalesced, and how the helper's own child dies
+  with the daemon.
+- **Options:** statuses: (a) only the engine-driven ones (planning, running,
+  reviewing); (b) those plus `waiting_quota`. Counting: (c) a counter moved by each
+  event; (d) recount from the store on each status event. Linux child: (e)
+  `sleep infinity`; (f) `cat` on the helper's stdin pipe.
+- **Challenge:** (a) lets a laptop sleep through a quota reset at night, so an
+  unattended task never resumes until someone wakes it, which is the case §21.1 exists
+  for. (c) drifts if a status event is dropped (the sink may not block) or repeated.
+  (e) leaves `sleep` running when the daemon is killed: the parent-death signal reaches
+  only `systemd-inhibit`.
+- **Decision:** (b): an unattended task in planning, running, reviewing or
+  waiting_quota needs the machine; awaiting_approval and needs_attention wait for the
+  user. (d): one actor owns the hold and recounts from the store; a status event that
+  finds the queue full is dropped, since the recount already queued reads the store
+  after its change. (f): `cat` exits on EOF when the daemon closes the pipe or dies.
+  A missing helper is logged once per busy period and the task runs anyway.
+- **Consequences:** a long `waiting_quota` (a weekly limit) keeps an unattended
+  machine awake until the reset; `doctor` says what still sleeps it (lid, sleep
+  button).
+
+## D-051 — Windows sandbox: AppContainer with one capability per path, in the Job Object
+*2026-12-02 · R4.7 (#112) · implements D-028, D-036 on Windows*
+
+- **Context:** `--sandbox` was refused on Windows. The §21.3 intent is the same as on
+  macOS and Linux: writes only in the worktree, the session's temp dir, caches and the
+  agent CLI's state; no reads of private files under the home directory; every child
+  confined too. S3 Part D measured the candidates on a real machine.
+- **Options:** (a) a restricted token; (b) a Low integrity token; (c) an AppContainer
+  with ACEs for the container SID; (d) an AppContainer with a capability SID per policy
+  path and ACEs for those capabilities.
+- **Challenge:** (a) leaves Users-writable locations open and breaks schannel TLS, so
+  Codex cannot reach its API. (b) stops writes but not reads. (c) enforced the whole
+  policy and kept TLS, git and the logins of Claude and Codex, but every ACE for the one
+  container SID opens that path to every sandboxed process, so a kept ACE on one task's
+  worktree would open it to the next task. (d) keeps (c)'s enforcement, and a process
+  holds only the capabilities of its own policy's paths, so a kept ACE opens nothing to
+  anyone else. ACEs must be kept: propagating one through a large tree takes seconds to
+  minutes (S3 D.12 item 6).
+- **Decision:** (d). `wrap` turns the spec into `openchef __sandbox --policy <json> --
+  CMD…` as on Linux; the helper runs in the task's Job Object, grants the policy's
+  existing paths (inheritable modify for writable, read/execute for readable; skipped
+  when the ACE is there; a named mutex serializes grants), and starts the command in
+  the AppContainer `openchef.sandbox` with its capabilities plus `internetClient` and
+  `privateNetworkClientServer`, the standard handles and the spec's environment, then
+  exits with its code. The helper quotes the command line with `std`'s rules and looks
+  the program up itself, and starts it in the long form of its working directory (a
+  confined process cannot expand a short name such as `RUNNER~1`: that lists directories
+  closed to it, and `cmd.exe` then fails every `nul` redirection and child). Fail
+  closed: a writable mounted volume without ACLs, a home or
+  private path that grants `ALL APPLICATION PACKAGES` read, a grant containing a private
+  path, a `.bat`/`.cmd` program (also with trailing dots or spaces, which Win32 drops),
+  a grant that is or sits below a junction or symbolic link inside a writable path (a
+  confined process can turn an empty directory it may write into a junction, and the
+  next canonicalization would grant its target; checked by `wrap` and again by the
+  helper), and agy sessions (login in Credential Manager). Codex
+  gets `CODEX_HOME` and `HOME`, and its `auth.json` an ACE of its own.
+- **Consequences:** ACEs stay on disk until `release(policy)` removes them; each opens
+  its path only to a process whose policy names it. The container's profile is created
+  on first use (`CreateProcessW` needs it); its directory
+  (`%LOCALAPPDATA%\Packages\openchef.sandbox`) is writable by every sandboxed process,
+  the one write outside the policy, shared between tasks. Not handled, as the card
+  lists: the network
+  (open in v1; loopback servers of other processes are unreachable), volumes mounted
+  after a process started, toolchains outside the home whose ACL lacks
+  `ALL APPLICATION PACKAGES` (an administrator grants them once), MSVC, Git Bash and
+  PowerShell's start directory (follow-up issues).
+- **Volume roots and the null device** *(2026-12-06, maintainer decision on #117:
+  option C, A as the fallback; no admin rights, no change to system ACLs)*:
+  - *The problem.* Before `cmd.exe` starts a program it calls
+    `GetVolumeInformationW` on the root of the program's volume (`IsDriveLocked`). The
+    root of `C:\` grants `AppContainer`s nothing, so every confined `cmd` failed to start
+    children with "Access is denied", on Windows 11 and on the Windows Server 2025
+    runners. The Server image's `\Device\Null` also grants `AppContainer`s nothing (the
+    client's grants `ALL APPLICATION PACKAGES`), so every `> nul` fails there.
+  - *The capability.* Windows 11 24H2 puts one ACE on `C:\`:
+    `(A;;0x1000a1;;;S-1-15-3-65536-1888954469-…-700089176)`, list directory, traverse,
+    read attributes and synchronize, on the root itself only (no inheritance flags).
+    `DeriveCapabilitySidsFromName("isolatedWin32-volumeRootMinimal")` gives exactly this
+    SID. It is a Win32 app isolation ("AppSilo") capability, documented by Microsoft as
+    minimal access to the volume root for isolated apps that cannot prompt
+    (`SE_APP_SILO_VOLUME_ROOT_MINIMAL_CAPABILITY` in the SDK).
+  - *What else it opens.* A read-only scan (`Get-Acl`) found the SID on nothing but
+    `C:\`: not on the other volume roots, the top two levels of `C:\`, `C:\Windows`,
+    `System32`, `ProgramData`, `Program Files`, `Users`, the user profile and
+    `AppData`, the main registry roots (`HKLM\SOFTWARE`, `HKLM\SYSTEM` and their
+    `Microsoft`, `Control`, `Services`, `Classes`, `Policies` keys, `HKCU`), or any
+    service's security descriptor. What it adds is the list of names at the top of
+    `C:\` and the root's attributes; no file there becomes readable.
+  - *The AppSilo marker.* The kernel refuses an `isolatedWin32-` capability in an
+    ordinary `AppContainer` token (`NtCreateLowBoxToken` returns
+    `STATUS_INVALID_PARAMETER`) unless the token also holds the AppSilo capability
+    `S-1-15-3-65536` (`SECURITY_CAPABILITY_APP_SILO_RID`), which makes it an AppSilo
+    token (`TokenIsAppSilo`). The same scan found no ACE for `S-1-15-3-65536` itself.
+    The sandbox does not take `isolatedWin32-promptForAccess`, so a denial never turns
+    into a consent prompt; the enforcement tests (`confine_windows`) pass unchanged with
+    the AppSilo token.
+  - *Decision.* Every confined process, and `check`'s test process, holds
+    `S-1-15-3-65536` and `isolatedWin32-volumeRootMinimal`, derived at run time.
+    Fallback A for what this does not cover: `check` and `wrap` refuse, naming the
+    reason, when `\\.\NUL` does not grant `ALL APPLICATION PACKAGES` (Windows Server)
+    or when the root of System32's volume or of a policy path's volume grants neither
+    `ALL APPLICATION PACKAGES` nor the capability (older Windows, a second NTFS volume:
+    `cmd` could not start programs stored there). A sandboxed task is refused there,
+    never run unconfined. On CI's Server runners `check` therefore refuses; the
+    enforcement tests still run through the helper directly.
+
+## D-052 — Approving a deferred request: a deferred turn on a stopped task
+*2026-12-02 · R7.2*
+
+- **Context:** D-044 defers critical requests while the user is away; §21.2 says
+  approving one later resumes the step's session and re-verifies. The task has stopped
+  by then (`done`, `needs_attention`, `failed`), and those statuses do not lead back to
+  `running` in the task state machine.
+- **Options:** (a) start a new task for the deferred part; (b) reopen the original
+  task for one **deferred turn** and return it to where it was; (c) let the user run
+  the command by hand.
+- **Challenge:** (a) loses the session that asked and puts the commit on another
+  branch. (c) skips verification and the commit trailer. (b) keeps the conversation,
+  the worktree and the branch; its cost is a way out of the final statuses, which
+  must stay narrow.
+- **Decision:** (b).
+  - `approve_deferred` (store) is the one way out of a final status: the request is
+    `allowed` by `user`, the task's status and reason are kept on the request
+    (`resume_from`, `resume_reason`, `resume = queued`) and the task moves to
+    `running`. One deferred turn per task; approving while the task is active is
+    refused ("approve after the task stops").
+  - The engine runs a task's queued deferred turn instead of its steps: an implementer
+    attempt on the asking step (allowed although that step has ended), the asking
+    session resumed (else a fresh one with the step prompt), the approved request
+    allowed by an exact-match session rule (kind, tool, whole summary; evaluator deny
+    rules still decide first), then the step's verification. Success commits with
+    `Deferred-Approval: <id>` and `end_resume` returns the task to its status and
+    reason (done still needs every step verified). Failure parks the task in
+    `needs_attention` with the output and the turn still queued, so `openchef retry`
+    runs it again. Quota and failover apply as on any step.
+  - `openchef cancel` during a deferred turn only stops that turn: the task returns to
+    its previous status and the request stays approved.
+- **Consequences:** migration 0011 adds the resume columns to `approvals`; events
+  `deferred_resumed` and `deferred_finished`; `SpecFor` takes the granted request.
+
+## D-053 — Projects: the task history is the memory, the disk is searched, the daemon matches
+*2026-12-03 · R7.P · maintainer decision*
+
+- **Context:** the maintainer wants OpenChef opened anywhere (the home folder too) to
+  work on a project the user names, as Claude Code does, with a memory of projects.
+  R7.G offered a folder only when a word equalled a folder name under `[workspace]
+  roots`, in the TUI only: `openchef'e devam`, `sahabookta` or `yurdum yanımda` found
+  nothing, and nothing was remembered.
+- **Options:** memory: (a) a `projects` table with aliases; (b) the folders tasks ran
+  in. Matching: (c) in each client; (d) in the daemon. Disk: (e) roots one level deep;
+  (f) two levels for project folders.
+- **Challenge:** (a) adds a table, a migration and forget/alias commands for what the
+  task history already records; aliases are rarely needed once matching folds suffixes
+  and several-word names. (c) duplicates the matcher between TUI and CLI and cannot
+  see the memory, which lives in the daemon's store. (e) misses `~/Documents/Okul/x`.
+- **Decision:** (b), (d), (f). `project/find` ranks paths named in the text, then
+  remembered and found folders by how strongly the text names them; an outright match
+  hides weak ones; the user's own folder is never offered; inside a project only a
+  name spelled out or a path counts. More default roots.
+- **Consequences:** the TUI asks the daemon before starting a request (no answer runs
+  it where the user is); `openchef projects`; `run`/`pipeline` ask on a terminal and
+  take `--here`. A user-defined alias, if wanted later, becomes a small table then.
+
+## D-054 — Releases: the first ships as v0.1; an optional Docker backend in v0.2
+*2026-12-03 · maintainer decision*
+
+- **Context:** the maintainer asked for VM-level isolation so that strict rules are not
+  needed while agents work unattended. G5 requires no external runtime, and §22 plans a
+  built-in `--vm` after the first release.
+- **Options:** (a) a built-in VM manager now (three hypervisors, images, signing);
+  (b) an optional Docker backend: when the user has Docker connected, isolation uses
+  it; without it, the OS sandbox (§21.3) as today; (c) nothing until `--vm`.
+- **Challenge:** (a) delays the first release by a product of its own. (b) needs
+  Docker, but only for those who choose it, so G5 holds: OpenChef still runs with
+  nothing installed. Docker also covers egress control and credential mediation more
+  easily than the OS sandbox, which leaves the network open. (c) leaves overnight work
+  with the rules alone.
+- **Decision:** the first release (R8, "v1" in this repository's documents) ships as
+  **v0.1** with the OS sandbox and today's rules. **v0.2** adds (b): a Docker backend
+  picked automatically for sandboxed tasks when Docker is available and connected, with
+  the README explaining how to install and connect it. The built-in `--vm` stays in §22.
+- **Consequences:** §22 lists the Docker backend first; R8's README gets an isolation
+  section; no Docker work before v0.1 ships.
+
+## D-055 — Full responsibility: an opt-in switch that stops deferring critical requests
+*2026-12-03 · maintainer decision*
+
+- **Context:** some users run OpenChef on a server or a throwaway machine overnight and
+  want no deferrals at all. The maintainer asked for a setting that turns the risk
+  rules off, a little hidden, with the responsibility stated as the user's.
+- **Options:** (a) a CLI flag per task; (b) a config switch in `[unattended]`; (c) a
+  switch that also lifts deny rules and OpenChef's protections.
+- **Challenge:** (a) is easy to pass by accident and copy from examples. (c) lets an
+  agent rewrite OpenChef's own state or the user's `.git`, which breaks the approval
+  path itself; deny rules are the user's explicit wish, not OpenChef's caution.
+- **Decision:** (b) `i_take_full_responsibility = true`: an unattended task's critical
+  requests are allowed and recorded "allowed because the user took full
+  responsibility". Deny rules, invariants, paths they refuse, the user's ask rules
+  and mode changes still defer. Classification is unchanged, so Chef routing and the
+  report still see what was critical. Not in `init`'s template or `--help`; `critical`
+  rules beside it are a configuration error; the daemon log and `doctor` warn.
+- **Consequences:** the README's unattended section (R8) documents it with the
+  responsibility notice.
+
+## D-056 — Approvals answer like Claude Code: read-only commands pass, "don't ask again"
+*2026-12-03 · maintainer request*
+
+- **Context:** a real run asked the maintainer about every `ls`, `cat` and `rg` Codex
+  ran, the box took only `1` allow and `2` deny, and nothing could be remembered. The
+  maintainer asked for Claude Code's behaviour exactly: people should not have to
+  unlearn their habits.
+- **Options:** read-only commands: (a) keep asking and leave it to Chef; (b) allow
+  them in the evaluator when every file they name may be read. Remembering: (c) per
+  session in memory; (d) as allow rules in the settings files Claude Code would write.
+  Who picks the rules: (e) the client; (f) the daemon, when it asks.
+- **Challenge:** (a) costs a Chef turn per `ls` and still shows the user requests
+  Claude Code never shows. (c) is lost on restart and invisible to the user. (e) would
+  let any client with the user's token allow anything by naming a rule.
+- **Decision:** (b), with a closed list of programs and the risk tables' argument
+  specs, so an option that writes or runs another program falls back to asking; a
+  line that only reads is a read, in `plan` mode too. (d): "this project" writes the
+  project's `settings.local.toml` (kept out of `git status`), "never ask again"
+  writes every tool into the user's settings, and `init` offers that choice. (f): the
+  rules travel with the request in its `options`; `approval/decide` takes only
+  `remember: project|everything`. Esc on a permission request is "No", as in Claude
+  Code; typing a letter still steps the box aside (D-047). A bare `Bash` rule allows
+  run-time commands too, as in Claude Code.
+- **Consequences:** sessions reload the settings before asking, so an answer applies
+  at once. `cat .env` with a `Read(./.env)` deny rule is now refused outright rather
+  than asked. Rewriting a settings file keeps the user's comments (`toml_edit`, already
+  in the dependency tree).
+
+## D-057 — Chef decides out of sight; acceptEdits is the default mode
+*2026-12-03 · maintainer request*
+
+- **Context:** the maintainer saw requests Chef was deciding counted as "waiting" and
+  marked on the agent, and expected their lead to settle routine requests without
+  them. File edits asked in `manual`, the old default, although every task edits a
+  worktree or a shadow-tracked folder.
+- **Options:** (a) show Chef's requests as the user's; (b) keep them out of the
+  user's counts and marks until Chef hands them over, with a quiet "Chef deciding N".
+  Default mode: (c) `manual`, Claude Code's default; (d) `acceptEdits`.
+- **Challenge:** (a) invites the user to answer what Chef was about to settle, which
+  is what happened. (d) departs from Claude Code's default; but Claude Code edits the
+  user's working tree, OpenChef edits a copy the user merges (`openchef merge`) or
+  undoes (`openchef undo`).
+- **Decision:** (b): Chef's requests open no box, send no notification and count
+  nowhere until handed over; `/approvals` still lists them so the user can overrule.
+  Chef's decisions are in the task's events only. (d): with no `defaultMode` set a
+  task runs in `acceptEdits`; `manual` stays one `shift+tab` away and can be set in
+  any settings file.
+- **Consequences:** a fresh install asks only about commands that are neither
+  read-only (D-056) nor allowed, and Chef answers the routine ones of those.
+
+## D-058 — Windows terminals: console glyphs, pastes as bursts, no TUI without a console
+*2026-12-03 · R6.6 (#120) · amends D-045, D-047 for Windows*
+
+- **Context:** the R6.7 TUI was built and tested on unix terminals. On Windows,
+  crossterm reports `AltGr` as `ctrl+alt` and a release for every key, cannot mark a
+  paste, sizes a resize by the console buffer, and conhost's Consolas lacks many of
+  R6.7's state glyphs. Under Git Bash's mintty the TUI reads a hidden console and never
+  gets a key. Details and file references: `docs/plan/tasks/R6.6-windows-terminal.md`.
+- **Options:** glyphs: (a) one Unicode set everywhere; (b) a second set from code points
+  Consolas has, chosen by `[tui] glyphs`. Pastes: (c) leave them as keys; (d) treat
+  a burst of keys already waiting together as a paste. mintty: (e) run anyway; (f)
+  refuse with what to run instead.
+- **Challenge:** (a) draws boxes in conhost, where states then differ by colour only.
+  (c) submits a task for every pasted line. A burst rule could take fast typing for a
+  paste: a person sends one key per read, and the rule needs at least 8 characters, a
+  character after an `enter`, or a burst right after a paste. (e) looks alive and
+  ignores every key.
+- **Decision:** (b), (d), (f). `Glyphs { Unicode, Console }` swaps each glyph Consolas
+  lacks after the screen is drawn; `auto` is Unicode on unix, in Windows Terminal
+  (`WT_SESSION`) and VS Code, and the console set elsewhere on Windows. Windows pastes
+  become one `Msg::Paste`; unix asks for bracketed paste. A console writes a paste
+  line by line (a pasted LF arrives as `ctrl+enter`), so a burst of characters ending a
+  line waits 30 ms for the rest before it is judged. It also writes a key that needs
+  `Shift` or `AltGr` as a piece of its own, so on Windows a burst takes every key that
+  follows within 10 ms (#315). A paste is one line in the
+  input or a question's answer and never submits or picks a choice. Keys pass one
+  normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). On Windows
+  every `ctrl+alt` character is typed, letters too: conhost pastes a Turkish `i` as
+  `ctrl+alt+i`. A lone release of a letter or digit is the console's own shortcut
+  (`ctrl+v`), not an Alt code. conhost in raw mode passes `ctrl+v` on as a key; the
+  TUI then pastes the clipboard's text itself. A standard
+  input that is not a console is refused before raw mode; a console without VT draws
+  without colours and with the console glyphs and says so. `ctrl+break` and closing the
+  window end the session like `/quit`. Every `ctrl` key has a slash command.
+- **Consequences:** multi-line input stays out of scope (pasted newlines become
+  spaces). The Windows real-terminal test runs the binary on a pseudo console
+  (`crates/openchef-cli/tests/conpty.rs`). A glyph that overlaps its neighbour in a
+  Windows terminal is replaced in both sets.
+
+## D-059 — The office's conversations: stored per project, one message stream, the user first
+*2026-12-03 · lead decision (R7.O1; design in `docs/plan/2026-12-03-chef-office-design.md`)*
+
+- **Context:** R7.O makes the TUI's input a conversation with Chef. The daemon must keep
+  conversations per project folder (Claude Code's `/resume`, `--continue`), stream new
+  messages to viewers and make a user message Chef's first concern.
+- **Options:** (a) messages as task events in `events.jsonl`; (b) `conversations` and
+  `messages` tables, a `chat/watch` that returns the history then streams; (c) a
+  daemon-wide notification every connection receives.
+- **Challenge:** (a) a conversation outlives and spans tasks; it has no task to hang
+  on. (c) sends every project's chat to every client and leaves the replay/live gap
+  to the client.
+- **Decision:** (b). A conversation's folder is the project as tasks record it (a
+  repository's root, else the folder resolved), so a message from `src/` lands in the
+  repository's conversation. `chat/watch` subscribes before it reads, then forwards
+  only messages newer than the last one it returned: no gap, no duplicate. One
+  notification, `chat/message`, carries both sides; `role` (`user` or `chef`) tells
+  them apart instead of two event kinds. `chat/list` orders by the last message's id,
+  not its time, since two messages can share a clock tick. The user's message is
+  stored first, then handed to Chef; Chef's next turn starts with every message said
+  since its last turn, before the digest, and no heartbeat starts while one waits. A
+  turn under way is not interrupted: Chef answers right after it.
+- **Consequences:** Chef answers with `say` from R7.O2, which records through
+  `Service::chef_said` and the same stream. The TUI (R7.O4) and `openchef chat`
+  (R7.O6) build on `chat/*`.
+
+## D-060 — Chef's office tools, part one: say, start_task, task_status
+*2026-12-04 · lead decision (R7.O2)*
+
+- **Context:** with conversations in (D-059), Chef must answer the user, start work and
+  read it back. The card splits consent (approve_plan, merge_task) from these.
+- **Options:** (a) Chef answers in its turn's text and the daemon copies it into the
+  chat; (b) an explicit `say` tool with the conversation and the task it is about.
+- **Challenge:** (a) mixes Chef's digest notes with what the user should read, and a
+  turn that handles two conversations cannot say which answer goes where.
+- **Decision:** (b). `say(conversation, text, about?)` records a `chef` message
+  (at most 8 000 characters) through the same stream the TUI watches; `about` must name
+  an existing task and becomes a `chef_action` on it, which is how R7.O2's consent check
+  will find a plan's presentation. `start_task(conversation, prompt, kind, agent?,
+  importance?, mode?)` starts a run or a pipeline (never pre-approved) in the
+  conversation's project; the service and the router check it as they check the user's
+  and their refusal goes back to Chef as text. `task_status(task)` returns the digest
+  view plus steps, attempts and findings, never diffs. `[chef] auto_start = false` and
+  `merge = "auto"` are added now (read by the consent tools). One `Chat` handle owns
+  the live stream, shared by `chat/*` and Chef.
+- **Consequences:** changed files with line counts in `task_status` arrive with
+  `merge_task` (both need the task branch's numstat). Chef's role prompt now starts
+  from the office: it talks to the user only through `say`.
+
+## D-061 — Consent is a recorded user message, not Chef's reading of the mood
+*2026-12-04 · lead decision (R7.O2)*
+
+- **Context:** Chef approves plans and merges work for the user (R7.O). The design asks
+  that consent be recorded, never inferred from wording alone.
+- **Options:** (a) Chef decides from the conversation and only reports; (b) Chef names
+  the user message that agreed and the daemon checks it; (c) an explicit button or
+  command for every approval.
+- **Challenge:** (a) cannot be audited: a misread "looks fine, but…" approves a plan.
+  (c) brings back the per-step approvals the office removes.
+- **Decision:** (b). A task's presentation is Chef's latest message `about` it
+  (`say(…, about: task)`). `approve_plan(task, consent)` and, with `merge = "ask"`,
+  `merge_task(task, consent)` accept only a `user` message in that presentation's
+  conversation that is newer than it; anything else is refused with the reason.
+  `auto_start = true` lifts it for plans, `merge = "auto"` (default) for merging. The
+  user's words are quoted in the `chef_action` on the task, so the report and
+  `status` show which words Chef took as a yes. `merge_task` also refuses a task with
+  open blocker or major findings; a merge conflict starts a run task that resolves it
+  in the same repository. `task_status` now lists changed files with line counts
+  (`git diff --numstat`, never content).
+- **Consequences:** Chef cannot approve work nobody saw: an unpresented task has no
+  consent to name. The TUI (R7.O4) can mark the quoted message.
+
+## D-062 — Chef never switches off: a successor takes over, or Chef waits and says when
+*2026-12-04 · lead decision (R7.O3; maintainer: "Chef can never be off")*
+
+- **Context:** in the office the user talks only to Chef, so Chef being off or stuck
+  leaves the user talking to nobody. D-046 let the user turn Chef off and fell back to
+  "requests go to the user" when it could not work.
+- **Decision:** `/chef on|off`, `openchef chef on|off`, `chef/set` and `[chef] enabled`
+  are removed; an old config naming `enabled` gets a clear error. Before each turn Chef
+  leaves its agent when the last turn failed or its pool ran out. The successor is the
+  nominated agent when it qualifies, else the standard-tier-or-better agent with the
+  most quota, never one of the leaving pool (`QuotaRouter::chef_successor`); the old
+  session writes its summary when it can, else the last note carries on. The
+  conversations the user spoke in lately get one line: "<agent> (<model>) took over as
+  Chef: <why>." With nobody else and its own pool still open, a failed session is
+  opened again on the same agent. With every pool empty, Chef waits for the first
+  reset (or a recheck), says once when it continues, and answers then.
+- **Bugs found on the way:** messages were lost when no agent could be Chef (`begin`
+  took them and returned) or when a turn failed; they now wait for the next turn. A
+  session failing at once was retried in a tight loop; failed turns now pause 2 s,
+  4 s, … up to 60 s.
+- **Consequences:** requests routed to Chef still go to the user while Chef waits
+  (`release`), so nothing blocks. Economy steps 3–4 and `chef_returned` follow in
+  R7.O3b.
+
+## D-063 — Chef's economy ladder, steps 3 and 4, and coming back home
+*2026-12-04 · lead decision (R7.O3b; #107 C1b)*
+
+- **Context:** R7.C1b gave the ladder two steps (slow heartbeat, triggers only). Chef
+  should also spend less per turn before its pool runs out, and return to its own model
+  when the pool recovers.
+- **Decision:** on Chef's pool: yellow → slow heartbeat; red → triggers only; at the
+  reserve → triggers only and one effort level lower (`Effort::lowered`); below half
+  the reserve → the strongest admitted agent of a lower tier on the same pool, at that
+  effort (`QuotaRouter::chef_cheaper`), or the lower effort when there is none; empty →
+  the successor (D-062). Chef's wanted agent is its home agent on the current step, so
+  a red pool no longer undoes a lower effort at the next recheck; a model or effort
+  change is a session move with a summary. When Chef moves back to its home agent
+  after a successor or a ladder step, recent conversations hear "<agent> is back as
+  Chef."
+- **Default reserve 0.20** (maintainer, 2026-12-04; was 0.15): workers leave Chef's
+  pool at 80 % used; Chef lowers its effort there and takes a cheaper model at 90 %.
+  With this reserve the red step (85 %) falls inside the reserve, so the ladder reads
+  normal → slow heartbeat (60 %) → lower effort (80 %) → cheaper model (90 %) →
+  successor (99 %).
+- **The stakes in Chef's role prompt:** a fixed quota budget, all work stops when it is
+  spent, so give each task to the cheapest agent that does it well and keep every CLI
+  busy. Stated as a concrete cost, not a threat: threats make a model timid (it avoids
+  starting work or routes everything to the cheapest model), which costs quality.
+- **Consequences:** the unattended report does not list Chef's moves yet (follow-up).
+
+## D-064 — `max_concurrent` is enforced: a full pool takes no more workers
+*2026-12-04 · lead decision (R7.O5)*
+
+- **Context:** `[pools.*] max_concurrent` was parsed but never enforced: any number of
+  sessions could run on one subscription at once. The office promises the user's
+  per-CLI limits ("3 claude, 5 agy, 2 codex").
+- **Options:** (a) a per-pool semaphore that a step waits on; (b) the router refuses a
+  full pool, so a step goes to another pool or parks and routes again.
+- **Challenge:** (a) waits on one pool while another has room and adds a lock across
+  `.await`; routing already knows the alternatives.
+- **Decision:** (b). The daemon's router counts running attempts per pool from
+  `attempt_started` / `attempt_ended` events (`CapacityTap`), plus Chef's session on
+  its pool. A worker candidate at `busy ≥ max_concurrent` is refused ("<pool> is full
+  (n/m sessions)") with a retry in 30 s, so with every pool full the step parks as
+  `waiting_quota` and routes again. Chef itself is never refused for capacity (D-062).
+  Chef's digest shows `sessions: n/m` per pool. Shortcut: two steps routed in the same
+  instant may both take the last slot (counts follow attempt events); a per-pool lease
+  would close it.
+- **Consequences:** with the default `max_concurrent = 2`, Chef's pool runs Chef and
+  one worker; `init` will suggest more by plan tier (R7.O5b).
+
+## D-065 — Workers leave Chef's pool gradually (`spare_below`)
+*2026-12-04 · lead decision (R7.O5)*
+
+- **Context:** the reserve (D-063) closes Chef's pool to workers at a fixed point, so
+  until then workers use it as freely as any other pool and then hit a wall.
+- **Decision:** `[chef] spare_below = 0.40`. On Chef's pool, below that share left, a
+  worker candidate's headroom is multiplied by `(free − reserve) / (spare_below −
+  reserve)`: 1 at 40 %, 0.5 at 30 %, 0 at the reserve (20 %), where the reserve closes
+  it as before. It changes the `auto` strategy's score (the default); `ordered` and
+  `weighted` keep their order and only the reserve applies. Chef's digest shows the
+  factor (`spared_for_you`). `spare_below` must not be below `reserve`.
+- **Consequences:** with other CLIs configured, workers drift to them before Chef's
+  pool runs low; with Chef's CLI alone nothing changes until the reserve.
+
+## D-066 — Sandbox defaults: a hint, not a refusal; no separate path for writes outside
+*2026-12-03 · R7.5 (#119)*
+
+- **Context:** §21.3 makes the sandbox "recommended by `openchef init`; required for
+  unattended `bypassPermissions`" and says writes outside the worktree are routine
+  denials inside it, not deferrals. Three details are open: how `pipeline
+  --unattended` without `--sandbox` recommends it, how init writes `[unattended]`, and
+  which requests count as such writes.
+- **Options:** recommendation: (a) refuse; (b) a line on stdout; (c) a line on stderr.
+  Init: (d) leave `[unattended]` out; (e) write it empty with commented examples.
+  Writes: (f) the existing rules only: the workspace invariant refuses a file tool's
+  write outside the workspace for every task, and a command is judged by its risk
+  class; (g) in a sandboxed unattended task, also refuse any command whose known
+  written paths (redirections, known arguments) leave the workspace, before its class.
+- **Challenge:** (a) is what the architecture rejects: the sandbox is optional (G5) and
+  unavailable on some kernels. (b) breaks `--json` and scripts that read the task id
+  from the first line. (d) leaves users to find the syntax. (g) was built first, but
+  once the workspace invariant landed it only adds commands with a known outside
+  write: a second classifier path (~200 lines) for a request that, deferred, costs
+  one queue entry the user can deny in the morning, and that the OS sandbox blocks
+  anyway if approved.
+- **Decision:** (c), (e), (f). File tools outside the workspace are denied by
+  `invariant: workspace`; such a command stays critical and is deferred.
+- **Consequences:** no sandbox-specific approver path. Revisit (g) if overnight reports
+  show the deferred queue filling with sandbox-blocked writes. The overnight e2e runs
+  inside the real sandbox on macOS, Linux (when Landlock is enforced) and Windows, with
+  a test helper bin in the daemon crate; its critical step is a network command
+  (`git push` is refused by the git invariant).
+
+## D-067 — Normal and sandbox mode: switched through `/sandbox` only, with a confirmation
+*2026-12-06 · maintainer decision (#237)*
+
+- **Context:** only the CLI flag `--sandbox` put a task in the OS sandbox; the TUI had
+  no way to, and Chef's tasks never were. Switching changes where agents may write, what
+  they may read and who decides their requests, all at once.
+- **Decision:** one mode for new tasks, `[sandbox] default` in `config.toml`, **normal**
+  (off) unless set. The TUI changes it only through `/sandbox`: a box that compares the
+  two modes and asks `1. Yes, switch` / `2. No, keep` with **No** first (`esc` is No,
+  keys typed just before it opened are dropped). There is **no key binding**, and
+  `/settings` shows the mode read-only. The mode applies to **new tasks only**; running
+  tasks finish in the mode they started in. Where the sandbox does not work (`sandbox/
+  check`), the box says why and offers only `esc`. Every task the TUI starts and every
+  task Chef starts (`start_task` reads the file at each call) takes the mode;
+  `run`/`pipeline` take it too, with `--sandbox` / `--no-sandbox` to override.
+- **Consequences:** the status line always shows the mode. A sandboxed task on a
+  machine that cannot sandbox is still refused, never run on the host (§21.3).
+
+## D-068 — Overruling Chef: the user's decision wins while Chef decides; on the host, a short hold
+*2026-12-06 · maintainer decision (#107, item 5)*
+
+- **Context:** R7.C3 lets the user overrule "a pending or a just-made decision" of Chef
+  while the call has not run. Chef settles requests in a moment, so a just-made "allow"
+  has usually run before anyone sees it, and the request box skipped the requests Chef
+  was still deciding. What overruling means depends on the task's mode (D-067).
+- **Decision:** **sandboxed task:** the request box and `/approvals` also show the
+  requests Chef is still deciding, labelled "Chef is deciding". The user may decide one
+  first and their decision wins; Chef's later decision finds it settled, is not refused
+  and is recorded as `chef_action: … superseded by the user`. A decision Chef has made
+  is final. **Normal (host) task:** when Chef **allows** a request and a TUI shows the
+  task's folder, the request stays pending for `[chef] overrule_window` seconds
+  (default **2**, `0` turns it off). The TUI shows a timed box, `Chef allowed: <request>
+  — <Chef's reason>` with `1. Let it run (Ns)` / `2. Stop`. When the time runs out, or on
+  `1`, the request runs as Chef decided; on `2` it is denied with the reason "the user
+  overruled Chef", Chef's action is recorded as overruled, and Chef's next digest says
+  so (the overrule itself starts no turn). Nothing is held when Chef denies (the safe
+  side), when no TUI shows the folder, or for an unattended task.
+- **"A TUI shows the folder":** a connection holds `approval/watch {dir}` for that
+  project (the repository or folder of `dir`, as a task's `repo_root`); the daemon
+  counts these watches per connection and drops one when its connection closes. It is
+  never guessed from polling. A CLI that follows a task's events has no box to stop
+  anything with, so its `task/watch` does not count.
+- **Consequences:** a held request is pending in the store, with `held_until` and Chef's
+  reason in `answer` on `approval/list`, and only in the running daemon: a daemon that
+  stops during the hold leaves it pending, and the next start expires it as any other.
+  Chef cannot decide a held request again. `/settings` may later edit the window.
+
+## D-069 — Chef's `reassign` takes an agent or a runtime
+*2026-12-06 · maintainer decision (#107 item 6)*
+
+- **Context:** card R7.C2 named `reassign(step, runtime, reason)`, while the tool took
+  `agent` only. An exact agent fixes model, effort and pool; a runtime leaves the choice
+  to the router, which knows quota and capacity better than Chef's last digest.
+- **Decision:** `reassign` takes `task`, `attempt`, `reason` and **exactly one** of
+  `agent` (a configured agent) or `runtime` (`claude` | `codex` | `agy`). With `runtime`
+  the router picks the best agent of that runtime for the step, under the same pin,
+  reserve and capacity rules as any routing; when none fits, the tool is refused with
+  the router's reason. Neither or both is refused with a clear message.
+- **Consequences:** the router gains `route_runtime`; the recorded `chef_action` names
+  the agent the router chose.
+
+## D-070 — `chat/send` carries the user's choices; Chef's `start_task` uses them
+*2026-12-07 · maintainer decision (#147)*
+
+- **Context:** plain text in the TUI goes to Chef (#241), so `/mode`, `ctrl+t`,
+  `/agent`, `/importance` and `/permissions` reached only `/run`. Work Chef started from
+  a message ignored them.
+- **Decision:** `chat/send` takes the same optional fields as `/run` on its object
+  (`agent`, `mode`, `importance`, `permissionMode`; `ChatChoices` beside
+  `ChatSendParams`), checked against their vocabularies before the message is recorded.
+  The daemon keeps the **latest** choices per conversation in memory; a message with
+  none forgets them. Chef's `start_task` in that conversation applies them over its own
+  arguments: the agent pin, importance and permission mode for any task, the workspace
+  mode for pipelines only (as `/mode`; a run is never team). Chef sees them above the
+  message in its prompt and picks an agent only when the user pinned none.
+- **Consequences:** kept per conversation, not per message: a later `start_task`
+  answering an older message uses the user's current choices, which is what they see
+  in the TUI. Not stored: after a daemon restart Chef no longer holds the pending
+  message either, and the next message brings the choices again. Old clients send none
+  and keep today's behaviour.
+
+## D-071 — `config/reload`: `/settings` values apply without a restart
+*2026-12-07 · maintainer decision (#148)*
+
+- **Context:** `/settings` writes `config.toml` through `config/set`, but the daemon read
+  the file only when it started, so a saved pool limit or Chef policy waited for
+  `openchef daemon stop`.
+- **Decision:** `config/reload` re-reads and validates the file; an invalid file changes
+  nothing and returns the error. The values that apply live are every pool's
+  `max_concurrent`, `[chef]` (`reserve`, `spare_below`, `auto_start`, `merge`,
+  `heartbeat`, `stall_after`), `[models]` (replacing the `/model` pins only when the
+  file's tables changed) and `[sandbox] default` (already read at each task start,
+  D-067). The router swaps the configuration it reads, a pointer behind a leaf lock
+  like its pins (D-030); Chef's actor takes its new `[chef]` values as a command, and
+  Chef's tools ask it for `auto_start` and `merge`. The answer lists the dotted keys
+  that took effect (`live`) and those that differ from the file but need a restart
+  (`restart`): pools, agents, routing, quota probes and budgets, `decide_within`,
+  workspace roots and the rest.
+- **Consequences:** running tasks keep going and keep their slots; new limits apply to
+  the next routing decision. The quota monitor's probes and budgets stay restart-only
+  until a user needs them live.
+
+## D-072 — PowerShell scripts are split like `sh -c`; other Windows shell calls run at run time
+*2026-12-07 · #308 · extends D-031, D-056*
+
+- **Context:** Codex on Windows runs every command as `powershell.exe -Command '<script>'`.
+  The splitter unwrapped `sh -c` only and compared program names after `/`, so every
+  Codex command was one unknown program: each read asked, the planner (plan mode) could
+  not read the repository, nothing was routine for Chef, and unattended work deferred
+  at the first command. "Don't ask again" offered a rule for the interpreter itself,
+  which would allow every later script.
+- **Options:** (a) split the script and map the read-only cmdlets to D-056's list;
+  (b) treat the wrapper as opaque (fail closed, nothing improves); (c) make Codex use a
+  POSIX shell on Windows.
+- **Decision:** (a) with (b) as the fallback. `powershell`/`pwsh` (any folder, `\` or
+  `/`, with or without `.exe`, any case) with `-Command` and only `-NoProfile`,
+  `-NoLogo`, `-NonInteractive` or `-ExecutionPolicy` before it: a script of plain
+  commands with literal words (single and double quotes, `,` arrays), joined by `;`,
+  `|`, `&&`, `||`, new lines and `if (…) {…} elseif … else {…}`, is split into its
+  commands, which go through the same checks as any other command. Anything else (a
+  variable, subexpression, script block, redirection, the call operator, `--%`, a
+  language keyword, typographic quotes or dashes, a script file, an encoded command,
+  `cmd /c`, a shell inside the script) makes the whole call a command known only at run
+  time: it asks, is critical for Chef, and gets no "don't ask again" rule. Cmdlets get
+  their canonical name and lower-case parameters; a cmdlet word with a wildcard or a
+  provider path (`env:`, `HKLM:`) is run-time too. Read-only cmdlets, with argument
+  tables like D-044's: `Get-Content`, `Get-ChildItem`, `Select-String`, `Test-Path`,
+  `Resolve-Path`, `Get-Location`, `Write-Output`, `Select-Object`, `Measure-Object`,
+  `Sort-Object`; the aliases `gc`, `type`, `gci`, `dir`, `sls`, `rvpa`, `gl`, `select`
+  and `measure` map to them. `cat`, `ls`, `echo` and `pwd` keep their unix tables,
+  because pwsh on unix runs the programs of those names.
+- **Consequences:** a deny rule names the cmdlet as the splitter spells it
+  (`Bash(Remove-Item:*)`); PowerShell aliases of other cmdlets (`rm`, `del`, `ri`) are
+  not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
+  is unchanged.
+
+## D-076 — Distribution and documentation site: cargo-dist + Homebrew tap, Starlight on GitHub Pages
+*2026-11-30, renumbered 2026-12-07 (was D-043 on the launch branch) · R8 (prepared early)*
 
 - **Context:** v1 needs an install path, release integrity and user documentation (§15,
   §19 R8). We studied OpenCode's setup (`anomalyco/opencode`, MIT): build jobs without

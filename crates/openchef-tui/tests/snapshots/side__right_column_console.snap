@@ -1,0 +1,38 @@
+---
+source: crates/openchef-tui/tests/side.rs
+expression: "screen(&app, 140, 34)"
+---
+ ◙ OpenChef · /work/repo                                                                                               ● 2 tasks · 2 agents
+                                                                                                        │ Quota
+                                                                                                        │ claude  5h ███████░░░  68% → 1h42m
+                                                                                                        │         7d ████░░░░░░  41% → 3d
+                                                                                                        │ codex   5h █████████░ ~93% → 20m
+                                                                                                        │ agy     no data yet
+                                                                                                        │
+                                                                                                        │ Tasks
+                                                                                                        │ ● aaaaaaaaa1 cancel a booking w…
+                                                                                                        │   step 2 implement * claude
+                                                                                                        │   step 1 review    ♦ codex
+                                                                                                        │ ‖ bbbbbbbbb2 cancel a booking w…
+                                                                                                        │   ‖ quota · 1h12m
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │ Stage tree · aaaaaaaaa1
+                                                                                                        │                 ○
+                                                                                                        │         ╭───────┴───────╮
+                                                                                                        │         ●               ○
+                                                                                                        │     ╭───┴───╮       ╭───┴───╮
+                                                                                                        │     ●       ●       ○       ○
+ say something to Chef below; tab watches an agent                                                      │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+── watching ────────────────────────────────────────────────────────────────────────────────────────────│   ●   ●   ●   ●   ◙   ○   ○   ○
+ * claude · m   aaaaaaaaa1 › step 2/3 › implement   2h00m                                               │ ◙ delivery › implement › first st…
+ ♦ codex · m   aaaaaaaaa1 › step 1/3 › review   2h00m                                                   │ 7/15 stages
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+ ◙ Chef — · grid · 2 agents

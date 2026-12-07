@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::git::{Git, Repo};
+use crate::git::{Git, Repo, linked_git_dirs};
 use crate::{CONTROL_DIR, Error};
 
 /// One task's (or team step's) linked worktree.
@@ -13,9 +13,16 @@ pub struct Worktree {
     /// Its branch.
     pub branch: String,
     pub(crate) git: Git,
+    /// Where OpenChef keeps this work tree's own files (failover patches): inside a
+    /// task worktree, [`CONTROL_DIR`]; for a shadow-tracked folder, beside the shadow
+    /// git directory, so nothing is written into the user's folder (D-049).
+    pub(crate) control: PathBuf,
+    /// The user's own folder, tracked by a shadow (D-049), rather than a checkout
+    /// OpenChef owns: nothing may be reset or cleaned there wholesale.
+    pub(crate) in_place: bool,
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -52,16 +59,8 @@ impl Repo {
                 "invalid branch name {branch:?}: {e}"
             )));
         }
-        let wt = Worktree {
-            path: path.to_path_buf(),
-            branch: branch.to_owned(),
-            git: self.git.clone(),
-        };
         match std::fs::metadata(path) {
-            Ok(_) => {
-                self.check_existing(&wt).await?;
-                return Ok(wt);
-            }
+            Ok(_) => return self.check_existing(path, branch).await,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::io(format!("stat {}", path.display()), e)),
         }
@@ -79,45 +78,49 @@ impl Repo {
                 ],
             )
             .await?;
-        Ok(wt)
+        self.opened(path, branch)
     }
 
-    async fn check_existing(&self, wt: &Worktree) -> Result<(), Error> {
-        let mismatch = |reason: String| Error::WorktreeMismatch {
-            path: wt.path.clone(),
-            reason,
+    /// The worktree at `path` on `branch`, its git pinned to the directories the
+    /// repository records for it (the agent can rewrite its `.git` file).
+    fn opened(&self, path: &Path, branch: &str) -> Result<Worktree, Error> {
+        let Some(dirs) = linked_git_dirs(&self.root, path) else {
+            return Err(Error::WorktreeMismatch {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "not a linked worktree of {} (no single admin directory names it)",
+                    self.root.display()
+                ),
+            });
         };
-        let top = wt
-            .git
-            .line(&wt.path, &["rev-parse", "--show-toplevel"])
-            .await
-            .map_err(|e| mismatch(e.to_string()))?;
-        let common = wt
-            .git
-            .line(
-                &wt.path,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )
-            .await
-            .map_err(|e| mismatch(e.to_string()))?;
-        let branch = wt
+        Ok(Worktree {
+            path: path.to_path_buf(),
+            branch: branch.to_owned(),
+            git: self.git.pinned(&dirs, path),
+            control: path.join(CONTROL_DIR),
+            in_place: false,
+        })
+    }
+
+    /// The existing worktree at `path`, if the repository records it and it is on
+    /// `branch`.
+    async fn check_existing(&self, path: &Path, branch: &str) -> Result<Worktree, Error> {
+        let wt = self.opened(path, branch)?;
+        let on = wt
             .git
             .line(&wt.path, &["symbolic-ref", "--short", "HEAD"])
             .await
-            .map_err(|_| mismatch("detached HEAD".into()))?;
-        let repo = Path::new(&common)
-            .parent()
-            .map_or_else(PathBuf::new, Path::to_path_buf);
-        if !same_path(Path::new(&top), &wt.path)
-            || !same_path(&repo, &self.root)
-            || branch != wt.branch
-        {
-            return Err(mismatch(format!(
-                "top {top}, repository {}, branch {branch}",
-                repo.display()
-            )));
+            .map_err(|_| Error::WorktreeMismatch {
+                path: wt.path.clone(),
+                reason: "detached HEAD".into(),
+            })?;
+        if on != wt.branch {
+            return Err(Error::WorktreeMismatch {
+                path: wt.path.clone(),
+                reason: format!("branch {on}"),
+            });
         }
-        Ok(())
+        Ok(wt)
     }
 
     /// Removes the worktree at `path` (forcefully: it holds only OpenChef's work) and
@@ -165,6 +168,19 @@ impl Repo {
 }
 
 impl Worktree {
+    /// Where OpenChef's own files for this work tree go (failover patches).
+    #[must_use]
+    pub fn control_dir(&self) -> &Path {
+        &self.control
+    }
+
+    /// Whether this is the user's own folder, tracked in place by a shadow (D-049):
+    /// work there is never thrown away wholesale, only on the user's `undo`.
+    #[must_use]
+    pub const fn in_place(&self) -> bool {
+        self.in_place
+    }
+
     /// The worktree's current commit.
     ///
     /// # Errors
@@ -177,12 +193,14 @@ impl Worktree {
     }
 
     /// Paths with uncommitted changes (modified, added, deleted, untracked; renames as
-    /// both sides), excluding ignored files and [`CONTROL_DIR`].
+    /// both sides), excluding ignored files and [`CONTROL_DIR`]. In a shadow-tracked
+    /// folder a `.gitignore` counts even when it ignores itself (#105).
     ///
     /// # Errors
     ///
     /// When git fails.
     pub async fn changed(&self) -> Result<Vec<String>, Error> {
+        self.pin_ignore_files().await?;
         let out = self
             .git
             .run(
@@ -206,23 +224,72 @@ impl Worktree {
             .collect())
     }
 
+    /// Everything committed on the branch since `base` (`git diff base HEAD`), cut at
+    /// `limit` bytes: the whole task for the integration audit (D-042).
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn diff_from(&self, base: &str, limit: usize) -> Result<String, Error> {
+        let from = format!("{base}^{{commit}}");
+        let out = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    &from,
+                    "HEAD",
+                    "--",
+                ],
+            )
+            .await?;
+        let mut text = String::from_utf8_lossy(&out).into_owned();
+        if text.len() > limit {
+            let mut cut = limit;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+        }
+        Ok(text)
+    }
+
     /// The step's uncommitted change for a reviewer: `git diff HEAD` of tracked files and
-    /// the contents of untracked ones, cut at `limit` bytes. Read-only: the index is not
-    /// touched.
+    /// the contents of untracked ones, cut at `limit` bytes. Read-only for the files: in a
+    /// task worktree the index is not touched; in a shadow-tracked folder a hidden
+    /// `.gitignore` is staged so it shows (#105), and a change to ignore rules starts the
+    /// diff with a note that the files they hide are not shown.
     ///
     /// # Errors
     ///
     /// When git fails.
     pub async fn diff(&self, limit: usize) -> Result<String, Error> {
+        self.pin_ignore_files().await?;
         let tracked = self
             .git
             .run(
                 &self.path,
                 None,
-                &["diff", "--no-color", "--no-ext-diff", "HEAD", "--"],
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "HEAD",
+                    "--",
+                ],
             )
             .await?;
-        let mut out = String::from_utf8_lossy(&tracked).into_owned();
+        let mut out = String::new();
+        if self.in_place && self.ignore_rules_changed().await? {
+            out.push_str(IGNORE_NOTE);
+        }
+        out.push_str(&String::from_utf8_lossy(&tracked));
         let untracked = self
             .git
             .run(
@@ -261,4 +328,27 @@ impl Worktree {
         }
         Ok(out)
     }
+
+    /// Whether a `.gitignore` is among the uncommitted changes (new ones included).
+    async fn ignore_rules_changed(&self) -> Result<bool, Error> {
+        let out = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--",
+                    ":(glob)**/.gitignore",
+                ],
+            )
+            .await?;
+        Ok(out.iter().any(|b| *b != 0))
+    }
 }
+
+/// Heads a shadow's diff when the step changed ignore rules (#105).
+pub(crate) const IGNORE_NOTE: &str = "note: this change edits .gitignore; files the new rules hide are not shown here, and OpenChef neither reviews nor undoes them\n\n";

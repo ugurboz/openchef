@@ -1,7 +1,6 @@
 //! Ported from `internal/e2e/kill_test.go`: R3's exit criterion (§19). A task survives
 //! its daemon being killed mid-turn, no agent process outlives the dead daemon, and the
 //! restarted daemon finishes the task in the same conversation.
-#![cfg(unix)] // the daemon socket arrives on Windows with R3.3
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,7 +14,7 @@ use std::time::{Duration, Instant};
 use openchef_api::{Client, InitializeResult, RunParams, finished};
 use openchef_config::Paths;
 use openchef_core::TaskId;
-use openchef_daemon::{Detached, start_detached};
+use openchef_daemon::{Detached, Lock, start_detached};
 use openchef_procs::{Identity, alive, start_token};
 use openchef_store::Store;
 
@@ -41,15 +40,73 @@ async fn wait_until(what: &str, limit: Duration, mut cond: impl AsyncFnMut() -> 
     }
 }
 
-/// Bounds one call to the daemon: a hang fails the test with the daemon's log instead
-/// of stalling it until the runner kills it without a trace.
+/// Bounds one call to the daemon: a hang fails the test with the daemon's log and its
+/// threads' stacks instead of stalling it until the runner kills it without a trace.
+/// (The 20 s dial hangs on macOS, #103 and #189, were probes accepted by a killed
+/// daemon that had not finished dying; see [`wait_for_death`].)
 async fn bounded<T>(paths: &Paths, what: &str, f: impl std::future::Future<Output = T>) -> T {
     match tokio::time::timeout(Duration::from_secs(20), f).await {
         Ok(v) => v,
         Err(elapsed) => panic!(
-            "{what} did not answer in 20 s ({elapsed})\ndaemon log:\n{}",
-            daemon_log(paths)
+            "{what} did not answer in 20 s ({elapsed})\ndaemon log:\n{}\ndaemon threads:\n{}\nthis test's threads:\n{}",
+            daemon_log(paths),
+            daemon_threads(paths),
+            threads(std::process::id())
         ),
+    }
+}
+
+/// The running daemon's thread stacks, found by the pid its lock file records.
+fn daemon_threads(paths: &Paths) -> String {
+    let Some(pid) = std::fs::read_to_string(&paths.lock)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return "no pid in the lock file".to_owned();
+    };
+    threads(pid)
+}
+
+/// The thread stacks of `pid`: `sample` on macOS, `/proc` on Linux, the process line on
+/// Windows. The macOS runner refuses `sample` without root (#189), so it is retried
+/// through passwordless `sudo`, which CI runners have.
+fn threads(pid: u32) -> String {
+    #[cfg(target_os = "macos")]
+    let out = {
+        let sample = |sudo: bool| {
+            let mut cmd = std::process::Command::new(if sudo { "sudo" } else { "sample" });
+            if sudo {
+                cmd.args(["-n", "sample"]);
+            }
+            cmd.args([&pid.to_string(), "2", "-mayDie"]).output()
+        };
+        match sample(false) {
+            // It may say "try running with `sudo`" and still exit 0.
+            Ok(o) if o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("sudo") => {
+                Ok(o)
+            }
+            _ => sample(true),
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "for t in /proc/{pid}/task/*; do echo \"$t $(cat $t/comm) $(cat $t/wchan)\"; \
+             cat $t/stack 2>/dev/null; done"
+        ))
+        .output();
+    #[cfg(windows)]
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/V"])
+        .output();
+    match out {
+        Ok(o) => format!(
+            "pid {pid}\n{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => format!("pid {pid}: cannot list its threads: {e}"),
     }
 }
 
@@ -154,11 +211,27 @@ async fn kill_the_daemon() {
     kill_the_daemon_with(false).await;
 }
 
-/// The agent ignores SIGTERM and stdin EOF and has a grandchild, so it survives its
-/// daemon; the restarted daemon's sweep (§5.3 step 2) must kill both before resuming.
+/// The agent ignores SIGTERM and stdin EOF and has a grandchild. On Unix it survives its
+/// daemon, and the restarted daemon's sweep (§5.3 step 2) must kill both before
+/// resuming. On Windows the Job Object (`KILL_ON_JOB_CLOSE`) kills both with the daemon,
+/// so nothing is left for a sweep.
 #[tokio::test(flavor = "multi_thread")]
 async fn kill_the_daemon_stubborn_agent() {
     kill_the_daemon_with(true).await;
+}
+
+/// Kills `pid` with no graceful shutdown of any kind.
+fn hard_kill(pid: u32) {
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .status();
+    assert!(status.unwrap().success(), "kill the daemon");
 }
 
 async fn kill_the_daemon_with(stubborn: bool) {
@@ -196,43 +269,20 @@ async fn kill_the_daemon_with(stubborn: bool) {
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await; // let the turn start
     c.close();
-
-    // SIGKILL: no graceful shutdown of any kind.
-    let killed = std::process::Command::new("kill")
-        .args(["-KILL", &first.pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success(), "kill the daemon");
-    wait_until("the daemon to die", Duration::from_secs(10), async || {
-        matches!(
-            bounded(&paths, "dial", Client::dial(&paths.socket, "probe")).await,
-            Err(openchef_api::Error::NotRunning)
-        )
-    })
-    .await;
-    let mut child = None;
-    if stubborn {
-        // It survives its daemon, which is the point of this variant.
-        let g = grandchild(&paths).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        for p in [&agents[0], &g] {
-            assert!(
-                is_alive(p),
-                "stubborn process {} died with the daemon; the test proves nothing",
-                p.pid
-            );
-        }
-        child = Some(g);
+    // Read before the kill: on Windows the grandchild dies with the daemon.
+    let stubborn_child = if stubborn {
+        Some(grandchild(&paths).await)
     } else {
-        // No leaked processes: the agent dies with its daemon (parent-death signal on
-        // Linux, stdin EOF on macOS) before any new daemon could sweep it.
-        wait_until(
-            "the orphaned agent to exit",
-            Duration::from_secs(10),
-            async || !is_alive(&agents[0]),
-        )
-        .await;
-    }
+        None
+    };
+
+    let daemon = Identity {
+        pid: first.pid,
+        start_token: start_token(first.pid).unwrap(),
+    };
+    hard_kill(first.pid);
+    wait_for_death(&paths, &daemon).await;
+    let child = after_kill(&agents[0], stubborn_child).await;
 
     std::fs::write(&flag, "").unwrap();
     let second = start_daemon(&paths, &flag, stubborn).await;
@@ -251,6 +301,94 @@ async fn kill_the_daemon_with(stubborn: bool) {
         );
     }
     assert_finished_in_same_conversation(&paths, &id).await;
+}
+
+/// Waits until the killed daemon is gone: its process has exited, its lock is free, and
+/// its socket refuses. A killed process is not gone at once. It closes its descriptors
+/// one by one, and on the macOS runner under stress closing a written file can stall
+/// for over 20 s (#189). Until then a restart fails with "another OpenChef daemon is
+/// running", and a dial may be accepted by the dying daemon's listener and never
+/// answered, so the socket is probed only once the lock is free.
+async fn wait_for_death(paths: &Paths, daemon: &Identity) {
+    // A hang guard only: the wait ends on the event; the stall above can be long.
+    const LIMIT: Duration = Duration::from_secs(60);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let gone = !is_alive(daemon) && matches!(Lock::holder(&paths.lock), Ok(None));
+        if gone
+            && matches!(
+                bounded(paths, "dial", Client::dial(&paths.socket, "probe")).await,
+                Err(openchef_api::Error::NotRunning)
+            )
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the killed daemon is not gone after {LIMIT:?}: alive {}, lock holder {:?}\n{}",
+            is_alive(daemon),
+            Lock::holder(&paths.lock),
+            process_state(daemon.pid)
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The kernel's view of `pid`: `ps` state and wait channel on Unix (`E`: exiting, `Z`:
+/// zombie), the process line on Windows.
+#[cfg(unix)]
+fn process_state(pid: u32) -> String {
+    match std::process::Command::new("ps")
+        .args(["-o", "pid,stat,wchan,command", "-p", &pid.to_string()])
+        .output()
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(e) => format!("pid {pid}: {e}"),
+    }
+}
+
+#[cfg(windows)]
+fn process_state(pid: u32) -> String {
+    threads(pid)
+}
+
+/// Unix: a stubborn agent and its grandchild survive the daemon, which is the point of
+/// that variant; they are returned for the sweep check. A polite agent dies with its
+/// daemon (parent-death signal on Linux, stdin EOF on macOS) before any new daemon could
+/// sweep it.
+#[cfg(unix)]
+async fn after_kill(agent: &Identity, stubborn: Option<Identity>) -> Option<Identity> {
+    if let Some(g) = stubborn {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for p in [agent, &g] {
+            assert!(
+                is_alive(p),
+                "stubborn process {} died with the daemon; the test proves nothing",
+                p.pid
+            );
+        }
+        return Some(g);
+    }
+    wait_until(
+        "the orphaned agent to exit",
+        Duration::from_secs(10),
+        async || !is_alive(agent),
+    )
+    .await;
+    None
+}
+
+/// Windows: the daemon's Job Object kills the agent, stubborn or not, and the
+/// stubborn agent's grandchild with it; nothing is left for the restarted daemon.
+#[cfg(windows)]
+async fn after_kill(agent: &Identity, stubborn: Option<Identity>) -> Option<Identity> {
+    wait_until(
+        "the job to kill the agent and its children",
+        Duration::from_secs(10),
+        async || !is_alive(agent) && stubborn.as_ref().is_none_or(|g| !is_alive(g)),
+    )
+    .await;
+    None
 }
 
 /// The restarted daemon finishes the task with the same attempt, the resumed turn

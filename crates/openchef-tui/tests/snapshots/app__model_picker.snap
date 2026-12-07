@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 24)"
+---
+ ◉ OpenChef · /work/repo                                                                            ● 1 task · 0 agents
+                                                                                    │ Quota
+             ┌ /model — model and effort per profile and CLI ────────────────────────────────────────────┐
+             │                                                                                           │
+             │    profile     auto   minimal   economy   balanced   quality    each pool picks its own   │
+             │    selection   auto   weighted   ordered                                                  │e limiting
+             │                                                                                           │ut finished
+             │               economy             balanced            quality                             │
+             │               model     effort    model     effort    model     effort                    │
+             │    chef       opus      medium    opus      high      opus      max                       │
+         What│    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄                │
+             │  › claude     sonnet    low       sonnet    medium    opus      high                      │
+             │    codex      default   low       default   medium    default   high                      │
+             │                                                                                           │
+             │    dim = auto, OpenChef chooses   bright = your pin                                       │
+             │    ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close             │
+             └───────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                    │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+ ◉ Chef — · grid · 0 agents

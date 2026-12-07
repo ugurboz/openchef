@@ -1,0 +1,584 @@
+//! `settings/get` and `settings/set` (R6.7d, D-045): the `/model` matrix of the router,
+//! with a preview of every cell, changed for the daemon's life or written to
+//! `config.toml` (only its `[models]` tables; everything else, comments included, kept).
+//! `config/get`, `config/set` and `config/reload` (#148, D-071): the `/settings` values
+//! in the file, and the file applied to the running daemon.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use openchef_api::{
+    CODE_INVALID_PARAMS, ConfigWire, METHOD_CONFIG_GET, METHOD_CONFIG_RELOAD, METHOD_CONFIG_SET,
+    METHOD_SETTINGS_GET, METHOD_SETTINGS_SET, PinWire, PoolLimitWire, ReloadWire,
+    SetSettingsParams, SettingsWire, rpc_error,
+};
+use openchef_config::{Column, Config, EffortProfile, Models, Pin, Strategy, Target};
+use openchef_runtime::linerpc::RpcError;
+
+use crate::Method;
+use crate::chef::Chef;
+use crate::router::QuotaRouter;
+use crate::tasks::{decode_required, encode};
+
+/// The matrix as the API sends it, with the rows and pinnable models of `cfg`.
+fn to_wire(models: &Models, cfg: &Config, router: &QuotaRouter) -> SettingsWire {
+    let mut targets = vec![Target::Chef];
+    for a in cfg.agents.values() {
+        let t = Target::Runtime(a.runtime);
+        if !targets.contains(&t) {
+            targets.push(t);
+        }
+    }
+    let pinnable = |t: Target| -> Vec<String> {
+        let mut m: Vec<String> = cfg
+            .agents
+            .values()
+            .filter(|a| t == Target::Chef || t == Target::Runtime(a.runtime))
+            .filter_map(|a| a.model.clone())
+            .collect();
+        m.sort();
+        m.dedup();
+        m
+    };
+    SettingsWire {
+        profile: models.profile.map(|p| p.to_string()),
+        strategy: models.strategy.map(|s| s.to_string()),
+        pins: models
+            .pins
+            .iter()
+            .filter(|(_, p)| !p.is_auto())
+            .map(|((column, target), p)| PinWire {
+                column: column.to_string(),
+                target: target.to_string(),
+                model: p.model.clone(),
+                effort: p.effort.map(|e| e.to_string()),
+            })
+            .collect(),
+        models: targets.iter().map(|t| pinnable(*t)).collect(),
+        targets: targets.iter().map(ToString::to_string).collect(),
+        preview: router.preview(models, &targets),
+    }
+}
+
+fn invalid(message: String) -> RpcError {
+    rpc_error(CODE_INVALID_PARAMS, message)
+}
+
+fn parse<T: std::str::FromStr>(what: &str, value: &str) -> Result<T, RpcError> {
+    value
+        .parse()
+        .map_err(|_| invalid(format!("{what}: unknown value {value:?}")))
+}
+
+/// The matrix the API sent, checked against `cfg` like the config file is.
+fn from_wire(w: &SettingsWire, cfg: &Config) -> Result<Models, RpcError> {
+    let mut models = Models {
+        profile: match w.profile.as_deref() {
+            None | Some("auto") => None,
+            Some(p) => Some(parse::<EffortProfile>("profile", p)?),
+        },
+        strategy: w
+            .strategy
+            .as_deref()
+            .map(|s| parse::<Strategy>("strategy", s))
+            .transpose()?,
+        pins: std::collections::BTreeMap::new(),
+    };
+    for p in &w.pins {
+        let column: Column = parse("column", &p.column)?;
+        let target: Target = parse("target", &p.target)?;
+        let effort = match p.effort.as_deref() {
+            None | Some("auto") => None,
+            Some(e) => Some(parse::<openchef_core::Effort>("effort", e)?),
+        };
+        let model = p.model.clone().filter(|m| m != "auto");
+        if let Some(m) = &model {
+            let known = cfg.agents.values().any(|a| {
+                a.model.as_deref() == Some(m.as_str())
+                    && (target == Target::Chef || target == Target::Runtime(a.runtime))
+            });
+            if !known {
+                return Err(invalid(format!("no agent of {target} has model {m:?}")));
+            }
+        }
+        models.pins.insert((column, target), Pin { model, effort });
+    }
+    Ok(models)
+}
+
+/// Writes `models` into the config file, keeping everything else.
+fn persist(path: &std::path::Path, models: &Models) -> Result<(), RpcError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| RpcError::server(format!("read {}: {e}", path.display())))?;
+    let updated =
+        openchef_config::with_models(&text, models).map_err(|e| RpcError::server(e.to_string()))?;
+    // Checked before it replaces the file: a broken config would stop the next start.
+    Config::parse(&updated).map_err(|e| RpcError::server(format!("refusing to write: {e}")))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, updated)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| RpcError::server(format!("write {}: {e}", path.display())))
+}
+
+/// A share (0 to 1, as the configuration checks) in whole percent.
+fn percent(share: f64) -> u32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0..=100 after the clamp"
+    )]
+    let p = (share * 100.0).round().clamp(0.0, 100.0) as u32;
+    p
+}
+
+/// The `/settings` values of `cfg`.
+fn config_wire(cfg: &Config) -> ConfigWire {
+    ConfigWire {
+        pools: cfg
+            .pools
+            .iter()
+            .map(|(pool, p)| PoolLimitWire {
+                pool: pool.clone(),
+                max_concurrent: p.max_concurrent,
+            })
+            .collect(),
+        reserve_percent: percent(cfg.chef.reserve),
+        spare_below_percent: percent(cfg.chef.spare_below),
+        auto_start: cfg.chef.auto_start,
+        merge: cfg.chef.merge.as_str().to_owned(),
+        overrule_window: cfg.chef.overrule_window,
+        sandbox: cfg.sandbox.default,
+    }
+}
+
+/// The keys of `w` that differ from `cfg`, as `with_values` takes them.
+fn config_changes(
+    w: &ConfigWire,
+    cfg: &Config,
+) -> Result<Vec<(String, &'static str, toml::Value)>, RpcError> {
+    let mut changes = Vec::new();
+    for limit in &w.pools {
+        let Some(pool) = cfg.pools.get(&limit.pool) else {
+            return Err(invalid(format!("no pool {:?}", limit.pool)));
+        };
+        if pool.max_concurrent != limit.max_concurrent {
+            changes.push((
+                format!("pools.{}", limit.pool),
+                "max_concurrent",
+                toml::Value::Integer(i64::from(limit.max_concurrent)),
+            ));
+        }
+    }
+    let chef = &cfg.chef;
+    let share = |p: u32| toml::Value::Float(f64::from(p) / 100.0);
+    if w.reserve_percent != percent(chef.reserve) {
+        changes.push(("chef".into(), "reserve", share(w.reserve_percent)));
+    }
+    if w.spare_below_percent != percent(chef.spare_below) {
+        changes.push(("chef".into(), "spare_below", share(w.spare_below_percent)));
+    }
+    if w.auto_start != chef.auto_start {
+        changes.push((
+            "chef".into(),
+            "auto_start",
+            toml::Value::Boolean(w.auto_start),
+        ));
+    }
+    if w.merge != chef.merge.as_str() {
+        changes.push(("chef".into(), "merge", toml::Value::String(w.merge.clone())));
+    }
+    if w.overrule_window != chef.overrule_window {
+        changes.push((
+            "chef".into(),
+            "overrule_window",
+            toml::Value::Integer(i64::from(w.overrule_window)),
+        ));
+    }
+    if w.sandbox != cfg.sandbox.default {
+        changes.push(("sandbox".into(), "default", toml::Value::Boolean(w.sandbox)));
+    }
+    Ok(changes)
+}
+
+/// Writes the changed `/settings` values into the config file; answers the file's
+/// values after it. A value the configuration refuses writes nothing.
+fn save_config(path: &std::path::Path, w: &ConfigWire) -> Result<ConfigWire, RpcError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| RpcError::server(format!("read {}: {e}", path.display())))?;
+    let cfg = Config::parse(&text).map_err(|e| RpcError::server(e.to_string()))?;
+    let changes = config_changes(w, &cfg)?;
+    if changes.is_empty() {
+        return Ok(config_wire(&cfg));
+    }
+    let values: Vec<(&str, &str, toml::Value)> = changes
+        .iter()
+        .map(|(table, key, value)| (table.as_str(), *key, value.clone()))
+        .collect();
+    let updated = openchef_config::with_values(&text, &values)
+        .map_err(|e| invalid(format!("not saved: {e}")))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, &updated)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| RpcError::server(format!("write {}: {e}", path.display())))?;
+    let saved = Config::parse(&updated).map_err(|e| RpcError::server(e.to_string()))?;
+    Ok(config_wire(&saved))
+}
+
+/// The config file's `/settings` values, read now (it may have changed since start).
+fn load_config(path: &std::path::Path) -> Result<ConfigWire, RpcError> {
+    Config::load(path)
+        .map(|cfg| config_wire(&cfg))
+        .map_err(|e| RpcError::server(e.to_string()))
+}
+
+/// The configuration in force with the file's values that can change live (D-071):
+/// every pool's `max_concurrent`, `[chef]` but `decide_within`, `[models]` and
+/// `[sandbox]` (read at each task start anyway, D-067).
+fn live_config(in_force: &Config, file: &Config) -> Config {
+    let mut next = in_force.clone();
+    for (name, pool) in &mut next.pools {
+        if let Some(p) = file.pools.get(name) {
+            pool.max_concurrent = p.max_concurrent;
+        }
+    }
+    next.chef = openchef_config::Chef {
+        decide_within: in_force.chef.decide_within,
+        ..file.chef.clone()
+    };
+    next.models = file.models.clone();
+    next.sandbox = file.sandbox;
+    next
+}
+
+/// The dotted `config.toml` keys whose values differ between `a` and `b`.
+fn changed_keys(a: &Config, b: &Config) -> Result<Vec<String>, RpcError> {
+    let table = |c: &Config| -> Result<toml::Table, RpcError> {
+        let text = c.to_toml().map_err(|e| RpcError::server(e.to_string()))?;
+        text.parse().map_err(|e| RpcError::server(format!("{e}")))
+    };
+    let mut keys = Vec::new();
+    diff("", &table(a)?, &table(b)?, &mut keys);
+    Ok(keys)
+}
+
+/// The table at `v`; a missing one is empty, as the encoder leaves out all-default tables.
+fn sub<'a>(v: Option<&'a toml::Value>, empty: &'a toml::Table) -> Option<&'a toml::Table> {
+    v.map_or(Some(empty), toml::Value::as_table)
+}
+
+fn diff(prefix: &str, a: &toml::Table, b: &toml::Table, out: &mut Vec<String>) {
+    let empty = toml::Table::new();
+    let names: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    for name in names {
+        let key = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        let (x, y) = (a.get(name), b.get(name));
+        if let (Some(x), Some(y)) = (sub(x, &empty), sub(y, &empty)) {
+            diff(&key, x, y, out);
+        } else if x != y {
+            out.push(key);
+        }
+    }
+}
+
+/// `config/reload`: re-reads the file at `path` (an invalid one changes nothing) and
+/// hands the router and Chef the values that can change live; running tasks keep
+/// going. Answers which keys took effect and which need a restart.
+pub(crate) async fn reload(
+    router: &QuotaRouter,
+    chef: &Chef,
+    path: PathBuf,
+) -> Result<ReloadWire, RpcError> {
+    let file = tokio::task::spawn_blocking(move || Config::load(&path))
+        .await
+        .map_err(|e| RpcError::server(format!("read task: {e}")))?
+        .map_err(|e| RpcError::server(e.to_string()))?;
+    let in_force = router.config();
+    let next = live_config(&in_force, &file);
+    let answer = ReloadWire {
+        live: changed_keys(&in_force, &next)?,
+        restart: changed_keys(&next, &file)?,
+    };
+    if next.models != in_force.models {
+        // Only a changed `[models]` replaces the pins `/model` set for the daemon's life.
+        router.set_models(next.models.clone());
+    }
+    chef.configure((&next.chef).into()).await;
+    router.set_config(next);
+    Ok(answer)
+}
+
+/// The `settings/*` and `config/*` methods over `router` and `chef`; `config` is the
+/// file `persist` writes and `config/reload` reads.
+pub(crate) fn settings_methods(
+    router: Arc<QuotaRouter>,
+    chef: Chef,
+    cfg: Config,
+    config: PathBuf,
+) -> HashMap<String, Method> {
+    let mut methods: HashMap<String, Method> = HashMap::new();
+    let path = config.clone();
+    methods.insert(
+        METHOD_CONFIG_GET.into(),
+        Arc::new(move |_conn, _params, _cancel| {
+            let path = path.clone();
+            Box::pin(async move {
+                let w = tokio::task::spawn_blocking(move || load_config(&path))
+                    .await
+                    .map_err(|e| RpcError::server(format!("read task: {e}")))??;
+                encode(&w)
+            })
+        }),
+    );
+    let path = config.clone();
+    methods.insert(
+        METHOD_CONFIG_SET.into(),
+        Arc::new(move |_conn, params, _cancel| {
+            let path = path.clone();
+            Box::pin(async move {
+                let w: ConfigWire = decode_required(params)?;
+                let saved = tokio::task::spawn_blocking(move || save_config(&path, &w))
+                    .await
+                    .map_err(|e| RpcError::server(format!("write task: {e}")))??;
+                encode(&saved)
+            })
+        }),
+    );
+    let (r, path) = (Arc::clone(&router), config.clone());
+    methods.insert(
+        METHOD_CONFIG_RELOAD.into(),
+        Arc::new(move |_conn, _params, _cancel| {
+            let (r, chef, path) = (Arc::clone(&r), chef.clone(), path.clone());
+            Box::pin(async move { encode(&reload(&r, &chef, path).await?) })
+        }),
+    );
+    let (r, c) = (Arc::clone(&router), cfg.clone());
+    methods.insert(
+        METHOD_SETTINGS_GET.into(),
+        Arc::new(move |_conn, _params, _cancel| {
+            let (r, c) = (Arc::clone(&r), c.clone());
+            Box::pin(async move { encode(&to_wire(&r.models(), &c, &r)) })
+        }),
+    );
+    methods.insert(
+        METHOD_SETTINGS_SET.into(),
+        Arc::new(move |_conn, params, _cancel| {
+            let (r, c, path) = (Arc::clone(&router), cfg.clone(), config.clone());
+            Box::pin(async move {
+                let p: SetSettingsParams = decode_required(params)?;
+                let models = from_wire(&p.settings, &c)?;
+                if p.persist {
+                    tokio::task::spawn_blocking({
+                        let models = models.clone();
+                        move || persist(&path, &models)
+                    })
+                    .await
+                    .map_err(|e| RpcError::server(format!("write task: {e}")))??;
+                }
+                r.set_models(models.clone());
+                encode(&to_wire(&models, &c, &r))
+            })
+        }),
+    );
+    methods
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use openchef_api::{PinWire, SettingsWire};
+    use openchef_config::{Column, Config, Runtime, Target};
+
+    use super::{changed_keys, from_wire, live_config, load_config, persist, save_config};
+
+    const CFG: &str = "# keep this comment\n[pools.p]\nprovider = \"anthropic\"\nbilling = \"subscription\"\n\
+        [agents.opus]\nruntime = \"claude\"\nmodel = \"opus\"\npool = \"p\"\ntier = \"frontier\"\n";
+
+    fn pin(column: &str, target: &str, model: Option<&str>, effort: Option<&str>) -> PinWire {
+        PinWire {
+            column: column.into(),
+            target: target.into(),
+            model: model.map(Into::into),
+            effort: effort.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn the_wire_matrix_is_checked_like_the_file() {
+        let cfg = Config::parse(CFG).unwrap();
+        let ok = SettingsWire {
+            profile: Some("quality".into()),
+            pins: vec![
+                pin("quality", "claude", Some("opus"), Some("max")),
+                pin("economy", "chef", Some("auto"), Some("auto")),
+            ],
+            ..SettingsWire::default()
+        };
+        let m = from_wire(&ok, &cfg).unwrap();
+        assert_eq!(
+            m.pin(Column::Quality, Target::Runtime(Runtime::Claude))
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("opus")
+        );
+        assert_eq!(
+            m.pin(Column::Economy, Target::Chef),
+            None,
+            "auto/auto pins nothing"
+        );
+        for (bad, why) in [
+            (
+                pin("cheap", "claude", None, None),
+                "column: unknown value \"cheap\"",
+            ),
+            (
+                pin("economy", "gemini", None, None),
+                "target: unknown value \"gemini\"",
+            ),
+            (
+                pin("economy", "codex", Some("opus"), None),
+                "no agent of codex has model \"opus\"",
+            ),
+            (
+                pin("economy", "claude", None, Some("huge")),
+                "effort: unknown value \"huge\"",
+            ),
+        ] {
+            let w = SettingsWire {
+                pins: vec![bad],
+                ..SettingsWire::default()
+            };
+            assert_eq!(from_wire(&w, &cfg).unwrap_err().message, why);
+        }
+    }
+
+    #[test]
+    fn persisting_rewrites_only_the_models_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let cfg = Config::parse(CFG).unwrap();
+        let w = SettingsWire {
+            pins: vec![pin("balanced", "claude", None, Some("high"))],
+            ..SettingsWire::default()
+        };
+        persist(&path, &from_wire(&w, &cfg).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# keep this comment\n"), "{text}");
+        let again = Config::load(&path).unwrap();
+        assert_eq!(
+            again
+                .models
+                .pin(Column::Balanced, Target::Runtime(Runtime::Claude))
+                .unwrap()
+                .effort,
+            Some(openchef_core::Effort::High)
+        );
+    }
+
+    #[test]
+    fn saving_config_writes_only_the_changed_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let mut w = load_config(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            CFG,
+            "a read writes nothing"
+        );
+        assert_eq!(save_config(&path, &w).unwrap(), w, "nothing changed");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), CFG);
+
+        w.pools[0].max_concurrent = 3;
+        w.reserve_percent = 25;
+        w.merge = "ask".into();
+        w.sandbox = true;
+        w.overrule_window = 5;
+        let saved = save_config(&path, &w).unwrap();
+        assert_eq!(saved, w);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# keep this comment\n"), "{text}");
+        assert!(
+            !text.contains("auto_start"),
+            "unchanged keys stay out: {text}"
+        );
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.pools["p"].max_concurrent, 3);
+        assert_eq!(cfg.chef.merge.as_str(), "ask");
+        assert!(cfg.sandbox.default, "[sandbox] default is written");
+        assert_eq!(cfg.chef.overrule_window, 5, "D-068's window is written");
+    }
+
+    #[test]
+    fn a_refused_config_value_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let mut w = load_config(&path).unwrap();
+        w.reserve_percent = 50;
+        let err = save_config(&path, &w).unwrap_err();
+        assert!(err.message.contains("chef.reserve"), "{}", err.message);
+        w.reserve_percent = 20;
+        w.pools[0].pool = "nope".into();
+        assert_eq!(
+            save_config(&path, &w).unwrap_err().message,
+            "no pool \"nope\""
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), CFG);
+    }
+
+    /// D-071: the `/settings` values, the rest of `[chef]` and `[models]` apply live;
+    /// anything else that changed in the file is named as needing a restart.
+    #[test]
+    fn reload_names_what_applies_live_and_what_needs_a_restart() {
+        let in_force = Config::parse(CFG).unwrap();
+        let edited = CFG.replace(
+            "model = \"opus\"
+",
+            "model = \"opus\"
+effort = \"high\"
+",
+        ) + "[chef]
+reserve = 0.1
+spare_below = 0.5
+auto_start = true
+merge = \"ask\"
+               heartbeat = 60
+decide_within = 30
+[sandbox]
+default = true
+";
+        let mut file = Config::parse(&edited).unwrap();
+        file.pools.get_mut("p").unwrap().max_concurrent = 7;
+        let next = live_config(&in_force, &file);
+        assert_eq!(
+            changed_keys(&in_force, &next).unwrap(),
+            [
+                "chef.auto_start",
+                "chef.heartbeat",
+                "chef.merge",
+                "chef.reserve",
+                "chef.spare_below",
+                "pools.p.max_concurrent",
+                "sandbox.default",
+            ]
+        );
+        assert_eq!(
+            changed_keys(&next, &file).unwrap(),
+            ["agents.opus.effort", "chef.decide_within"]
+        );
+        assert!(
+            changed_keys(&in_force, &live_config(&in_force, &in_force))
+                .unwrap()
+                .is_empty(),
+            "an unchanged file reports nothing"
+        );
+    }
+}

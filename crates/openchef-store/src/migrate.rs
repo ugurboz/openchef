@@ -53,6 +53,38 @@ pub(crate) fn embedded() -> Vec<Migration> {
             "0006_debate_budget.sql",
             include_str!("../migrations/0006_debate_budget.sql"),
         ),
+        Migration::new(
+            "0007_integration_audit.sql",
+            include_str!("../migrations/0007_integration_audit.sql"),
+        ),
+        Migration::new(
+            "0008_unattended.sql",
+            include_str!("../migrations/0008_unattended.sql"),
+        ),
+        Migration::new(
+            "0009_workspace.sql",
+            include_str!("../migrations/0009_workspace.sql"),
+        ),
+        Migration::new(
+            "0010_chef_decider.sql",
+            include_str!("../migrations/0010_chef_decider.sql"),
+        ),
+        Migration::new(
+            "0011_deferred_resume.sql",
+            include_str!("../migrations/0011_deferred_resume.sql"),
+        ),
+        Migration::new(
+            "0012_conversations.sql",
+            include_str!("../migrations/0012_conversations.sql"),
+        ),
+        Migration::new(
+            "0013_chef_moves.sql",
+            include_str!("../migrations/0013_chef_moves.sql"),
+        ),
+        Migration::new(
+            "0014_task_verify.sql",
+            include_str!("../migrations/0014_task_verify.sql"),
+        ),
     ]
 }
 

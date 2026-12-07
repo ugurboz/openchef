@@ -18,10 +18,15 @@
 //! (D-030). Every `unsafe` block must carry a `// SAFETY:` comment.
 #![allow(unsafe_code)]
 
+mod awake;
+#[cfg(windows)]
+pub mod conpty;
+pub mod console;
 mod error;
 mod process;
 mod sys;
 
+pub use awake::{AwakeCheck, AwakeGuard, check as awake_check, keep_awake};
 pub use error::Error;
 pub use process::{Confine, DEFAULT_GRACE, Exit, Identity, Process, Spec, Stderr, StdinWriter};
 
@@ -39,12 +44,35 @@ pub fn alive(id: &Identity) -> Result<bool, Error> {
     Ok(sys::probe(id.pid)?.is_some_and(|p| p.running && p.token == id.start_token))
 }
 
-/// Force-kills the kill domain of `id` if that exact instance is still running. The daemon
-/// uses it at startup to remove processes left behind by a crashed instance. Returns
-/// whether anything was killed.
+/// What [`terminate_own`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Terminate {
+    /// SIGTERM was sent.
+    Sent,
+    /// No such process.
+    NotRunning,
+    /// Another user owns the process: nothing was sent.
+    OtherUser,
+}
+
+/// Asks the single process `pid` to stop (SIGTERM), only if the current user owns it.
+/// `openchef daemon stop` uses it on a daemon that refuses this client (#137).
+///
+/// # Errors
+///
+/// When the process cannot be inspected or the signal fails.
+#[cfg(unix)]
+pub fn terminate_own(pid: u32) -> Result<Terminate, Error> {
+    sys::terminate_own(pid)
+}
+
+/// Force-kills the kill domain of `id` if that exact instance is still running, or, on
+/// Unix, if its leader is gone but the rest of its process group is not. The daemon uses
+/// it at startup to remove processes left behind by a crashed instance. Returns whether
+/// anything was killed.
 pub fn kill_if_alive(id: &Identity) -> Result<bool, Error> {
     if !alive(id)? {
-        return Ok(false);
+        return sys::kill_leaderless_group(id);
     }
     sys::kill_orphan(id.pid)?;
     Ok(true)

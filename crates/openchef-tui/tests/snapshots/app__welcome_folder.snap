@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 24)"
+---
+ ◉ OpenChef · /work/notes                                                                          ● 0 tasks · 0 agents
+                                                                                    │ Quota
+                                                                                    │ reading…
+                                          ○                                         │
+                                      ╭───┴───╮                                     │ Tasks
+                                      ○       ○                                     │ no tasks yet
+                                    ╭─┴─╮   ╭─┴─╮                                   │ tell Chef below to start one
+                                    ◉   ○   ○   ○                                   │
+                                                                                    │
+                        folder — changes tracked by OpenChef                        │
+                                                                                    │
+         What should we build? Tell Chef below; it plans the work with you.         │
+                                                                                    │
+                     › add a refund when a booking is cancelled                     │
+                     › /run fix the flaky login test                                │
+                     › /layout tabs   /quota   /help                                │
+                                                                                    │
+                                                                                    │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+ ◉ Chef — · grid · 0 agents

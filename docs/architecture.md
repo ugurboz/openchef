@@ -423,8 +423,7 @@ the `balanced` profile; see the effort profiles below.
 | `critical` | frontier | high | 1 frontier reviewer, other provider (a second reviewer is opt-in: `reviewers = 2`) | same warning; highlighted in plan approval and in the report |
 
 If no allowed agent is available (all exhausted), the step waits (`waiting_quota`); it is
-**never silently downgraded** to a lower tier. The user can allow a downgrade per task
-(`--allow-downgrade`).
+**never downgraded** to a lower tier.
 
 **Effort.** One normalized scale — `low | medium | high | max` — mapped by each adapter
 to its CLI: Claude `--effort` (`low…max`), Codex the reasoning-effort values the model
@@ -455,6 +454,24 @@ matters. Effort is resolved in three steps:
      before the reset;
    - **surplus** — pool `green` and the quota model projects that at least 40 % of the
      current window will go unused at its reset: +1, so paid capacity is not wasted.
+
+**User pins (`[models]`, R6.7d).** Per effort profile column and runtime (or Chef), the
+user may pin a model (only that runtime's agents with that model may be chosen) and an
+effort (bypassing steps 2–3 like `--effort`); `[models] profile` sets one profile for
+every pool and `[models] strategy` overrides the implement phase's strategy. A pool runs
+in the column of its profile (`minimal` with `economy`, `auto` by its plan's start). A
+task's explicit agent pin wins over the matrix; importance's tier floor still binds, so a
+pin never routes a `high` step to a `fast` agent.
+
+```toml
+[models]
+profile = "economy"
+[models.economy.claude]
+model = "sonnet"
+effort = "low"
+[models.quality.chef]
+model = "opus"
+```
 
 The result is clamped to `low…max`. `max` is reached automatically only through
 `quality` or a surplus on a pool whose start is `balanced`; on entry plans automatic
@@ -525,12 +542,12 @@ nits go to the report.
 **Debate depth by importance** (configurable in `[debate]`; the defaults are frugal
 because most users are on entry plans):
 
-| Importance | Plan council | Step review | Review–fix rounds |
-|---|---|---|---|
-| `low` | — | none | 0 |
-| `normal` | — | 1 reviewer, other provider | 1 |
-| `high` | 1 critic, other provider, ≤ 2 rounds | 1 reviewer, other provider | 2 |
-| `critical` | 2 critics, two other providers if available, ≤ 3 rounds | 1 frontier reviewer, other provider | 3 |
+| Importance | Plan council | Step review | Review–fix rounds | Integration audit |
+|---|---|---|---|---|
+| `low` | — | none | 0 | — |
+| `normal` | — | 1 reviewer, other provider | 1 | — |
+| `high` | 1 critic, other provider, ≤ 2 rounds | 1 reviewer, other provider | 2 | yes |
+| `critical` | 2 critics, two other providers if available, ≤ 3 rounds | 1 frontier reviewer, other provider | 3 | yes |
 
 The plan council uses the task's importance (the `--importance` floor, else the highest
 step importance the planner proposes). In `auto` effort profile a pool under pressure
@@ -568,7 +585,10 @@ above the table.
 5. **Integration audit** (`high` and `critical` tasks). After the last step the task's
    verification runs on the integration branch, then one reviewer from a provider that
    wrote none of the steps reads the whole diff. Blockers get one fix round; everything
-   else goes to the report.
+   else goes to the report. The task is `reviewing` meanwhile. The verification is every
+   distinct step command; a failure is a blocker. The fix round is one step appended to
+   the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
+   again, and the task is audited once (D-042).
 
 **Circuit breakers** (always on):
 
@@ -630,8 +650,10 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 OpenChef uses Claude Code's permission vocabulary unchanged, so existing knowledge and
 existing rules carry over.
 
-**Modes:** `manual` (default; Claude Code's former `default`, accepted as an alias),
-`acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`.
+**Modes:** `manual` (Claude Code's former `default`, accepted as an alias),
+`acceptEdits` (OpenChef's default, D-057: every task edits a worktree or a
+shadow-tracked folder, so edits are reviewable and undoable), `plan`, `auto`,
+`dontAsk`, `bypassPermissions`.
 
 **Rules:** `allow`, `ask`, `deny` lists with Claude Code syntax, e.g.
 `Bash(npm run test *)`, `Bash(git diff:*)`, `Read(./.env)`, `Edit(src/**)`,
@@ -645,7 +667,7 @@ deny rules can never be overridden by a mode, by session memory or by an agent.
 # <repo>/.openchef/settings.toml    (project, committed)
 # <repo>/.openchef/settings.local.toml (project, git-ignored)
 [permissions]
-defaultMode = "manual"
+defaultMode = "acceptEdits"
 allow = ["Bash(npm run test *)", "Bash(git diff:*)"]
 ask   = ["Bash(git push:*)"]
 deny  = ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)"]
@@ -662,8 +684,13 @@ One evaluator in the daemon decides every request from every runtime:
    OpenChef's own secrets; no history-rewriting git (§8.2).
 2. `deny` rules → deny.
 3. `ask` rules → ask.
-4. `allow` rules and mode defaults → allow.
-5. Otherwise → ask (or deny in `dontAsk`).
+4. `allow` rules and mode defaults → allow. A bare `Bash` rule allows every command,
+   run-time ones included, as in Claude Code.
+5. Commands that only read and print (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`,
+   `find` without actions, `sed -n …p`, `pwd`, `echo`, read-only `git`) → allow in
+   every mode that runs commands, `plan` included, when every file they name may be
+   read (D-056). Claude Code never asks about those either.
+6. Otherwise → ask (or deny in `dontAsk`).
 
 **Shell commands are parsed, not pattern-matched.** A command is parsed with a real POSIX
 shell parser (`brush-parser`, pure Rust; chosen by spike S4, §17) into simple commands;
@@ -681,6 +708,19 @@ dedicated thread with an 8 MiB stack (D-031). A bare redirection (`> file`) is a
 Questions (`ask_user`) and approvals go to one queue, shown in the TUI, answerable from
 the CLI (`openchef approve|deny|answer <id>`), with an OS notification when no TUI is
 attached. Unanswered requests time out after 15 min as **deny**.
+
+**Answering is Claude Code's prompt (D-056).** The TUI box shows what the agent wants,
+"Do you want to proceed?" and numbered answers picked with ↑↓ and enter or a digit:
+`1. Yes`, `2. Yes, and don't ask again for <npm test commands> in this project`,
+`3. No, and tell <agent> what to do differently (esc)`, `4. Yes, and never ask again`.
+"Don't ask again" adds the request's rules (worked out by the daemon when it asked:
+`Bash(npm test:*)`, `Edit`, `Read(//dir/**)`, `WebFetch(domain:host)`) to the project's
+`.openchef/settings.local.toml`, which the daemon lists in `.git/info/exclude`. "Never
+ask again" allows every tool (`Bash`, `Read`, `Edit`, `WebFetch`, `WebSearch`,
+`mcp__*`) in the user's `~/.openchef/settings.toml`; `openchef init` offers the same
+choice. Deny rules, the user's ask rules and the invariants still decide first. A
+running session reads the settings files again before it asks, so an answer applies
+to its next request.
 
 ### 9.3 Mapping to runtimes
 
@@ -759,14 +799,18 @@ preferred over the undocumented ChatGPT endpoint.
   connection; reads use a small pool. Migrations are versioned, embedded and
   forward-only.
 - **Tables (v1):** `tasks`, `steps`, `attempts`, `sessions`, `turns`, `approvals`,
-  `quota_observations`, `usage`, `schema_migrations`.
-- **Event logs:** each session appends raw CLI lines and normalized events to
-  `~/.openchef/sessions/<session-id>/{raw.jsonl,events.jsonl}`. Logs are for display,
-  diagnosis and test fixtures; the store is the source of truth.
+  `findings`, `quota_observations`, `usage`, `spend`, `flags`, `conversations`,
+  `messages`, `chef_moves`, `chef_actions`, `meta`, `schema_migrations`.
+- **Logs:** each task's normalized events go to
+  `~/.openchef/sessions/<task-id>/events.jsonl`, and each agent session's raw CLI lines
+  to `~/.openchef/sessions/<task-id>/<attempt-id>-<n>/raw.jsonl` (`n` counts the
+  sessions of one attempt). Chef's raw lines go to `~/.openchef/chef/raw.jsonl`. Logs
+  are for display, diagnosis and test fixtures; the store is the source of truth.
 - **Write-ahead rule:** every state transition is committed before the side effect it
   authorizes (spawn, send, commit, merge). Side effects are idempotent or detectable on
   replay (e.g. a commit carries the step trailer, so a duplicate is detected).
-- **Retention:** event logs of terminal tasks are pruned after 30 days (configurable).
+- **Retention:** (planned, after v0.1, #252) event logs of terminal tasks are pruned
+  after 30 days (configurable). Nothing is pruned yet.
 
 ---
 
@@ -789,7 +833,7 @@ openchef merge <task>             # bring a finished branch into the current bra
 openchef pipeline "<request>" --unattended [--sandbox]   # walk-away run (§21)
 openchef deferred [approve|reject <id>]                # critical requests held back
 openchef report <task>                                 # what happened while away
-openchef attach <session>         # open the session in its native CLI (resume)
+openchef attach <session>         # (planned, after v0.1) open the session in its native CLI (resume)
 openchef quota [--refresh]        # pools, windows, resets
 openchef init                     # detect installed CLIs, create ~/.openchef/config.toml
 openchef doctor                   # versions, auth, protocol checks, probe health
@@ -807,12 +851,54 @@ it does not cancel the task (`openchef cancel` does). The renderer is the same o
 
 ### 12.2 TUI (v1, second milestone)
 
-`ratatui` + `crossterm`. Layout borrows from Claude Code and Codex rather than inventing one: a task
-list, a focused task view with a readable event stream (tool calls collapsed, diffs
-rendered), a bottom input with slash commands (`/agent`, `/mode`, `/permissions`,
-`/quota`, `/help`), a debate view (findings per round, who raised them, how they were
-resolved), and approvals shown as a modal that must be focused to answer (no global
-single-key approvals).
+`ratatui` + `crossterm`. The look follows Claude Code (D-045): thin rules, dim labels,
+one accent colour. The centre shows the running agents, one cell per running attempt
+(`runtime · model`, `task › step › role`, its latest events), arranged as a grid
+(default), tabs or a list beside the focused agent (`ctrl+l`, `/layout`, `[tui] layout`
+in `config.toml`); a grid that does not fit falls back to tabs. The right column holds
+the quota per pool (5-hour and weekly bars, percent, reset countdown; `~` marks cost
+estimates), the task list with each running attempt and quota waits under its task, and
+the stage tree of the opened or newest active task: a fixed four-level tree of 15 nodes
+(plan: prompt, proposal, critique, decision; delivery: first and last half of the steps,
+review, merge) that fills in post-order, the current node pulsing while agents work.
+`ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
+collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
+they were resolved) in the centre. At the bottom: the input between two rules with slash
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`); a mode line
+with the permission mode the next task starts with (`shift+tab` cycles `manual →
+acceptEdits → plan → auto` as Claude Code; the start value is the settings'
+`defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its
+workspace mode (`ctrl+t` isolated/team; running tasks keep their modes); then a status
+line (Chef, layout, agents, waiting requests). `/model` opens the model matrix (D-045): the active effort profile, the selection
+strategy, and per profile column (`economy`, `balanced`, `quality`) and row (Chef, then
+every configured runtime) a model and an effort, each `auto` (§7.4, shown as what it
+resolves to) or pinned; `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
+also writes the `[models]` tables of `config.toml` (§7.4). A custom status line works as Claude
+Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
+on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at
+most one run at a time, at most once a second, 1 s timeout; its first two lines show
+under the status line, a failure as one dim line. An agent whose request waits gets a yellow stripe and the request at the
+bottom of its cell, and the task list a `⚠ N waiting` badge. Above the input, the newest
+notable event (integration, stagnation, quota wait, request, task ending; `ctrl+e` lists
+the last 50). With no tasks yet the centre shows the icon (the stage tree at three
+levels, lit node by node; SVG in `docs/assets/openchef.svg`), a welcome line and example
+requests. `NO_COLOR` draws without colours; every state keeps its glyph.
+
+Keys are Claude Code's (D-047). The input always takes printable keys; no letter is a
+shortcut outside a box. `↑`/`↓` recall earlier inputs (kept in `<home>/history`, the
+newest 200); with the `/` popup open they move its selection, `tab` completes it,
+`enter` runs it, `esc` hides it. `ctrl+c` clears a typed line; on an empty line it warns
+once and a second press within 2 s leaves (`ctrl+d` too); leaving never stops work.
+`tab` on an empty input moves to the agents, then the tasks and the opened task; there
+arrows move, `enter` opens, `esc` returns, and a typed letter goes back to the input.
+`ctrl+o` switches an opened task between its events and its debate view. A waiting
+request or plan opens its box by itself, but only on an empty input left alone for 1 s,
+and the box ignores keys for its first 0.5 s; its choices are digits (`1` allow, `2`
+deny; plans `1` approve, `2` reject, `3` edit), a letter steps the box aside into the
+input, and `esc` leaves it for `/approvals` or `/plan` (no global single-key
+approvals). Outside a git repository the empty screen says so and requests are refused
+before they reach the daemon; with no `config.toml`, `openchef` offers to create it
+before the TUI starts.
 
 Graphical clients (a Tauri desktop app, a local web view, an editor extension) are
 post-v1 (§22). They will be ordinary clients of the daemon API (§12.3), so they need no
@@ -823,9 +909,19 @@ change to the core.
 JSON-RPC 2.0 over a local socket: a Unix domain socket at `~/.openchef/daemon.sock`
 (mode 0600) on macOS/Linux; on Windows an AF_UNIX socket in the same location with an ACL
 restricted to the current user (named pipes are the fallback if AF_UNIX proves unreliable,
-see §17). The API is versioned (`openchef.v1`) and streaming uses server notifications
-(`task/updated`, `event/appended`, `approval/requested`). The API is internal in v1; it is
-documented but not promised stable.
+see §17). The API is versioned (`openchef.v1`) and streaming uses server notifications:
+`event/appended` (one task event; approval requests and decisions are events too),
+`chat/message` (a message of the conversation with Chef) and `watch/ended` (the daemon
+ended a watch, for example one whose viewer fell behind). The API is internal in v1; it
+is documented but not promised stable.
+
+Every connection presents a token in `initialize` (D-048): agents run as the same user,
+so the socket's permissions alone would let one settle its own requests. Each daemon
+start draws a new secret; the user's token is written to `~/.openchef/user.token`
+(owner-only, and private to agents through the sandboxes and the permission rules, §9),
+where the CLI and the TUI read it. Each task's `ask_user` server gets an ask-only token
+in `OPENCHEF_ASK_TOKEN`, which allows `approval/ask` for that task and nothing else. A
+missing or foreign token is refused (`-32004`).
 
 ---
 
@@ -866,12 +962,15 @@ Model selection keys (`tier`, `strategy`, `weights`, `[importance]`) are describ
 
 ## 14. Observability, privacy and telemetry
 
-- Structured logs via `tracing` to `~/.openchef/logs/daemon.log` (rotated).
+- Logs: the daemon writes plain lines to stderr, which `daemon start` appends to
+  `~/.openchef/logs/daemon.log` (not rotated). Raw agent output is in each session's
+  `raw.jsonl`. Structured logging with `tracing`, levels and rotation is planned
+  after v0.1 (#255).
 - **Telemetry is opt-in.** It is off until the user agrees during `openchef init` or with
-  `openchef telemetry on`. When on, it sends anonymous, aggregate events only (version,
+  `openchef telemetry on` (planned, after v0.1; no telemetry exists today). When on, it sends anonymous, aggregate events only (version,
   OS, runtimes used, task outcome counts, failover counts). It never sends prompts, code,
   file paths, repository names, model output, tokens or account identifiers. The exact
-  payload is documented and printable with `openchef telemetry show`. Collection
+  payload is documented and printable with `openchef telemetry show` (planned, after v0.1). Collection
   infrastructure is out of scope for v1.0; the switch and payload contract ship first.
 
 ---
@@ -909,7 +1008,7 @@ crates/
   openchef-sandbox/         OS sandbox: Seatbelt, Landlock+seccomp, Windows tokens (unsafe ok)
   openchef-runtime/         Runtime/Session contract, events, linerpc, rawlog, turn queue
     src/claude/ src/codex/ src/agy/   adapters
-  openchef-fake/            scriptable fake CLI binary used by tests
+  openchef-fake/            scriptable in-process fake runtime used by tests (a library)
   openchef-gitws/           worktrees, commits, patches, merge queue
   openchef-quota/           sources (L1/L2/L3), normalization, health, admission, probes
   openchef-router/          tiers, effort resolution, auto/weighted/ordered strategies
@@ -924,8 +1023,8 @@ testdata/                   recorded CLI transcripts (replay fixtures)
 
 - **Rust:** latest stable at R0, pinned in `rust-toolchain.toml`; edition 2024.
 - **Dependencies (intended):** `tokio`, `tokio-util` (runtime, cancellation), `serde`,
-  `serde_json`, `toml`, `schemars` + `jsonschema` (schemas), `rusqlite` (bundled),
-  `brush-parser` (shell), `clap` (CLI), `ratatui` + `crossterm` (TUI), `tracing`,
+  `serde_json`, `toml`, `jsonschema` (schemas), `rusqlite` (bundled),
+  `brush-parser` (shell), `clap` (CLI), `ratatui` + `crossterm` (TUI),
   `thiserror` (typed errors per crate), `nix`/`libc` and `windows-sys` (OS control),
   `landlock` + `seccompiler` (Linux sandbox), `reqwest` with `rustls` (L2 probes);
   tests: `insta`, `proptest`, `tempfile`, `cargo-nextest`. New dependencies need a reason
@@ -1100,6 +1199,14 @@ critical = ["Bash(docker *)"]
 For Claude sessions in `auto` mode, Claude's own classifier still runs first; OpenChef's
 classes apply to whatever reaches the permission tool.
 
+**Full responsibility (D-055).** For servers and disposable machines,
+`[unattended] i_take_full_responsibility = true` allows critical requests instead of
+deferring them while the user is away. Deny rules, OpenChef's protections (private
+files, `.git`, its own state), the user's ask rules and mode changes still hold, and
+every request is still recorded. It is off by default, absent from `init`'s template
+and `--help`, refuses `critical` rules beside it, and the daemon log and `doctor` warn
+while it is on: the user, not OpenChef's authors, is responsible for what agents do.
+
 ### 21.3 Built-in OS sandbox (`--sandbox`)
 
 - **What:** every agent process of the task, and every verification and setup command,
@@ -1156,6 +1263,10 @@ made, review findings (including disputed and open ones), and how to merge.
 ## 22. After v1
 
 Planned, not promised; each needs a spike and an amendment before work starts.
+
+- **Docker backend (v0.2, D-054):** when the user has Docker installed and connected,
+  sandboxed tasks run in a container instead of the OS sandbox, picked automatically;
+  without Docker nothing changes (G5 holds). The README explains how to set it up.
 
 - **Hardware-virtualized backend (`--vm`):** a lightweight Linux guest per task through
   the OS hypervisor (Virtualization.framework on macOS, KVM on Linux, the Windows

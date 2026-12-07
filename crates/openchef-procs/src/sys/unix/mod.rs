@@ -31,10 +31,21 @@ impl Platform {
         Ok(Self)
     }
 
-    /// Puts the child in its own process group and, on Linux, asks for a parent-death
-    /// signal.
+    /// Starts the child in a session of its own and, on Linux, asks for a parent-death
+    /// signal. `setsid` also makes the child the leader of a new process group, the
+    /// kill domain. A new session has no controlling terminal: an agent cannot reach
+    /// the terminal the daemon was started from (`/dev/tty`, `TIOCSTI` keystrokes).
     pub(crate) fn configure(&self, cmd: &mut Command) {
-        let _ = cmd.process_group(0);
+        // SAFETY: the closure runs in the forked child before exec and only calls
+        // setsid(2), which is async-signal-safe; it allocates nothing.
+        unsafe {
+            let _ = cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         os::set_parent_death_signal(cmd);
     }
 
@@ -91,6 +102,39 @@ fn signal_group(pid: u32, sig: libc::c_int, name: &'static str) -> Result<(), Er
     }
 }
 
+/// Sends SIGTERM to the single process `pid` if this user owns it (#137).
+pub(crate) fn terminate_own(pid: u32) -> Result<crate::Terminate, Error> {
+    let target = to_pid(pid, "SIGTERM")?;
+    let owner = match os::owner(pid) {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return Ok(crate::Terminate::NotRunning),
+        // macOS refuses to describe another user's process at all (EPERM), which
+        // already answers the question.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(crate::Terminate::OtherUser);
+        }
+        Err(source) => return Err(Error::Inspect { pid, source }),
+    };
+    // SAFETY: geteuid(2) cannot fail and touches no memory.
+    let me = unsafe { libc::geteuid() };
+    if owner != me {
+        return Ok(crate::Terminate::OtherUser);
+    }
+    // SAFETY: as in `signal_group`; a positive pid addresses one process.
+    if unsafe { libc::kill(target, libc::SIGTERM) } == 0 {
+        return Ok(crate::Terminate::Sent);
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        return Ok(crate::Terminate::NotRunning);
+    }
+    Err(Error::Signal {
+        pid,
+        signal: "SIGTERM",
+        source: err,
+    })
+}
+
 /// Kills the group of a process left behind by an earlier daemon, then the process
 /// itself in case it left its group.
 pub(crate) fn kill_orphan(pid: u32) -> Result<(), Error> {
@@ -109,5 +153,32 @@ pub(crate) fn kill_orphan(pid: u32) -> Result<(), Error> {
             signal: "SIGKILL",
             source: err,
         })
+    }
+}
+
+/// Kills the process group of `id` when its leader is gone (#206). After a daemon crash
+/// the leader exits on the parent-death signal or stdin EOF, but the processes it
+/// started (dev servers, watchers) stay in its group. The kernel does not hand out a
+/// group's id as a new pid while the group has members, so when no other process holds
+/// the pid, a group with that id is the recorded leader's. Returns whether a signal was
+/// delivered.
+pub(crate) fn kill_leaderless_group(id: &crate::Identity) -> Result<bool, Error> {
+    if probe(id.pid)?.is_some_and(|p| p.token != id.start_token) {
+        return Ok(false); // the pid belongs to another process now: not our group
+    }
+    let group = to_pid(id.pid, "SIGKILL")?;
+    // SAFETY: as in `signal_group`; a negative pid addresses the process group.
+    if unsafe { libc::kill(-group, libc::SIGKILL) } == 0 {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        // No group left, or (macOS) only the recorded leader's zombie is in it.
+        Some(libc::ESRCH | libc::EPERM) => Ok(false),
+        _ => Err(Error::Signal {
+            pid: id.pid,
+            signal: "SIGKILL",
+            source: err,
+        }),
     }
 }

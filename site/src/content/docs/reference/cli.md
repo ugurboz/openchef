@@ -30,15 +30,27 @@ Commands:
   cancel     Cancel a task and stop its agent
   retry      Retry a task that needs attention or waits for quota
   merge      Bring a done task's branch into your current branch
+  undo       Put a folder back as it was before a task
+  report     Show what a task did: steps, failovers, approvals, deferred items, assumptions
   approvals  List requests and questions waiting for you
+  deferred   List what was deferred while you were away, then approve or reject each
   approve    Allow a waiting request
   deny       Deny a waiting request, optionally telling the agent why
   answer     Answer an agent's question
   quota      Show each pool's quota windows, health and resets
+  projects   The projects OpenChef knows, or the ones a text names
+  chef       Chef, the agent that supervises the others
+  chat       Say something to Chef and print its answer
 
 Options:
       --home <DIR>
           OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --dir <DIR>
+          The folder the TUI's new tasks run in (default: the current directory)
+
+  -c, --continue
+          Reopen this folder's last conversation with Chef in the TUI
 
   -h, --help
           Print help (see a summary with '-h')
@@ -111,6 +123,13 @@ Options:
           Read your CLIs' logins to check plan usage (asked when omitted)
           
           [possible values: on, off]
+
+      --approvals <ASK|NEVER>
+          Whether agents ask before doing more than reading (asked when omitted)
+
+          Possible values:
+          - ask:   Ask before file changes and commands that do more than read
+          - never: Never ask: agents do anything the deny rules do not refuse
 
   -h, --help
           Print help (see a summary with '-h')
@@ -219,12 +238,21 @@ Options:
           Permission mode for this task (manual, acceptEdits, plan, auto, dontAsk, bypassPermissions)
 
       --sandbox
-          Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply
+          Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode)
+
+      --no-sandbox
+          Run on the host (normal mode) even when `[sandbox] default` is on
 
       --importance <LEVEL>
           How much a mistake would hurt: sets debate depth, the reviewer's tier and effort (default normal)
           
           [possible values: low, normal, high, critical]
+
+      --unattended
+          Finish without you: after plan approval routine requests are allowed, critical ones deferred for later (`openchef deferred`), questions answered "away"
+
+      --here
+          Run in the current folder even when the request names a project elsewhere (otherwise a terminal asks where to run it)
 
   -q, --quiet
           Print only the final result
@@ -266,12 +294,21 @@ Options:
           Permission mode for this task (manual, acceptEdits, plan, auto, dontAsk, bypassPermissions)
 
       --sandbox
-          Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply
+          Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode)
+
+      --no-sandbox
+          Run on the host (normal mode) even when `[sandbox] default` is on
 
       --importance <LEVEL>
           How much a mistake would hurt: sets debate depth, the reviewer's tier and effort (default normal)
           
           [possible values: low, normal, high, critical]
+
+      --unattended
+          Finish without you: after plan approval routine requests are allowed, critical ones deferred for later (`openchef deferred`), questions answered "away"
+
+      --here
+          Run in the current folder even when the request names a project elsewhere (otherwise a terminal asks where to run it)
 
   -q, --quiet
           Print only the final result
@@ -508,6 +545,54 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+## `openchef undo`
+
+```text
+Put a folder back as it was before a task.
+
+For tasks run in a folder that is not a git repository: files the task changed are restored, with the permissions they had, and files it added removed. Files .gitignore ignores and OpenChef's default excludes (dependencies, caches, build output) are not tracked, so they are left as they are. Owners, timestamps, Windows ACLs, alternate data streams and hard links are not restored. Refuses while the task runs, or when the folder changed since the task.
+
+Usage: openchef undo [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>
+          The task id
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print the task as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef report`
+
+```text
+Show what a task did: steps, failovers, approvals, deferred items, assumptions.
+
+The report an unattended task leaves for your return (an OS notification names it): steps and their verification, failovers and quota waits, requests OpenChef approved, deferred items, assumptions agents made while you were away, review findings and how to merge.
+
+Usage: openchef report [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>
+          The task id
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print the report as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ## `openchef approvals`
 
 ```text
@@ -537,6 +622,80 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## `openchef deferred`
+
+```text
+List what was deferred while you were away, then approve or reject each.
+
+An unattended task (`--unattended`) never waits for you: critical requests (network, installs, paths outside the workspace, …) are refused to the agent and kept here. `openchef deferred approve <id>` lets the agent that asked finish that part once its task has stopped: the step is verified again and the work committed. `openchef deferred reject <id> [reason]` closes one.
+
+Usage: openchef deferred [OPTIONS] [COMMAND]
+
+Commands:
+  approve  Approve a deferred request: the agent that asked finishes it, the step is verified again and the work committed. Only after its task has stopped
+  reject   Reject a deferred request, optionally saying why
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --task <TASK>
+          Only this task's deferred requests
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef deferred approve`
+
+```text
+Approve a deferred request: the agent that asked finishes it, the step is verified again and the work committed. Only after its task has stopped
+
+Usage: openchef deferred approve [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          The request id from `openchef deferred`
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help
+```
+
+## `openchef deferred reject`
+
+```text
+Reject a deferred request, optionally saying why
+
+Usage: openchef deferred reject [OPTIONS] <ID> [REASON]...
+
+Arguments:
+  <ID>
+          The request id from `openchef deferred`
+
+  [REASON]...
+          Why (kept for the report)
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help
 ```
 
 ## `openchef approve`
@@ -656,4 +815,72 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `openchef projects`
+
+```text
+The projects OpenChef knows, or the ones a text names.
+
+Without TEXT, lists the folders tasks ran in, most recent first. With TEXT, shows the projects it names, from that memory and from the project folders on disk ([workspace] roots in config.toml), best first.
+
+Usage: openchef projects [OPTIONS] [TEXT]...
+
+Arguments:
+  [TEXT]...
+          A project's name or a request naming it
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef chef`
+
+```text
+Chef, the agent that supervises the others.
+
+Shows Chef's state, agent and last note; `on` and `off` turn it on or off until the daemon restarts (`[chef] enabled` in config.toml keeps it).
+
+Usage: openchef chef [OPTIONS]
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef chat`
+
+```text
+Say something to Chef and print its answer.
+
+Continues the current folder's latest conversation (a new one if it has none), the one the TUI shows. Ctrl-C stops waiting; Chef still answers there.
+
+Usage: openchef chat [OPTIONS] <TEXT>...
+
+Arguments:
+  <TEXT>...
+          What to say
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print Chef's answer as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```

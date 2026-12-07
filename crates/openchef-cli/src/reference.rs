@@ -1,5 +1,5 @@
 //! The CLI reference page of the documentation site, rendered from the command tree so the
-//! documented flags cannot drift from the real ones (D-043). A test compares it with
+//! documented flags cannot drift from the real ones (D-076). A test compares it with
 //! `site/src/content/docs/reference/cli.md`.
 
 use clap::CommandFactory as _;

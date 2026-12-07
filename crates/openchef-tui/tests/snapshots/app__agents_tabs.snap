@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 140, 24)"
+---
+ ◉ OpenChef · /work/repo                                                                                                ● 1 task · 3 agents
+ ✻ claude · sonnet │ ◆ codex · gpt-5 │ ● agy · gemini │                                                 │ Quota
+────────────────────────────────────────────────────────────────────────────────────────────────────────│ reading…
+›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                  │
+    Moving the refund rule into the service.                                                            │ Tasks
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │ Stage tree · aaaaaaaaa1
+                                                                                                        │                 ○
+                                                                                                        │         ╭───────┴───────╮
+                                                                                                        │         ●               ○
+                                                                                                        │     ╭───┴───╮       ╭───┴───╮
+                                                                                                        │     ●       ●       ○       ○
+                                                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+                                                                                                        │   ●   ●   ●   ●   ●   ◉   ○   ○
+                                                                                                        │ ◉ delivery › implement › last ste…
+                                                                                                        │ 8/15 stages
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ←→ agent · enter full · tab tasks · esc chat
+ ◉ Chef — · tabs · 3 agents

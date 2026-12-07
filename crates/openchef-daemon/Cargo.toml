@@ -20,11 +20,21 @@ path = "src/bin/e2e-helper.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "daemon-sandbox-helper"
+path = "src/bin/daemon-sandbox-helper.rs"
+test = false
+doc = false
+
 [dependencies]
+# The API tokens' secret and their derivation (D-048).
+getrandom.workspace = true
 openchef-api.workspace = true
 openchef-config.workspace = true
 openchef-core.workspace = true
 openchef-engine.workspace = true
+# The task worktree's git directories, from the repository (sandbox policy).
+openchef-gitws.workspace = true
 openchef-permissions.workspace = true
 openchef-procs.workspace = true
 openchef-quota.workspace = true
@@ -34,12 +44,20 @@ openchef-runtime.workspace = true
 openchef-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync"] }
 tokio-util.workspace = true
+# Values `/settings` writes into config.toml (R7.O6).
+toml.workspace = true
+
+# AF_UNIX listener for the daemon socket on Windows (R3.3): std and tokio have none.
+[target.'cfg(windows)'.dependencies]
+uds_windows.workspace = true
 
 [dev-dependencies]
+openchef-fake.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 

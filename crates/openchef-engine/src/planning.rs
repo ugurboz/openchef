@@ -5,6 +5,7 @@
 use openchef_core::{Attempt, AttemptRole, AttemptStatus, Step, StepStatus, TaskStatus, TurnKind};
 use openchef_runtime::FailureKind;
 use openchef_store::NewAttempt;
+use time::OffsetDateTime;
 
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
@@ -17,31 +18,59 @@ use crate::turn::TurnEnd;
 enum Planned {
     /// A valid plan.
     Plan(Plan),
-    /// The task was parked (quota, failure); the engine run ends.
+    /// The task was parked (failure); the engine run ends.
     Parked,
+    /// The planner ran out of quota on `pool`; planning moves to another pool.
+    Failover {
+        pool: String,
+        resets_at: Option<OffsetDateTime>,
+    },
 }
 
 impl Run<'_> {
-    /// Plans the task; `Ok(false)` when it stopped (awaiting approval or parked).
+    /// Plans the task; `Ok(false)` when it stopped (awaiting approval or parked). A
+    /// planner out of quota hands planning to the next pool, in a new conversation (a
+    /// plan has no partial work to keep); the task waits for quota when none is left.
     pub(crate) async fn plan(&mut self) -> Result<bool, Error> {
         self.settle_planning().await?;
-        let agent = match self
-            .e
-            .cfg
-            .router
-            .route(&self.task, &self.planning_step(), &[])
-        {
-            Ok(a) => a,
-            Err(no) => {
-                let status = if no.resume_at.is_some() {
-                    TaskStatus::WaitingQuota
-                } else {
-                    TaskStatus::NeedsAttention
-                };
-                self.park(status, &no.to_string(), no.resume_at).await?;
-                return Ok(false);
+        let mut exclude: Vec<String> = Vec::new();
+        let mut earliest_reset: Option<OffsetDateTime> = None;
+        loop {
+            let agent = match self
+                .e
+                .cfg
+                .router
+                .route(&self.task, &self.planning_step(), &exclude)
+            {
+                Ok(a) => a,
+                Err(no) => {
+                    self.no_agent(no, earliest_reset).await?;
+                    return Ok(false);
+                }
+            };
+            match self.planning_attempt(&agent).await? {
+                Some(Planned::Failover { pool, resets_at }) => {
+                    if let Some(r) = resets_at {
+                        earliest_reset = Some(earliest_reset.map_or(r, |e| e.min(r)));
+                    }
+                    self.notice(
+                        0,
+                        None,
+                        format!(
+                            "planner {} ran out of quota on pool {pool}; failing over",
+                            agent.name
+                        ),
+                    );
+                    exclude.push(pool);
+                }
+                Some(Planned::Plan(_) | Planned::Parked) | None => return Ok(false),
             }
-        };
+        }
+    }
+
+    /// One planner's attempt: `Some(Failover)` when it ran out of quota, `None` when the
+    /// plan was stored or the task parked.
+    async fn planning_attempt(&mut self, agent: &Agent) -> Result<Option<Planned>, Error> {
         let a = self
             .store()
             .start_attempt(NewAttempt {
@@ -60,26 +89,27 @@ impl Run<'_> {
         ev.agent = Some(agent.name.clone());
         ev.message = Some("planning".into());
         self.publish(ev);
-        let mut live = match self.open_session(&a, &agent, None, None, 1).await {
+        let mut live = match self.open_session(&a, agent, None, None, 1).await {
             Ok(live) => Some(live),
             Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
             Err(e) => {
                 let why = format!("planner {} could not start: {e}", agent.name);
-                return self.planning_failed(&a, None, &why).await.map(|()| false);
+                return self.planning_failed(&a, None, &why).await.map(|()| None);
             }
         };
-        let planned = match self.planning_turns(&a, &agent, &mut live).await {
+        let planned = match self.planning_turns(&a, agent, &mut live).await {
             // The council runs while the planner's session is open: it revises there.
             Ok(Planned::Plan(p)) => self
-                .council(&a, &agent, &mut live, p)
+                .council(&a, agent, &mut live, p)
                 .await
                 .map(Planned::Plan),
             other => other,
         };
         self.close_quietly(live, 0, a.id).await;
         match planned? {
-            Planned::Parked => Ok(false),
-            Planned::Plan(p) => self.store_plan(&a, &p).await.map(|()| false),
+            Planned::Parked => Ok(None),
+            Planned::Plan(p) => self.store_plan(&a, &p).await.map(|()| None),
+            failover @ Planned::Failover { .. } => Ok(Some(failover)),
         }
     }
 
@@ -134,7 +164,7 @@ impl Run<'_> {
         let schema = plan::schema();
         let (mut kind, mut msg) = (
             TurnKind::Prompt,
-            plan::planner_prompt(&self.task.prompt, None),
+            plan::planner_prompt(&self.task.prompt, self.task.verify.as_deref()),
         );
         for turn in 0..2 {
             let Some(l) = live.as_mut() else {
@@ -158,14 +188,10 @@ impl Run<'_> {
                         .end_attempt(a.id, AttemptStatus::FailedOver, f.kind.as_str())
                         .await?;
                     self.attempt_ended(0, a, agent, AttemptStatus::FailedOver, &f.message);
-                    let why = format!("planner {} ran out of quota on {}", agent.name, agent.pool);
-                    let status = if f.resets_at.is_some() {
-                        TaskStatus::WaitingQuota
-                    } else {
-                        TaskStatus::NeedsAttention
-                    };
-                    self.park(status, &why, f.resets_at).await?;
-                    return Ok(Planned::Parked);
+                    return Ok(Planned::Failover {
+                        pool: agent.pool.clone(),
+                        resets_at: f.resets_at,
+                    });
                 }
                 TurnEnd::Failed(f) => {
                     let why = format!(
@@ -177,7 +203,7 @@ impl Run<'_> {
                     self.planning_failed(a, live.take(), &why).await?;
                     return Ok(Planned::Parked);
                 }
-                TurnEnd::Loop | TurnEnd::Stall(_) => {
+                TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                     let why = format!("planner {} stopped making progress", agent.name);
                     self.planning_failed(a, live.take(), &why).await?;
                     return Ok(Planned::Parked);

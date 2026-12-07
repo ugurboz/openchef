@@ -57,6 +57,19 @@ openchef_core::string_enum! {
     }
 }
 
+impl PlanTier {
+    /// Sessions at once `init` suggests for a plan (R7.O5, D-064): entry plans 2, Max and
+    /// team plans 4, Ultra, enterprise and API 6.
+    #[must_use]
+    pub const fn suggested_sessions(self) -> u32 {
+        match self {
+            Self::Free | Self::Pro | Self::Plus => 2,
+            Self::Max | Self::Team => 4,
+            Self::Ultra | Self::Enterprise | Self::Api => 6,
+        }
+    }
+}
+
 openchef_core::string_enum! {
     /// How effort adapts to quota (§7.4).
     pub enum EffortProfile: "effort profile" {
@@ -111,6 +124,46 @@ openchef_core::string_enum! {
     }
 }
 
+openchef_core::string_enum! {
+    /// How the TUI arranges the running agents (D-045).
+    #[derive(Default)]
+    pub enum Layout: "tui layout" {
+        /// Every running agent in a cell.
+        #[default]
+        Grid => "grid",
+        /// One agent at a time, the others as tabs.
+        Tabs => "tabs",
+        /// A list of agents beside the focused one.
+        List => "list",
+    }
+}
+
+openchef_core::string_enum! {
+    /// Which glyphs the TUI draws states with (D-058).
+    #[derive(Default)]
+    pub enum GlyphChoice: "tui glyphs" {
+        /// Unicode glyphs, except in a Windows console whose font may lack them.
+        #[default]
+        Auto => "auto",
+        /// Unicode glyphs everywhere (R6.7's look).
+        Unicode => "unicode",
+        /// Only glyphs that Consolas, the Windows console font, has.
+        Console => "console",
+    }
+}
+
+/// Terminal UI preferences (`[tui]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tui {
+    /// The layout the TUI opens with.
+    pub layout: Layout,
+    /// The glyph set the TUI draws with (`[tui] glyphs`).
+    pub glyphs: GlyphChoice,
+    /// A command whose output is shown under the status line, as Claude Code's
+    /// `statusLine` (`[tui.statusline] command`).
+    pub statusline: Option<String>,
+}
+
 /// The content of `config.toml`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -124,6 +177,140 @@ pub struct Config {
     pub quota: Quota,
     /// Debate depth and budget (§7.5, `[debate]`).
     pub debate: openchef_core::Debate,
+    /// Terminal UI preferences (`[tui]`).
+    pub tui: Tui,
+    /// Model and effort pins per profile and runtime (`[models]`, R6.7d).
+    pub models: crate::models::Models,
+    /// The user's risk rules for unattended tasks (`[unattended]`, D-044).
+    pub unattended: Unattended,
+    /// Where the user's projects live (`[workspace]`, D-049).
+    pub workspace: Workspace,
+    /// The supervising agent (`[chef]`, D-046).
+    pub chef: Chef,
+    /// Normal or sandbox mode for new tasks (`[sandbox]`, D-067).
+    pub sandbox: Sandbox,
+}
+
+/// `[sandbox]` (D-067): whether new tasks run in OpenChef's OS sandbox.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sandbox {
+    /// Sandbox mode: new tasks run in the sandbox. Off (normal mode) unless set; the TUI
+    /// changes it only through `/sandbox`, with a confirmation.
+    pub default: bool,
+}
+
+/// `[chef]`: the supervising agent (D-046). Durations are seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chef {
+    /// At most one digest this often while any attempt runs; none while idle.
+    pub heartbeat: u32,
+    /// An attempt with no event for this long is reported to Chef as stalled.
+    pub stall_after: u32,
+    /// How long Chef has for a request routed to it before the user gets it.
+    pub decide_within: u32,
+    /// How long the user may stop a request Chef allowed on the host while a TUI
+    /// watches its folder; `0` turns the hold off (D-068).
+    pub overrule_window: u32,
+    /// The share of Chef's pool kept for Chef: workers stop using it there.
+    pub reserve: f64,
+    /// Below this share left on Chef's pool, workers are weighed away from it in
+    /// proportion, until `reserve` closes it (R7.O5, D-065).
+    pub spare_below: f64,
+    /// Chef starts work once a plan is approved, without the user saying so (R7.O2).
+    pub auto_start: bool,
+    /// Whether Chef merges finished work by itself or asks first (R7.O2).
+    pub merge: MergePolicy,
+}
+
+/// `[chef] merge` (R7.O2): who agrees to merging a finished task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MergePolicy {
+    /// Chef merges finished, verified and reviewed work by itself.
+    #[default]
+    Auto,
+    /// Chef merges only with a user message that agrees.
+    Ask,
+}
+
+impl MergePolicy {
+    /// The configuration value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ask => "ask",
+        }
+    }
+}
+
+impl Default for Chef {
+    fn default() -> Self {
+        Self {
+            heartbeat: 300,
+            stall_after: 180,
+            decide_within: 60,
+            overrule_window: 2,
+            reserve: 0.20,
+            spare_below: 0.40,
+            auto_start: false,
+            merge: MergePolicy::Auto,
+        }
+    }
+}
+
+/// `[workspace]`: folders holding the projects a request can name (D-049, D-053); with
+/// the folders tasks ran in, they are where `project/find` looks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    /// Folders holding projects; `~/` means the user's home.
+    pub roots: Vec<String>,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            // Where people keep projects; missing ones are skipped. `project/find` looks
+            // two levels deep, so `~/Documents` also reaches `~/Documents/GitHub/x`.
+            roots: [
+                "~/Documents/GitHub",
+                "~/GitHub",
+                "~/Projects",
+                "~/projects",
+                "~/Developer",
+                "~/dev",
+                "~/src",
+                "~/code",
+                "~/repos",
+                "~/workspace",
+                "~/Desktop",
+                "~/Documents",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        }
+    }
+}
+
+/// What the daemon log and `doctor` say while `[unattended] i_take_full_responsibility`
+/// is on (D-055).
+pub const FULL_RESPONSIBILITY_WARNING: &str = "WARNING: [unattended] \
+    i_take_full_responsibility is on: while you are away, OpenChef allows critical \
+    requests instead of deferring them. You are responsible for what the agents do; \
+    OpenChef's authors are not.";
+
+/// `[unattended]`: rules (permission rule syntax, §9.1) checked before the built-in
+/// risk classes. A request matching both lists is critical. Every rule parses, or the
+/// configuration does not load.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unattended {
+    /// Requests OpenChef may allow while the user is away.
+    pub routine: Vec<String>,
+    /// Requests that always wait for the user.
+    pub critical: Vec<String>,
+    /// `i_take_full_responsibility` (D-055): while the user is away, OpenChef allows the
+    /// critical requests it would defer. Deny rules, OpenChef's own protections, the
+    /// user's ask rules and mode changes still hold. Off unless the user sets it.
+    pub full_responsibility: bool,
 }
 
 /// One quota bucket the user owns.
@@ -232,7 +419,13 @@ impl Config {
 
     /// [`Config::save`] with a comment block (or any text) written before the TOML.
     pub fn save_with_header(&self, path: &Path, header: &str) -> Result<(), Error> {
-        let text = format!("{header}{}", self.to_toml()?);
+        self.save_framed(path, header, "")
+    }
+
+    /// [`Config::save`] with text before and after the TOML, e.g. a commented table
+    /// for the user to fill in. The caller makes sure the whole still parses.
+    pub fn save_framed(&self, path: &Path, header: &str, footer: &str) -> Result<(), Error> {
+        let text = format!("{header}{}{footer}", self.to_toml()?);
         crate::paths::write_private_atomic(path, text.as_bytes())
     }
 }

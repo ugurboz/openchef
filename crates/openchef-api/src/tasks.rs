@@ -19,6 +19,8 @@ pub const METHOD_TASK_CANCEL: &str = "task/cancel";
 pub const METHOD_TASK_RETRY: &str = "task/retry";
 /// Brings a done task's branch into the user's branch.
 pub const METHOD_TASK_MERGE: &str = "task/merge";
+/// Puts a finished folder task's folder back as it was before the task (D-049).
+pub const METHOD_TASK_UNDO: &str = "task/undo";
 /// Returns a task's past events, then streams new ones as [`NOTIFY_EVENT`] until
 /// [`METHOD_TASK_UNWATCH`] or the connection closes.
 pub const METHOD_TASK_WATCH: &str = "task/watch";
@@ -64,6 +66,10 @@ pub struct RunParams {
     /// pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// After plan approval nothing waits for a person (D-044): routine requests are
+    /// allowed, critical ones deferred, questions answered "away".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// `task/merge`'s result.
@@ -71,7 +77,8 @@ pub struct RunParams {
 pub struct MergeResult {
     /// The task.
     pub task: TaskWire,
-    /// `fast_forward`, `merge` or `conflict`.
+    /// `fast_forward`, `merge`, `conflict`, or `in_place` for a folder task (D-049),
+    /// whose work is already in the folder.
     pub outcome: String,
     /// The user's branch's new commit (not on a conflict).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +86,17 @@ pub struct MergeResult {
     /// The conflicting files; the merge was aborted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+}
+
+/// `task/undo`'s result (D-049).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoResult {
+    /// The task.
+    pub task: TaskWire,
+    /// The commit that keeps the folder as it was just before the undo.
+    pub saved: String,
+    /// A command that brings that state back.
+    pub recover: String,
 }
 
 /// Names a task.
@@ -195,6 +213,20 @@ pub struct TaskWire {
     pub created_at: String,
     /// Last changed (RFC 3339).
     pub updated_at: String,
+    /// Runs without waiting for a person (D-044).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
+    /// Runs inside OpenChef's OS sandbox (§21.3): the user may decide a request Chef
+    /// is still deciding (D-068).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
+    /// `git`, `folder` or `plain` (D-049).
+    #[serde(default = "git_workspace")]
+    pub workspace: String,
+}
+
+fn git_workspace() -> String {
+    "git".to_owned()
 }
 
 impl From<&Task> for TaskWire {
@@ -219,6 +251,9 @@ impl From<&Task> for TaskWire {
             resume_at: opt_time(t.resume_at),
             created_at: time_text(t.created_at),
             updated_at: time_text(t.updated_at),
+            unattended: t.unattended,
+            sandbox: t.backend == openchef_core::Backend::Sandbox,
+            workspace: t.workspace.to_string(),
         }
     }
 }
@@ -268,6 +303,12 @@ pub struct AttemptWire {
     pub role: String,
     /// The agent.
     pub agent: String,
+    /// The CLI it runs on (`claude`, `codex`, `agy`); older daemons send none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runtime: String,
+    /// The model passed to the CLI; empty for the CLI's default or from older daemons.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     /// Its pool.
     pub pool: String,
     /// Its status.
@@ -289,6 +330,8 @@ impl From<&Attempt> for AttemptWire {
             step: a.step_index,
             role: a.role.to_string(),
             agent: a.agent.clone(),
+            runtime: a.runtime.clone(),
+            model: a.model.clone(),
             pool: a.pool.clone(),
             status: a.status.to_string(),
             outcome: a.outcome.clone(),
@@ -305,8 +348,16 @@ fn implement_role() -> String {
 /// The wire form of one review finding in one round (§7.5, D-038).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingWire {
-    /// The step reviewed.
+    /// The step reviewed; 0 for the plan council and the integration audit.
     pub step: u32,
+    /// `council`, `review` or `audit`; older daemons send none (see
+    /// [`FindingWire::phase`]).
+    #[serde(default, rename = "phase", skip_serializing_if = "String::is_empty")]
+    pub phase_name: String,
+    /// The attempt (reviewer, critic, auditor) that raised it; none for a failing
+    /// verification or from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<i64>,
     /// The review round, from 1.
     pub round: u32,
     /// The reviewer's id for it (`F1`), stable across rounds.
@@ -335,6 +386,19 @@ pub struct FindingWire {
     pub note: Option<String>,
 }
 
+impl FindingWire {
+    /// Which debate raised it: the sent phase, else what the step implies (older
+    /// daemons had only the council at step 0).
+    #[must_use]
+    pub fn phase(&self) -> &str {
+        match (self.phase_name.as_str(), self.step) {
+            ("", 0) => "council",
+            ("", _) => "review",
+            (p, _) => p,
+        }
+    }
+}
+
 /// The result of `task/get`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDetail {
@@ -355,6 +419,22 @@ pub struct TaskDetail {
     pub debate_budget: u32,
     /// An engine run is in progress.
     pub driving: bool,
+    /// What Chef did to the task and why (D-046); older daemons send none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chef: Vec<ChefActionWire>,
+}
+
+/// One of Chef's actions on a task (D-046).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefActionWire {
+    /// When (RFC 3339).
+    pub at: String,
+    /// Chef's agent.
+    pub agent: String,
+    /// The tool.
+    pub tool: String,
+    /// Its target and reason.
+    pub message: String,
 }
 
 /// Whether a task in `status` no longer produces events by itself: it ended or waits
@@ -421,6 +501,16 @@ impl Client {
     /// When the call fails.
     pub async fn merge(&self, id: &str) -> Result<MergeResult, Error> {
         self.call(METHOD_TASK_MERGE, TaskParams { id: id.to_owned() })
+            .await
+    }
+
+    /// Puts a finished folder task's folder back as it was before the task.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn undo(&self, id: &str) -> Result<UndoResult, Error> {
+        self.call(METHOD_TASK_UNDO, TaskParams { id: id.to_owned() })
             .await
     }
 

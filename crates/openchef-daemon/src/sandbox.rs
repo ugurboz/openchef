@@ -8,8 +8,11 @@ use std::sync::Arc;
 
 use openchef_config::Paths;
 use openchef_core::Task;
+use openchef_gitws::linked_git_dirs;
 use openchef_procs::Confine;
-use openchef_sandbox::{AgentCli, Policy, agent_state, private_dir, sandbox_env, wrap};
+use openchef_sandbox::{
+    AgentCli, Policy, agent_env, agent_state, private_dir, runtime_support, sandbox_env, wrap,
+};
 
 /// Builds sandbox policies for one daemon.
 #[derive(Debug, Clone)]
@@ -40,21 +43,6 @@ fn cli(runtime: &str) -> Option<AgentCli> {
     }
 }
 
-/// The worktree's git directories: its own admin directory (index, HEAD; writable)
-/// and the repository's common directory (objects, refs, config; read-only). A linked
-/// worktree's `.git` is a file `gitdir: <common>/worktrees/<name>`.
-fn git_dirs(worktree: &Path) -> Option<(PathBuf, PathBuf)> {
-    let text = std::fs::read_to_string(worktree.join(".git")).ok()?;
-    let admin = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-    let admin = if admin.is_absolute() {
-        admin
-    } else {
-        worktree.join(admin)
-    };
-    let common = admin.parent()?.parent()?.to_path_buf();
-    Some((admin, common))
-}
-
 /// The owner of `home`: names Claude's per-user temp directory without `unsafe`.
 fn uid_of(home: &Path) -> u32 {
     #[cfg(unix)]
@@ -64,7 +52,8 @@ fn uid_of(home: &Path) -> u32 {
     }
     #[cfg(not(unix))]
     {
-        let _home = home;
+        // No uid here; the value only names a Unix temp directory. Not a Result.
+        let _ = home;
         0
     }
 }
@@ -79,23 +68,35 @@ impl Sandboxes {
         let sandbox = self.paths.home.join("sandbox");
         let temp =
             private_dir(&sandbox.join("tmp").join(t.id.as_str())).map_err(|e| e.to_string())?;
-        // Worktrees live in <worktrees>/<repo-id>/<task>, so the parent names the repo.
-        let repo = worktree
-            .parent()
-            .and_then(Path::file_name)
-            .map_or_else(|| OsString::from("default"), std::ffi::OsStr::to_os_string);
+        // Worktrees live in <worktrees>/<repo-id>/<task>, so the parent names the repo;
+        // a folder task (D-049) works in the user's folder and gets a cache of its own.
+        let repo = if t.workspace == openchef_core::Workspace::Git {
+            worktree
+                .parent()
+                .and_then(Path::file_name)
+                .map_or_else(|| OsString::from("default"), std::ffi::OsStr::to_os_string)
+        } else {
+            OsString::from(format!("folder-{}", t.id))
+        };
         let cache = private_dir(&sandbox.join("cache").join(repo)).map_err(|e| e.to_string())?;
         let mut writable = vec![worktree.clone(), temp.clone(), cache.clone()];
         let mut readable = Policy::toolchains(&self.home);
-        if let Some((admin, common)) = git_dirs(worktree) {
-            writable.push(admin);
-            readable.push(common);
+        // The worktree's own admin directory (index, HEAD) is writable and the
+        // repository's common directory (objects, refs, config) readable. Both come
+        // from the user's repository, never from the worktree's `.git` file: the agent
+        // can rewrite that file, and the sandbox would then open whatever it names.
+        if t.workspace == openchef_core::Workspace::Git
+            && let Some(dirs) = linked_git_dirs(&t.repo_root, worktree)
+        {
+            writable.push(dirs.admin);
+            readable.push(dirs.common);
         }
         let policy = Policy {
             home: self.home.clone(),
             writable,
             readable,
             private: self.private.clone(),
+            protected: Vec::new(),
         };
         Ok((policy, sandbox_env(&temp, &cache)))
     }
@@ -114,16 +115,23 @@ impl Sandboxes {
     }
 
     /// The confinement of an agent session of `t` on `runtime`: the task's policy plus
-    /// the CLI's own state, which `--resume` needs.
+    /// the CLI's own state, which `--resume` needs, and the variables it needs to find
+    /// that state. A CLI that cannot run confined on this OS (agy on Windows) is refused.
     pub(crate) fn session(&self, t: &Task, runtime: &str) -> Result<Confinement, String> {
         let (mut policy, env) = self.base(t)?;
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
         };
-        policy
-            .writable
-            .extend(agent_state(cli, &self.home, uid_of(&self.home)));
-        self.confinement(&policy, env)
+        runtime_support(cli).map_err(|e| e.to_string())?;
+        let state = agent_state(cli, &self.home, uid_of(&self.home));
+        // The session directories must exist before the session: on Linux the CLI
+        // cannot create them itself inside a state home that holds protected files.
+        for dir in &state.dirs {
+            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        }
+        policy.writable.extend(state.writable);
+        policy.protected.extend(state.protected);
+        self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))
     }
 
     /// The confinement of `t`'s verification commands.
@@ -149,25 +157,90 @@ pub(crate) fn with_env(
     env
 }
 
+/// `sandbox/check` (D-067): whether tasks can be sandboxed here, from `check` (the
+/// platform's own check in the daemon).
+pub fn check_methods(
+    check: impl Fn() -> Result<String, String> + Send + Sync + 'static,
+) -> std::collections::HashMap<String, crate::Method> {
+    let check = Arc::new(check);
+    let mut methods: std::collections::HashMap<String, crate::Method> =
+        std::collections::HashMap::new();
+    methods.insert(
+        openchef_api::METHOD_SANDBOX_CHECK.into(),
+        Arc::new(move |_conn, _params, _cancel| {
+            let check = Arc::clone(&check);
+            Box::pin(async move {
+                let checked = tokio::task::spawn_blocking(move || check())
+                    .await
+                    .unwrap_or_else(|e| Err(format!("check task: {e}")));
+                let wire = match checked {
+                    Ok(how) => openchef_api::SandboxCheckWire {
+                        supported: true,
+                        reason: Some(how),
+                    },
+                    Err(why) => openchef_api::SandboxCheckWire {
+                        supported: false,
+                        reason: Some(why),
+                    },
+                };
+                crate::tasks::encode(&wire)
+            })
+        }),
+    );
+    methods
+}
+
 #[cfg(test)]
 mod tests {
     use openchef_config::Paths;
 
-    use super::{Sandboxes, git_dirs, with_env};
+    use super::{Sandboxes, with_env};
     use crate::policy::tests::test_task;
 
+    /// The git directories come from the task's repository: a worktree whose `.git`
+    /// file names another directory does not get that directory.
     #[test]
-    fn git_dirs_of_a_linked_worktree() {
+    fn git_dirs_come_from_the_repository() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let ws = dir.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("{e}"));
-        let admin = dir.path().join("repo/.git/worktrees/t1");
-        std::fs::write(ws.join(".git"), format!("gitdir: {}\n", admin.display()))
-            .unwrap_or_else(|e| panic!("{e}"));
-        let (a, common) = git_dirs(&ws).unwrap_or_else(|| panic!("no git dirs"));
-        assert_eq!(a, admin);
-        assert_eq!(common, dir.path().join("repo/.git"));
-        assert!(git_dirs(dir.path()).is_none(), "not a worktree");
+        let paths = Paths::in_home(&dir.path().join("oc")).unwrap_or_else(|e| panic!("{e}"));
+        let repo = dir.path().join("repo");
+        let ws = paths.worktrees.join("repo-1").join("t");
+        let admin = repo.join(".git/worktrees/t");
+        for d in [&ws, &admin] {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let write = |p: std::path::PathBuf, s: String| {
+            std::fs::write(p, s).unwrap_or_else(|e| panic!("{e}"));
+        };
+        write(
+            admin.join("gitdir"),
+            format!("{}\n", ws.join(".git").display()),
+        );
+        let hostile = dir.path().join("startup/x/y");
+        write(ws.join(".git"), format!("gitdir: {}\n", hostile.display()));
+        let s = Sandboxes {
+            exe: "/bin/openchef".into(),
+            home: dir.path().to_path_buf(),
+            paths: paths.clone(),
+            private: vec![paths.state.clone()],
+        };
+        let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
+        t.repo_root = repo.clone();
+        let (policy, _) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
+        assert!(policy.writable.contains(&admin), "{:?}", policy.writable);
+        assert!(policy.readable.contains(&repo.join(".git")));
+        for p in policy.writable.iter().chain(&policy.readable) {
+            assert!(
+                !hostile.starts_with(p),
+                "{} opened from the .git file",
+                p.display()
+            );
+        }
+        // A worktree the repository does not record gets no git directory at all.
+        write(admin.join("gitdir"), "/elsewhere/.git\n".into());
+        let (policy, _) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!policy.writable.contains(&admin));
+        assert!(!policy.readable.contains(&repo.join(".git")));
     }
 
     #[test]
@@ -190,9 +263,15 @@ mod tests {
         let cache = paths.home.join("sandbox").join("cache").join("repo-1");
         assert!(policy.writable.contains(&cache), "per-repository cache");
         assert!(env.contains(&("TMPDIR".to_owned(), temp.to_string_lossy().into_owned())));
-        // Agent state includes Claude's Unix temp directory; Windows has no sandbox yet.
-        #[cfg(unix)]
         assert!(s.session(&t, "claude").is_ok());
+        // agy keeps its login in Credential Manager, out of an AppContainer's reach.
+        assert_eq!(s.session(&t, "agy").is_err(), cfg!(windows));
+        let codex = s.session(&t, "codex").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            codex.env.iter().any(|(k, _)| k == "CODEX_HOME"),
+            cfg!(windows),
+            "Codex finds its home through CODEX_HOME on Windows"
+        );
         assert!(s.session(&t, "fake").is_err(), "unknown CLIs fail closed");
         let mut none = t.clone();
         none.worktree = None;
@@ -258,6 +337,7 @@ mod tests {
             private: vec![paths.state.clone()],
         };
         let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
+        t.repo_root = repo.clone();
         t.backend = openchef_core::Backend::Sandbox;
         let (confine, env) = s.verify(&t).unwrap_or_else(|e| panic!("{e}"));
         let sh = |script: &str| {

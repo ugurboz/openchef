@@ -1,7 +1,8 @@
-//! OpenChef's stdio MCP server (D-024), ported from Go `internal/mcp`. It offers
-//! exactly one tool, `ask_user`, through which agents put questions to the user (§9.2;
-//! M1 findings: every tool a server lists is offered to the model, so nothing else is
-//! exposed). Answers come from the daemon's approval queue.
+//! OpenChef's stdio MCP servers (D-024), ported from Go `internal/mcp`. An agent's
+//! server offers exactly one tool, `ask_user`, through which agents put questions to
+//! the user (§9.2; M1 findings: every tool a server lists is offered to the model, so
+//! nothing else is exposed); answers come from the daemon's approval queue. Chef's
+//! server offers Chef's tools (D-046), which the daemon checks before it acts.
 
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -41,8 +42,23 @@ pub trait Asker: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<Option<String>, String>>;
 }
 
-/// Runs the server on `reader`/`writer` until the input ends. A question in flight
-/// when the agent goes away is cancelled, which withdraws it from the queue.
+/// The tools one server offers.
+pub trait Tools: Send + Sync + 'static {
+    /// Their specs, for `tools/list`.
+    fn list(&self) -> Vec<Value>;
+    /// Runs one: the text for the model and whether it is an error. An unknown tool is
+    /// an invalid-params error. Must stop when `cancel` fires.
+    fn call(
+        &self,
+        name: String,
+        args: Value,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<(String, bool), RpcError>>;
+}
+
+/// Runs an agent's `ask_user` server on `reader`/`writer` until the input ends. A
+/// question in flight when the agent goes away is cancelled, which withdraws it from
+/// the queue.
 ///
 /// # Errors
 ///
@@ -53,9 +69,23 @@ pub async fn serve(
     asker: Arc<dyn Asker>,
     version: &str,
 ) -> Result<(), Error> {
+    serve_tools(reader, writer, Arc::new(AskUser(asker)), version).await
+}
+
+/// Runs a server offering `tools` on `reader`/`writer` until the input ends.
+///
+/// # Errors
+///
+/// [`Error::Mcp`] when the input could not be read.
+pub async fn serve_tools(
+    reader: impl Read + Send + 'static,
+    writer: impl Write + Send + 'static,
+    tools: Arc<dyn Tools>,
+    version: &str,
+) -> Result<(), Error> {
     let version = version.to_owned();
     let handler: Handler = Arc::new(move |method, params, cancel| {
-        handle(&method, params, cancel, Arc::clone(&asker), &version)
+        handle(&method, params, cancel, tools.as_ref(), &version)
     });
     let sink = Arc::new(WriterSink(Mutex::new(Box::new(writer))));
     let (peer, mut notifications) = Peer::new(
@@ -94,7 +124,7 @@ fn handle(
     method: &str,
     params: Value,
     cancel: CancellationToken,
-    asker: Arc<dyn Asker>,
+    tools: &dyn Tools,
     version: &str,
 ) -> BoxFuture<'static, Result<Value, RpcError>> {
     let ready = |v: Result<Value, RpcError>| -> BoxFuture<'static, Result<Value, RpcError>> {
@@ -103,25 +133,16 @@ fn handle(
     match method {
         "initialize" => ready(Ok(initialize(&params, version))),
         "ping" => ready(Ok(json!({}))),
-        "tools/list" => ready(Ok(json!({ "tools": [tool_spec()] }))),
-        "tools/call" => match call_args(params) {
-            Ok(Call::Ask { question, options }) => Box::pin(async move {
-                let answered = asker.ask(question, options, cancel.clone()).await;
-                if cancel.is_cancelled() {
-                    return Err(RpcError::server("cancelled"));
-                }
-                Ok(match answered {
-                    Ok(Some(answer)) if !answer.is_empty() => tool_result(&answer, false),
-                    Ok(_) => tool_result(UNANSWERED, false),
-                    // The agent gets a usable answer; failing the tool call helps no one.
-                    Err(e) => tool_result(
-                        &format!("OpenChef could not reach the user ({e}). {UNANSWERED}"),
-                        false,
-                    ),
+        "tools/list" => ready(Ok(json!({ "tools": tools.list() }))),
+        "tools/call" => match serde_json::from_value::<CallParams>(params) {
+            Ok(p) => {
+                let call = tools.call(p.name, p.arguments, cancel);
+                Box::pin(async move {
+                    let (text, is_error) = call.await?;
+                    Ok(tool_result(&text, is_error))
                 })
-            }),
-            Ok(Call::Refused(text)) => ready(Ok(tool_result(&text, true))),
-            Err(e) => ready(Err(e)),
+            }
+            Err(e) => ready(Err(invalid(format!("invalid params: {e}")))),
         },
         other => ready(Err(RpcError {
             code: CODE_METHOD_NOT_FOUND,
@@ -167,23 +188,23 @@ fn tool_spec() -> Value {
     })
 }
 
-/// What a `tools/call` asks for.
-enum Call {
-    /// A question to put to the user.
-    Ask {
-        question: String,
-        options: Vec<String>,
-    },
-    /// A call the tool refuses, with the reason for the agent.
-    Refused(String),
-}
-
 #[derive(Deserialize)]
 struct CallParams {
     name: String,
     #[serde(default)]
-    arguments: AskArguments,
+    arguments: Value,
 }
+
+fn invalid(message: String) -> RpcError {
+    RpcError {
+        code: CODE_INVALID_PARAMS,
+        message,
+        data: None,
+    }
+}
+
+/// An agent's one tool, `ask_user`.
+struct AskUser(Arc<dyn Asker>);
 
 #[derive(Default, Deserialize)]
 struct AskArguments {
@@ -193,27 +214,53 @@ struct AskArguments {
     options: Vec<String>,
 }
 
-fn call_args(params: Value) -> Result<Call, RpcError> {
-    let invalid = |message: String| RpcError {
-        code: CODE_INVALID_PARAMS,
-        message,
-        data: None,
-    };
-    let p: CallParams =
-        serde_json::from_value(params).map_err(|e| invalid(format!("invalid params: {e}")))?;
-    if p.name != TOOL_NAME {
-        return Err(invalid(format!("unknown tool: {}", p.name)));
+impl Tools for AskUser {
+    fn list(&self) -> Vec<Value> {
+        vec![tool_spec()]
     }
-    let question = p.arguments.question.trim();
-    if question.is_empty() || question.chars().count() > MAX_QUESTION {
-        return Ok(Call::Refused(format!(
-            "{TOOL_NAME} needs a question of 1 to {MAX_QUESTION} characters."
-        )));
+
+    fn call(
+        &self,
+        name: String,
+        args: Value,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<(String, bool), RpcError>> {
+        if name != TOOL_NAME {
+            return Box::pin(async move { Err(invalid(format!("unknown tool: {name}"))) });
+        }
+        let a: AskArguments = if args.is_null() {
+            AskArguments::default()
+        } else {
+            match serde_json::from_value(args) {
+                Ok(a) => a,
+                Err(e) => {
+                    return Box::pin(async move { Err(invalid(format!("invalid params: {e}"))) });
+                }
+            }
+        };
+        let question = a.question.trim().to_owned();
+        if question.is_empty() || question.chars().count() > MAX_QUESTION {
+            let refused =
+                format!("{TOOL_NAME} needs a question of 1 to {MAX_QUESTION} characters.");
+            return Box::pin(async move { Ok((refused, true)) });
+        }
+        let asker = Arc::clone(&self.0);
+        Box::pin(async move {
+            let answered = asker.ask(question, a.options, cancel.clone()).await;
+            if cancel.is_cancelled() {
+                return Err(RpcError::server("cancelled"));
+            }
+            Ok(match answered {
+                Ok(Some(answer)) if !answer.is_empty() => (answer, false),
+                Ok(_) => (UNANSWERED.to_owned(), false),
+                // The agent gets a usable answer; failing the tool call helps no one.
+                Err(e) => (
+                    format!("OpenChef could not reach the user ({e}). {UNANSWERED}"),
+                    false,
+                ),
+            })
+        })
     }
-    Ok(Call::Ask {
-        question: question.to_owned(),
-        options: p.arguments.options,
-    })
 }
 
 fn tool_result(text: &str, is_error: bool) -> Value {

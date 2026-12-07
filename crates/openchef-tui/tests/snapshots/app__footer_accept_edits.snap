@@ -1,0 +1,10 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "tail(screen(&app, 120, 24))"
+---
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ⏵⏵ accept edits (shift+tab) · isolated (ctrl+t) · normal   ↑↓ agent · enter board · tab tasks · esc chat
+ ◉ Chef — · grid · 3 agents
+ ⎇ main · +14 −3

@@ -6,11 +6,13 @@ use time::OffsetDateTime;
 
 use crate::{
     AttemptRole, AttemptStatus, Backend, Error, Importance, Kind, Mode, PermissionMode,
-    SessionState, StepStatus, TaskId, TaskStatus, TurnKind, TurnStatus,
+    SessionState, StepStatus, TaskId, TaskStatus, TurnKind, TurnStatus, Workspace,
 };
 
 /// The largest number of steps a plan may have (§4: keeps plans reviewable).
 pub const MAX_STEPS: usize = 7;
+/// The integration audit's fix step may follow a plan of [`MAX_STEPS`] (D-042).
+pub const MAX_STEPS_WITH_AUDIT: usize = MAX_STEPS + 1;
 
 /// One user request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,8 +25,17 @@ pub struct Task {
     pub status: TaskStatus,
     /// The user's request as typed.
     pub prompt: String,
-    /// The absolute path of the user's repository.
+    /// A pipeline's own verification command (`--verify`, #287): the planner's hint,
+    /// and run on the integrated work after the last step. A `run` keeps it on its step.
+    pub verify: Option<String>,
+    /// The user approved the plan themselves, its verification commands on screen
+    /// (#309); a plan approved by Chef or `--yes` was not seen.
+    pub plan_approved_by_user: bool,
+    /// The absolute path of the user's repository, or of the folder a non-git task
+    /// works in.
     pub repo_root: PathBuf,
+    /// What `repo_root` is (D-049).
+    pub workspace: Workspace,
     /// The commit the task's branch was created from, once known.
     pub base_commit: Option<String>,
     /// The workspace mode.
@@ -35,6 +46,8 @@ pub struct Task {
     pub importance: Importance,
     /// If set, disables routing for this task (§7.3).
     pub agent_pin: Option<String>,
+    /// After plan approval nothing waits for a person (D-044).
+    pub unattended: bool,
     /// The task's permission mode (§9.1).
     pub permissions: PermissionMode,
     /// The task branch, once the workspace exists.

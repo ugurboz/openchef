@@ -1,0 +1,235 @@
+//! `chef/*` (R7.C1, D-046): the supervising agent's state. Chef cannot be switched off
+//! (D-062).
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Client, Error};
+
+/// Chef's state.
+pub const METHOD_CHEF_STATUS: &str = "chef/status";
+
+/// Chef as `chef status` and the TUI show it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefWire {
+    /// `idle`, `thinking`, or why Chef cannot work.
+    pub state: String,
+    /// The agent of the current session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Its model, as configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Its effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Its pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Turns since the daemon started.
+    pub turns: u32,
+    /// Sessions replaced because the context filled up.
+    pub rotations: u32,
+    /// Chef's last answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// What triggered the last digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<String>,
+    /// How Chef saves its pool when it runs low (`slow heartbeat`, `triggers only`);
+    /// absent while it works normally (R7.C1b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub economy: Option<String>,
+}
+
+impl Client {
+    /// Chef's state.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn chef(&self) -> Result<ChefWire, Error> {
+        self.call(METHOD_CHEF_STATUS, &serde_json::json!({})).await
+    }
+}
+
+/// Runs one of Chef's tools; the daemon checks it before it acts.
+pub const METHOD_CHEF_ACT: &str = "chef/act";
+/// The environment variable that hands Chef's MCP server its token (D-048): it allows
+/// `chef/act` and nothing else.
+pub const CHEF_TOKEN_ENV: &str = "OPENCHEF_CHEF_TOKEN";
+
+/// `chef/act`'s parameters: a tool and its arguments as the model sent them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChefActParams {
+    /// The tool's name.
+    pub tool: String,
+    /// Its arguments.
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+/// `chef/act`'s result: what Chef reads back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefActResult {
+    /// What happened, for the model.
+    pub text: String,
+    /// The call was refused or failed.
+    #[serde(default)]
+    pub refused: bool,
+}
+
+impl Client {
+    /// Runs one of Chef's tools.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn chef_act(&self, p: &ChefActParams) -> Result<ChefActResult, Error> {
+        self.call(METHOD_CHEF_ACT, p).await
+    }
+}
+
+/// Chef's tools (D-046, R7.C2), as MCP specs. Every call names its reason; the daemon
+/// records it with the action.
+#[must_use]
+pub fn chef_tools() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let reason = reason();
+    let mut tools = vec![
+        tool(
+            "approve",
+            "Allow a pending permission request (not a question) from the digest.",
+            json!({ "request": { "type": "integer" }, "reason": reason }),
+            &["request", "reason"],
+        ),
+        tool(
+            "deny",
+            "Deny a pending permission request; the reason goes to the agent.",
+            json!({ "request": { "type": "integer" }, "reason": reason }),
+            &["request", "reason"],
+        ),
+        tool(
+            "message",
+            "Stop a running implementer's turn and give it a message; it continues with it.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
+            &["task", "attempt", "text", "reason"],
+        ),
+        tool(
+            "restart",
+            "Discard a running implementer's unverified work and start the step afresh.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "reason": reason }),
+            &["task", "attempt", "reason"],
+        ),
+        tool(
+            "reassign",
+            "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string", "enum": ["claude", "codex", "agy"] }, "reason": reason }),
+            &["task", "attempt", "reason"],
+        ),
+        tool(
+            "cancel",
+            "Cancel a task that cannot succeed or wastes quota.",
+            json!({ "task": { "type": "string" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
+            "edit_plan",
+            "Replace the plan of a task awaiting approval (JSON plan, same rules as the planner's).",
+            json!({ "task": { "type": "string" }, "plan": { "type": "string" }, "reason": reason }),
+            &["task", "plan", "reason"],
+        ),
+        tool(
+            "add_step",
+            "Add one step to the plan of a task awaiting approval (a step object, same rules as the planner's), after step `after` (0 puts it first; default last).",
+            json!({ "task": { "type": "string" }, "step": { "type": "object" }, "after": { "type": "integer" }, "reason": reason }),
+            &["task", "step", "reason"],
+        ),
+        tool(
+            "remove_step",
+            "Remove step `step` (1-based) from the plan of a task awaiting approval; a verified step stays.",
+            json!({ "task": { "type": "string" }, "step": { "type": "integer" }, "reason": reason }),
+            &["task", "step", "reason"],
+        ),
+        tool(
+            "notify_user",
+            "Tell the user something that needs them, as a desktop notification.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
+        tool(
+            "nominate_successor",
+            "Name the agent that should take over as Chef if your quota runs out.",
+            json!({ "agent": { "type": "string" }, "reason": reason }),
+            &["agent", "reason"],
+        ),
+    ];
+    tools.extend(office_tools());
+    tools
+}
+
+/// A tool's MCP spec.
+fn tool(
+    name: &str,
+    description: &str,
+    props: serde_json::Value,
+    required: &[&str],
+) -> serde_json::Value {
+    let mut schema = serde_json::json!({
+        "type": "object",
+        "required": required,
+        "additionalProperties": false,
+    });
+    schema["properties"] = props;
+    serde_json::json!({ "name": name, "description": description, "inputSchema": schema })
+}
+
+/// Every call names its reason; the daemon records it with the action.
+fn reason() -> serde_json::Value {
+    serde_json::json!({ "type": "string", "description": "Why, in one sentence; recorded." })
+}
+
+/// The office's tools (R7.O2): the conversation and the work it asks for.
+fn office_tools() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let reason = reason();
+    vec![
+        tool(
+            "say",
+            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it.",
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" } }),
+            &["conversation", "text"],
+        ),
+        tool(
+            "start_task",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI/model you chose; the router may refuse it. importance: low|normal|high|critical. mode: isolated|team.",
+            json!({
+                "conversation": { "type": "integer" },
+                "prompt": { "type": "string" },
+                "kind": { "type": "string", "enum": ["run", "pipeline"] },
+                "agent": { "type": "string" },
+                "importance": { "type": "string" },
+                "mode": { "type": "string" },
+                "reason": reason,
+            }),
+            &["conversation", "prompt", "kind", "reason"],
+        ),
+        tool(
+            "task_status",
+            "A task's steps, attempts, verification, review findings and changed files with line counts (no diffs).",
+            json!({ "task": { "type": "string" } }),
+            &["task"],
+        ),
+        tool(
+            "approve_plan",
+            "Approve a plan awaiting approval. consent: the id of the user's message that agreed, said after you presented the plan with say(about: task); not needed when auto_start is on.",
+            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
+            "merge_task",
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. A conflict starts a task that resolves it.",
+            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+    ]
+}

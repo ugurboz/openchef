@@ -3,7 +3,7 @@
 //! responses and deadline signals reach it as messages; protocol calls that wait run on
 //! their own tasks, so the actor never blocks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead as _, BufReader};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -34,6 +34,8 @@ use crate::{
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Ended turns whose ids are remembered; late notifications come from the last few.
+const ENDED_KEPT: usize = 8;
 pub(crate) const ASK_USER_TOOL: &str = "ask_user";
 const CODE_INVALID_PARAMS: i64 = -32602;
 
@@ -120,6 +122,9 @@ pub(crate) struct Actor {
     pub(crate) limits: RateLimitSnapshot,
     pub(crate) turn: Option<TurnState>,
     starting: Option<Starting>,
+    /// Codex ids of the turns that ended, newest last: their late notifications belong
+    /// to no turn (#203).
+    ended: VecDeque<String>,
     items: HashMap<String, Vec<String>>,
     closed: bool,
     next_turn: u64,
@@ -130,7 +135,7 @@ pub(crate) struct Actor {
 /// The handle the engine holds.
 pub struct CodexSession {
     session: SessionRef,
-    tx: mpsc::UnboundedSender<Cmd>,
+    tx: mpsc::Sender<Cmd>,
 }
 
 impl std::fmt::Debug for CodexSession {
@@ -237,7 +242,7 @@ impl CodexSession {
             None => RawLog::discard(),
         };
         let process_spec = Spec {
-            program: options.binary.clone(),
+            program: crate::program::start_program(super::NAME, &options.binary)?,
             args: options.args.iter().map(Into::into).collect(),
             dir: Some(spec.dir.clone()),
             env: spec.env.iter().map(|(k, v)| (k.into(), v.into())).collect(),
@@ -285,6 +290,7 @@ impl CodexSession {
             limits: RateLimitSnapshot::default(),
             turn: None,
             starting: None,
+            ended: VecDeque::new(),
             items: HashMap::new(),
             closed: false,
             next_turn: 0,
@@ -295,7 +301,7 @@ impl CodexSession {
             drop(actor.shutdown().await);
             return Err(e);
         }
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
         drop(tokio::spawn(actor.run(rx, notifications)));
         Ok(Self { session, tx })
@@ -317,6 +323,7 @@ impl CodexSession {
                 cancel,
                 reply,
             })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
@@ -325,13 +332,14 @@ impl CodexSession {
         let (reply, result) = oneshot::channel();
         self.tx
             .send(Cmd::Interrupt { reply })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
     pub(crate) async fn close(self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
-        if self.tx.send(Cmd::Close { reply }).is_err() {
+        if self.tx.send(Cmd::Close { reply }).await.is_err() {
             return Ok(());
         }
         result.await.unwrap_or(Ok(()))
@@ -410,6 +418,7 @@ impl Actor {
             limits: RateLimitSnapshot::default(),
             turn: None,
             starting: None,
+            ended: VecDeque::new(),
             items: HashMap::new(),
             closed: false,
             next_turn: 0,
@@ -466,11 +475,7 @@ impl Actor {
         Ok(())
     }
 
-    async fn run(
-        mut self,
-        mut cmds: mpsc::UnboundedReceiver<Cmd>,
-        mut notifications: Notifications,
-    ) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>, mut notifications: Notifications) {
         let mut stream_open = true;
         loop {
             tokio::select! {
@@ -573,12 +578,16 @@ impl Actor {
         self.starting = Some(Starting {
             turn: id,
             rx,
-            cancel: cancel.clone(),
+            cancel,
             reply,
         });
         let (peer, internal) = (self.peer.clone(), self.internal_tx.clone());
+        // Not the turn's deadline: once the request is out Codex starts the turn, and
+        // only its id lets OpenChef interrupt it. A deadline that fires meanwhile is
+        // acted on in `started` (#206). The call still ends on CALL_TIMEOUT or close.
+        let no_deadline = CancellationToken::new();
         drop(tokio::spawn(async move {
-            let result = call::<TurnStartResponse>(&peer, "turn/start", params, &cancel)
+            let result = call::<TurnStartResponse>(&peer, "turn/start", params, &no_deadline)
                 .await
                 .and_then(|r| {
                     if r.turn.id.is_empty() {
@@ -605,6 +614,8 @@ impl Actor {
                         self.internal_tx.clone(),
                     );
                     let closed = self.peer.closed();
+                    // A deadline that fired during turn/start is already cancelled here,
+                    // so the started turn is interrupted by its id and ends as a timeout.
                     drop(tokio::spawn(async move {
                         tokio::select! {
                             () = cancel.cancelled() => drop(internal.send(Internal::Cancelled { turn })),
@@ -689,8 +700,16 @@ impl Actor {
     /// Clears the turn before sending its terminal event, so a consumer that starts the
     /// next turn as soon as the stream ends never sees `TurnInProgress`.
     pub(crate) fn end_turn(&mut self, body: EventBody) {
+        // File-change paths serve the turn's approval requests only.
+        self.items.clear();
         if let Some(mut t) = self.turn.take() {
             t.done.cancel();
+            if let Some(id) = t.codex_id.take() {
+                if self.ended.len() == ENDED_KEPT {
+                    drop(self.ended.pop_front());
+                }
+                self.ended.push_back(id);
+            }
             let _ended = t.tx.finish(body);
         }
     }
@@ -754,7 +773,7 @@ impl Actor {
     /// the turn id is unknown, turn-scoped notifications are held back rather than
     /// guessed at: after a resume Codex can still send some for the previous turn.
     fn current(&mut self, n: &Notification, thread: &str, turn: &str) -> Option<&mut TurnState> {
-        if thread != self.session.id {
+        if thread != self.session.id || self.ended.iter().any(|id| id == turn) {
             return None;
         }
         let t = self.turn.as_mut()?;
@@ -845,6 +864,7 @@ impl Actor {
                 };
                 if !p.turn.id.is_empty()
                     && p.thread_id == self.session.id
+                    && !self.ended.contains(&p.turn.id)
                     && let Some(turn) = self.turn.as_ref().map(|t| t.id)
                 {
                     self.adopt_turn_id(turn, &p.turn.id);
@@ -855,7 +875,9 @@ impl Actor {
                     return;
                 };
                 let (thread, turn) = (p.thread_id.clone(), p.turn.id.clone());
-                if self.current(n, &thread, &turn).is_some() {
+                // An id-less completion answers an interrupt sent before the id was known;
+                // it belongs to a turn already ended by its deadline, never to a later one.
+                if !turn.is_empty() && self.current(n, &thread, &turn).is_some() {
                     let body = self.completion(&p);
                     self.end_turn(body);
                 }
@@ -887,6 +909,7 @@ impl Actor {
                     denials: t.denials,
                     models: Vec::new(),
                     duration,
+                    context_tokens: None,
                 })
             }
             "interrupted" => {
@@ -1140,6 +1163,11 @@ impl Actor {
             done: CancellationToken::new(),
         });
         rx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_items(&self) -> usize {
+        self.items.len()
     }
 
     #[cfg(test)]

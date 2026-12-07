@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use openchef_core::{Kind, Step, Task};
+use openchef_core::{Kind, Step, Task, Workspace};
 
 use crate::verify::Outcome;
 
@@ -48,6 +48,19 @@ pub(crate) fn retry_prompt(t: &Task, s: &Step, total: usize, res: &Outcome) -> S
     )
 }
 
+/// The deferred turn's message to the session that asked (R7.2): exactly what the
+/// user approved, and nothing else to do.
+pub(crate) fn deferred_prompt(summary: &str) -> String {
+    format!(
+        "The user approved: {summary}. Complete the part you deferred, remove its TODO, and stop."
+    )
+}
+
+/// The deferred turn's message to a fresh session (R7.2): the step, then the approval.
+pub(crate) fn deferred_fresh_prompt(t: &Task, s: &Step, total: usize, summary: &str) -> String {
+    format!("{}\n{}\n", restate(t, s, total), deferred_prompt(summary))
+}
+
 pub(crate) fn loop_prompt(t: &Task, s: &Step, total: usize, repeats: u32) -> String {
     format!(
         "You repeated the same tool call {repeats} times in a row, so OpenChef stopped the turn. Step back, find \
@@ -62,6 +75,21 @@ pub(crate) fn stall_prompt(t: &Task, s: &Step, total: usize, why: &str) -> Strin
          step.\n\n{}",
         restate(t, s, total)
     )
+}
+
+/// Chef's message to the implementer (D-046).
+pub(crate) fn chef_prompt(t: &Task, s: &Step, total: usize, message: &str) -> String {
+    format!(
+        "Your supervisor, Chef, stopped the last turn with a message: {message}\n\nTake it into \
+         account and continue from the current state of the workspace.\n\n{}",
+        restate(t, s, total)
+    )
+}
+
+/// Chef's message added to the turn about to be sent (D-046): the pending prompt, a
+/// retry's test output for example, keeps its place.
+pub(crate) fn chef_note(msg: &str, message: &str) -> String {
+    format!("{msg}\n\nYour supervisor, Chef, adds: {message}")
 }
 
 pub(crate) fn resume_prompt(t: &Task, s: &Step, total: usize) -> String {
@@ -87,6 +115,17 @@ pub(crate) fn handoff_prompt(
     last_commit: &str,
     patch: Option<&str>,
 ) -> String {
+    if t.workspace != Workspace::Git {
+        // A folder task is never reset (D-049): the unfinished work is where it was left.
+        let mut b = format!(
+            "You are taking over this step from another agent ({from}) that ran out of quota. Its \
+             unfinished changes are still in the folder as it left them: check them, keep what is \
+             right, and finish the step."
+        );
+        b.push_str("\n\n");
+        b.push_str(&restate(t, s, total));
+        return b;
+    }
     let mut b = format!(
         "You are taking over this step from another agent ({from}) that ran out of quota. The workspace has been \
          reset to the last verified commit {}.",
@@ -127,7 +166,8 @@ pub(crate) fn integration_prompt(
     patch: Option<&str>,
 ) -> String {
     let mut b = format!(
-        "Other steps of this task were integrated while you worked, and your finished change for this step no          longer fits on top of them. The workspace has been reset to the integrated work, commit {}.",
+        "Other steps of this task were integrated while you worked, and your finished change for this step no \
+         longer fits on top of them. The workspace has been reset to the integrated work, commit {}.",
         short(tip)
     );
     match why {
@@ -157,7 +197,8 @@ Output of {}:
     if let Some(p) = patch {
         let _w = write!(
             b,
-            " Your earlier change is saved in {p}; read it and redo the step on the current code, keeping the              other steps' work."
+            " Your earlier change is saved in {p}; read it and redo the step on the current code, keeping the \
+             other steps' work."
         );
     }
     b.push_str("\n\n");

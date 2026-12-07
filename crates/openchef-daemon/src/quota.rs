@@ -74,6 +74,9 @@ pub struct Settings {
     pub budgets: BTreeMap<String, Budget>,
     /// When a budget's day and month begin.
     pub offset: UtcOffset,
+    /// Every configured pool: reported even before anything is known about it (agy
+    /// reports no quota at all, so its pool may stay unknown until estimated).
+    pub pools: Vec<String>,
 }
 
 /// What routing reads: a copy of the monitor's state, replaced after every change.
@@ -236,6 +239,7 @@ impl Quota {
             spent,
             budgets: s.budgets,
             offset: s.offset,
+            configured: s.pools,
             clock: Arc::clone(&s.clock),
             writes,
             view: watch::channel(Arc::new(View::default())).0,
@@ -310,6 +314,25 @@ impl Quota {
     pub fn spend(&self, pool: &str, usd: f64, at: OffsetDateTime) {
         let pool = pool.to_owned();
         self.send(Command::Spend { pool, usd, at }, "spend");
+    }
+
+    /// Records what an agent stream reported on `pool` (L1, §10.1): a quota signal, or
+    /// a turn's cost.
+    pub fn metered(&self, pool: &str, at: OffsetDateTime, body: &openchef_runtime::EventBody) {
+        use openchef_runtime::EventBody;
+        match body {
+            EventBody::Quota(signal) => self.observe(openchef_quota::from_signal(pool, at, signal)),
+            EventBody::TurnCompleted(r) => {
+                // Only API pools record spending; the monitor drops the rest.
+                if let Some(usd) = r.usage.cost_usd {
+                    self.spend(pool, usd, at);
+                }
+            }
+            EventBody::Text(_)
+            | EventBody::ToolCall(_)
+            | EventBody::ToolResult(_)
+            | EventBody::TurnFailed(_) => {}
+        }
     }
 
     /// A turn failed for quota: the pool is out until `until`, or for an hour.
@@ -437,6 +460,8 @@ struct Monitor {
     spent: BTreeMap<String, Vec<Spend>>,
     budgets: BTreeMap<String, Budget>,
     offset: UtcOffset,
+    /// Every configured pool, for the report.
+    configured: Vec<String>,
     clock: Clock,
     writes: mpsc::Sender<Record>,
     view: watch::Sender<Arc<View>>,
@@ -542,10 +567,11 @@ impl Monitor {
         if !budget.limited() {
             return; // unlimited: recorded, nothing to route by
         }
-        self.spent
-            .entry(pool.to_owned())
-            .or_default()
-            .push(Spend { usd, at });
+        // Only this month's spending counts (`budget_observation`); older is dropped.
+        let month = month_start(at, self.offset);
+        let spent = self.spent.entry(pool.to_owned()).or_default();
+        spent.retain(|s| s.at >= month);
+        spent.push(Spend { usd, at });
         let o = self.budget_observation(pool, at);
         self.observe(&o);
     }
@@ -608,13 +634,23 @@ impl Monitor {
 
     fn pools(&self) -> Vec<PoolQuota> {
         let now = (self.clock)();
-        self.tracker
-            .states(now)
+        let mut states = self.tracker.states(now);
+        for pool in &self.configured {
+            if !states.iter().any(|s| &s.pool == pool) {
+                states.push(State {
+                    pool: pool.clone(),
+                    ..State::default()
+                });
+            }
+        }
+        states.sort_by(|a, b| a.pool.cmp(&b.pool));
+        states
             .into_iter()
             .map(|s| PoolQuota {
                 health: health_of(&s, now),
                 reset_at: reset_at(&s),
                 state: s,
+                reserve: None,
             })
             .collect()
     }
@@ -780,30 +816,15 @@ pub struct QuotaTap {
 impl openchef_engine::Sink for QuotaTap {
     fn publish(&self, ev: openchef_engine::Event) {
         use openchef_engine::EventKind;
-        use openchef_runtime::EventBody;
         let Some(pool) = ev.agent.as_ref().and_then(|a| self.pool_of.get(a)) else {
             return;
         };
         match ev.kind {
-            EventKind::Agent => match ev.runtime.as_ref().map(|r| &r.body) {
-                Some(EventBody::Quota(signal)) => {
-                    self.quota
-                        .observe(openchef_quota::from_signal(pool, ev.at, signal));
+            EventKind::Agent => {
+                if let Some(r) = &ev.runtime {
+                    self.quota.metered(pool, ev.at, &r.body);
                 }
-                Some(EventBody::TurnCompleted(r)) => {
-                    // Only API pools record spending; the monitor drops the rest.
-                    if let Some(usd) = r.usage.cost_usd {
-                        self.quota.spend(pool, usd, ev.at);
-                    }
-                }
-                Some(
-                    EventBody::Text(_)
-                    | EventBody::ToolCall(_)
-                    | EventBody::ToolResult(_)
-                    | EventBody::TurnFailed(_),
-                )
-                | None => {}
-            },
+            }
             // The attempt's cost is measured from its start to its end.
             EventKind::AttemptStarted => {
                 if let Some(attempt) = ev.attempt {
@@ -830,7 +851,12 @@ impl openchef_engine::Sink for QuotaTap {
             | EventKind::ArbitrationStarted
             | EventKind::ArbitrationFinished
             | EventKind::Stagnated
-            | EventKind::StepIntegrated => {}
+            | EventKind::StepIntegrated
+            | EventKind::AuditStarted
+            | EventKind::AuditFinished
+            | EventKind::ChefAction
+            | EventKind::DeferredResumed
+            | EventKind::DeferredFinished => {}
         }
     }
 }
@@ -879,8 +905,25 @@ pub fn budgets_for(cfg: &openchef_config::Config) -> BTreeMap<String, Budget> {
         .collect()
 }
 
-/// The quota methods, served by `quota`.
-pub fn quota_methods(quota: Quota) -> std::collections::HashMap<String, crate::Method> {
+/// The share of a pool kept for Chef, when Chef works on it (R7.C1b); the router knows.
+pub type ChefReserve = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
+
+/// `r` with Chef's reserve on the pool Chef works on (#145).
+fn with_reserve(
+    mut r: openchef_api::QuotaResult,
+    reserve: impl Fn(&str) -> Option<f64>,
+) -> openchef_api::QuotaResult {
+    for p in &mut r.pools {
+        p.reserve = reserve(&p.state.pool);
+    }
+    r
+}
+
+/// The quota methods, served by `quota`; `chef_reserve` marks Chef's pool in reports.
+pub fn quota_methods(
+    quota: Quota,
+    chef_reserve: ChefReserve,
+) -> std::collections::HashMap<String, crate::Method> {
     use openchef_api::{METHOD_QUOTA_PROBES, METHOD_QUOTA_REPORT, ProbesParams, QuotaParams};
     use openchef_runtime::linerpc::RpcError;
 
@@ -893,9 +936,11 @@ pub fn quota_methods(quota: Quota) -> std::collections::HashMap<String, crate::M
         METHOD_QUOTA_REPORT.into(),
         Arc::new(move |_conn, params, _cancel| {
             let q = q.clone();
+            let chef_reserve = Arc::clone(&chef_reserve);
             Box::pin(async move {
                 let p: QuotaParams = decode(params)?;
-                encode(&q.report(p.refresh).await.map_err(RpcError::server)?)
+                let r = q.report(p.refresh).await.map_err(RpcError::server)?;
+                encode(&with_reserve(r, |pool| chef_reserve(pool)))
             })
         }),
     );
@@ -929,6 +974,63 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{Budget, Clock, Quota, Settings};
+
+    /// The monitor keeps only this month's spending: an earlier month's no longer
+    /// counts against any budget (#206).
+    #[test]
+    fn spending_of_earlier_months_is_dropped() {
+        let now = datetime!(2026-12-06 10:00 UTC);
+        let (writes, _rows) = tokio::sync::mpsc::channel(8);
+        let clock: Clock = Arc::new(move || now);
+        let mut m = super::Monitor {
+            tracker: openchef_quota::Tracker::new(),
+            costs: BTreeMap::new(),
+            started: BTreeMap::new(),
+            spent: BTreeMap::from([(
+                "api".to_owned(),
+                vec![openchef_store::Spend {
+                    usd: 1.0,
+                    at: datetime!(2026-11-30 23:00 UTC),
+                }],
+            )]),
+            budgets: BTreeMap::from([(
+                "api".to_owned(),
+                Budget {
+                    daily_usd: None,
+                    monthly_usd: Some(100.0),
+                },
+            )]),
+            offset: UtcOffset::UTC,
+            configured: vec!["api".to_owned()],
+            clock,
+            writes,
+            view: tokio::sync::watch::channel(Arc::new(super::View::default())).0,
+        };
+        m.spend("api", 2.0, now);
+        let kept: Vec<f64> = m.spent["api"].iter().map(|s| s.usd).collect();
+        assert_eq!(kept, [2.0]);
+    }
+
+    /// #145: `quota/report` carries `[chef] reserve` on Chef's pool only.
+    #[test]
+    fn report_marks_chefs_reserve_on_its_pool_only() {
+        let pool = |name: &str| openchef_api::PoolQuota {
+            state: openchef_quota::State {
+                pool: name.into(),
+                ..openchef_quota::State::default()
+            },
+            health: Health::Green,
+            reset_at: None,
+            reserve: None,
+        };
+        let r = openchef_api::QuotaResult {
+            pools: vec![pool("claude"), pool("chatgpt")],
+            probes: Vec::new(),
+        };
+        let r = super::with_reserve(r, |p: &str| (p == "claude").then_some(0.15));
+        let reserves: Vec<_> = r.pools.iter().map(|p| p.reserve).collect();
+        assert_eq!(reserves, [Some(0.15), None]);
+    }
 
     const USAGE: &str = r#"{"five_hour": {"utilization": 70.0, "resets_at": "2026-11-26T14:00:00+00:00"},
         "seven_day": {"utilization": 10.0, "resets_at": "2026-11-30T09:00:00+00:00"}}"#;
@@ -978,6 +1080,7 @@ mod tests {
             interval: Duration::from_hours(1),
             clock: Arc::clone(clock),
             budgets: BTreeMap::new(),
+            pools: Vec::new(),
             offset: UtcOffset::UTC,
         }
     }
@@ -1041,6 +1144,37 @@ mod tests {
         assert_eq!(r.pools[0].health, Health::Red);
         assert!((r.pools[0].state.windows[0].utilization - 0.9).abs() < f64::EPSILON);
         again.stop().await;
+    }
+
+    /// A configured pool nothing is known about yet (agy reports no quota) is still
+    /// reported, as unknown, so users see it exists.
+    #[tokio::test]
+    async fn every_configured_pool_is_reported() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let db = store(&dir).await;
+        let now = datetime!(2026-11-26 12:00 UTC);
+        let (c, _) = clock(now);
+        let mut s = settings(&db, &c, Vec::new());
+        s.pools = vec!["google".into(), "claude-max".into()];
+        let q = start(s).await;
+        q.observe(five_hour(
+            "claude-max",
+            now,
+            0.2,
+            now + Duration::from_hours(1),
+        ));
+        settle(&q).await;
+        let r = q.report(false).await.unwrap_or_else(|e| panic!("{e}"));
+        let got: Vec<(&str, Health)> = r
+            .pools
+            .iter()
+            .map(|p| (p.state.pool.as_str(), p.health))
+            .collect();
+        assert_eq!(
+            got,
+            [("claude-max", Health::Green), ("google", Health::Unknown)]
+        );
+        q.stop().await;
     }
 
     #[tokio::test]
@@ -1319,6 +1453,12 @@ mod tests {
             routing: BTreeMap::new(),
             quota: Switches::default(),
             debate: openchef_core::Debate::default(),
+            tui: openchef_config::Tui::default(),
+            models: openchef_config::Models::default(),
+            unattended: openchef_config::Unattended::default(),
+            workspace: openchef_config::Workspace::default(),
+            chef: openchef_config::Chef::default(),
+            sandbox: openchef_config::Sandbox::default(),
         };
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let names = |cfg: &Config| -> Vec<(String, String)> {

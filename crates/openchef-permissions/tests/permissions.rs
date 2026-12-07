@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use openchef_core::PermissionMode;
 use openchef_permissions::shell::split;
 use openchef_permissions::{
-    Decision, Error, Evaluator, LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, Request, Rule, load,
+    Decision, Error, Evaluator, LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, Request, Rule, Scope,
+    load,
 };
 
 /// The filesystem root as tests spell it: "" on Unix, "C:" on Windows.
@@ -168,7 +169,12 @@ fn split_commands() {
 fn bypass_corpus() {
     let e = evaluator(policy(
         PermissionMode::Manual,
-        &["Bash(go test:*)", "Bash(pytest:*)", "Bash(ls)"],
+        &[
+            "Bash(go test:*)",
+            "Bash(pytest:*)",
+            "Bash(ls)",
+            "Bash(npm test)",
+        ],
         &[],
         &["Bash(curl:*)", "Bash(rm:*)", "Read(./.env)"],
     ));
@@ -226,7 +232,7 @@ fn bypass_corpus() {
         assert_eq!(v.decision, Decision::Allow, "{cmd:?}: {}", v.reason);
     }
     assert_eq!(
-        e.evaluate(&bash("ls -la")).decision,
+        e.evaluate(&bash("npm test --watch")).decision,
         Decision::Ask,
         "an exact rule matched a longer command"
     );
@@ -254,7 +260,7 @@ fn bash_wildcard_and_prefix() {
     ] {
         assert_eq!(e.evaluate(&bash(c)).decision, Decision::Allow, "{c:?}");
     }
-    for c in ["npm install", "npm run", "git diffx", "git status"] {
+    for c in ["npm install", "npm run", "git diffx", "git fetch"] {
         assert_eq!(e.evaluate(&bash(c)).decision, Decision::Ask, "{c:?}");
     }
 }
@@ -425,7 +431,11 @@ fn load_settings() {
     assert_eq!((p.allow.len(), p.ask.len(), p.deny.len()), (1, 1, 1));
 
     let none = load(Some(&dir.path().join("missing.toml")), None).unwrap();
-    assert_eq!(none.mode, PermissionMode::Manual);
+    assert_eq!(
+        none.mode,
+        PermissionMode::AcceptEdits,
+        "D-057: the default mode"
+    );
 
     write(
         &repo.join(LOCAL_SETTINGS),
@@ -496,4 +506,525 @@ fn symlinked_paths() {
         let v = e.evaluate(&file(tool, &path.to_string_lossy()));
         assert_eq!(v.decision, want, "{tool} {}: {}", path.display(), v.reason);
     }
+}
+
+/// D-049: a folder task works anywhere except system paths, which ask; OpenChef's own
+/// files and deny rules still refuse; git tasks keep refusing edits outside.
+#[test]
+fn folder_scope() {
+    let system = if cfg!(windows) {
+        r"C:\Windows\win.ini"
+    } else {
+        "/etc/hosts"
+    };
+    let elsewhere = format!("{ROOT}/data/notes.txt");
+    let private = format!("{}/.openchef/state.db", home());
+    let deny = abs_rule("Edit", "/data/secret.txt");
+    let p = || policy(PermissionMode::AcceptEdits, &[], &[], &[&deny]);
+
+    let folder = evaluator(p()).with_scope(Scope::Anywhere);
+    assert_eq!(
+        folder.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Allow
+    );
+    assert_eq!(
+        folder.evaluate(&file("Read", &elsewhere)).decision,
+        Decision::Allow
+    );
+    let v = folder.evaluate(&file("Edit", system));
+    assert_eq!(v.decision, Decision::Ask, "{v:?}");
+    assert!(v.reason.contains("system path"), "{v:?}");
+    assert_eq!(
+        folder.evaluate(&file("Read", &private)).decision,
+        Decision::Deny
+    );
+    let secret = format!("{ROOT}/data/secret.txt");
+    assert_eq!(
+        folder.evaluate(&file("Edit", &secret)).decision,
+        Decision::Deny
+    );
+
+    let git = evaluator(p());
+    assert_eq!(
+        git.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Deny
+    );
+    assert_eq!(
+        git.evaluate(&file("Read", &elsewhere)).decision,
+        Decision::Ask
+    );
+
+    let boxed = evaluator(p()).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        boxed.evaluate(&file("Edit", system)).decision,
+        Decision::Allow
+    );
+    assert_eq!(
+        boxed.evaluate(&bash("make deploy")).decision,
+        Decision::Ask,
+        "the sandbox lifts path questions only; a command no rule allows still asks"
+    );
+    assert_eq!(
+        boxed.evaluate(&file("Read", &private)).decision,
+        Decision::Deny
+    );
+    let plan = evaluator(policy(PermissionMode::Plan, &[], &[], &[])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        plan.evaluate(&file("Edit", &elsewhere)).decision,
+        Decision::Deny,
+        "plan stays read-only"
+    );
+}
+
+/// D-049 (owner's decisions, 2026-12-01): outside its folder, a folder task asks before
+/// touching files that run code or hold secrets; a sandbox lifts only path questions,
+/// never the user's ask rules or the mode's.
+#[test]
+fn folder_tasks_ask_for_sensitive_files_and_sandboxes_keep_the_rules() {
+    let p = |mode, ask: &[&str]| policy(mode, &[], ask, &[]);
+    // Real, resolved directories: a made-up /home/u resolves into /System on macOS
+    // (/home is a link there), which is a system path before it is a dotfile.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (real_ws, real_home) = (root.join("ws"), root.join("home"));
+    std::fs::create_dir_all(&real_ws).unwrap();
+    std::fs::create_dir_all(&real_home).unwrap();
+    let folder = Evaluator::new(
+        p(PermissionMode::AcceptEdits, &[]),
+        &real_ws,
+        &real_home,
+        Vec::new(),
+    )
+    .unwrap()
+    .with_scope(Scope::Anywhere);
+    for f in [
+        real_home.join(".bashrc"),
+        real_home.join(".ssh").join("authorized_keys"),
+        real_home.join(".gitconfig"),
+        root.join("other")
+            .join(".git")
+            .join("hooks")
+            .join("pre-commit"),
+    ] {
+        let f = f.to_string_lossy().into_owned();
+        let v = folder.evaluate(&file("Edit", &f));
+        assert_eq!(v.decision, Decision::Ask, "{f}: {v:?}");
+        assert!(v.reason.contains("runs code or holds secrets"), "{v:?}");
+    }
+    let folder = evaluator(p(PermissionMode::AcceptEdits, &[])).with_scope(Scope::Anywhere);
+    assert_eq!(
+        folder
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Allow
+    );
+
+    let ask = abs_rule("Edit", "/data/**");
+    let boxed = evaluator(p(PermissionMode::AcceptEdits, &[&ask])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{}/.bashrc", home())))
+            .decision,
+        Decision::Allow,
+        "the sandbox bounds what the agent reaches"
+    );
+    assert_eq!(
+        boxed
+            .evaluate(&file("Edit", &format!("{ROOT}/data/notes.txt")))
+            .decision,
+        Decision::Ask,
+        "the user's ask rule stands in a sandbox"
+    );
+    let manual = evaluator(p(PermissionMode::Manual, &[])).with_scope(Scope::Sandboxed);
+    assert_eq!(
+        manual
+            .evaluate(&file("Edit", &format!("{}/main.go", ws())))
+            .decision,
+        Decision::Ask,
+        "manual mode still asks before an edit in a sandbox"
+    );
+}
+
+/// A workspace spelled as `canonicalize` returns it on Windows (`\\?\C:\…`) keeps its
+/// rules: the verbatim prefix is not mistaken for a path rooted without a drive.
+#[cfg(windows)]
+#[test]
+fn verbatim_workspace_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = std::fs::canonicalize(tmp.path()).unwrap();
+    assert!(
+        ws.to_string_lossy().starts_with(r"\\?\"),
+        "{}",
+        ws.display()
+    );
+    let rules = |r: &[&str]| r.iter().map(|s| Rule::parse(s).unwrap()).collect();
+    let e = Evaluator::new(
+        Policy {
+            mode: PermissionMode::AcceptEdits,
+            deny: rules(&["Read(./.env)"]),
+            ask: rules(&["Edit(./migrations/**)"]),
+            ..Policy::default()
+        },
+        &ws,
+        &ws.join("home"),
+        Vec::new(),
+    )
+    .unwrap();
+    let file = |tool: &str, p: std::path::PathBuf| Request {
+        tool: tool.into(),
+        paths: vec![p],
+        ..Request::default()
+    };
+    let cases = [
+        (file("Read", ws.join(".env")), Decision::Deny),
+        (
+            file("Read", ws.join("src").join("main.rs")),
+            Decision::Allow,
+        ),
+        (
+            file("Edit", ws.join("migrations").join("1.sql")),
+            Decision::Ask,
+        ),
+        (
+            file("Edit", ws.join("src").join("main.rs")),
+            Decision::Allow,
+        ),
+        (file("Read", "/etc/hosts".into()), Decision::Ask),
+    ];
+    for (req, want) in cases {
+        assert_eq!(e.evaluate(&req).decision, want, "{req:?}");
+    }
+}
+
+#[test]
+fn read_only_commands_never_ask() {
+    // D-056: like Claude Code, commands that only read and print run without asking,
+    // in every mode that can run commands, plan included.
+    for mode in [
+        PermissionMode::Manual,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Plan,
+    ] {
+        let e = evaluator(policy(mode, &[], &[], &[]));
+        for c in [
+            "ls -la",
+            "cat README.md",
+            "head -n 20 src/main.rs",
+            "rg -ni 'deneme' . --glob '!.git/**'",
+            "grep -rn foo src",
+            "find . -name '*.rs'",
+            "sed -n '1,240p' shop.py",
+            "git status",
+            "git log --oneline -5",
+            "pwd && rg --files -g 'AGENTS.md' -g 'README*'",
+            // Seen from Codex in a real run (2026-12-04): printf only prints.
+            "sed -n '1,200p' shop.py && printf '\\n--- tests ---\\n' && sed -n '1,200p' test_shop.py",
+            "printf '%s\\n' done",
+            // Codex wraps every command in a login shell.
+            "/bin/zsh -lc \"ls -la && cat README.md && rg -ni 'deneme' . --glob '\"'!'\"\\\\.git/**'\"",
+        ] {
+            let v = e.evaluate(&bash(c));
+            assert_eq!(v.decision, Decision::Allow, "{mode} {c:?}: {}", v.reason);
+        }
+    }
+}
+
+#[test]
+fn read_only_commands_still_ask_or_deny_by_path_and_rule() {
+    let e = evaluator(policy(
+        PermissionMode::Manual,
+        &[],
+        &["Bash(git log:*)"],
+        &["Read(./.env)"],
+    ));
+    for (c, want) in [
+        // Outside the workspace a read still asks.
+        ("cat /etc/hosts", Decision::Ask),
+        // OpenChef's own files and denied paths stay refused.
+        (
+            &*format!("cat {}/.openchef/state.db", home()),
+            Decision::Deny,
+        ),
+        ("cat .env", Decision::Deny),
+        // The user's ask rule wins over the read-only pass.
+        ("git log -1", Decision::Ask),
+        // Anything that writes or runs another program is not read-only.
+        ("sed -i s/a/b/ x.txt", Decision::Ask),
+        ("find . -delete", Decision::Ask),
+        ("find . -exec rm {} ;", Decision::Ask),
+        ("cat a > b", Decision::Ask),
+        ("printf x > b", Decision::Ask),
+        ("printf x | sh", Decision::Ask),
+        ("ls && touch x", Decision::Ask),
+        ("git fetch origin", Decision::Ask),
+        ("cat $FILE", Decision::Ask),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+}
+
+/// What Codex runs on Windows (#308): every command wrapped in `powershell.exe -Command`.
+const POWERSHELL: &str = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
+
+#[test]
+fn powershell_reads_never_ask() {
+    // D-072: the script is split like `sh -c`, and the read-only cmdlets read.
+    for mode in [
+        PermissionMode::Manual,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Plan,
+    ] {
+        let e = evaluator(policy(mode, &[], &[], &[]));
+        for script in [
+            // Seen from Codex on Windows (#308).
+            "-Command 'Get-Content cart.py,test_cart.py'",
+            "-Command \"rg --files --hidden -g '!.git/**'\"",
+            "-Command 'if (Test-Path -LiteralPath AGENTS.md) { Get-Content -LiteralPath AGENTS.md }'",
+            "-NoProfile -Command 'get-childitem -Force | select -First 50'",
+            "-c \"Select-String -Path cart.py -Pattern 'def add' -Context 2\"",
+            "-Command 'Get-Location; git status && Get-Content -Raw README.md'",
+        ] {
+            let c = format!("{POWERSHELL} {script}");
+            let v = e.evaluate(&bash(&c));
+            assert_eq!(v.decision, Decision::Allow, "{mode} {c:?}: {}", v.reason);
+        }
+    }
+}
+
+#[test]
+fn powershell_scripts_that_do_more_still_ask() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &["Read(./.env)"]));
+    for (script, want) in [
+        // Anything that writes, runs a program or expands at run time asks.
+        ("-Command 'Remove-Item -Recurse src'", Decision::Ask),
+        (
+            "-Command 'Get-Content a.txt; Set-Content b.txt x'",
+            Decision::Ask,
+        ),
+        ("-Command 'Get-Content a.txt > b.txt'", Decision::Ask),
+        ("-Command '(Get-Content a.txt).Length'", Decision::Ask),
+        ("-Command 'Get-Content $env:USERPROFILE/x'", Decision::Ask),
+        ("-Command 'Get-Content env:OPENAI_API_KEY'", Decision::Ask),
+        ("-Command 'Get-Content *.py'", Decision::Ask),
+        ("-Command '& rg foo'", Decision::Ask),
+        (
+            "-Command 'Get-ChildItem | ForEach-Object { Remove-Item $_ }'",
+            Decision::Ask,
+        ),
+        ("-Command 'Get-Content -Path:a.txt'", Decision::Ask),
+        (
+            "-Command 'Get-Content \u{2018}a.txt\u{2019}'",
+            Decision::Ask,
+        ),
+        (
+            "-Command 'powershell -Command Get-Content a.txt'",
+            Decision::Ask,
+        ),
+        ("-EncodedCommand ZQBjAGgAbwA=", Decision::Ask),
+        ("-File run.ps1", Decision::Ask),
+        // Outside the workspace a read still asks, and denied paths stay refused.
+        ("-Command 'Get-Content ../outside.txt'", Decision::Ask),
+        ("-Command 'Get-Content .env'", Decision::Deny),
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+    let v = e.evaluate(&bash("cmd.exe /c type a.txt"));
+    assert_eq!(v.decision, Decision::Ask, "cmd: {}", v.reason);
+}
+
+#[test]
+fn bare_bash_rule_allows_every_command() {
+    // D-056: a bare `Bash` allow rule allows any command, run-time ones too, as in
+    // Claude Code; deny rules and invariants still win.
+    let e = evaluator(policy(
+        PermissionMode::Manual,
+        &["Bash"],
+        &[],
+        &["Bash(rm:*)"],
+    ));
+    for c in ["npm install", "cat $FILE", "make deploy"] {
+        assert_eq!(e.evaluate(&bash(c)).decision, Decision::Allow, "{c:?}");
+    }
+    for c in ["rm -rf $DIR", "git push --force", "git reset --hard"] {
+        assert_eq!(e.evaluate(&bash(c)).decision, Decision::Deny, "{c:?}");
+    }
+}
+
+/// Read-only git still reads only what the evaluator checked: the files its operands
+/// and file-valued options name are judged like `cat`'s.
+#[test]
+fn read_only_git_checks_the_files_it_reads() {
+    let token = format!("{}/.openchef/token", home());
+    for mode in [PermissionMode::Manual, PermissionMode::Plan] {
+        let e = evaluator(policy(mode, &[], &[], &["Read(./.env)"]));
+        for (c, want) in [
+            (
+                format!("git diff --no-index {token} /dev/null"),
+                Decision::Deny,
+            ),
+            (
+                format!("git blame --contents {token} README.md"),
+                Decision::Deny,
+            ),
+            (
+                format!("git blame --contents={token} README.md"),
+                Decision::Deny,
+            ),
+            (format!("git diff -O{token}"), Decision::Deny),
+            (
+                "git diff --no-index .env README.md".to_owned(),
+                Decision::Deny,
+            ),
+            (
+                "git blame --contents /etc/passwd README.md".to_owned(),
+                Decision::Ask,
+            ),
+            ("git diff /etc/passwd README.md".to_owned(), Decision::Ask),
+        ] {
+            let v = e.evaluate(&bash(&c));
+            let want = if mode == PermissionMode::Plan && want == Decision::Ask {
+                Decision::Deny // plan refuses what it would ask
+            } else {
+                want
+            };
+            assert_eq!(v.decision, want, "{mode} {c:?}: {v:?}");
+        }
+        for c in [
+            "git diff HEAD~1",
+            "git show HEAD:src/main.rs",
+            "git log -S needle --oneline",
+            "git blame src/main.rs",
+            "git diff -- src",
+        ] {
+            let v = e.evaluate(&bash(c));
+            assert_eq!(v.decision, Decision::Allow, "{mode} {c:?}: {v:?}");
+        }
+    }
+}
+
+/// Deny rules and OpenChef's git invariants hold for every spelling of the command the
+/// system would run: a path to the program, a backslash, a wrapper, a shell script
+/// after `--`, git's global options. Bypass mode allows anything no rule names, so it
+/// shows a missed match at once.
+#[test]
+fn other_spellings_of_a_denied_command_are_denied() {
+    let e = evaluator(policy(
+        PermissionMode::BypassPermissions,
+        &[],
+        &[],
+        &["Bash(rm:*)"],
+    ));
+    let mut denied = vec![
+        "rm -rf x",
+        "/bin/rm -rf x",
+        r"\rm -rf x",
+        r"r\m -rf x",
+        "\"r\"m -rf x",
+        "rm.exe -rf x",
+        "bash -c -- 'rm -rf x'",
+        "bash -c -x 'rm -rf x'",
+        "bash -o pipefail -c 'rm -rf x'",
+        "env -S 'rm -rf x'",
+        "env -S 'rm -rf' x",
+        "env --split-string='rm -rf x'",
+        "env -i FOO=1 rm -rf x",
+        "stdbuf -o L rm -rf x",
+        "stdbuf -oL rm -rf x",
+        "stdbuf --output=L rm -rf x",
+        "stdbuf --weird L rm -rf x",
+        "nice -n 5 rm x",
+        "nice -10 rm x",
+        "timeout -s KILL 5 rm x",
+        "command rm x",
+        "git commit -m x",
+        "git -c a=b commit -m x",
+        "git -c alias.ci=commit ci -m x",
+        "git -C . push",
+        "git --no-pager commit -m x",
+        "git --git-dir=.git push",
+        "git --work-tree . commit -m x",
+        "git --frobnicate push",
+        "/usr/bin/git push",
+        "env git push",
+    ];
+    if cfg!(any(target_os = "macos", windows)) {
+        denied.extend(["RM -rf x", "Git.exe push"]);
+    }
+    for c in denied {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Deny, "{c:?}: {v:?}");
+    }
+    for c in [
+        "rmdir x",
+        "git status",
+        "git -C sub status",
+        "git --no-pager log -1",
+        "/usr/bin/git status",
+        "git --version",
+        "bash -lc 'ls'",
+        "echo rm",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {v:?}");
+    }
+}
+
+/// A wrapper option the splitter does not know may take a value or not: the command
+/// is only known at run time, so it asks.
+#[test]
+fn unknown_wrapper_options_ask() {
+    let e = evaluator(policy(PermissionMode::Manual, &["Bash(L:*)"], &[], &[]));
+    for c in ["stdbuf --weird L", "nohup -x L"] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {v:?}");
+    }
+}
+
+/// The shell expands a bare `~` to the home folder, so it is the home folder here too:
+/// never a folder named "~" inside the workspace. Reading the whole home folder reaches
+/// OpenChef's own files, so it asks in every mode and scope.
+#[test]
+fn a_bare_tilde_is_the_home_folder() {
+    let lines = ["grep -r token ~", "ls ~", "find ~ -name x", "cat ~"];
+    for mode in [
+        PermissionMode::Manual,
+        PermissionMode::Plan,
+        PermissionMode::BypassPermissions,
+    ] {
+        for scope in [Scope::Workspace, Scope::Anywhere, Scope::Sandboxed] {
+            let e = evaluator(policy(mode, &[], &[], &[])).with_scope(scope);
+            for c in &lines {
+                let v = e.evaluate(&bash(c));
+                assert_ne!(v.decision, Decision::Allow, "{mode} {scope:?} {c:?}: {v:?}");
+            }
+            let v = e.evaluate(&file("Read", "~"));
+            assert_ne!(
+                v.decision,
+                Decision::Allow,
+                "{mode} {scope:?} Read(~): {v:?}"
+            );
+        }
+    }
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    for c in ["cat ~/.openchef/token", "grep -r token ~/.openchef"] {
+        assert_eq!(e.evaluate(&bash(c)).decision, Decision::Deny, "{c:?}");
+    }
+    if cfg!(windows) {
+        let v = e.evaluate(&bash(r"cat ~\.openchef\token"));
+        assert_eq!(v.decision, Decision::Deny, "{v:?}");
+    }
+    // The question about a folder holding OpenChef's files is the user's: an allow
+    // rule does not answer it.
+    let e = evaluator(policy(
+        PermissionMode::AcceptEdits,
+        &[&abs_rule("Read", "/home/**")],
+        &[],
+        &[],
+    ));
+    let v = e.evaluate(&bash("grep -r token ~"));
+    assert_eq!(v.decision, Decision::Ask, "{v:?}");
+    assert_eq!(v.rule.as_deref(), Some("invariant: private"), "{v:?}");
 }

@@ -176,7 +176,7 @@ async fn harness() -> Harness {
         cooldown: None,
     });
     let spec_for: openchef_engine::SpecFor =
-        Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole| {
+        Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _| {
             Ok(SessionSpec {
                 dir: PathBuf::new(),
                 model: None,
@@ -255,7 +255,11 @@ impl Harness {
             mode: Mode::Isolated,
             backend: Backend::Local,
             importance: Importance::Normal,
+            plan_approved_by_user: false,
+            verify: None,
             agent_pin: pin.map(str::to_owned),
+            unattended: false,
+            workspace: openchef_core::Workspace::Git,
             permissions: PermissionMode::AcceptEdits,
             branch: None,
             worktree: None,
@@ -743,11 +747,85 @@ async fn different_tool_calls_are_not_a_loop() {
     assert_eq!(h.claude.turns().len(), 1, "no loop expected");
 }
 
+/// The limits of the tests whose first turn trips one: the retry turn runs under the
+/// same limit, so it must leave room for a loaded CI machine to schedule it.
+const TRIPPED_LIMIT: Duration = Duration::from_secs(5);
+
+/// #171: a turn whose agent waits for a person's decision is not a stall; once the
+/// request is settled, silence counts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_a_decision_is_not_a_stall() {
+    let mut h = harness().await;
+    h.cfg.limits = Limits {
+        idle_timeout: TRIPPED_LIMIT,
+        ..Limits::default()
+    };
+    h.claude.push([
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+        Turn::editing("", write_done),
+    ]);
+    let id = h.run_task().await;
+    let engine = h.engine();
+    let run = {
+        let id = id.clone();
+        tokio::spawn(async move { engine.run(&id, &CancellationToken::new()).await })
+    };
+    let started = Instant::now();
+    while h.claude.turns().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no turn started"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let asked = h
+        .store
+        .create_approval(openchef_store::NewApproval {
+            task_id: id.clone(),
+            agent: "opus".into(),
+            kind: openchef_core::ApprovalKind::Command,
+            tool: Some("Bash".into()),
+            summary: "cargo test".into(),
+            options: Vec::new(),
+            request: None,
+            expires_at: None,
+            chef: false,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(TRIPPED_LIMIT * 2).await;
+    assert_eq!(
+        h.claude.turns().len(),
+        1,
+        "no stall while the person decides"
+    );
+    h.store
+        .decide_approval(
+            asked.id,
+            openchef_core::Decision {
+                status: openchef_core::ApprovalStatus::Allowed,
+                answer: None,
+                decided_by: openchef_core::DecidedBy::User,
+            },
+        )
+        .await
+        .unwrap();
+    run.await.unwrap().unwrap();
+    let turns = h.claude.turns();
+    assert!(
+        turns.len() == 2 && turns[1].contains("no activity for 5s"),
+        "silence counts again once decided: {turns:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_turn_is_interrupted() {
     let mut h = harness().await;
     h.cfg.limits = Limits {
-        idle_timeout: Duration::from_secs(1),
+        idle_timeout: TRIPPED_LIMIT,
         ..Limits::default()
     };
     h.claude.push([
@@ -761,7 +839,7 @@ async fn idle_turn_is_interrupted() {
     h.run(&id).await.unwrap();
     let turns = h.claude.turns();
     assert!(
-        turns.len() == 2 && turns[1].contains("no activity for 1s"),
+        turns.len() == 2 && turns[1].contains("no activity for 5s"),
         "{turns:?}"
     );
 }
@@ -770,7 +848,7 @@ async fn idle_turn_is_interrupted() {
 async fn turn_timeout() {
     let mut h = harness().await;
     h.cfg.limits = Limits {
-        turn_timeout: Duration::from_secs(1),
+        turn_timeout: TRIPPED_LIMIT,
         ..Limits::default()
     };
     h.claude.push([
@@ -784,7 +862,7 @@ async fn turn_timeout() {
     h.run(&id).await.unwrap();
     let turns = h.claude.turns();
     assert!(
-        turns.len() == 2 && turns[1].contains("took longer than 1s"),
+        turns.len() == 2 && turns[1].contains("took longer than 5s"),
         "{turns:?}"
     );
 }
@@ -806,14 +884,37 @@ async fn auth_failure_needs_attention() {
     );
 }
 
+/// #320: a routed step whose agent cannot start tries the next agent instead of
+/// stopping; the failed start stays on record.
 #[tokio::test(flavor = "multi_thread")]
-async fn open_failure_needs_attention() {
+async fn open_failure_tries_another_agent() {
     let h = harness().await;
     h.claude.fail_next_open(openchef_runtime::Error::Start {
         runtime: "claude",
         message: "version 1.0 is too old".into(),
     });
+    h.codex.push([Turn::editing("", write_done)]);
     let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    let a = h.attempts(&id).await;
+    assert!(
+        a.len() == 2
+            && (a[0].agent.as_str(), a[0].status) == ("opus", AttemptStatus::Failed)
+            && (a[1].agent.as_str(), a[1].status) == ("gpt", AttemptStatus::Succeeded),
+        "{a:?}"
+    );
+}
+
+/// An agent the user pinned that cannot start stops the task: the user asked for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_failure_of_a_pinned_agent_needs_attention() {
+    let h = harness().await;
+    h.claude.fail_next_open(openchef_runtime::Error::Start {
+        runtime: "claude",
+        message: "version 1.0 is too old".into(),
+    });
+    let id = h.task_with(Some(&h.verify.clone()), Some("opus")).await;
     h.run(&id).await.unwrap();
     let t = h.task(&id).await;
     assert!(
@@ -857,7 +958,7 @@ async fn cancel_stops_the_task() {
         wait_for(|| claude.turns().len() == 1).await;
         let change = TaskChange {
             reason: Some("user".into()),
-            resume_at: None,
+            ..TaskChange::default()
         };
         store
             .transition_task(&task, TaskStatus::Running, TaskStatus::Cancelled, change)
@@ -971,7 +1072,8 @@ async fn cancel_during_verification() {
 async fn stubborn_agent_is_replaced() {
     let mut h = harness().await;
     h.cfg.limits = Limits {
-        idle_timeout: Duration::from_secs(1),
+        idle_timeout: TRIPPED_LIMIT,
+        // The stubborn turn never stops: this wait always runs out.
         stop_wait: Duration::from_secs(1),
         ..Limits::default()
     };

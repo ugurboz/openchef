@@ -18,8 +18,6 @@ use crate::{
 /// call event.
 pub(crate) const STRUCTURED_OUTPUT_TOOL: &str = "StructuredOutput";
 
-const MAX_TOOL_OUTPUT: usize = 4 << 10;
-
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct Envelope {
     #[serde(default, rename = "type")]
@@ -76,6 +74,14 @@ pub(crate) struct ContentBlock {
     pub(crate) content: Value,
 }
 
+/// The prompt size of the model call behind an assistant message: what the session's
+/// context holds at that call (input, cache reads and cache writes together).
+pub(crate) fn context_of(message: &Value) -> Option<u64> {
+    let u = message.get("usage")?;
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Some(n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"))
+}
+
 /// The content blocks of an assistant or user message.
 pub(crate) fn blocks(message: &Value) -> Vec<ContentBlock> {
     serde_json::from_value(message["content"].clone()).unwrap_or_default()
@@ -94,26 +100,7 @@ pub(crate) fn tool_result_text(content: &Value) -> String {
             .join("\n"),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
     };
-    truncate(text)
-}
-
-fn truncate(s: String) -> String {
-    if s.len() <= MAX_TOOL_OUTPUT {
-        return s;
-    }
-    let half = MAX_TOOL_OUTPUT / 2;
-    let head = s
-        .char_indices()
-        .take_while(|(i, _)| *i < half)
-        .map(|(_, c)| c)
-        .collect::<String>();
-    let tail_start = s.len() - half;
-    let tail = s
-        .char_indices()
-        .skip_while(|(i, _)| *i < tail_start)
-        .map(|(_, c)| c)
-        .collect::<String>();
-    format!("{head}\n…\n{tail}")
+    crate::event::clip_output(&text)
 }
 
 /// Name plus the input with object keys sorted, for loop detection.
@@ -193,6 +180,7 @@ impl ResultMessage {
                 denials: u32::try_from(self.permission_denials.len()).unwrap_or(u32::MAX),
                 models: self.model_usage.keys().cloned().collect(),
                 duration: Duration::from_millis(self.duration_ms),
+                context_tokens: None,
             });
         }
         let (mut kind, message) = self.classify(quota);

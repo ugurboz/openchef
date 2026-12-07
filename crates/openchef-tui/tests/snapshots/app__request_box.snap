@@ -1,0 +1,24 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 100, 20)"
+---
+ ◉ OpenChef                                                                     ● 1 task · 0 agents
+                                                                │ Quota
+                                ○                               │ reading…
+                            ╭─┌ request 8 ──────────────────────────┐
+                            ○ │ Question · opus · task aaaaaaaaa1   │ks  ⚠ 1 waiting · /approvals
+                          ╭─┴─│                                     │aaaaaaaa1 add rate limiting
+                          ◉   │   Which database?                   │bbbbbbbb2 older but finished
+                              │                                     │
+What should we build? Tell Che│   1. sqlite                         │
+                              │   2. postgres                       │
+           › add a refund when│ › m                                 │
+           › /run fix the flak└─────────────────────────────────────┘
+           › /layout tabs   /quota   /help                      │
+                                                                │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next · esc input
+ ◉ Chef — · grid · 0 agents · ⚠ 1 waiting · /approvals

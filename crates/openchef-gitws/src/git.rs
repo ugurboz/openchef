@@ -7,6 +7,7 @@ use std::process::Stdio;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use crate::Error;
 
@@ -15,7 +16,16 @@ use crate::Error;
 pub(crate) struct Git {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
+    /// Global options before the command (`-c key=value`).
+    options: Vec<OsString>,
 }
+
+/// Where hooks are looked up for a task worktree: a path that can hold no hook, so
+/// even the `post-commit` hook `commit --no-verify` still runs is never found.
+#[cfg(unix)]
+const NO_HOOKS: &str = "/dev/null";
+#[cfg(not(unix))]
+const NO_HOOKS: &str = "NUL";
 
 /// Drops variables that would redirect git (`GIT_DIR`, `GIT_WORK_TREE`,
 /// `GIT_INDEX_FILE`, …) and makes output stable and non-interactive.
@@ -45,14 +55,48 @@ impl Git {
         Self {
             program: PathBuf::from("git"),
             env: git_env(std::env::vars_os()),
+            options: Vec::new(),
+        }
+    }
+
+    /// git from `PATH` with exactly `env` (already cleaned, plus any redirection).
+    pub(crate) fn from_env(env: Vec<(OsString, OsString)>) -> Self {
+        Self {
+            program: PathBuf::from("git"),
+            env,
+            options: Vec::new(),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_env(env: Vec<(OsString, OsString)>) -> Self {
+        Self::from_env(env)
+    }
+
+    /// This git pinned to a linked worktree's directories, which OpenChef worked out
+    /// from the repository: the agent can rewrite the worktree's `.git` file and its
+    /// admin directory's `commondir`, so git must follow neither. No hook and no file
+    /// system monitor runs, whatever the repository's configuration says.
+    pub(crate) fn pinned(&self, dirs: &GitDirs, work_tree: &Path) -> Self {
+        let mut env = self.env.clone();
+        for (k, v) in [
+            ("GIT_DIR", dirs.admin.as_os_str()),
+            ("GIT_COMMON_DIR", dirs.common.as_os_str()),
+            ("GIT_WORK_TREE", work_tree.as_os_str()),
+        ] {
+            env.push((k.into(), v.to_owned()));
+        }
+        let mut options = self.options.clone();
+        for o in [
+            "core.fsmonitor=false",
+            &format!("core.hooksPath={NO_HOOKS}"),
+        ] {
+            options.extend([OsString::from("-c"), OsString::from(o)]);
+        }
         Self {
-            program: PathBuf::from("git"),
+            program: self.program.clone(),
             env,
+            options,
         }
     }
 
@@ -63,50 +107,59 @@ impl Git {
         stdin: Option<&[u8]>,
         args: &[&str],
     ) -> Result<Vec<u8>, Error> {
-        let mut cmd = Command::new(&self.program);
-        cmd.arg("-C")
-            .arg(dir)
-            .args(["-c", "core.quotePath=false"])
-            .args(args)
-            .env_clear()
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::GitNotFound(e)
-            } else {
-                Error::io("start git", e)
-            }
-        })?;
+        self.run_until(dir, stdin, args, &CancellationToken::new())
+            .await
+    }
+
+    /// [`Git::run`] that stops git when `cancel` fires: a long `add` of a large
+    /// folder must not hold up a stopping daemon.
+    pub(crate) async fn run_until(
+        &self,
+        dir: &Path,
+        stdin: Option<&[u8]>,
+        args: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, Error> {
+        let mut cmd = self.command(dir, args);
+        cmd.stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        let mut child = cmd.spawn().map_err(spawn_failed)?;
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             pipe.write_all(input)
                 .await
                 .map_err(|e| Error::io("write to git", e))?;
             drop(pipe); // EOF
         }
-        let out = child
-            .wait_with_output()
-            .await
-            .map_err(|e| Error::io("wait for git", e))?;
+        let out = tokio::select! {
+            out = child.wait_with_output() => out.map_err(|e| Error::io("wait for git", e))?,
+            // The child is dropped with the other branch and killed (`kill_on_drop`).
+            () = cancel.cancelled() => return Err(Error::Cancelled),
+        };
         if out.status.success() {
             return Ok(out.stdout);
         }
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(Error::Git {
-            args: args.join(" "),
-            stderr: if stderr.is_empty() {
-                out.status.to_string()
-            } else {
-                stderr
-            },
-        })
+        Err(failed(args, out.status, &out.stderr))
+    }
+
+    /// git in `dir` with the same environment and options as [`Git::run`]: no stdin,
+    /// stdout and stderr piped, killed when dropped.
+    pub(crate) fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.arg("-C")
+            .arg(dir)
+            .args(["-c", "core.quotePath=false"])
+            .args(&self.options)
+            .args(args)
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        cmd
     }
 
     /// Runs git and returns trimmed stdout.
@@ -114,6 +167,84 @@ impl Git {
         let out = self.run(dir, None, args).await?;
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
+}
+
+/// git's failure: what it said, or its exit status when it said nothing.
+pub(crate) fn failed(args: &[&str], status: std::process::ExitStatus, stderr: &[u8]) -> Error {
+    let stderr = String::from_utf8_lossy(stderr).trim().to_owned();
+    Error::Git {
+        args: args.join(" "),
+        stderr: if stderr.is_empty() {
+            status.to_string()
+        } else {
+            stderr
+        },
+    }
+}
+
+/// git could not be started.
+pub(crate) fn spawn_failed(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Error::GitNotFound(e)
+    } else {
+        Error::io("start git", e)
+    }
+}
+
+/// A linked worktree's git directories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitDirs {
+    /// Its own admin directory, `<common>/worktrees/<name>` (`HEAD`, index).
+    pub admin: PathBuf,
+    /// The repository's common directory (objects, refs, config, hooks).
+    pub common: PathBuf,
+}
+
+/// The git directories of `worktree`, a linked worktree of the repository whose main
+/// working tree is `root`. Worked out from the repository, never from the worktree's
+/// own `.git` file, which whoever works in the worktree can rewrite to point anywhere:
+/// the admin directory is the one under `<common>/worktrees` whose `gitdir` file names
+/// `worktree`. `None` unless exactly one does.
+#[must_use]
+pub fn linked_git_dirs(root: &Path, worktree: &Path) -> Option<GitDirs> {
+    let common = common_dir(root)?;
+    let mut found = std::fs::read_dir(common.join("worktrees"))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|admin| names(admin, worktree));
+    let admin = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    Some(GitDirs { admin, common })
+}
+
+/// The common directory of the repository whose main working tree is `root`: its
+/// `.git` directory, or where a `.git` file sends it (a separate git directory). The
+/// main working tree is the user's checkout, never writable by a sandboxed agent.
+fn common_dir(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let dir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+    Some(if dir.is_absolute() {
+        dir
+    } else {
+        root.join(dir)
+    })
+}
+
+/// Whether the admin directory `admin` belongs to `worktree`: its `gitdir` file holds
+/// the path of the worktree's `.git` file.
+fn names(admin: &Path, worktree: &Path) -> bool {
+    std::fs::read_to_string(admin.join("gitdir")).is_ok_and(|text| {
+        Path::new(text.trim())
+            .parent()
+            .is_some_and(|tree| crate::worktree::same_path(tree, worktree))
+    })
 }
 
 /// The user's repository.
@@ -211,5 +342,42 @@ impl Repo {
         self.git
             .line(&self.root, &["rev-parse", "--verify", "HEAD^{commit}"])
             .await
+    }
+
+    /// The branch the user's checkout is on, if any (`None` on a detached HEAD).
+    pub async fn current_branch(&self) -> Option<String> {
+        self.git
+            .line(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await
+            .ok()
+    }
+
+    /// Whether `rev` is already in the user's checkout (an ancestor of `HEAD`): a
+    /// task's branch after it was merged. `false` when `rev` does not exist.
+    ///
+    /// # Errors
+    ///
+    /// When git cannot read `HEAD`.
+    pub async fn contains(&self, rev: &str) -> Result<bool, Error> {
+        let commit = format!("{rev}^{{commit}}");
+        if self
+            .git
+            .line(&self.root, &["rev-parse", "--verify", "--quiet", &commit])
+            .await
+            .is_err()
+        {
+            return Ok(false);
+        }
+        self.head().await?;
+        // Exit 1 means "not an ancestor"; both revisions were checked above.
+        Ok(self
+            .git
+            .run(
+                &self.root,
+                None,
+                &["merge-base", "--is-ancestor", rev, "HEAD"],
+            )
+            .await
+            .is_ok())
     }
 }

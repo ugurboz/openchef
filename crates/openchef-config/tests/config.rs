@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use openchef_config::{
-    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, HOME_ENV, Paths, Phase, PlanTier,
-    Provider, Runtime, Strategy, default_config,
+    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, GlyphChoice, HOME_ENV, Layout,
+    MergePolicy, Paths, Phase, PlanTier, Provider, Runtime, Strategy, default_config,
 };
 
 const VALID: &str = r#"
@@ -355,11 +355,12 @@ fn debate_table_and_budget() {
         "defaults are not written out"
     );
     let cfg = Config::parse(&format!(
-        "{base}[debate]\nmax_turns_per_task = 12\n[debate.normal]\nreview_rounds = 2\n[debate.high]\ncouncil_critics = 2\n"
+        "{base}[debate]\nmax_turns_per_task = 12\n[debate.normal]\nreview_rounds = 2\naudit = true\n[debate.high]\ncouncil_critics = 2\n"
     ))
     .unwrap();
     assert_eq!(cfg.debate.max_turns_per_task, Some(12));
     assert_eq!(cfg.debate.depth(Importance::Normal).review_rounds, 2);
+    assert!(cfg.debate.depth(Importance::Normal).audit);
     let high = cfg.debate.depth(Importance::High);
     assert_eq!(
         (
@@ -392,4 +393,347 @@ fn debate_table_and_budget() {
         Config::parse(&format!("{base}[debate.normal]\nreviewers = 2\n")).is_err(),
         "unknown key accepted"
     );
+}
+
+#[test]
+fn tui_layout_defaults_to_grid_and_is_validated() {
+    let cfg = Config::parse(VALID).unwrap();
+    assert_eq!(cfg.tui.layout, Layout::Grid);
+    assert!(
+        !cfg.to_toml().unwrap().contains("[tui"),
+        "the default is not written"
+    );
+    let cfg = Config::parse(&format!("{VALID}[tui]\nlayout = \"tabs\"\n")).unwrap();
+    assert_eq!(cfg.tui.layout, Layout::Tabs);
+    assert_eq!(
+        Config::parse(&cfg.to_toml().unwrap()).unwrap().tui.layout,
+        Layout::Tabs,
+        "round trip"
+    );
+    let bad = Config::parse(&format!("{VALID}[tui]\nlayout = \"split\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["tui.layout: \"split\" is not one of grid, tabs, list"]
+    );
+    let unknown = Config::parse(&format!("{VALID}[tui]\ntheme = \"dark\"\n")).unwrap_err();
+    assert!(problems(unknown)[0].contains("unknown key \"tui.theme\""));
+}
+
+/// D-058: `[tui] glyphs` chooses the glyph set; `auto` (the default) is not written.
+#[test]
+fn tui_glyphs_default_to_auto_and_are_validated() {
+    let cfg = Config::parse(VALID).unwrap();
+    assert_eq!(cfg.tui.glyphs, GlyphChoice::Auto);
+    let cfg = Config::parse(&format!("{VALID}[tui]\nglyphs = \"console\"\n")).unwrap();
+    assert_eq!(cfg.tui.glyphs, GlyphChoice::Console);
+    let toml = cfg.to_toml().unwrap();
+    assert!(toml.contains("glyphs = \"console\""), "{toml}");
+    assert_eq!(
+        Config::parse(&toml).unwrap().tui.glyphs,
+        GlyphChoice::Console,
+        "round trip"
+    );
+    let unicode = Config::parse(&format!("{VALID}[tui]\nglyphs = \"unicode\"\n")).unwrap();
+    assert_eq!(unicode.tui.glyphs, GlyphChoice::Unicode);
+    let bad = Config::parse(&format!("{VALID}[tui]\nglyphs = \"emoji\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["tui.glyphs: \"emoji\" is not one of auto, unicode, console"]
+    );
+}
+
+#[test]
+fn tui_statusline_command() {
+    let cfg = Config::parse(&format!(
+        "{VALID}[tui.statusline]\ncommand = \"~/.openchef/status.sh\"\n"
+    ))
+    .unwrap();
+    assert_eq!(cfg.tui.statusline.as_deref(), Some("~/.openchef/status.sh"));
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.tui, cfg.tui, "round trip");
+    let empty = Config::parse(&format!("{VALID}[tui.statusline]\ncommand = \" \"\n")).unwrap_err();
+    assert_eq!(
+        problems(empty),
+        ["tui.statusline.command: must not be empty"]
+    );
+}
+
+/// D-044: `[unattended]` is a known section; its rules parse and round-trip.
+#[test]
+fn unattended_rules_parse_and_round_trip() {
+    let cfg = Config::parse(&format!(
+        "{VALID}[unattended]\nroutine = [\"Bash(make test)\"]\ncritical = [\"Bash(make deploy)\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(cfg.unattended.routine, ["Bash(make test)"]);
+    assert_eq!(cfg.unattended.critical, ["Bash(make deploy)"]);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.unattended, cfg.unattended, "round trip");
+}
+
+/// D-046: `[chef]` defaults, overrides, validation and round trip.
+#[test]
+fn chef_settings() {
+    let plain = Config::parse(VALID).unwrap();
+    assert_eq!((plain.chef.heartbeat, plain.chef.stall_after), (300, 180));
+    assert!(
+        (plain.chef.reserve - 0.20).abs() < f64::EPSILON,
+        "the last fifth is Chef's (D-063)"
+    );
+    let cfg = Config::parse(&format!(
+        "{VALID}[chef]\nheartbeat = 600\nstall_after = 60\nreserve = 0.25\n"
+    ))
+    .unwrap();
+    assert_eq!((cfg.chef.heartbeat, cfg.chef.stall_after), (600, 60));
+    assert!((cfg.chef.reserve - 0.25).abs() < f64::EPSILON);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.chef, cfg.chef, "round trip");
+    assert!(
+        !plain.to_toml().unwrap().contains("reserve"),
+        "the default is not written"
+    );
+    let off = Config::parse(&format!("{VALID}[chef]\nenabled = false\n")).unwrap_err();
+    assert_eq!(
+        problems(off),
+        ["chef.enabled: Chef cannot be switched off any more (D-062); delete this line"]
+    );
+    let bad = Config::parse(&format!("{VALID}[chef]\nheartbeat = 0\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["chef.heartbeat: must be positive (seconds)"]
+    );
+    let late = Config::parse(&format!("{VALID}[chef]\ndecide_within = 900\n")).unwrap_err();
+    assert_eq!(
+        problems(late),
+        ["chef.decide_within: must be shorter than the approval timeout (900 s)"]
+    );
+    for share in ["0.5", "-0.1", "nan"] {
+        let bad = Config::parse(&format!("{VALID}[chef]\nreserve = {share}\n")).unwrap_err();
+        assert_eq!(
+            problems(bad),
+            ["chef.reserve: must be a share from 0 to below 0.5"],
+            "{share}"
+        );
+    }
+}
+
+/// D-068: `[chef] overrule_window`: 2 s by default, `0` turns it off, round trip.
+#[test]
+fn chef_overrule_window() {
+    assert_eq!(Config::parse(VALID).unwrap().chef.overrule_window, 2);
+    for (value, want) in [("0", 0), ("5", 5)] {
+        let cfg = Config::parse(&format!("{VALID}[chef]\noverrule_window = {value}\n")).unwrap();
+        assert_eq!(cfg.chef.overrule_window, want, "{value}");
+        let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+        assert_eq!(again.chef, cfg.chef, "round trip");
+    }
+    let bad = Config::parse(&format!("{VALID}[chef]\noverrule_window = -1\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["chef.overrule_window: must be a non-negative integer"]
+    );
+}
+
+/// R7.O2: `[chef] auto_start` and `merge`: defaults, overrides, validation, round trip.
+#[test]
+fn chef_office_settings() {
+    let plain = Config::parse(VALID).unwrap();
+    assert!(!plain.chef.auto_start, "work waits for the user's yes");
+    assert_eq!(plain.chef.merge, MergePolicy::Auto, "Chef merges by itself");
+    let cfg = Config::parse(&format!(
+        "{VALID}[chef]\nauto_start = true\nmerge = \"ask\"\n"
+    ))
+    .unwrap();
+    assert!(cfg.chef.auto_start);
+    assert_eq!(cfg.chef.merge, MergePolicy::Ask);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.chef, cfg.chef, "round trip");
+    let written = plain.to_toml().unwrap();
+    assert!(
+        !written.contains("auto_start") && !written.contains("merge"),
+        "defaults not written"
+    );
+    assert!(
+        (plain.chef.spare_below - 0.40).abs() < f64::EPSILON,
+        "D-065 default"
+    );
+    let spare = Config::parse(&format!("{VALID}[chef]\nspare_below = 0.5\n")).unwrap();
+    assert!((spare.chef.spare_below - 0.5).abs() < f64::EPSILON);
+    let under = Config::parse(&format!("{VALID}[chef]\nspare_below = 0.1\n")).unwrap_err();
+    assert_eq!(
+        problems(under),
+        ["chef.spare_below: must not be below chef.reserve"]
+    );
+    let bad = Config::parse(&format!("{VALID}[chef]\nmerge = \"never\"\n")).unwrap_err();
+    assert_eq!(
+        problems(bad),
+        ["chef.merge: must be auto or ask, not \"never\""]
+    );
+}
+
+/// D-049: `[workspace] roots` replaces the default project folders and round-trips.
+#[test]
+fn workspace_roots_default_and_round_trip() {
+    let plain = Config::parse(VALID).unwrap();
+    assert!(
+        plain
+            .workspace
+            .roots
+            .contains(&"~/Documents/GitHub".to_owned())
+    );
+    let cfg = Config::parse(&format!("{VALID}[workspace]\nroots = [\"~/work\"]\n")).unwrap();
+    assert_eq!(cfg.workspace.roots, ["~/work"]);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.workspace, cfg.workspace, "round trip");
+}
+
+/// D-055: the full-responsibility switch is off by default, round-trips, and refuses
+/// critical rules it would make meaningless.
+#[test]
+fn full_responsibility_is_opt_in() {
+    assert!(!Config::parse(VALID).unwrap().unattended.full_responsibility);
+    let cfg = Config::parse(&format!(
+        "{VALID}[unattended]\ni_take_full_responsibility = true\n"
+    ))
+    .unwrap();
+    assert!(cfg.unattended.full_responsibility);
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(again.unattended, cfg.unattended, "round trip");
+    let err = Config::parse(&format!(
+        "{VALID}[unattended]\ni_take_full_responsibility = true\ncritical = [\"Bash(make deploy)\"]\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("i_take_full_responsibility"), "{err}");
+}
+
+/// D-044: a malformed `[unattended]` rule is reported when the configuration loads,
+/// with the list and the position, not only when the daemon starts.
+#[test]
+fn bad_unattended_rules_are_refused() {
+    let err = Config::parse(&format!(
+        "{VALID}[unattended]\nroutine = [\"Bash(make test)\", \"Bash(\"]\ncritical = [\"Edit(\"]\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unattended.routine[1]"), "{err}");
+    assert!(err.contains("unattended.critical[0]"), "{err}");
+}
+
+#[test]
+fn models_pins_parse_validate_and_round_trip() {
+    use openchef_config::{Column, Pin, Target};
+    let text = format!(
+        "{VALID}[models]\nprofile = \"economy\"\nstrategy = \"ordered\"\n\
+         [models.economy.claude]\nmodel = \"opus\"\neffort = \"low\"\n\
+         [models.quality.chef]\nmodel = \"opus\"\n[models.balanced.codex]\neffort = \"auto\"\n"
+    );
+    let cfg = Config::parse(&text).unwrap();
+    let m = &cfg.models;
+    assert_eq!(m.profile, Some(EffortProfile::Economy));
+    assert_eq!(m.strategy, Some(Strategy::Ordered));
+    assert_eq!(
+        m.pin(Column::Economy, Target::Runtime(Runtime::Claude)),
+        Some(&Pin {
+            model: Some("opus".into()),
+            effort: Some(openchef_core::Effort::Low)
+        })
+    );
+    assert_eq!(
+        m.pin(Column::Quality, Target::Chef)
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("opus")
+    );
+    assert_eq!(
+        m.pin(Column::Balanced, Target::Runtime(Runtime::Codex)),
+        None,
+        "auto pins nothing"
+    );
+    let again = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+    assert_eq!(
+        again
+            .models
+            .pin(Column::Economy, Target::Runtime(Runtime::Claude)),
+        m.pin(Column::Economy, Target::Runtime(Runtime::Claude))
+    );
+    let bad = Config::parse(&format!(
+        "{VALID}[models.economy.gemini]\neffort = \"low\"\n[models.economy.codex]\nmodel = \"opus\"\neffort = \"huge\"\n"
+    ))
+    .unwrap_err();
+    let mut p = problems(bad);
+    p.sort();
+    assert_eq!(
+        p,
+        [
+            "models.economy.codex.effort: \"huge\" is not one of low, medium, high, max",
+            "models.economy.codex.model: no agent of codex has model \"opus\"",
+            "models.economy.gemini: not chef or a runtime (claude, codex, agy)",
+        ]
+    );
+}
+
+#[test]
+fn with_models_replaces_only_the_models_tables() {
+    use openchef_config::{Column, Models, Pin, Target, with_models};
+    let text = format!(
+        "# my config\n{VALID}\n[models]\nprofile = \"quality\"\n[models.economy.claude]\nmodel = \"opus\"\n\n[tui]\n# keep me\nlayout = \"tabs\"\n"
+    );
+    let mut models = Models::default();
+    models.pins.insert(
+        (Column::Balanced, Target::Runtime(Runtime::Codex)),
+        Pin {
+            model: None,
+            effort: Some(openchef_core::Effort::High),
+        },
+    );
+    let out = with_models(&text, &models).unwrap();
+    assert!(out.starts_with("# my config\n"));
+    assert!(
+        out.contains("[tui]\n# keep me\nlayout = \"tabs\"\n"),
+        "{out}"
+    );
+    assert!(!out.contains("profile = \"quality\"") && !out.contains("[models.economy"));
+    let cfg = Config::parse(&out).unwrap();
+    assert_eq!(cfg.models, models);
+    assert_eq!(cfg.tui.layout, Layout::Tabs);
+    let cleared = with_models(&out, &Models::default()).unwrap();
+    assert!(!cleared.contains("[models"));
+}
+
+/// R7.O5: a generated pool runs as many sessions at once as its plan suggests.
+#[test]
+fn generated_pools_follow_the_plan() {
+    let plans = std::collections::BTreeMap::from([(Runtime::Claude, PlanTier::Max)]);
+    let cfg = default_config(&[Runtime::Claude, Runtime::Codex], &plans);
+    let sessions: Vec<(String, u32)> = cfg
+        .pools
+        .iter()
+        .map(|(name, p)| (name.clone(), p.max_concurrent))
+        .collect();
+    assert_eq!(
+        sessions,
+        [("chatgpt".to_owned(), 2), ("claude".to_owned(), 4)],
+        "Max suggests 4, Plus 2"
+    );
+    assert_eq!(PlanTier::Ultra.suggested_sessions(), 6);
+}
+
+/// D-067: `[sandbox] default` is normal mode unless set, and round-trips.
+#[test]
+fn sandbox_default_is_normal_and_round_trips() {
+    let cfg = Config::parse(VALID).unwrap();
+    assert!(!cfg.sandbox.default, "normal mode when missing");
+    assert!(!cfg.to_toml().unwrap().contains("[sandbox"));
+    let cfg = Config::parse(&format!("{VALID}[sandbox]\ndefault = true\n")).unwrap();
+    assert!(cfg.sandbox.default);
+    assert!(
+        Config::parse(&cfg.to_toml().unwrap())
+            .unwrap()
+            .sandbox
+            .default,
+        "round trip"
+    );
+    assert!(Config::parse(&format!("{VALID}[sandbox]\ndefault = \"yes\"\n")).is_err());
 }

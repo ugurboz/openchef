@@ -1,0 +1,13 @@
+---
+source: crates/openchef-tui/tests/side.rs
+expression: lines(&empty)
+---
+                 ○
+         ╭───────┴───────╮
+         ○               ○
+     ╭───┴───╮       ╭───┴───╮
+     ○       ○       ○       ○
+   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+   ◉   ○   ○   ○   ○   ○   ○   ○
+ ◉ plan › draft › prompt
+ 0/15 stages

@@ -50,8 +50,10 @@ struct Subscriber {
 #[derive(Default)]
 struct TaskLog {
     file: Option<File>,
-    /// Lines in the file, counted once on open and kept up to date.
-    lines: Option<usize>,
+    /// Bytes in the file: taken from its size once (no scan, also after a restart)
+    /// and kept up to date. A reader stops there, so a line being written is not read
+    /// half.
+    len: Option<u64>,
     subs: Vec<Subscriber>,
 }
 
@@ -104,16 +106,13 @@ impl EventLog {
                 std::fs::create_dir_all(dir)
                     .map_err(|e| format!("create event log directory: {e}"))?;
             }
-            if l.lines.is_none() {
-                l.lines = Some(count_lines(&path)?);
-            }
             let mut file = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .read(true)
                 .open(&path)
                 .map_err(|e| format!("open event log: {e}"))?;
-            terminate_last_line(&mut file)?;
+            l.len = Some(terminate_last_line(&mut file)?);
             l.file = Some(file);
         }
         let Some(file) = l.file.as_mut() else {
@@ -121,16 +120,19 @@ impl EventLog {
         };
         let mut buf = line.to_vec();
         buf.push(b'\n');
+        // One unbuffered append into the page cache (no fsync) under the task's lock:
+        // writing here keeps "replay up to len, then live" exact; a writer task would
+        // have to carry that ordering across a channel.
         file.write_all(&buf)
             .map_err(|e| format!("write event log: {e}"))?;
-        l.lines = Some(l.lines.unwrap_or(0) + 1);
+        l.len = Some(l.len.unwrap_or(0) + buf.len() as u64);
         Ok(())
     }
 
     /// The task's past events (with `replay`) and a subscription to new ones: no event
     /// is missed or delivered twice. The subscription is registered under the task's
-    /// lock together with the line count; the log is read outside the lock, up to that
-    /// count, so a long replay never holds up the engine.
+    /// lock together with the log's length; the log is read outside the lock, up to
+    /// that length, so a long replay never holds up the engine.
     ///
     /// # Errors
     ///
@@ -151,19 +153,13 @@ impl EventLog {
         let log = self.log(task);
         let up_to = {
             let mut l = lock(&log);
-            let lines = if let Some(n) = l.lines {
-                n
-            } else {
-                let n = count_lines(&path)?;
-                l.lines = Some(n);
-                n
-            };
+            let len = known_len(&mut l, &path)?;
             l.subs.push(Subscriber {
                 id,
                 tx,
                 lagged: Arc::clone(&lagged),
             });
-            lines
+            len
         };
         let sub = Subscription {
             rx,
@@ -174,13 +170,28 @@ impl EventLog {
         if !replay {
             return Ok((Vec::new(), sub));
         }
-        match read_log(&path, up_to) {
+        match read_log(&path, up_to, |_| true) {
             Ok(past) => Ok((past, sub)),
             Err(e) => {
                 self.unsubscribe(&sub);
                 Err(e)
             }
         }
+    }
+
+    /// The task's events so far that `keep` wants, without subscribing (the report,
+    /// §21.4). Only the kept events are held, so a long log of agent output is read
+    /// through, not loaded. The length is taken under the task's lock, so a line being
+    /// written is not read half.
+    ///
+    /// # Errors
+    ///
+    /// When the log cannot be read.
+    pub fn history(&self, task: &TaskId, keep: fn(&Event) -> bool) -> Result<Vec<Event>, String> {
+        let path = self.path(task);
+        let log = self.log(task);
+        let up_to = known_len(&mut lock(&log), &path)?;
+        read_log(&path, up_to, keep)
     }
 
     /// Ends a subscription.
@@ -234,14 +245,14 @@ impl Sink for EventLog {
 }
 
 /// Ends a line a crash cut short, so the next event starts its own line instead of
-/// merging into the broken one (which `read_log` skips but counts).
-fn terminate_last_line(file: &mut File) -> Result<(), String> {
+/// merging into the broken one (which `read_log` skips). Returns the file's length.
+fn terminate_last_line(file: &mut File) -> Result<u64, String> {
     let len = file
         .metadata()
         .map_err(|e| format!("stat event log: {e}"))?
         .len();
     if len == 0 {
-        return Ok(());
+        return Ok(0);
     }
     let mut last = [0_u8; 1];
     file.seek(SeekFrom::Start(len - 1))
@@ -250,30 +261,40 @@ fn terminate_last_line(file: &mut File) -> Result<(), String> {
     if last[0] != b'\n' {
         file.write_all(b"\n")
             .map_err(|e| format!("write event log: {e}"))?;
+        return Ok(len + 1);
     }
-    Ok(())
+    Ok(len)
 }
 
-fn count_lines(path: &Path) -> Result<usize, String> {
-    match File::open(path) {
-        Ok(f) => Ok(BufReader::new(f).split(b'\n').count()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(format!("open event log: {e}")),
+/// The log's length in bytes, from the file's size the first time (#206: no scan of
+/// the whole log after a restart).
+fn known_len(l: &mut TaskLog, path: &Path) -> Result<u64, String> {
+    if let Some(n) = l.len {
+        return Ok(n);
     }
+    let n = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("stat event log: {e}")),
+    };
+    l.len = Some(n);
+    Ok(n)
 }
 
-/// The events on the first `up_to` lines; lines that do not decode (cut short by a
-/// crash) are skipped but counted.
-fn read_log(path: &Path, up_to: usize) -> Result<Vec<Event>, String> {
+/// The events in the first `up_to` bytes that `keep` wants; lines that do not decode
+/// (cut short by a crash) are skipped.
+fn read_log(path: &Path, up_to: u64, keep: fn(&Event) -> bool) -> Result<Vec<Event>, String> {
     let f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("open event log: {e}")),
     };
     let mut out = Vec::new();
-    for line in BufReader::new(f).split(b'\n').take(up_to) {
+    for line in BufReader::new(f.take(up_to)).split(b'\n') {
         let line = line.map_err(|e| format!("read event log: {e}"))?;
-        if let Ok(ev) = serde_json::from_slice(&line) {
+        if let Ok(ev) = serde_json::from_slice::<Event>(&line)
+            && keep(&ev)
+        {
             out.push(ev);
         }
     }

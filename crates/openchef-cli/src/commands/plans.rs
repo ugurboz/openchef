@@ -87,50 +87,12 @@ fn read_plan(path: &Path) -> anyhow::Result<Plan> {
     serde_json::from_str(&raw).with_context(|| format!("{} is not a plan", path.display()))
 }
 
-/// Opens the plan as JSON in `$VISUAL` or `$EDITOR` and reads it back.
+/// Opens the plan as JSON in the user's editor, the TUI's (`$VISUAL`, `$EDITOR`), and
+/// reads it back.
 fn edit_in_editor(plan: &Plan) -> anyhow::Result<Plan> {
-    let editor = std::env::var_os("VISUAL")
-        .or_else(|| std::env::var_os("EDITOR"))
-        .filter(|e| !e.is_empty())
-        .context("set $VISUAL or $EDITOR, or pass --file <plan.json>")?;
-    let dir = tempfile_dir()?;
-    let path = dir.join("plan.json");
-    std::fs::write(&path, serde_json::to_string_pretty(plan)?)
-        .with_context(|| format!("write {}", path.display()))?;
-    let status = editor_command(&editor, &path)
-        .status()
-        .context("start the editor")?;
-    anyhow::ensure!(
-        status.success(),
-        "the editor exited with {status}; the plan is unchanged"
-    );
-    let plan = read_plan(&path);
-    // The draft is a copy; losing it changes nothing.
-    let _removed = std::fs::remove_dir_all(&dir);
-    plan
-}
-
-/// The editor value may carry arguments (`code --wait`): Unix runs it through the
-/// shell with the file as a separate argument, never pasted into the command string.
-#[cfg(unix)]
-fn editor_command(editor: &std::ffi::OsStr, file: &Path) -> std::process::Command {
-    let mut c = std::process::Command::new("sh");
-    let _c = c.args(["-c", "exec $0 \"$1\""]).arg(editor).arg(file);
-    c
-}
-
-/// Windows has no `sh`: the editor value is the program.
-#[cfg(not(unix))]
-fn editor_command(editor: &std::ffi::OsStr, file: &Path) -> std::process::Command {
-    let mut c = std::process::Command::new(editor);
-    let _c = c.arg(file);
-    c
-}
-
-fn tempfile_dir() -> anyhow::Result<std::path::PathBuf> {
-    let dir = std::env::temp_dir().join(format!("openchef-plan-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    Ok(dir)
+    let edited = openchef_tui::editor::run(&serde_json::to_string_pretty(plan)?)
+        .map_err(|why| anyhow::anyhow!("{why}; the plan is unchanged"))?;
+    serde_json::from_str(&edited).context("the edited plan is not a plan")
 }
 
 /// The plan as people read it, with the commands that act on it.
@@ -149,10 +111,11 @@ pub(crate) fn text(p: &PlanResult) -> String {
             let _w = writeln!(out, "     files: {}", s.files.join(", "));
         }
     }
-    let open: Vec<&openchef_api::FindingWire> = super::tasks::latest_findings(&p.findings, 0)
-        .into_iter()
-        .filter(|f| f.status == "open")
-        .collect();
+    let open: Vec<&openchef_api::FindingWire> =
+        super::tasks::latest_findings(&p.findings, 0, "council")
+            .into_iter()
+            .filter(|f| f.status == "open")
+            .collect();
     if !open.is_empty() {
         let _w = writeln!(out, "council findings still open (decide at approval):");
         for f in open {

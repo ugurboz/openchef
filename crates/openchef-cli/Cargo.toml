@@ -24,11 +24,14 @@ clap.workspace = true
 openchef-api.workspace = true
 openchef-config.workspace = true
 openchef-core.workspace = true
+openchef-permissions.workspace = true
+# `doctor`'s keep-awake check (§21.1).
+openchef-procs.workspace = true
 openchef-daemon.workspace = true
 openchef-engine.workspace = true
-openchef-quota.workspace = true
 openchef-runtime.workspace = true
 openchef-sandbox.workspace = true
+openchef-tui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["local-offset"] }
@@ -36,10 +39,20 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "signal", "time
 tokio-util.workspace = true
 
 [dev-dependencies]
+crossterm.workspace = true
 insta = { workspace = true, features = ["json"] }
+ratatui.workspace = true
 openchef-fake.workspace = true
+openchef-quota.workspace = true
 openchef-store.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["term"] }
+vt100.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+vt100.workspace = true
 
 [lints]
 workspace = true

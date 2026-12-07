@@ -148,7 +148,7 @@ pub(crate) struct Actor {
 /// The handle the engine holds.
 pub struct AgySession {
     session: SessionRef,
-    tx: mpsc::UnboundedSender<Cmd>,
+    tx: mpsc::Sender<Cmd>,
 }
 
 impl std::fmt::Debug for AgySession {
@@ -189,7 +189,7 @@ impl AgySession {
             drop(actor.shutdown().await);
             return Err(e);
         }
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
         drop(tokio::spawn(actor.run(rx)));
         Ok(Self { session, tx })
@@ -211,6 +211,7 @@ impl AgySession {
                 cancel,
                 reply,
             })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
@@ -220,13 +221,14 @@ impl AgySession {
         let (reply, result) = oneshot::channel();
         self.tx
             .send(Cmd::Interrupt { reply })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
     pub(crate) async fn close(self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
-        if self.tx.send(Cmd::Close { reply }).is_err() {
+        if self.tx.send(Cmd::Close { reply }).await.is_err() {
             return Ok(());
         }
         result.await.unwrap_or(Ok(()))
@@ -367,18 +369,23 @@ impl Actor {
     /// Launches a process, then creates the session (or loads it) and configures it.
     async fn start(&mut self) -> Result<(), Error> {
         let mut args: Vec<String> = self.options.args.clone();
+        let confined = self.spec.confine.is_some();
+        // agy's sandbox cannot run inside OpenChef's (D-032); there OpenChef's is the
+        // sandbox and every command asks OpenChef instead (`write_settings`).
+        if !confined {
+            args.push("--sandbox".to_owned());
+        }
         args.extend(
             [
-                "--sandbox",
                 "--disable-telemetry",
                 "--include-default-customizations=false",
                 "--cli_dir_name",
             ]
             .map(str::to_owned),
         );
-        args.push(self.options.cli_dir_name.clone());
+        args.push(super::cli_dir_name(&self.options, confined));
         let spec = Spec {
-            program: self.options.binary.clone(),
+            program: crate::program::start_program(super::NAME, &self.options.binary)?,
             args: args.into_iter().map(Into::into).collect(),
             dir: Some(self.spec.dir.clone()),
             env: self
@@ -570,7 +577,7 @@ impl Actor {
 
     // --- the actor loop ------------------------------------------------------------
 
-    async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>) {
         loop {
             tokio::select! {
                 biased;
@@ -865,6 +872,7 @@ impl Actor {
             denials: t.denials,
             models: self.model.iter().cloned().collect(),
             duration: t.started.elapsed(),
+            context_tokens: None,
         };
         self.end_turn(EventBody::TurnCompleted(result));
     }
@@ -1060,7 +1068,9 @@ impl Actor {
         let own_question = self
             .ask_user_name()
             .is_some_and(|n| request.tool == format!("mcp__{n}__ask_user"));
-        let plan = self.spec.mode == PermissionMode::Plan;
+        // Confined, no request is a sandbox escape: every command asks (`write_settings`),
+        // so the approver decides, and in plan mode it lets only reads run (D-056).
+        let plan = self.spec.mode == PermissionMode::Plan && self.spec.confine.is_none();
         let approver = Arc::clone(&self.spec.approver);
         let log = self.log.clone();
         let Some(t) = self.active(generation) else {

@@ -1,0 +1,18 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 90, 14)"
+---
+ ◉ OpenChef                                                           ● 1 task · 0 agents
+                                             ○
+                                         ╭───┴───╮
+                                         ○       ○
+                                       ╭─┴─╮   ╭─┴─╮
+                                       ◉   ○   ○   ○
+›/mode        isolated|team                     workspace mode of new pipelines
+ /model                                         model and effort per profile and CLI
+ /merge                                         bring the opened task into your branch
+──────────────────────────────────────────────────────────────────────────────────────────
+ › /m
+──────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ choose · tab complete · enter run
+ ◉ Chef — · grid · 0 agents

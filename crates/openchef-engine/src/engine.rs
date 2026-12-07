@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use openchef_core::{Step, Task, TaskId, TaskStatus};
-use openchef_gitws::{Repo, Worktree};
+use openchef_core::{Step, Task, TaskId, TaskStatus, Workspace};
+use openchef_gitws::{Repo, Tracked, Worktree};
 use openchef_runtime::{BoxFuture, SessionSpec};
 use openchef_store::{Store, TaskChange};
 use time::OffsetDateTime;
@@ -65,9 +65,19 @@ impl Default for Limits {
 /// Returns the session settings for an agent working on a task in a role: permission
 /// mode and rules, env, approver, `ask_user`. Every role but `implement` reads only and
 /// gets `plan` mode (§7.5). The engine sets dir, model, effort, log path and `on_spawn`
-/// itself.
+/// itself. A deferred turn's session also gets the request the user approved (R7.2):
+/// the approver allows exactly that request without asking, and decides every other
+/// one as usual. It comes as the queued [`openchef_store::Resume`], which keeps the
+/// request as recorded, input included (#130).
 pub type SpecFor = Arc<
-    dyn Fn(&Task, &Agent, openchef_core::AttemptRole) -> Result<SessionSpec, String> + Send + Sync,
+    dyn Fn(
+            &Task,
+            &Agent,
+            openchef_core::AttemptRole,
+            Option<&openchef_store::Resume>,
+        ) -> Result<SessionSpec, String>
+        + Send
+        + Sync,
 >;
 
 /// A sandboxed task's verification sandbox and the environment it adds.
@@ -76,6 +86,11 @@ pub type ConfineVerify = Arc<
         + Send
         + Sync,
 >;
+
+/// Decides whether a verification command the planner wrote may run in `task`'s
+/// workspace (#206), with the checks an agent's shell command gets: `Err` says why not,
+/// and the command does not run.
+pub type CheckVerify = Arc<dyn Fn(&Task, &str) -> Result<(), String> + Send + Sync>;
 
 /// Learns that a pool ran out of quota until a time (`None`: unknown), so routing can
 /// cool it down (§10.3).
@@ -101,8 +116,15 @@ pub struct Config {
     /// The sandbox for a sandboxed task's verification commands, with the variables
     /// it adds (private `TMPDIR`, redirected caches); `None` runs them unconfined.
     pub confine_verify: Option<ConfineVerify>,
+    /// Checks a pipeline's verification commands, which the planner wrote, before each
+    /// run; `None` runs them unchecked.
+    pub check_verify: Option<CheckVerify>,
     /// `~/.openchef/worktrees`.
     pub worktree_root: PathBuf,
+    /// `~/.openchef/shadow`: private git directories of folder tasks (D-049).
+    pub shadow_root: PathBuf,
+    /// The user's home directory, never tracked whole (D-049).
+    pub user_home: Option<PathBuf>,
     /// `~/.openchef/sessions`.
     pub session_root: PathBuf,
     /// Limits.
@@ -136,7 +158,10 @@ impl Config {
             spec_for,
             verify_env: Vec::new(),
             confine_verify: None,
+            check_verify: None,
             worktree_root: home.join("worktrees"),
+            shadow_root: home.join("shadow"),
+            user_home: std::env::home_dir(),
             session_root: home.join("sessions"),
             limits: Limits::default(),
             debate: openchef_core::Debate::default(),
@@ -186,6 +211,9 @@ pub enum Error {
     /// Verification could not run.
     #[error("engine: {0}")]
     Verify(#[from] crate::verify::Error),
+    /// A verification command was refused before it ran.
+    #[error("engine: {0}")]
+    VerifyRefused(String),
     /// A session could not be used.
     #[error("engine: {0}")]
     Session(String),
@@ -206,6 +234,8 @@ impl Error {
 #[derive(Debug, Clone)]
 pub struct Engine {
     pub(crate) cfg: Arc<Config>,
+    /// Chef's orders to running attempts (D-046).
+    pub(crate) board: Arc<crate::steer::Board>,
 }
 
 impl Engine {
@@ -223,7 +253,10 @@ impl Engine {
                 "worktree and session roots must be absolute".into(),
             ));
         }
-        Ok(Self { cfg: Arc::new(cfg) })
+        Ok(Self {
+            cfg: Arc::new(cfg),
+            board: Arc::default(),
+        })
     }
 
     pub(crate) fn now(&self) -> OffsetDateTime {
@@ -252,14 +285,19 @@ impl Engine {
     /// Drives a task until it leaves the active states. `Ok` when it reached done,
     /// `waiting_quota` or `needs_attention`, or someone else moved it; [`Error::Shutdown`]
     /// when `shutdown` fired, leaving it for recovery; other errors after parking the
-    /// task in `needs_attention` (or when even that failed).
+    /// task in `needs_attention` (or when even that failed). A task with a deferred turn
+    /// queued (R7.2) runs that turn instead of its steps.
     ///
     /// # Errors
     ///
     /// See above.
     pub async fn run(&self, id: &TaskId, shutdown: &CancellationToken) -> Result<(), Error> {
         let mut r = Run::load(self, id, shutdown).await?;
-        let err = match r.drive().await {
+        let driven = match self.cfg.store.queued_resume(id).await? {
+            Some(resume) => r.deferred(resume).await,
+            None => r.drive().await,
+        };
+        let err = match driven {
             Ok(()) => return Ok(()),
             Err(e) if e.stopped() => return Ok(()),
             Err(e) => e,
@@ -306,6 +344,9 @@ pub(crate) struct Run<'e> {
     pub(crate) budget_noted: std::sync::atomic::AtomicBool,
     /// Set when this run is a `team` worker on one step (D-041).
     pub(crate) worker: Option<Worker>,
+    /// The request the user approved, during a deferred turn (R7.2): its sessions may
+    /// run exactly that without asking.
+    pub(crate) grant: Option<openchef_store::Resume>,
 }
 
 /// Why a run stopped short of finishing: the task's next state.
@@ -351,6 +392,7 @@ impl<'e> Run<'e> {
             wt: None,
             budget_noted: std::sync::atomic::AtomicBool::new(false),
             worker: None,
+            grant: None,
         })
     }
 
@@ -373,6 +415,7 @@ impl<'e> Run<'e> {
             wt: Some(wt),
             budget_noted: std::sync::atomic::AtomicBool::new(false),
             worker: Some(worker),
+            grant: None,
         }
     }
 
@@ -413,35 +456,62 @@ impl<'e> Run<'e> {
                 return Ok(());
             }
         }
-        if self.task.status != TaskStatus::Running {
+        if !matches!(
+            self.task.status,
+            TaskStatus::Running | TaskStatus::Reviewing
+        ) {
             return Err(Error::Config(format!(
-                "task {} is {}; only running tasks are driven",
+                "task {} is {}; only running or reviewing tasks are driven",
                 self.task.id, self.task.status
             )));
         }
         self.workspace().await?;
-        if self.task.mode == openchef_core::Mode::Team {
-            if !self.drive_team().await? {
+        // The audit appends its fix step and moves the task back to running in two
+        // writes: a daemon stopped between them resumes with the fix step (#206).
+        if self.task.status == TaskStatus::Reviewing
+            && self.store().audit(&self.task.id).await? == Some(openchef_core::Audit::Fixing)
+        {
+            self.set_status(TaskStatus::Running, "fixing the audit's blockers", None)
+                .await?;
+        }
+        loop {
+            // A task stopped while reviewing resumes at its audit.
+            if self.task.status == TaskStatus::Running && !self.run_steps().await? {
                 return Ok(());
             }
-            return self.set_status(TaskStatus::Done, "", None).await;
+            match self.after_steps().await? {
+                crate::auditing::AfterSteps::Done => {
+                    return self.set_status(TaskStatus::Done, "", None).await;
+                }
+                crate::auditing::AfterSteps::Fix => {}
+                crate::auditing::AfterSteps::Parked => return Ok(()),
+            }
+        }
+    }
+
+    /// Works on every step not verified yet: in order, or side by side in `team` mode.
+    /// `false` when the task was parked.
+    async fn run_steps(&mut self) -> Result<bool, Error> {
+        if self.task.mode == openchef_core::Mode::Team {
+            return self.drive_team().await;
         }
         for i in 0..self.steps.len() {
             if self.steps[i].status == openchef_core::StepStatus::Verified {
                 continue;
             }
             if !self.run_step(i).await? {
-                return Ok(());
+                return Ok(false);
             }
         }
-        // Review and the integration audit (R5.2) will send pipelines through
-        // `reviewing`; until then both kinds are done after their last step.
-        self.set_status(TaskStatus::Done, "", None).await
+        Ok(true)
     }
 
     /// Creates (or, after a crash, finds) the task's worktree. The paths are recorded
     /// before the worktree exists, so a crash in between leaves something to clean.
-    async fn workspace(&mut self) -> Result<(), Error> {
+    pub(crate) async fn workspace(&mut self) -> Result<(), Error> {
+        if self.task.workspace != Workspace::Git {
+            return self.folder_workspace().await;
+        }
         let repo = Repo::open(&self.task.repo_root).await?;
         if self.task.worktree.is_none() {
             let base = repo.head().await?;
@@ -468,6 +538,33 @@ impl<'e> Run<'e> {
             repo.create_worktree(path, branch, self.base_commit())
                 .await?,
         );
+        Ok(())
+    }
+
+    /// A folder task works in the folder itself, tracked by its shadow (D-049); an
+    /// untracked shadow's commits and diffs are empty, so the rest of the engine is the
+    /// same for every kind.
+    async fn folder_workspace(&mut self) -> Result<(), Error> {
+        let wt = match shadow(
+            &self.e.cfg,
+            &self.task.id,
+            &self.task.repo_root,
+            self.shutdown,
+        )
+        .await?
+        {
+            Tracked::Shadow(wt) | Tracked::Untracked { wt, .. } => wt,
+        };
+        if self.task.worktree.is_none() {
+            let base = wt.root_commit().await?;
+            self.store()
+                .set_workspace(&self.task.id, &wt.branch, &wt.path, &base)
+                .await?;
+            self.task.branch = Some(wt.branch.clone());
+            self.task.worktree = Some(wt.path.clone());
+            self.task.base_commit = Some(base);
+        }
+        self.wt = Some(wt);
         Ok(())
     }
 
@@ -506,6 +603,7 @@ impl<'e> Run<'e> {
         let change = TaskChange {
             reason: (!reason.is_empty()).then(|| reason.to_owned()),
             resume_at,
+            ..TaskChange::default()
         };
         self.task = self
             .store()
@@ -535,5 +633,69 @@ impl<'e> Run<'e> {
             return Ok(());
         }
         self.set_status(to, reason, resume_at).await
+    }
+}
+
+/// Opens (or starts) the shadow tracking a folder task's folder (D-049). Idempotent, so
+/// admission and the engine (also after a restart) share it. `cancel` stops a start's
+/// size scan and baseline (#105).
+///
+/// # Errors
+///
+/// [`Error::Shutdown`] when cancelled; when git or the file system fails.
+pub(crate) async fn shadow(
+    cfg: &Config,
+    task: &TaskId,
+    folder: &std::path::Path,
+    cancel: &CancellationToken,
+) -> Result<Tracked, Error> {
+    openchef_gitws::track_folder(
+        folder,
+        &shadow_dir(cfg, task),
+        &format!("openchef/{task}"),
+        cfg.user_home.as_deref(),
+        cancel,
+    )
+    .await
+    .map_err(|e| {
+        if matches!(e, openchef_gitws::Error::Cancelled) {
+            Error::Shutdown
+        } else {
+            Error::Git(e)
+        }
+    })
+}
+
+/// The shadow of a folder task if it was started, without starting one (D-049).
+///
+/// # Errors
+///
+/// When its state cannot be read.
+pub(crate) fn open_shadow(
+    cfg: &Config,
+    task: &TaskId,
+    folder: &std::path::Path,
+) -> Result<Option<Tracked>, Error> {
+    Ok(openchef_gitws::open_folder(
+        folder,
+        &shadow_dir(cfg, task),
+        &format!("openchef/{task}"),
+    )?)
+}
+
+/// Where a folder task's shadow git directory lives.
+pub(crate) fn shadow_dir(cfg: &Config, task: &TaskId) -> PathBuf {
+    cfg.shadow_root.join(format!("{task}.git"))
+}
+
+/// Removes a folder task's shadow (a task that was never admitted); what is not there
+/// is fine.
+pub(crate) fn remove_shadow(cfg: &Config, task: &TaskId) {
+    let git_dir = shadow_dir(cfg, task);
+    let mut control = git_dir.clone().into_os_string();
+    control.push(".control");
+    for dir in [git_dir, PathBuf::from(control)] {
+        // Best effort: a leftover only costs disk space, never a wrong result.
+        drop(std::fs::remove_dir_all(dir));
     }
 }

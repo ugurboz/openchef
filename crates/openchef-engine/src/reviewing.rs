@@ -69,6 +69,9 @@ pub(crate) enum Reverified {
     Exhausted,
     /// It keeps failing the same way, or the change went back to an earlier state.
     Stagnated(Stagnation),
+    /// A retry turn ran out of the implementer's pool: fail over like the fix turn
+    /// (§7.2), since another pool can finish the step.
+    OutOfQuota(Failure),
 }
 
 /// What earlier attempts at this step left of its review (D-040): it continues after
@@ -100,8 +103,11 @@ impl Run<'_> {
         live: &mut Option<Live>,
         progress: &mut Progress,
     ) -> Result<AttemptEnd, Error> {
-        // Review belongs to the pipeline (§7.5); a single-step `run` stays the fast path.
-        if self.task.kind != openchef_core::Kind::Pipeline {
+        // Implementing is over: Chef's orders would be lost in review and fix turns.
+        let _held = self.e.board.hold(a.id);
+        // Review belongs to the pipeline (§7.5); a single-step `run` stays the fast path,
+        // and the audit's fix step is itself the audit's one fix round (D-042).
+        if self.task.kind != openchef_core::Kind::Pipeline || self.is_audit_fix(i).await? {
             return self.commit(i, a, agent).await;
         }
         let index = self.steps[i].index;
@@ -124,6 +130,11 @@ impl Run<'_> {
         let mut round = earlier.last_round;
         while round < self.depth(level).review_rounds {
             round += 1;
+            // Before the state is hashed and reviewers read the change; a fix round may
+            // have filled the folder too (#105).
+            if let Some(why) = self.outgrown(index).await? {
+                return self.give_up(i, a, live.take(), &why).await;
+            }
             // The content under review: a fix that undid an earlier one is a cycle.
             if let Some(why) = progress.state(self.worktree()?.state().await?) {
                 let s = Stagnation::plain(why, String::new());
@@ -187,6 +198,9 @@ impl Run<'_> {
                 }
                 Reverified::Stagnated(s) => {
                     return self.stagnated(i, a, agent, live.take(), s).await;
+                }
+                Reverified::OutOfQuota(f) => {
+                    return self.exhausted(i, a, live.take(), agent, &f).await;
                 }
             }
             if round >= self.depth(level).review_rounds {
@@ -297,7 +311,7 @@ impl Run<'_> {
         {
             TurnEnd::Completed(r) => r.final_text,
             TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Fix::Exhausted(f)),
-            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) => {
+            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                 // The fix turn did not finish: whatever is in the worktree must still
                 // pass verification before it is committed.
                 self.notice(
@@ -368,12 +382,15 @@ impl Run<'_> {
                 return Err(Error::Session("the attempt has no session".into()));
             };
             let msg = retry_prompt(&self.task, &self.steps[i], self.total(), &outcome);
-            if !matches!(
-                self.run_turn(l, a, agent, TurnKind::Retry, &msg, None)
-                    .await?,
-                TurnEnd::Completed(_)
-            ) {
-                return Ok(Reverified::Exhausted);
+            match self
+                .run_turn(l, a, agent, TurnKind::Retry, &msg, None)
+                .await?
+            {
+                TurnEnd::Completed(_) => {}
+                TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Reverified::OutOfQuota(f)),
+                TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
+                    return Ok(Reverified::Exhausted);
+                }
             }
         }
     }
@@ -535,7 +552,7 @@ impl Run<'_> {
                         why
                     }));
                 }
-                TurnEnd::Loop | TurnEnd::Stall(_) => {
+                TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                     return Ok(Err(format!(
                         "{} {} stopped making progress",
                         judge.what, judge_agent.name
@@ -646,6 +663,7 @@ pub(crate) fn finding_rows(
             id: 0,
             task_id: task.clone(),
             step_index: step,
+            phase: if step == 0 { "council" } else { "review" }.to_owned(),
             round,
             attempt_id: Some(attempt),
             finding: prefix.map_or_else(|| f.id.clone(), |p| format!("{p}/{}", f.id)),
@@ -685,7 +703,7 @@ pub(crate) fn skip_reason(no: &NoAgent) -> String {
 }
 
 /// A stored finding back in the review's vocabulary; `None` for a row it never wrote.
-fn stored_finding(r: &FindingRow) -> Option<Finding> {
+pub(crate) fn stored_finding(r: &FindingRow) -> Option<Finding> {
     let severity = match r.severity.as_str() {
         "blocker" => Severity::Blocker,
         "major" => Severity::Major,

@@ -1,4 +1,4 @@
-//! The documentation site's CLI reference matches the command tree (D-043).
+//! The documentation site's CLI reference matches the command tree (D-076).
 //! `OPENCHEF_BLESS=1 cargo test -p openchef --test reference` rewrites the page.
 
 #![allow(

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use openchef_core::StateMachine as _;
 use openchef_core::{
     Approval, ApprovalKind, ApprovalStatus, DecidedBy, PermissionMode, Task, TaskId, TaskStatus,
 };
@@ -27,6 +28,12 @@ use openchef_runtime::{
 use openchef_store::{ApprovalFilter, Store};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
+
+/// How long a test waits for the service to reach a state before it fails. The bound
+/// only turns a hang into a failure: waits return as soon as the state is reached. A
+/// pipeline makes dozens of git and process calls, and a loaded runner (Windows CI, the
+/// stress job) ran them three times slower than usual and passed 10 s (#122).
+const WAIT: Duration = Duration::from_secs(60);
 
 struct AllowAll;
 
@@ -139,7 +146,7 @@ impl Env {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor =
-            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole| {
+            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _| {
                 Ok(SessionSpec {
                     dir: PathBuf::new(),
                     model: None,
@@ -172,6 +179,7 @@ impl Env {
             default_permissions: None,
             on_fail: None,
             approval_timeout: None,
+            chef_window: None,
             notify: None,
             tap: None,
             sandbox_check: None,
@@ -213,7 +221,7 @@ impl Env {
     }
 
     async fn wait_status(&self, id: &TaskId, status: TaskStatus) -> Task {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + WAIT;
         loop {
             let t = self.store.task(id).await.unwrap();
             if t.status == status {
@@ -243,7 +251,7 @@ async fn stop(s: &Service) {
 }
 
 async fn wait_for(mut cond: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
     while !cond().await {
         assert!(Instant::now() < deadline, "condition not met in time");
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -271,7 +279,7 @@ async fn run_and_watch() {
     let (past, mut sub) = s.watch(&t.id, true).await.unwrap();
     let mut seen = past;
     while !done(&seen) {
-        match tokio::time::timeout(Duration::from_secs(10), sub.rx.recv())
+        match tokio::time::timeout(WAIT, sub.rx.recv())
             .await
             .expect("no done event")
         {
@@ -319,12 +327,12 @@ async fn run_rejects_bad_requests() {
     let elsewhere = tempfile::tempdir().unwrap();
     let req = RunRequest {
         prompt: "x".into(),
-        dir: elsewhere.path().to_path_buf(),
+        dir: elsewhere.path().join("missing"),
         ..RunRequest::default()
     };
     assert!(
         matches!(s.run(req).await, Err(Error::Invalid(_))),
-        "not a repository"
+        "no such folder"
     );
     stop(&s).await;
 }
@@ -347,6 +355,163 @@ async fn cancel_stops_the_run() {
         matches!(s.cancel(&t.id).await, Err(Error::Invalid(_))),
         "second cancel"
     );
+    stop(&s).await;
+}
+
+/// #288: once a done task's branch is in the user's checkout, the report says so and
+/// no longer suggests `openchef merge`.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_tells_a_merged_task() {
+    use openchef_engine::service::Merge;
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let before = s.report(&t.id).await.unwrap();
+    assert!(
+        matches!(&before.merge, Some(Merge::Branch { command, .. }) if command.contains("openchef merge")),
+        "{:?}",
+        before.merge
+    );
+    s.merge(&t.id).await.unwrap();
+    let after = s.report(&t.id).await.unwrap();
+    let Some(Merge::Merged { branch, into }) = &after.merge else {
+        panic!("not reported as merged: {:?}", after.merge);
+    };
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(Some(branch), done.branch.as_ref());
+    assert_ne!(into.as_str(), "HEAD", "the user is on a branch");
+    let text = after.lines().join("\n");
+    assert!(text.contains("merged: branch"), "{text}");
+    assert!(!text.contains("openchef merge"), "{text}");
+    stop(&s).await;
+}
+
+/// #312: the plan events name who edited and approved the plan, and
+/// `Service::merged_into` tells Chef a done task the user merged.
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_events_name_the_actor_and_a_merge_is_known() {
+    use openchef_engine::plan::Plan;
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([
+        Turn::completed(plan_answer(&[("a", "true")])),
+        Turn::editing("done", write_file),
+    ]);
+    let t = s.pipeline(e.run("edit me"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let p = Plan::from_steps("Edited", &s.get(&t.id).await.unwrap().steps);
+    s.edit_plan(&t.id, &p).await.unwrap();
+    s.edit_plan_by_chef(&t.id, &p).await.unwrap();
+    let notes: Vec<String> = events_of(&s, &t.id, EventKind::Notice)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.message)
+        .collect();
+    assert!(
+        notes.contains(&"plan edited by the user: 1 steps".to_owned())
+            && notes.contains(&"plan edited by Chef: 1 steps".to_owned()),
+        "{notes:?}"
+    );
+    s.approve(&t.id).await.unwrap();
+    let statuses: Vec<String> = events_of(&s, &t.id, EventKind::TaskStatus)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.message)
+        .collect();
+    assert!(
+        statuses.contains(&"plan approved by the user".to_owned()),
+        "{statuses:?}"
+    );
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(s.merged_into(&done).await, None, "not merged yet");
+    s.merge(&t.id).await.unwrap();
+    let into = s.merged_into(&done).await;
+    assert!(into.as_deref().is_some_and(|b| b != "HEAD"), "{into:?}");
+    stop(&s).await;
+}
+
+/// Records the status events a tap receives.
+#[derive(Default)]
+struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);
+
+impl Sink for Statuses {
+    fn publish(&self, ev: Event) {
+        if ev.kind == EventKind::TaskStatus
+            && let Some(s) = ev.status
+        {
+            self.0.lock().unwrap().push((ev.task, s));
+        }
+    }
+}
+
+/// #245: the status a cancel sets reaches the tap too, not only the event log, so the
+/// daemon's taps (pool slots, the awake hold) see the task end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_reaches_the_tap() {
+    let e = env().await;
+    let seen = Arc::new(Statuses::default());
+    let tap = Arc::clone(&seen);
+    let s = e.service_deps(|d| d.tap = Some(tap));
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let t = s.run(e.run("hang")).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 1).await;
+    s.cancel(&t.id).await.unwrap();
+    assert!(
+        seen.0
+            .lock()
+            .unwrap()
+            .contains(&(t.id.clone(), "cancelled".to_owned())),
+        "{:?}",
+        seen.0.lock().unwrap()
+    );
+    stop(&s).await;
+}
+
+/// Records the kinds of events a tap receives.
+#[derive(Default)]
+struct Kinds(std::sync::Mutex<Vec<EventKind>>);
+
+impl Sink for Kinds {
+    fn publish(&self, ev: Event) {
+        self.0.lock().unwrap().push(ev.kind);
+    }
+}
+
+/// #314: a permission request and its decision reach the daemon's taps, so Chef hears
+/// of the requests it must decide (D-046) and of the user's that wait (#172).
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_reach_the_tap() {
+    let e = env().await;
+    let seen = Arc::new(Kinds::default());
+    let tap = Arc::clone(&seen);
+    let s = e.service_deps(|d| d.tap = Some(tap));
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let t = s.run(e.run("hang")).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 1).await;
+    let res = ask(
+        &s,
+        chef_request(&t.id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let r = pending_one(&s, &t.id).await;
+    s.decide(r.id, ApprovalStatus::Allowed, None).await.unwrap();
+    asked(res).await;
+    let kinds = seen.0.lock().unwrap().clone();
+    assert!(
+        kinds.contains(&EventKind::ApprovalRequested)
+            && kinds.contains(&EventKind::ApprovalDecided),
+        "{kinds:?}"
+    );
+    s.cancel(&t.id).await.unwrap();
     stop(&s).await;
 }
 
@@ -505,6 +670,40 @@ fn event_log_after_cut_short_line() {
     assert_eq!(messages, ["one", "two"]);
 }
 
+/// #206: after a restart a new log takes the old file's length from its size, not by
+/// reading it: a viewer before the first new event replays everything there (a line cut
+/// short skipped), and one after it sees the new event too, each once.
+#[test]
+fn event_log_after_restart_replays_by_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let id: TaskId = "k3m9x2q7ab".parse().unwrap();
+    let fail = || -> openchef_engine::service::OnFail { Arc::new(|e| panic!("event log: {e}")) };
+    let before = EventLog::new(dir.path().to_path_buf(), fail());
+    before.publish(notice(&id, "one", 1));
+    before.publish(notice(&id, "two", 2));
+    let path = before.path(&id);
+    drop(before);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"{\"task\":\"k3m").unwrap(); // a crash mid-line
+    drop(f);
+    let after = EventLog::new(dir.path().to_path_buf(), fail());
+    let messages = |log: &EventLog| {
+        let (past, sub) = log.subscribe(&id, true).unwrap();
+        log.unsubscribe(&sub);
+        past.iter()
+            .filter_map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(messages(&after), ["one", "two"]);
+    after.publish(notice(&id, "three", 3));
+    assert_eq!(messages(&after), ["one", "two", "three"]);
+    let report = after.history(&id, |_| true).unwrap();
+    assert_eq!(report.len(), 3);
+}
+
 /// Every event reaches a viewer exactly once, by replay or live, while the engine keeps
 /// publishing during the subscribe.
 #[tokio::test(flavor = "multi_thread")]
@@ -549,8 +748,9 @@ async fn running_task(e: &Env, s: &Service) -> TaskId {
         hang: true,
         ..Turn::default()
     }]);
+    let before = e.claude.turns().len();
     let t = s.run(e.run("p")).await.unwrap();
-    wait_for(async || e.claude.turns().len() == 1).await;
+    wait_for(async || e.claude.turns().len() == before + 1).await;
     t.id
 }
 
@@ -563,6 +763,7 @@ fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str)
         summary: summary.into(),
         options: Vec::new(),
         raw: None,
+        chef: false,
     }
 }
 
@@ -575,7 +776,7 @@ fn ask(s: &Service, req: AskRequest, cancel: CancellationToken) -> Asked {
 
 /// The asker's result; a decided request wakes it at once, never by expiring.
 async fn asked(res: Asked) -> Approval {
-    tokio::time::timeout(Duration::from_secs(10), res)
+    tokio::time::timeout(WAIT, res)
         .await
         .expect("the asker missed the decision and waits for the request to expire")
         .unwrap()
@@ -586,6 +787,7 @@ async fn pending_one(s: &Service, id: &TaskId) -> Approval {
     let filter = ApprovalFilter {
         task: Some(id.clone()),
         pending: true,
+        deferred: false,
         limit: None,
     };
     let mut got = Vec::new();
@@ -595,6 +797,119 @@ async fn pending_one(s: &Service, id: &TaskId) -> Approval {
     })
     .await;
     got.remove(0)
+}
+
+/// A request routed to Chef, as the approver sends it.
+fn chef_request(task: &TaskId, summary: &str) -> AskRequest {
+    AskRequest {
+        chef: true,
+        ..request(task, ApprovalKind::Command, Some("Bash"), summary)
+    }
+}
+
+/// A service whose user notifications are recorded.
+fn noted(e: &Env, chef_window: Duration) -> (Service, Arc<std::sync::Mutex<Vec<String>>>) {
+    let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = {
+        let notes = Arc::clone(&notes);
+        e.service_deps(move |d| {
+            d.chef_window = Some(chef_window);
+            d.notify = Some(Arc::new(move |_: &str, body: &str| {
+                notes.lock().unwrap().push(body.to_owned());
+            }));
+        })
+    };
+    (s, notes)
+}
+
+/// D-046: Chef decides a request routed to it, recorded as Chef's; one it leaves past
+/// its window goes to the user, and Chef can no longer decide it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_decides_in_time_or_the_user_gets_it() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(1));
+    let id = running_task(&e, &s).await;
+
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    assert!(
+        p.chef && notes.lock().unwrap().is_empty(),
+        "Chef's, not the user's"
+    );
+    s.decide_as(
+        p.id,
+        ApprovalStatus::Allowed,
+        Some("Chef: tests".into()),
+        DecidedBy::Chef,
+    )
+    .await
+    .unwrap();
+    let got = asked(res).await;
+    assert_eq!(got.decided_by, Some(DecidedBy::Chef));
+
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo bench"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    let filter = ApprovalFilter {
+        task: Some(id.clone()),
+        pending: true,
+        deferred: false,
+        limit: None,
+    };
+    wait_for(async || {
+        s.approvals(filter.clone())
+            .await
+            .unwrap()
+            .first()
+            .is_some_and(|a| !a.chef)
+    })
+    .await;
+    // The handover writes the store, then calls the user.
+    wait_for(async || notes.lock().unwrap().len() == 1).await;
+    let late = s
+        .decide_as(p.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
+        .await;
+    assert!(matches!(late, Err(Error::Invalid(_))), "{late:?}");
+    s.decide(p.id, ApprovalStatus::Denied, None).await.unwrap();
+    assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
+}
+
+/// D-046: when Chef cannot work, every request waiting for it goes to the user at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_off_hands_its_requests_to_the_user_at_once() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(3600));
+    let id = running_task(&e, &s).await;
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    assert!(p.chef);
+    s.release_chef_all();
+    wait_for(async || notes.lock().unwrap().len() == 1).await;
+    let now = s
+        .approvals(ApprovalFilter {
+            task: Some(id.clone()),
+            pending: true,
+            deferred: false,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert!(!now[0].chef, "the user's now");
+    s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
+    assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -652,7 +967,7 @@ async fn ask_and_decide() {
     // The viewer saw the request and its decision; it was watched, so no notification.
     let mut kinds = Vec::new();
     while kinds.len() < 2 {
-        let ev = tokio::time::timeout(Duration::from_secs(10), sub.rx.recv())
+        let ev = tokio::time::timeout(WAIT, sub.rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -692,6 +1007,7 @@ async fn instant_decision_wakes_the_asker() {
     let filter = ApprovalFilter {
         task: Some(id.clone()),
         pending: true,
+        deferred: false,
         limit: None,
     };
     for _ in 0..200 {
@@ -793,6 +1109,7 @@ async fn restart_expires_pending_requests() {
         .approvals(ApprovalFilter {
             task: Some(id.clone()),
             pending: false,
+            deferred: false,
             limit: None,
         })
         .await
@@ -808,6 +1125,137 @@ async fn restart_expires_pending_requests() {
         "the expiry was not logged"
     );
     stop(&second).await;
+}
+
+/// A decision unattended mode made.
+fn away(status: ApprovalStatus, answer: Option<String>) -> openchef_core::Decision {
+    openchef_core::Decision {
+        status,
+        answer,
+        decided_by: DecidedBy::Unattended,
+    }
+}
+
+/// D-044: what an unattended task settles is recorded without waiting; viewers see it
+/// requested, then decided; a deferred request keeps the asking attempt and stays for
+/// the user, who may reject it once.
+#[tokio::test]
+async fn unattended_records_without_waiting() {
+    let e = env().await;
+    let s = e.service();
+    let id = running_task(&e, &s).await;
+    let (_, mut sub) = s.watch(&id, false).await.unwrap();
+    let allowed = s
+        .record(
+            request(&id, ApprovalKind::Command, Some("Bash"), "cargo test"),
+            away(
+                ApprovalStatus::Allowed,
+                Some("routine while the user was away".into()),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.status, ApprovalStatus::Allowed);
+    let deferred = s
+        .record(
+            request(&id, ApprovalKind::Command, Some("Bash"), "git push"),
+            away(ApprovalStatus::Deferred, Some("critical: network".into())),
+        )
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    wait_for(async || {
+        while let Ok(ev) = sub.rx.try_recv() {
+            if let Some(a) = &ev.approval {
+                seen.push((ev.kind, a.id, a.status));
+            }
+        }
+        seen.len() >= 4
+    })
+    .await;
+    assert_eq!(
+        seen,
+        [
+            (
+                EventKind::ApprovalRequested,
+                allowed.id,
+                ApprovalStatus::Pending
+            ),
+            (
+                EventKind::ApprovalDecided,
+                allowed.id,
+                ApprovalStatus::Allowed
+            ),
+            (
+                EventKind::ApprovalRequested,
+                deferred.id,
+                ApprovalStatus::Pending
+            ),
+            (
+                EventKind::ApprovalDecided,
+                deferred.id,
+                ApprovalStatus::Deferred
+            ),
+        ]
+    );
+    s.unwatch(&sub);
+    let listed = s
+        .approvals(ApprovalFilter {
+            task: Some(id.clone()),
+            pending: false,
+            deferred: true,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        std::slice::from_ref(&deferred),
+        "only the deferred one is the user's"
+    );
+    let rejected = s
+        .reject_deferred(deferred.id, Some("not tonight".into()))
+        .await
+        .unwrap();
+    assert_eq!(rejected.status, ApprovalStatus::Rejected);
+    assert!(matches!(
+        s.reject_deferred(deferred.id, None).await,
+        Err(Error::Settled {
+            status: ApprovalStatus::Rejected,
+            ..
+        })
+    ));
+    assert!(
+        matches!(
+            s.record(
+                request(&id, ApprovalKind::Question, None, "which db?"),
+                away(ApprovalStatus::Allowed, None),
+            )
+            .await,
+            Err(Error::Invalid(_))
+        ),
+        "a question is answered, not allowed"
+    );
+    stop(&s).await;
+}
+
+/// D-044: nobody watches and nothing asks, so bypass needs the OS sandbox.
+#[tokio::test]
+async fn unattended_bypass_needs_a_sandbox() {
+    let e = env().await;
+    let s = e.service();
+    let mut req = e.run("p");
+    req.unattended = true;
+    req.permissions = Some(openchef_core::PermissionMode::BypassPermissions);
+    let err = s.run(req).await.unwrap_err();
+    assert!(err.to_string().contains("needs --sandbox"), "{err}");
+    let mut req = e.run("p");
+    req.unattended = true;
+    e.claude.push([Turn::editing("", write_file)]);
+    let t = s.run(req).await.unwrap();
+    assert!(t.unattended, "the flag is kept on the task");
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    stop(&s).await;
 }
 
 /// A plan document as a planner answers it (final text).
@@ -840,17 +1288,24 @@ async fn pipeline_plans_and_runs_after_approval() {
     let t = s.pipeline(e.run("build it"), false).await.unwrap();
     assert_eq!(t.status, TaskStatus::Planning);
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-    let (past, sub) = s.watch(&t.id, true).await.unwrap();
+    // The run writes the status, then publishes its event: wait for the event (#270).
+    let plan_ready = |ev: &Event| {
+        ev.status.as_deref() == Some("awaiting_approval")
+            && ev
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("Build it (2 steps)"))
+    };
+    let (past, mut sub) = s.watch(&t.id, true).await.unwrap();
+    let mut ready = past.iter().any(plan_ready);
+    while !ready {
+        let ev = tokio::time::timeout(WAIT, sub.rx.recv())
+            .await
+            .expect("the plan-ready event")
+            .expect("the subscription ended");
+        ready = plan_ready(&ev);
+    }
     s.unwatch(&sub);
-    assert!(
-        past.iter()
-            .any(|ev| ev.status.as_deref() == Some("awaiting_approval")
-                && ev
-                    .message
-                    .as_deref()
-                    .is_some_and(|m| m.contains("Build it (2 steps)"))),
-        "the plan-ready event"
-    );
     let d = s.get(&t.id).await.unwrap();
     assert_eq!(
         d.steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
@@ -880,6 +1335,49 @@ async fn pipeline_plans_and_runs_after_approval() {
         "{d:?}"
     );
     assert!(s.approve(&t.id).await.is_err(), "approving twice");
+    stop(&s).await;
+}
+
+/// #287: a pipeline's `--verify` reaches the planner and runs on the finished work;
+/// when it fails (and no audit runs) the task waits for the user instead of being done.
+#[tokio::test(flavor = "multi_thread")]
+async fn pipeline_runs_the_users_verify_after_the_last_step() {
+    let e = env().await;
+    let s = e.service();
+    for (users, done) in [("exit 0", true), ("exit 1", false)] {
+        e.claude
+            .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+        let t = s
+            .pipeline(
+                RunRequest {
+                    verify: Some(format!("  {users} ")),
+                    ..e.run("build it")
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            t.verify.as_deref(),
+            Some(users),
+            "kept on the task, trimmed"
+        );
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+        let planner = e.claude.turns().last().cloned().unwrap_or_default();
+        assert!(planner.contains(users), "the planner's hint: {planner}");
+        e.claude.push([Turn::editing("one", write_file)]);
+        s.approve(&t.id).await.unwrap();
+        if done {
+            e.wait_status(&t.id, TaskStatus::Done).await;
+        } else {
+            let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+            let reason = t.reason.unwrap_or_default();
+            assert!(
+                reason.contains("your verification `exit 1` fails"),
+                "{reason}"
+            );
+        }
+    }
     stop(&s).await;
 }
 
@@ -928,6 +1426,85 @@ async fn pipeline_repairs_once_then_needs_attention() {
     let again = s.retry(&t.id).await.unwrap();
     assert_eq!(again.status, TaskStatus::Planning);
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    stop(&s).await;
+}
+
+/// An event tap that holds the engine run on the first event of a status until the test
+/// lets it go: the store already has the status, the run has not ended yet.
+struct HoldAt {
+    status: &'static str,
+    reached: tokio::sync::mpsc::UnboundedSender<()>,
+    release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Sink for HoldAt {
+    fn publish(&self, event: Event) {
+        if event.kind != EventKind::TaskStatus || event.status.as_deref() != Some(self.status) {
+            return;
+        }
+        let Some(release) = self.release.lock().unwrap().take() else {
+            return;
+        };
+        let _told = self.reached.send(()); // a test that stopped listening fails anyway
+        // Blocks one worker thread; the test runs on the other. A timeout only lets go.
+        let _released = release.recv_timeout(WAIT);
+    }
+}
+
+/// A retry that lands while the run that parked a pipeline is still ending plans again
+/// (#269): the ending run drives the task on, as it does for a running task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_retried_while_its_run_ends_plans_again() {
+    let e = env().await;
+    let (reached_tx, mut reached) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let hold = HoldAt {
+        status: "needs_attention",
+        reached: reached_tx,
+        release: std::sync::Mutex::new(Some(release_rx)),
+    };
+    let s = e.service_deps(|d| d.tap = Some(Arc::new(hold)));
+    e.claude
+        .push([Turn::completed("prose"), Turn::completed("prose again")]);
+    let t = s.pipeline(e.run("hopeless"), false).await.unwrap();
+    tokio::time::timeout(WAIT, reached.recv())
+        .await
+        .expect("the pipeline was never parked");
+    e.claude
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let again = s.retry(&t.id).await.unwrap();
+    assert_eq!(again.status, TaskStatus::Planning);
+    release.send(()).unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    stop(&s).await;
+}
+
+/// A planner out of quota hands planning to the next pool, like a step does; the task
+/// waits for quota only when no pool is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn planner_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.service();
+    e.claude
+        .push([Turn::failing(FailureKind::RateLimited, "rate limited")]);
+    e.codex
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let t = s.pipeline(e.run("plan elsewhere"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let d = s.get(&t.id).await.unwrap();
+    let planners: Vec<(String, openchef_core::AttemptStatus)> = d
+        .attempts
+        .iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Plan)
+        .map(|a| (a.agent.clone(), a.status))
+        .collect();
+    assert_eq!(
+        planners,
+        [
+            ("opus".to_owned(), openchef_core::AttemptStatus::FailedOver),
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Succeeded),
+        ]
+    );
     stop(&s).await;
 }
 
@@ -1029,6 +1606,81 @@ async fn approved_pipeline(e: &Env, s: &Service, importance: &str) -> TaskId {
     let t = s.pipeline(req, false).await.unwrap();
     e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
     t.id
+}
+
+/// #206: a pipeline's verification command, written by the planner, is checked before
+/// it runs when no person saw it (Chef approved the plan); a refused one does not run
+/// and the task waits for a person. A run's command is the user's own and is not
+/// checked, nor (#309) are the commands of a plan the user approved on screen, nor
+/// (#287) a pipeline's own `--verify`.
+#[tokio::test(flavor = "multi_thread")]
+async fn planner_verification_is_checked_before_it_runs() {
+    let e = env().await;
+    let checked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = e.service_deps(|d| {
+        let checked = Arc::clone(&checked);
+        d.engine.check_verify = Some(Arc::new(move |_: &Task, command: &str| {
+            checked.lock().unwrap().push(command.to_owned());
+            Err("it is not routine".to_owned())
+        }));
+    });
+    let id = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    let _approved = s.approve_by_chef(&id).await.unwrap();
+    let t = e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(
+        reason.contains("did not run") && reason.contains("git --version"),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("  "),
+        "one space between words (#303): {reason}"
+    );
+    assert_eq!(*checked.lock().unwrap(), ["git --version"]);
+    assert!(
+        events_of(&s, &id, EventKind::VerifyStarted)
+            .await
+            .is_empty(),
+        "the refused command ran"
+    );
+
+    let mut req = e.run("by hand");
+    req.verify = Some("git --version".into());
+    e.claude.push([Turn::editing("done", write_file)]);
+    let run = s.run(req).await.unwrap();
+    e.wait_status(&run.id, TaskStatus::Done).await;
+    assert_eq!(
+        checked.lock().unwrap().len(),
+        1,
+        "a run's command was checked"
+    );
+
+    let seen = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    s.approve(&seen).await.unwrap();
+    e.wait_status(&seen, TaskStatus::Done).await;
+    let mut own = e.run("with my check");
+    own.verify = Some("git --version".into());
+    e.claude.push([
+        Turn::completed(
+            serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
+                "files": ["out.txt"], "verify": "git --version", "size": "small", "importance": "low",
+                "reason": "r"}]})
+            .to_string(),
+        ),
+        Turn::editing("done", write_file),
+    ]);
+    let mine = s.pipeline(own, false).await.unwrap();
+    e.wait_status(&mine.id, TaskStatus::AwaitingApproval).await;
+    s.approve_by_chef(&mine.id).await.unwrap();
+    e.wait_status(&mine.id, TaskStatus::Done).await;
+    assert_eq!(
+        checked.lock().unwrap().len(),
+        1,
+        "a command the user approved or wrote was checked"
+    );
+    stop(&s).await;
 }
 
 /// R5.2: a blocker from the other provider's reviewer gets one fix turn in the
@@ -1664,6 +2316,7 @@ async fn reopened_finding_escalates() {
                 council_critics: 0,
                 council_rounds: 0,
                 review_rounds: 3,
+                audit: false,
             },
         );
     });
@@ -1756,7 +2409,8 @@ async fn reviewer_out_of_quota_is_skipped_for_quota() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fix_turn_out_of_quota_fails_over_and_review_continues() {
     let e = env().await;
-    let s = e.service();
+    // Only the step's review is under test; the integration audit has its own tests.
+    let s = e.service_deps(|d| without_audit(&mut d.engine.debate));
     let id = approved_pipeline(&e, &s, "high").await;
     e.claude.push([
         Turn::editing("done", write_file),
@@ -1783,6 +2437,52 @@ async fn fix_turn_out_of_quota_fails_over_and_review_continues() {
         .map(|f| (f.round, f.finding, f.status))
         .collect();
     assert_eq!(rounds, [(1, "F1".to_owned(), "fixed".to_owned())]);
+    stop(&s).await;
+}
+
+/// out.txt and the good.txt it must match. A failover resets the worktree to the last
+/// verified state, so the next agent writes both again.
+fn write_both(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("good.txt"), "x\n").map_err(|e| e.to_string())?;
+    write_file(dir)
+}
+
+/// #206: a retry turn of the verification after a review fix that runs out of quota
+/// fails over like the fix turn itself, instead of failing the step.
+#[tokio::test(flavor = "multi_thread")]
+async fn reverify_turn_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.service_deps(|d| without_audit(&mut d.engine.debate));
+    // Verification passes while out.txt matches good.txt.
+    let plan = serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
+        "files": ["out.txt", "good.txt"], "verify": "git diff --no-index --quiet good.txt out.txt",
+        "size": "small", "importance": "high", "reason": "r"}]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let mut req = e.run("reviewed");
+    req.importance = Some("high".parse().unwrap());
+    let id = s.pipeline(req, false).await.unwrap().id;
+    e.wait_status(&id, TaskStatus::AwaitingApproval).await;
+    let broken =
+        |dir: &Path| std::fs::write(dir.join("out.txt"), "broken\n").map_err(|e| e.to_string());
+    e.claude.push([
+        Turn::editing("done", write_both),
+        Turn::editing("fixed F1", broken),
+        Turn::failing(FailureKind::QuotaExhausted, "out of quota"),
+        Turn::completed(review_answer(&[])),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[("F1", "blocker", Some("out.txt"))])),
+        Turn::editing("took over", write_both),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let attempts = e.store.attempts(&id).await.unwrap();
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a.agent == "opus" && a.status == openchef_core::AttemptStatus::FailedOver),
+        "{attempts:?}"
+    );
     stop(&s).await;
 }
 
@@ -1883,6 +2583,15 @@ async fn pressure_lowers_the_debate() {
         "{notices:?}"
     );
     stop(&s).await;
+}
+
+/// Turns the integration audit off for every importance.
+fn without_audit(debate: &mut openchef_core::Debate) {
+    for i in openchef_core::Importance::ALL {
+        let mut d = debate.depth(*i);
+        d.audit = false;
+        debate.set_depth(*i, d);
+    }
 }
 
 /// R5.5: a team pipeline with the given `(title, files)` steps, low importance (no
@@ -2158,5 +2867,1374 @@ async fn team_mode_requests_are_checked() {
         s.pipeline(bypass, false).await,
         Err(Error::Invalid(_))
     ));
+    stop(&s).await;
+}
+
+/// R5.6: a `high` pipeline of the given `(title, verify)` steps, its plan locked by a
+/// clean critic, awaiting approval. Steps write `<title>.txt`.
+async fn audited_pipeline(e: &Env, s: &Service, steps: &[(&str, Option<&str>)]) -> TaskId {
+    let steps: Vec<serde_json::Value> = steps
+        .iter()
+        .map(|(title, verify)| {
+            serde_json::json!({"title": title, "prompt": format!("write {title}.txt"),
+                "files": [format!("{title}.txt")], "verify": verify, "size": "small",
+                "importance": "high", "reason": "r"})
+        })
+        .collect();
+    e.claude.push([Turn::completed(
+        serde_json::json!({"title": "T", "steps": steps}).to_string(),
+    )]);
+    e.codex.push([Turn::completed(council_answer(&[]))]);
+    let mut req = e.run("audited work");
+    req.importance = Some(openchef_core::Importance::High);
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    t.id
+}
+
+/// Writes `<name>.txt` in the session's directory.
+fn writes(name: &'static str) -> Turn {
+    Turn::editing("done", move |dir: &Path| {
+        std::fs::write(dir.join(format!("{name}.txt")), "x\n").map_err(|e| e.to_string())
+    })
+}
+
+async fn audit_events(s: &Service, id: &TaskId) -> Vec<(String, String)> {
+    events_of(s, id, EventKind::AuditFinished)
+        .await
+        .into_iter()
+        .map(|ev| {
+            (
+                ev.status.unwrap_or_default(),
+                ev.message.unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// After the last step of a `high` pipeline, a provider that implemented no step reads
+/// the whole diff; a clean audit leaves the task done, its majors and nits reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
+    let e = env().await;
+    let s = e.service();
+    let id = audited_pipeline(&e, &s, &[("a", Some("git --version")), ("b", None)]).await;
+    e.claude.push([writes("a"), writes("b")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[
+            ("F1", "major", Some("a.txt")),
+            ("F2", "nit", None),
+        ])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let audit = e.codex.turns().pop().unwrap();
+    assert!(
+        audit.contains("integration auditor")
+            && audit.contains("+x")
+            && audit.contains("1. a (scope: a.txt)")
+            && audit.contains("2. b (scope: b.txt)")
+            && audit.contains("`git --version`"),
+        "{audit}"
+    );
+    let attempts = e.store.attempts(&id).await.unwrap();
+    let auditor = attempts
+        .iter()
+        .find(|a| a.role == openchef_core::AttemptRole::Audit)
+        .unwrap();
+    assert_eq!((auditor.runtime.as_str(), auditor.step_index), ("codex", 0));
+    assert_eq!(
+        e.store.audit(&id).await.unwrap(),
+        Some(openchef_core::Audit::Clean)
+    );
+    let audit_findings: Vec<(String, String)> = e
+        .store
+        .findings(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.phase == "audit")
+        .map(|f| (f.finding, f.status))
+        .collect();
+    assert_eq!(
+        audit_findings,
+        [("F1".into(), "open".into()), ("F2".into(), "nit".into())],
+        "majors and nits only go to the report"
+    );
+    assert_eq!(e.store.steps(&id).await.unwrap().len(), 2, "no fix step");
+    // The store has `done` before the event is published (#190).
+    wait_for(async || done(&events_of(&s, &id, EventKind::TaskStatus).await)).await;
+    let statuses: Vec<String> = events_of(&s, &id, EventKind::TaskStatus)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.status)
+        .collect();
+    assert!(
+        statuses.ends_with(&["reviewing".into(), "done".into()]),
+        "{statuses:?}"
+    );
+    assert_eq!(audit_events(&s, &id).await[0].0, "clean");
+    stop(&s).await;
+}
+
+/// An audit blocker adds one fix step, which is not reviewed; after it the task is done
+/// without a second audit.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_blocker_adds_one_fix_step() {
+    let e = env().await;
+    let s = e.service();
+    let id = audited_pipeline(&e, &s, &[("a", Some("git --version"))]).await;
+    e.claude.push([
+        writes("a"),
+        Turn::editing("fixed", |dir: &Path| {
+            std::fs::write(dir.join("a.txt"), "fixed\n").map_err(|e| e.to_string())
+        }),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[("F1", "blocker", Some("a.txt"))])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let steps = e.store.steps(&id).await.unwrap();
+    assert_eq!(steps.len(), 2);
+    let fix = &steps[1];
+    assert_eq!(fix.title, openchef_engine::audit::FIX_TITLE);
+    assert_eq!(fix.files, ["a.txt"]);
+    assert_eq!(fix.verify.as_deref(), Some("git --version"));
+    assert_eq!(fix.status, openchef_core::StepStatus::Verified);
+    let fixer = e.claude.turns().pop().unwrap();
+    assert!(fixer.contains("F1 [blocker] a.txt: F1 is wrong"), "{fixer}");
+    assert_eq!(
+        e.codex.turns().len(),
+        3,
+        "no review of the fix step, no second audit"
+    );
+    assert_eq!(
+        e.store.audit(&id).await.unwrap(),
+        Some(openchef_core::Audit::Fixing)
+    );
+    let events = audit_events(&s, &id).await;
+    assert!(
+        events.len() == 1 && events[0].0 == "fixing" && events[0].1.contains("go to step 2"),
+        "{events:?}"
+    );
+    let branch = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["show", &format!("openchef/{id}:a.txt")])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&branch.stdout), "fixed\n");
+    stop(&s).await;
+}
+
+/// Each step passes on its own, but the integrated work fails a step's verification:
+/// the failure is a blocker the fix step must make pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_integrated_verification_is_a_blocker() {
+    let e = env().await;
+    let s = e.service_deps(|d| {
+        d.engine
+            .verify_env
+            .push(("OPENCHEF_VERIFY_HELPER".into(), "absent:broken.txt".into()));
+    });
+    let verify = env!("CARGO_BIN_EXE_verify-test-helper");
+    assert!(!verify.contains([' ', '"']), "helper path needs quoting");
+    let id = audited_pipeline(&e, &s, &[("a", Some(verify)), ("broken", None)]).await;
+    e.claude.push([
+        writes("a"),
+        writes("broken"),
+        Turn::editing("removed it", |dir: &Path| {
+            std::fs::remove_file(dir.join("broken.txt")).map_err(|e| e.to_string())
+        }),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let fixer = e.claude.turns().pop().unwrap();
+    assert!(
+        fixer.contains("V1 [blocker] verification") && fixer.contains("unexpected broken.txt"),
+        "{fixer}"
+    );
+    let steps = e.store.steps(&id).await.unwrap();
+    assert!(
+        steps[2].files.is_empty(),
+        "an unlocated blocker leaves the fix unscoped"
+    );
+    assert_eq!(steps[2].verify.as_deref(), Some(verify));
+    stop(&s).await;
+}
+
+/// Without a provider that implemented no step, the audit's review is skipped and
+/// recorded; the verification still counts and the task is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_without_an_uninvolved_provider_is_skipped() {
+    let e = env().await;
+    let s = e.service_deps(|d| d.engine.router = opus_only());
+    let plan = plan_doc("high", "only");
+    e.claude.push([Turn::completed(plan)]);
+    let mut req = e.run("alone");
+    req.importance = Some(openchef_core::Importance::High);
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    let _approved = s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let events = audit_events(&s, &t.id).await;
+    assert!(
+        events.len() == 1
+            && events[0].0 == "skipped"
+            && events[0]
+                .1
+                .contains("no provider that implemented none of the steps"),
+        "{events:?}"
+    );
+    assert_eq!(
+        e.store.audit(&t.id).await.unwrap(),
+        Some(openchef_core::Audit::Clean)
+    );
+    stop(&s).await;
+}
+
+/// `normal` pipelines and `run` tasks are not audited.
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_pipelines_and_runs_are_not_audited() {
+    let e = env().await;
+    let s = e.service();
+    let id = approved_pipeline(&e, &s, "normal").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    e.codex.push([Turn::completed(review_answer(&[]))]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(e.store.audit(&id).await.unwrap(), None);
+    assert_eq!(audit_events(&s, &id).await, Vec::new());
+    e.claude.push([Turn::editing("done", write_file)]);
+    let mut run = e.run("single");
+    run.importance = Some(openchef_core::Importance::Critical);
+    let t = s.run(run).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    assert_eq!(e.store.audit(&t.id).await.unwrap(), None);
+    stop(&s).await;
+}
+
+/// A daemon stopped during the audit's review audits again on restart, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_resumes_after_restart() {
+    let e = env().await;
+    let first = e.service();
+    let id = audited_pipeline(&e, &first, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let _approved = first.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 3).await;
+    stop(&first).await;
+    assert_eq!(
+        e.store.task(&id).await.unwrap().status,
+        TaskStatus::Reviewing
+    );
+    e.codex.push([Turn::completed(review_answer(&[]))]);
+    let second = e.service();
+    second.start().await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let audits: Vec<openchef_core::AttemptStatus> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Audit)
+        .map(|a| a.status)
+        .collect();
+    assert_eq!(
+        audits,
+        [
+            openchef_core::AttemptStatus::Interrupted,
+            openchef_core::AttemptStatus::Succeeded
+        ]
+    );
+    assert_eq!(e.codex.turns().len(), 4);
+    stop(&second).await;
+}
+
+/// #206: a daemon stopped after the audit appended its fix step but before the task
+/// went back to running resumes with the fix step, instead of parking the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_fix_step_resumes_after_restart() {
+    let e = env().await;
+    let first = e.service();
+    let id = audited_pipeline(&e, &first, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let _approved = first.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 3).await;
+    stop(&first).await;
+    // The state the audit leaves before its status change: its review attempt ended
+    // (here the hung one, as a restart ends it), then its fix step (audit = fixing).
+    // The task is still reviewing.
+    let audit = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.role == openchef_core::AttemptRole::Audit)
+        .unwrap();
+    e.store
+        .end_attempt(
+            audit.id,
+            openchef_core::AttemptStatus::Interrupted,
+            "stopped",
+        )
+        .await
+        .unwrap();
+    let fix = openchef_core::Step {
+        task_id: id.clone(),
+        index: 2,
+        title: openchef_engine::audit::FIX_TITLE.to_owned(),
+        prompt: "Fix F1.".to_owned(),
+        files: vec!["a.txt".to_owned()],
+        verify: None,
+        importance: openchef_core::Importance::High,
+        status: openchef_core::StepStatus::Pending,
+        retries: 0,
+        verified_commit: None,
+        updated_at: OffsetDateTime::now_utc(),
+    };
+    let _fix = e.store.append_audit_step(&id, fix).await.unwrap();
+    assert_eq!(
+        e.store.task(&id).await.unwrap().status,
+        TaskStatus::Reviewing
+    );
+    e.claude.push([Turn::editing("fixed", |dir: &Path| {
+        std::fs::write(dir.join("a.txt"), "fixed\n").map_err(|e| e.to_string())
+    })]);
+    let second = e.service();
+    second.start().await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let steps = e.store.steps(&id).await.unwrap();
+    assert_eq!(steps[1].status, openchef_core::StepStatus::Verified);
+    assert_eq!(e.codex.turns().len(), 3, "no second audit");
+    stop(&second).await;
+}
+
+/// A folder with one file, outside any repository and outside OpenChef's home (the
+/// env's directory); the guard keeps it alive.
+fn folder() -> (tempfile::TempDir, PathBuf) {
+    let guard = tempfile::tempdir().unwrap();
+    let dir = guard.path().join("notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+    let dir = plain(dir.canonicalize().unwrap());
+    (guard, dir)
+}
+
+/// `p` without Windows' verbatim prefix, as the service stores folders.
+fn plain(p: PathBuf) -> PathBuf {
+    let text = p.to_string_lossy().into_owned();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(_) | None => p,
+    }
+}
+
+/// D-049: a request in a plain folder works in place, tracked by a shadow outside the
+/// folder; merge has nothing to do and undo puts the folder back.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_task_works_in_place_and_undoes() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Folder);
+    let t = e.wait_status(&t.id, TaskStatus::Done).await;
+    assert_eq!(t.worktree.as_deref(), Some(dir.as_path()), "works in place");
+    assert!(dir.join("out.txt").exists());
+    assert!(
+        !dir.join(".git").exists(),
+        "nothing of OpenChef in the folder"
+    );
+
+    let (_, merged) = s.merge(&t.id).await.unwrap();
+    assert!(merged.is_none(), "a folder task's work is already in place");
+    s.undo(&t.id).await.unwrap();
+    assert!(
+        !dir.join("out.txt").exists(),
+        "undo removes what the task added"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "mine\n"
+    );
+
+    std::fs::write(dir.join("later.txt"), "user\n").unwrap();
+    let err = s.undo(&t.id).await.unwrap_err().to_string();
+    assert!(err.contains("changed after"), "{err}");
+    assert!(
+        dir.join("later.txt").exists(),
+        "the user's later work is kept"
+    );
+    stop(&s).await;
+}
+
+/// #105: `status` and `undo` say what a folder task leaves out and what undo restores.
+#[test]
+fn folder_notes_name_the_limits() {
+    let note = openchef_engine::service::untracked_note();
+    for part in [
+        ".gitignore",
+        "node_modules/",
+        "target/",
+        "build/",
+        "dist/",
+        "neither reviewed nor undone",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    let undo = openchef_engine::service::UNDO_NOTE;
+    for part in [
+        "permissions",
+        "ACLs",
+        "alternate data streams",
+        "hard links",
+    ] {
+        assert!(undo.contains(part), "{part}: {undo}");
+    }
+}
+
+/// #105: the size guard is checked again before a step commit: a folder the agent
+/// filled past the limit is not hashed into the shadow; the task waits for the user,
+/// who can clean up and undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_outgrows_the_guard_is_not_committed() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    e.claude.push([Turn::editing("downloaded", |d: &Path| {
+        let big = std::fs::File::create(d.join("download.iso")).map_err(|e| e.to_string())?;
+        big.set_len(openchef_gitws::MAX_BYTES + 1)
+            .map_err(|e| e.to_string())
+    })]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Download the image")
+        })
+        .await
+        .unwrap();
+    let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(reason.contains("was not committed"), "{reason}");
+    assert!(reason.contains("1 GiB"), "{reason}");
+    s.cancel(&t.id).await.unwrap();
+    let err = s.undo(&t.id).await.unwrap_err().to_string();
+    assert!(err.contains("remove the large files"), "{err}");
+    assert!(dir.join("download.iso").exists(), "nothing changed");
+    std::fs::remove_file(dir.join("download.iso")).unwrap();
+    s.undo(&t.id).await.unwrap();
+    stop(&s).await;
+}
+
+/// Team workers need checkouts; a home-sized folder is untracked, runs only `run`, and
+/// has nothing to undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_limits_team_and_untracked() {
+    let e = env().await;
+    let (_guard, dir) = folder();
+    let home = dir.clone();
+    let s = e.service_deps(|d| d.engine.user_home = Some(home));
+    let team = RunRequest {
+        dir: dir.clone(),
+        mode: Some(openchef_core::Mode::Team),
+        ..e.run("x")
+    };
+    let err = s.pipeline(team, false).await.unwrap_err().to_string();
+    assert!(err.contains("git repository"), "{err}");
+
+    let plan = RunRequest {
+        dir: dir.clone(),
+        ..e.run("x")
+    };
+    let err = s.pipeline(plan, false).await.unwrap_err().to_string();
+    assert!(err.contains("only `openchef run`"), "{err}");
+
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Plain);
+    let t = e.wait_status(&t.id, TaskStatus::Done).await;
+    assert!(dir.join("out.txt").exists(), "works in place");
+    let err = s.undo(&t.id).await.unwrap_err().to_string();
+    assert!(err.contains("too big to track"), "{err}");
+    stop(&s).await;
+}
+
+/// The running implementer attempt of a task.
+async fn implementer(e: &Env, id: &TaskId) -> openchef_core::Attempt {
+    let mut found = None;
+    wait_for(async || {
+        found = e
+            .store
+            .attempts(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == openchef_core::AttemptStatus::Running);
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+/// D-046: Chef's message stops the turn and becomes the next one, spending no retry;
+/// a restart discards the attempt's work; a reassignment moves the step to the named
+/// agent; orders for anything but a running implementer are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_steers_a_running_attempt() {
+    use openchef_engine::Order;
+    let e = env().await;
+    let s = e.service();
+    let id = running_task(&e, &s).await;
+    let first = implementer(&e, &id).await;
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    s.steer(
+        &id,
+        first.id,
+        Order::Message("run the unit tests first".into()),
+    )
+    .await
+    .unwrap();
+    wait_for(async || e.claude.turns().len() == 2).await;
+    assert!(
+        e.claude.turns()[1].contains("run the unit tests first"),
+        "{}",
+        e.claude.turns()[1]
+    );
+    assert_eq!(implementer(&e, &id).await.id, first.id, "same attempt");
+    let d = s.get(&id).await.unwrap();
+    assert_eq!(d.steps[0].retries, 0, "Chef's message spends no retry");
+    let stray = std::path::Path::new(d.task.worktree.as_deref().unwrap()).join("stray.txt");
+    std::fs::write(&stray, "half-done\n").unwrap();
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    s.steer(&id, first.id, Order::Restart("going in circles".into()))
+        .await
+        .unwrap();
+    wait_for(async || e.claude.turns().len() == 3).await;
+    assert!(!stray.exists(), "a restart discards the unverified work");
+    let second = implementer(&e, &id).await;
+    assert_ne!(second.id, first.id, "a new attempt");
+    let old = e.store.attempts(&id).await.unwrap();
+    let ended = old.iter().find(|x| x.id == first.id).unwrap();
+    assert_eq!(ended.status, openchef_core::AttemptStatus::Interrupted);
+    assert!(
+        ended
+            .outcome
+            .as_deref()
+            .unwrap_or("")
+            .contains("going in circles"),
+        "{ended:?}"
+    );
+
+    assert!(
+        s.steer(
+            &id,
+            second.id,
+            Order::Reassign {
+                agent: "ghost".into(),
+                reason: "x".into()
+            }
+        )
+        .await
+        .is_err(),
+        "unknown agent"
+    );
+    assert!(
+        s.steer(&id, first.id, Order::Restart("x".into()))
+            .await
+            .is_err(),
+        "ended attempt"
+    );
+    e.codex.push([Turn::editing("done", write_file)]);
+    s.steer(
+        &id,
+        second.id,
+        Order::Reassign {
+            agent: "gpt".into(),
+            reason: "claude is stuck".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let t = e.wait_status(&id, TaskStatus::Done).await;
+    let last = e.store.attempts(&t.id).await.unwrap();
+    assert_eq!(last.last().unwrap().agent, "gpt");
+    stop(&s).await;
+}
+
+/// Review of #102: a folder is refused while another active task works in it or
+/// around it, inside OpenChef's own home, and with `--sandbox` when it is a whole home;
+/// a refused request leaves no shadow behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_admission_refusals_leave_nothing_behind() {
+    let e = env().await;
+    let (_guard, dir) = folder();
+    let home = dir.clone();
+    let s = e.service_deps(|d| {
+        d.engine.user_home = Some(home);
+        d.sandbox_check = Some(Arc::new(|| Ok(())));
+    });
+    let shadows = e.dir.path().join("shadow");
+    let count = || std::fs::read_dir(&shadows).map_or(0, Iterator::count);
+
+    let sandboxed = RunRequest {
+        dir: dir.clone(),
+        sandbox: true,
+        ..e.run("x")
+    };
+    let err = s.run(sandboxed).await.unwrap_err().to_string();
+    assert!(err.contains("--sandbox cannot bound"), "{err}");
+    assert!(!err.contains("  "), "one space between words (#303): {err}");
+
+    let own = e.dir.path().join("inside-openchef");
+    std::fs::create_dir_all(&own).unwrap();
+    let inside = RunRequest {
+        dir: own,
+        ..e.run("x")
+    };
+    let err = s.run(inside).await.unwrap_err().to_string();
+    assert!(err.contains("OpenChef's own files"), "{err}");
+    assert_eq!(count(), 0, "no shadow for refused requests");
+
+    let (_other, busy) = folder();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let first = s
+        .run(RunRequest {
+            dir: busy.clone(),
+            ..e.run("work")
+        })
+        .await
+        .unwrap();
+    let sub = busy.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    for (what, d) in [("same", busy.clone()), ("inside", sub)] {
+        let err = s
+            .run(RunRequest {
+                dir: d,
+                ..e.run("x")
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("task {} is working in", first.id)),
+            "{what}: {err}"
+        );
+    }
+    assert_eq!(
+        count(),
+        2,
+        "only the admitted task's shadow (git and control)"
+    );
+    s.cancel(&first.id).await.unwrap();
+    stop(&s).await;
+}
+
+/// #206: two requests for one folder at once are admitted one at a time. The folder's
+/// shadow baseline takes a while, so both used to pass the "one active task per folder"
+/// check before either task was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_folder_requests_admit_one() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    for _ in 0..2 {
+        e.claude.push([Turn {
+            hang: true,
+            ..Turn::default()
+        }]);
+    }
+    let request = || RunRequest {
+        dir: dir.clone(),
+        ..e.run("work")
+    };
+    let (first, second) = tokio::join!(s.run(request()), s.run(request()));
+    let (admitted, refused) = match (first, second) {
+        (Ok(task), Err(err)) | (Err(err), Ok(task)) => (task, err.to_string()),
+        (first, second) => panic!("exactly one must be admitted: {first:?} {second:?}"),
+    };
+    assert!(refused.contains("is working in"), "{refused}");
+    assert_eq!(
+        e.store
+            .tasks(openchef_store::TaskFilter {
+                active: true,
+                limit: None,
+            })
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    s.cancel(&admitted.id).await.unwrap();
+    stop(&s).await;
+}
+
+/// Review of #102: a folder task that fails over continues in place. Nothing is
+/// reset: the first agent's unfinished work and what the user changed meanwhile stay,
+/// and the next agent is told so.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_failover_continues_in_place() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let mut fail = Failure::new(FailureKind::QuotaExhausted, "limit reached");
+    fail.resets_at = Some(OffsetDateTime::now_utc() + time::Duration::hours(2));
+    let partial = |d: &Path| {
+        // The user edits their notes while the agent works.
+        std::fs::write(d.join("notes.txt"), "mine, edited\n").map_err(|e| e.to_string())?;
+        std::fs::write(d.join("partial.txt"), "half done\n").map_err(|e| e.to_string())
+    };
+    e.claude.push([Turn {
+        fail: Some(fail),
+        ..Turn::editing("", partial)
+    }]);
+    e.codex.push([Turn::editing("done", write_file)]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "mine, edited\n",
+        "the user's change is not reverted"
+    );
+    assert!(dir.join("partial.txt").exists() && dir.join("out.txt").exists());
+    let handoff = e.codex.turns();
+    assert!(
+        handoff.len() == 1 && handoff[0].contains("still in the folder"),
+        "{handoff:?}"
+    );
+    stop(&s).await;
+}
+
+/// Review of #102: after a cancelled task, undo removes the agent's unfinished work
+/// (it is not the user's) and keeps the folder as it was in a commit it names.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_after_a_cancelled_task_keeps_a_copy() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    e.claude.push([Turn {
+        fail: Some(Failure::new(FailureKind::Crashed, "boom")),
+        ..Turn::editing("", write_file)
+    }]);
+    let t = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    wait_for(async || dir.join("out.txt").exists()).await;
+    if !s.get(&t.id).await.unwrap().task.status.is_terminal() {
+        s.cancel(&t.id).await.unwrap();
+    }
+    wait_for(async || s.get(&t.id).await.unwrap().task.status.is_terminal()).await;
+    let undone = s.undo(&t.id).await.unwrap();
+    assert!(!dir.join("out.txt").exists(), "the agent's work is gone");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(
+        undone.recover.contains(&undone.saved) && undone.recover.contains("checkout"),
+        "{undone:?}"
+    );
+    // A second undo keeps its own copy and leaves the first one reachable (#132).
+    std::fs::write(dir.join("later.txt"), "later\n").unwrap();
+    let again = s.undo(&t.id).await.unwrap();
+    assert!(!dir.join("later.txt").exists());
+    assert_ne!(again.saved, undone.saved);
+    let git_dir = undone
+        .recover
+        .split('"')
+        .nth(1)
+        .expect("the recover command names the shadow");
+    let out = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            git_dir,
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/openchef/undo",
+        ])
+        .output()
+        .unwrap();
+    let kept = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        kept.contains(&undone.saved) && kept.contains(&again.saved),
+        "{kept}"
+    );
+    stop(&s).await;
+}
+
+/// D-049 acceptance: a pipeline in a folder plans, runs and is reviewed on the shadow's
+/// diff by the other provider, all in place and without writing into the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_pipeline_is_reviewed_on_the_shadow_diff() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let plan = serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
+        "files": ["out.txt"], "verify": "git --version", "size": "small", "importance": "normal",
+        "reason": "r"}]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let t = s
+        .pipeline(
+            RunRequest {
+                dir: dir.clone(),
+                ..e.run("reviewed")
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Folder);
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    e.claude.push([Turn::editing("wrote it", write_file)]);
+    e.codex.push([Turn::completed(review_answer(&[]))]);
+    let _approved = s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let review_turn = e.codex.turns()[0].clone();
+    assert!(
+        review_turn.contains("You are the reviewer") && review_turn.contains("out.txt"),
+        "the reviewer sees the shadow's diff: {review_turn}"
+    );
+    assert!(dir.join("out.txt").exists());
+    assert!(!dir.join(".git").exists() && !dir.join(".openchef").exists());
+    stop(&s).await;
+}
+
+// --- deferred approvals (R7.2, D-052) ---------------------------------------------------
+
+/// As the daemon's approver for an unattended task whose requests are all critical: each
+/// is deferred and refused, except a deferred turn's approved request, which runs.
+struct Deferring {
+    service: Arc<std::sync::OnceLock<Service>>,
+    task: TaskId,
+    agent: String,
+    granted: Option<String>,
+}
+
+impl Approver for Deferring {
+    fn approve(
+        &self,
+        req: ApprovalRequest,
+        _: CancellationToken,
+    ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
+        let summary = req.command.clone().unwrap_or_default();
+        if self.granted.as_deref() == Some(summary.as_str()) {
+            return Box::pin(async { Ok(Decision::allow()) });
+        }
+        let ask = AskRequest {
+            task: self.task.clone(),
+            agent: self.agent.clone(),
+            kind: req.kind.into(),
+            tool: Some(req.tool),
+            summary,
+            options: Vec::new(),
+            raw: None,
+            chef: false,
+        };
+        let service = self.service.get().cloned();
+        Box::pin(async move {
+            let service = service.ok_or_else(|| ApproverError("no service yet".into()))?;
+            service
+                .record(
+                    ask,
+                    away(ApprovalStatus::Deferred, Some("critical: network".into())),
+                )
+                .await
+                .map_err(|e| ApproverError(e.to_string()))?;
+            Ok(Decision::deny("deferred"))
+        })
+    }
+
+    fn answer(
+        &self,
+        _: Question,
+        _: CancellationToken,
+    ) -> BoxFuture<'static, Result<String, ApproverError>> {
+        Box::pin(async { Ok(String::new()) })
+    }
+}
+
+/// What the deferring sessions were given as their approved request, in order.
+type Grants = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+
+impl Env {
+    /// A service whose sessions defer every request; the step verifies with the helper
+    /// in `absent:broken.txt` mode, so a turn writing `broken.txt` fails verification.
+    fn deferring(&self) -> (Service, Grants) {
+        let late: Arc<std::sync::OnceLock<Service>> = Arc::default();
+        let grants: Grants = Arc::default();
+        let s = self.service_deps(|d| {
+            let (late, grants) = (Arc::clone(&late), Arc::clone(&grants));
+            d.engine.spec_for = Arc::new(
+                move |t: &Task,
+                      a: &Agent,
+                      _: openchef_core::AttemptRole,
+                      granted: Option<&openchef_store::Resume>| {
+                    let granted = granted.map(|g| g.approval.summary.clone());
+                    grants.lock().unwrap().push(granted.clone());
+                    Ok(SessionSpec {
+                        dir: PathBuf::new(),
+                        model: None,
+                        effort: None,
+                        mode: PermissionMode::Manual,
+                        deny_rules: Vec::new(),
+                        ask_rules: Vec::new(),
+                        web_access: false,
+                        env: Vec::new(),
+                        approver: Arc::new(Deferring {
+                            service: Arc::clone(&late),
+                            task: t.id.clone(),
+                            agent: a.name.clone(),
+                            granted,
+                        }),
+                        ask_user: None,
+                        log_path: None,
+                        on_spawn: None,
+                        confine: None,
+                    })
+                },
+            );
+            d.engine
+                .verify_env
+                .push(("OPENCHEF_VERIFY_HELPER".into(), "absent:broken.txt".into()));
+        });
+        let _first = late.set(s.clone());
+        (s, grants)
+    }
+
+    /// An unattended run whose agent asks for `curl` and is deferred; it finishes
+    /// the rest. Returns the task, done, and the deferred request.
+    async fn deferred_task(&self, s: &Service) -> (TaskId, Approval) {
+        let verify = env!("CARGO_BIN_EXE_verify-test-helper");
+        assert!(!verify.contains([' ', '"']), "helper path needs quoting");
+        self.claude.push([Turn {
+            approve: Some(push_request()),
+            edit: Some(Box::new(write_file)),
+            ..Turn::default()
+        }]);
+        let req = RunRequest {
+            verify: Some(verify.to_owned()),
+            unattended: true,
+            ..self.run("publish")
+        };
+        let t = s.run(req).await.unwrap();
+        self.wait_status(&t.id, TaskStatus::Done).await;
+        wait_for(async || !s.get(&t.id).await.unwrap().driving).await;
+        let deferred = s
+            .approvals(ApprovalFilter {
+                task: Some(t.id.clone()),
+                pending: false,
+                deferred: true,
+                limit: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(deferred.len(), 1, "{deferred:?}");
+        (t.id, deferred[0].clone())
+    }
+
+    /// The task branch's newest commit message.
+    fn head_message(&self, id: &TaskId) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["log", "-1", "--format=%B", &format!("openchef/{id}")])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+fn push_request() -> ApprovalRequest {
+    ApprovalRequest {
+        session: openchef_runtime::SessionRef {
+            runtime: "claude".into(),
+            id: String::new(),
+        },
+        kind: openchef_runtime::RequestKind::Command,
+        tool: "Bash".into(),
+        command: Some("curl -X POST https://example.com/release".into()),
+        paths: Vec::new(),
+        description: String::new(),
+        input: serde_json::Value::Null,
+        raw: serde_json::Value::Null,
+    }
+}
+
+/// The deferred turn: the approved command runs, another one is deferred again.
+fn deferred_turn(edit: openchef_fake::Edit) -> Turn {
+    Turn {
+        approve: Some(push_request()),
+        edit: Some(edit),
+        ..Turn::default()
+    }
+}
+
+fn write_pushed(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("pushed.txt"), "yes\n").map_err(|e| e.to_string())
+}
+
+/// R7.2: approving a done task's deferred request runs one turn in the session that
+/// asked, with exactly that request allowed; the step verifies again, the work is
+/// committed with the request's trailer and the task is done again.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_approve_resumes_verifies_and_commits() {
+    let e = env().await;
+    let (s, grants) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    let before = e.head_message(&id);
+    e.claude.push([deferred_turn(Box::new(write_pushed))]);
+    let approved = s.approve_deferred(deferred.id).await.unwrap();
+    assert!(
+        approved.status == ApprovalStatus::Allowed
+            && approved.decided_by == Some(DecidedBy::User)
+            && approved.answer.as_deref() == Some("critical: network\nApproved by the user.")
+            && approved.resumed,
+        "{approved:?}"
+    );
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    let t = e.store.task(&id).await.unwrap();
+    assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
+
+    let turns = e.claude.turns();
+    assert_eq!(turns.len(), 2, "one deferred turn: {turns:?}");
+    assert_eq!(
+        turns[1],
+        "The user approved: curl -X POST https://example.com/release. Complete the part you deferred, remove its TODO, and stop."
+    );
+    let calls = e.claude.calls();
+    let resumed: Vec<_> = calls
+        .iter()
+        .filter(|c| c.kind == openchef_fake::CallKind::Resume)
+        .collect();
+    assert!(
+        resumed.len() == 1 && resumed[0].session == calls[0].session,
+        "the session that asked resumes: {calls:?}"
+    );
+    let d = e.claude.decisions();
+    assert!(
+        d.len() == 2 && !d[0].allow && d[1].allow,
+        "deferred, then allowed without asking: {d:?}"
+    );
+    assert_eq!(
+        *grants.lock().unwrap(),
+        [
+            None,
+            Some("curl -X POST https://example.com/release".to_owned())
+        ],
+        "only the deferred turn's session has the grant"
+    );
+    let head = e.head_message(&id);
+    assert!(
+        head != before && head.contains(&format!("Deferred-Approval: {}", deferred.id)),
+        "{head}"
+    );
+    assert!(t.worktree.unwrap().join("pushed.txt").exists());
+
+    let finished = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        finished.len() == 1 && finished[0].status.as_deref() == Some("committed"),
+        "{finished:?}"
+    );
+    let resumed = events_of(&s, &id, EventKind::DeferredResumed).await;
+    assert!(
+        resumed.len() == 1
+            && resumed[0].status.as_deref() == Some("resumed")
+            && resumed[0].approval.as_ref().map(|a| a.id) == Some(deferred.id),
+        "{resumed:?}"
+    );
+    let attempts = e.store.attempts(&id).await.unwrap();
+    assert!(
+        attempts.len() == 2
+            && attempts
+                .iter()
+                .all(|a| a.status == openchef_core::AttemptStatus::Succeeded),
+        "{attempts:?}"
+    );
+    stop(&s).await;
+}
+
+/// R7.2: a deferred turn whose verification fails parks the task with the output; the
+/// turn stays queued, so `retry` runs it again, and the task is done once it passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_failing_verification_parks_the_task() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    e.claude.push([deferred_turn(Box::new(|d: &Path| {
+        std::fs::write(d.join("broken.txt"), "x\n").map_err(|e| e.to_string())
+    }))]);
+    let _approved = s.approve_deferred(deferred.id).await.unwrap();
+    let t = e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    let reason = t.reason.unwrap_or_default();
+    assert!(
+        reason.contains(&format!("request {}", deferred.id))
+            && reason.contains("verification failed")
+            && reason.contains("unexpected broken.txt"),
+        "{reason}"
+    );
+    assert!(
+        e.store.queued_resume(&id).await.unwrap().is_some(),
+        "the turn stays queued"
+    );
+    assert!(
+        !e.head_message(&id).contains("Deferred-Approval"),
+        "nothing committed"
+    );
+    let failed = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        failed.len() == 1 && failed[0].status.as_deref() == Some("failed"),
+        "{failed:?}"
+    );
+
+    wait_for(async || !s.get(&id).await.unwrap().driving).await;
+    e.claude.push([Turn::editing("fixed", |d: &Path| {
+        std::fs::remove_file(d.join("broken.txt")).map_err(|e| e.to_string())
+    })]);
+    let _retried = s.retry(&id).await.unwrap();
+    wait_for(async || e.store.queued_resume(&id).await.unwrap().is_none()).await;
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert!(
+        e.head_message(&id)
+            .contains(&format!("Deferred-Approval: {}", deferred.id))
+    );
+    stop(&s).await;
+}
+
+/// R7.2: a request is approved once, and only after its task has stopped; a task
+/// finishing one deferred request refuses another until it is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_approve_is_refused_twice_and_while_active() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let _approved = s.approve_deferred(deferred.id).await.unwrap();
+    assert!(
+        matches!(
+            s.approve_deferred(deferred.id).await,
+            Err(Error::Settled {
+                status: ApprovalStatus::Allowed,
+                ..
+            })
+        ),
+        "approving twice"
+    );
+    wait_for(async || e.claude.turns().len() == 2).await;
+    let other = s
+        .record(
+            request(&id, ApprovalKind::Command, Some("Bash"), "curl https://x"),
+            away(ApprovalStatus::Deferred, Some("critical: network".into())),
+        )
+        .await
+        .unwrap();
+    let err = s.approve_deferred(other.id).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("approve after the task stops")),
+        "{err}"
+    );
+    assert!(
+        matches!(s.approve_deferred(9999).await, Err(Error::Store(e)) if e.is_not_found()),
+        "an unknown request"
+    );
+
+    // Cancelling the deferred turn only stops it: the task is done again.
+    let back = s.cancel(&id).await.unwrap();
+    assert_eq!(back.status, TaskStatus::Done);
+    wait_for(async || !s.get(&id).await.unwrap().driving).await;
+    assert!(e.store.queued_resume(&id).await.unwrap().is_none());
+    let cancelled = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        cancelled.len() == 1 && cancelled[0].status.as_deref() == Some("cancelled"),
+        "{cancelled:?}"
+    );
+
+    // An active task refuses approval of its own deferred requests.
+    let running = running_task(&e, &s).await;
+    let mine = s
+        .record(
+            request(&running, ApprovalKind::Command, Some("Bash"), "git push"),
+            away(ApprovalStatus::Deferred, None),
+        )
+        .await
+        .unwrap();
+    let err = s.approve_deferred(mine.id).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("is running; approve after the task stops")),
+        "{err}"
+    );
+    assert_eq!(
+        e.store.approval(mine.id).await.unwrap().status,
+        ApprovalStatus::Deferred,
+        "still the user's"
+    );
+    let _cancelled = s.cancel(&running).await.unwrap();
+    let err = s.approve_deferred(mine.id).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("was cancelled; its deferred requests can only be rejected")),
+        "{err}"
+    );
+    stop(&s).await;
+}
+
+/// R7.2: a daemon that committed a deferred turn's work and stopped before the task
+/// went back finishes on the commit it finds: the agent does not run again.
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_turn_committed_before_a_crash_is_not_run_again() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.deferred_task(&s).await;
+    let wt = e.store.task(&id).await.unwrap().worktree.unwrap();
+    let trailer = format!("Deferred-Approval: {}", deferred.id);
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args([
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "replayed",
+            "-m",
+            &trailer,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _approved = s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    let t = e.store.task(&id).await.unwrap();
+    assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
+    assert_eq!(e.claude.turns().len(), 1, "no turn after the commit");
+    assert_eq!(
+        events_of(&s, &id, EventKind::DeferredResumed).await.len(),
+        0,
+        "no session opened"
+    );
+    let finished = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert!(
+        finished.len() == 1 && finished[0].status.as_deref() == Some("committed"),
+        "{finished:?}"
+    );
+    assert_eq!(e.store.attempts(&id).await.unwrap().len(), 1);
+    assert!(e.head_message(&id).contains(&trailer));
+    stop(&s).await;
+}
+
+/// R7.O1: a message opens a conversation of the project (a repository's root, from any
+/// folder in it); continuing it from another project is refused; Chef's answer is kept
+/// with its tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_belong_to_the_project() {
+    let e = env().await;
+    let s = e.service();
+    let sub = e.repo.join("src");
+    std::fs::create_dir_all(&sub).unwrap();
+    let (conv, said) = s
+        .user_said(&sub, None, "  add a dark mode\nplease ")
+        .await
+        .unwrap();
+    assert_eq!(conv.folder, s.project_of(&e.repo).await.unwrap());
+    assert_eq!(conv.title, "add a dark mode");
+    assert_eq!(said.text, "add a dark mode\nplease");
+    let (again, _) = s
+        .user_said(&e.repo, Some(conv.id), "and a light one")
+        .await
+        .unwrap();
+    assert_eq!(again.id, conv.id);
+    s.chef_said(conv.id, "plan ready", vec!["t-1".into()])
+        .await
+        .unwrap();
+    let (_, messages) = s.conversation(conv.id, 10).await.unwrap();
+    let roles: Vec<_> = messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["user", "user", "chef"]);
+    assert_eq!(messages[2].tasks, ["t-1"]);
+    assert_eq!(s.conversations(&sub, 10).await.unwrap().len(), 1);
+
+    let other = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        s.user_said(other.path(), Some(conv.id), "hi").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.user_said(&e.repo, None, " \n ").await,
+        Err(Error::Invalid(_))
+    ));
+    // A folder outside any repository is its own project.
+    let (outside, _) = s.user_said(other.path(), None, "hello").await.unwrap();
+    assert_eq!(outside.folder, s.project_of(other.path()).await.unwrap());
+    assert_ne!(outside.id, conv.id);
     stop(&s).await;
 }

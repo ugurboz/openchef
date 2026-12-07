@@ -437,6 +437,34 @@ async fn context_timeout_interrupts_turn() {
     s.close().await.unwrap();
 }
 
+/// A deadline that fires while `turn/start` is in flight: Codex has started the turn,
+/// so OpenChef interrupts it by its id and the turn ends as a timeout (#206).
+#[tokio::test(flavor = "multi_thread")]
+async fn deadline_during_turn_start_interrupts_the_started_turn() {
+    let h = harness("slowstart");
+    let mut s = h.open().await;
+    let cancel = CancellationToken::new();
+    let gate = async {
+        let deadline = Instant::now() + DRAIN;
+        while h.requests("turn/start").is_empty() {
+            assert!(Instant::now() < deadline, "turn/start was not sent");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cancel.cancel();
+        std::fs::write(h.log.with_extension("gate"), "").unwrap();
+    };
+    let (started, ()) = tokio::join!(s.turn(TurnInput::text("x"), cancel.clone()), gate);
+    let mut rx = started.unwrap();
+    assert_eq!(
+        failed(terminal(&drain(&mut rx).await)).kind,
+        FailureKind::Timeout
+    );
+    let interrupts = h.requests("turn/interrupt");
+    assert_eq!(interrupts.len(), 1, "{interrupts:?}");
+    assert_eq!(interrupts[0]["turnId"], "turn-1");
+    s.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn second_turn_while_running() {
     let h = harness("hang");
@@ -568,6 +596,19 @@ async fn stale_notifications_are_ignored() {
         );
         s.close().await.unwrap();
     }
+}
+
+/// #203: a previous turn's `turn/started` and `turn/completed` that arrive after it
+/// ended, while the next turn's id is still unknown, belong to no turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_start_of_the_previous_turn_is_not_adopted() {
+    let h = harness("latestart");
+    let mut s = h.open().await;
+    for i in 0..3 {
+        let r = completed(&turn(&mut s, TurnInput::text("x")).await.0);
+        assert_eq!(r.final_text, "Hello", "turn {i}");
+    }
+    s.close().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

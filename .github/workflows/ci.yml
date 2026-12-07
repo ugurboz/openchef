@@ -21,34 +21,75 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # A pull request that changes only documentation (docs/ and Markdown files) still
+  # passes through every required check, but their steps are skipped, so it merges in a
+  # minute instead of waiting for the Rust build. Code never reads these files.
+  scope:
+    name: Scope
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Code or documentation only
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --quiet --depth=1 origin "$BASE"
+          changed=$(git diff --name-only "$BASE" HEAD)
+          echo "$changed"
+          if echo "$changed" | grep -qvE '^docs/|\.md$' || echo "$changed" | grep -qE '^testdata/'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "documentation only: the Rust steps are skipped"
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: Lint
+    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.code == 'true'
       - name: Toolchain (from rust-toolchain.toml)
+        if: needs.scope.outputs.code == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.scope.outputs.code == 'true'
       - name: Format
+        if: needs.scope.outputs.code == 'true'
         run: cargo fmt --all --check
       - name: Clippy
+        if: needs.scope.outputs.code == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Docs
+        if: needs.scope.outputs.code == 'true'
         run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
   deny:
     name: Dependencies
+    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.code == 'true'
       - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        if: needs.scope.outputs.code == 'true'
         with:
           command: check
 
   test:
     name: Test (${{ matrix.os }})
+    needs: scope
     strategy:
       fail-fast: false
       matrix:
@@ -56,15 +97,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.code == 'true'
       - name: Toolchain (from rust-toolchain.toml)
+        if: needs.scope.outputs.code == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.scope.outputs.code == 'true'
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        if: needs.scope.outputs.code == 'true'
         with:
           tool: cargo-nextest
       - name: Build
+        if: needs.scope.outputs.code == 'true'
         run: cargo build --workspace --all-targets --locked
       - name: Test
+        if: needs.scope.outputs.code == 'true'
         run: cargo nextest run --workspace --profile ci --locked
       - name: Doc tests
+        if: needs.scope.outputs.code == 'true'
         run: cargo test --workspace --doc --locked

@@ -7,20 +7,27 @@
 
 mod approvals;
 mod attempts;
+mod audit;
+mod chat;
+mod chef;
 mod db;
 mod debate;
 mod error;
 mod findings;
 mod migrate;
 mod quota;
+mod resume;
 mod sql;
 mod tasks;
 
 pub use approvals::{ApprovalFilter, NewApproval};
 pub use attempts::{NewAttempt, NewSession};
+pub use chat::{ConversationRow, MessageRow, Role};
+pub use chef::{ChefActionRow, ChefMove};
 pub use db::{Clock, OpenOptions, Store};
 pub use error::Error;
 pub use findings::FindingRow;
 pub use migrate::Migration;
 pub use quota::{ObservationRow, Spend};
-pub use tasks::{StepChange, TaskChange, TaskFilter};
+pub use resume::{Resume, ResumeEnd};
+pub use tasks::{FolderRow, StepChange, TaskChange, TaskFilter};

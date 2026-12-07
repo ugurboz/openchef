@@ -10,7 +10,8 @@ use crate::cli::ApprovalsArgs;
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, report};
 use crate::exit;
 use crate::output::table;
-use crate::render::{first_line, since, what};
+use crate::render::{since, what};
+use openchef_core::text::first_line;
 
 async fn dial(paths: &Paths) -> anyhow::Result<openchef_api::Client> {
     Ok(openchef_api::Client::dial(&paths.socket, CLIENT_NAME).await?)
@@ -26,6 +27,7 @@ pub(crate) fn list(
         let params = ApprovalListParams {
             task: args.task.clone(),
             all: args.all,
+            deferred: false,
             limit: Some(args.limit),
         };
         let result = c.approvals(&params).await;
@@ -65,6 +67,97 @@ pub(crate) fn list(
     })
 }
 
+/// `openchef deferred`: what unattended tasks deferred, or `approve <id>` (R7.2) or
+/// `reject <id>` one (D-044).
+pub(crate) fn deferred(
+    out: &mut dyn Write,
+    paths: &Paths,
+    args: &crate::cli::DeferredArgs,
+) -> anyhow::Result<i32> {
+    if let Some(crate::cli::DeferredAction::Approve { id }) = &args.action {
+        let id = parse_id(id)?;
+        return client_runtime()?.block_on(async {
+            let c = dial(paths).await?;
+            let result = c
+                .approve_deferred(&openchef_api::ApproveDeferredParams { id })
+                .await;
+            c.close();
+            let a = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+            report(
+                out,
+                args.json,
+                &a,
+                &format!(
+                    "request {} approved; task {} finishes it (openchef logs -f {})",
+                    a.id, a.task_id, a.task_id
+                ),
+            )?;
+            Ok(exit::OK)
+        });
+    }
+    if let Some(crate::cli::DeferredAction::Reject { id, reason }) = &args.action {
+        let id = parse_id(id)?;
+        let reason = (!reason.is_empty()).then(|| reason.join(" "));
+        return client_runtime()?.block_on(async {
+            let c = dial(paths).await?;
+            let result = c
+                .reject_deferred(&openchef_api::RejectDeferredParams { id, reason })
+                .await;
+            c.close();
+            let a = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+            report(
+                out,
+                args.json,
+                &a,
+                &format!("request {} {}", a.id, a.status),
+            )?;
+            Ok(exit::OK)
+        });
+    }
+    client_runtime()?.block_on(async {
+        let c = dial(paths).await?;
+        let params = ApprovalListParams {
+            task: args.task.clone(),
+            all: false,
+            deferred: true,
+            limit: None,
+        };
+        let result = c.approvals(&params).await;
+        c.close();
+        let list = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+        if args.json {
+            report(out, true, &list, "")?;
+            return Ok(exit::OK);
+        }
+        if list.is_empty() {
+            writeln!(out, "nothing was deferred")?;
+            return Ok(exit::OK);
+        }
+        let now = OffsetDateTime::now_utc();
+        let mut rows = vec![
+            ["ID", "TASK", "AGENT", "DEFERRED", "REQUEST", "WHY"]
+                .map(str::to_owned)
+                .to_vec(),
+        ];
+        for a in &list {
+            rows.push(vec![
+                a.id.to_string(),
+                a.task_id.to_string(),
+                a.agent.clone(),
+                since(a.created_at, now),
+                first_line(&what(a), 50),
+                first_line(a.answer.as_deref().unwrap_or(""), 50),
+            ]);
+        }
+        out.write_all(table(&rows).as_bytes())?;
+        writeln!(
+            out,
+            "\napprove one once its task has stopped: openchef deferred approve <id>\nreject one: openchef deferred reject <id> [reason]"
+        )?;
+        Ok(exit::OK)
+    })
+}
+
 /// A request id as typed: `12` or `#12`.
 fn parse_id(raw: &str) -> anyhow::Result<i64> {
     match raw.trim_start_matches('#').parse::<i64>() {
@@ -85,7 +178,14 @@ pub(crate) fn decide(
     let text = (!words.is_empty()).then(|| words.join(" "));
     client_runtime()?.block_on(async {
         let c = dial(paths).await?;
-        let result = c.decide(&DecideParams { id, verdict, text }).await;
+        let result = c
+            .decide(&DecideParams {
+                id,
+                verdict,
+                text,
+                remember: None,
+            })
+            .await;
         c.close();
         let a = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
         report(out, json, &a, &format!("request {} {}", a.id, a.status))?;

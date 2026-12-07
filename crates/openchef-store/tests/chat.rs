@@ -1,0 +1,138 @@
+//! Conversations and messages (R7.O1, D-059).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::wildcard_enum_match_arm
+)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use openchef_store::{Error, OpenOptions, Role, Store};
+use time::OffsetDateTime;
+
+/// A clock that moves one second per reading, so `updated_at` orders.
+async fn store(dir: &tempfile::TempDir) -> Store {
+    let tick = Arc::new(AtomicI64::new(1_700_000_000));
+    Store::open_with(
+        &dir.path().join("state.db"),
+        OpenOptions {
+            migrations: None,
+            clock: Some(Arc::new(move || {
+                OffsetDateTime::from_unix_timestamp(tick.fetch_add(1, Ordering::SeqCst)).unwrap()
+            })),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn messages_are_kept_in_order_with_their_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let c = s
+        .create_conversation(Path::new("/p/a"), "fix the login")
+        .await
+        .unwrap();
+    s.add_message(c.id, Role::User, "fix the login", vec![])
+        .await
+        .unwrap();
+    let said = s
+        .add_message(c.id, Role::Chef, "plan ready", vec!["t-1".into()])
+        .await
+        .unwrap();
+    let all = s.messages(c.id, 100).await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].role, Role::User);
+    assert_eq!(all[1], said);
+    assert_eq!(all[1].tasks, vec!["t-1".to_owned()]);
+    // The newest messages, still oldest first.
+    let last = s.messages(c.id, 1).await.unwrap();
+    assert_eq!(last, vec![said]);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn conversations_list_per_folder_last_spoken_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let first = s
+        .create_conversation(Path::new("/p/a"), "one")
+        .await
+        .unwrap();
+    let second = s
+        .create_conversation(Path::new("/p/a"), "two")
+        .await
+        .unwrap();
+    let _other = s
+        .create_conversation(Path::new("/p/b"), "elsewhere")
+        .await
+        .unwrap();
+    s.add_message(first.id, Role::User, "again", vec![])
+        .await
+        .unwrap();
+    let ids: Vec<i64> = s
+        .conversations(Path::new("/p/a"), 10)
+        .await
+        .unwrap()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, vec![first.id, second.id]);
+    assert_eq!(
+        s.conversations(Path::new("/p/a"), 1).await.unwrap().len(),
+        1
+    );
+    assert_eq!(s.conversation(second.id).await.unwrap(), second);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unknown_conversation_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    assert!(matches!(s.conversation(42).await, Err(Error::NotFound(_))));
+    assert!(matches!(
+        s.add_message(42, Role::User, "hi", vec![]).await,
+        Err(Error::NotFound(_))
+    ));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_is_presented_by_chefs_latest_message_about_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let c = s
+        .create_conversation(Path::new("/p/a"), "plan")
+        .await
+        .unwrap();
+    assert_eq!(s.presented("t-1").await.unwrap(), None);
+    s.add_message(c.id, Role::Chef, "first plan", vec!["t-1".into()])
+        .await
+        .unwrap();
+    // A user message naming the task is not a presentation.
+    s.add_message(c.id, Role::User, "ok", vec!["t-1".into()])
+        .await
+        .unwrap();
+    let second = s
+        .add_message(
+            c.id,
+            Role::Chef,
+            "revised plan",
+            vec!["t-2".into(), "t-1".into()],
+        )
+        .await
+        .unwrap();
+    s.add_message(c.id, Role::Chef, "other task", vec!["t-10".into()])
+        .await
+        .unwrap();
+    assert_eq!(s.presented("t-1").await.unwrap(), Some(second.clone()));
+    assert_eq!(s.message(second.id).await.unwrap(), second);
+    assert!(matches!(s.message(999).await, Err(Error::NotFound(_))));
+    s.close().await.unwrap();
+}

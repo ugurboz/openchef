@@ -1,0 +1,20 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&live(), 100, 16)"
+---
+ ◉ OpenChef                                                                     ● 1 task · 0 agents
+ task aaaaaaaaa1                                                │ Quota
+● running  pipeline, team, high importance                      │
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                      │ Tasks
+add rate limiting                                               │ ● aaaaaaaaa1 add rate limiting
+▸ Step 2: two                                                   │ ✓ bbbbbbbbb2 older but finished
+  ● Bash  cargo test                                            │ Stage tree · aaaaaaaaa1
+  All tests pass.                                               │                 ○
+  Done                                                          │         ╭───────┴───────╮
+                                                                │         ●               ○
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
+ ◉ Chef — · grid · 0 agents

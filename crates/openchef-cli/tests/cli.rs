@@ -85,6 +85,11 @@ fn fake_env(installed: &[&'static str], logged_in: &[&'static str]) -> Env {
             cwd: None,
             mcp_stdio: None,
             sandbox: Some(std::sync::Arc::new(|| Ok("test sandbox".to_owned()))),
+            awake: Some(std::sync::Arc::new(|| openchef_procs::AwakeCheck {
+                available: true,
+                mechanism: "test keep-awake".to_owned(),
+                still_sleeps: vec!["closing the lid".to_owned()],
+            })),
         },
         paths,
         _dir: dir,
@@ -221,6 +226,35 @@ fn init_refuses_overwrite_unless_forced() {
     );
 }
 
+/// #206: an existing configuration is refused before any question is asked.
+#[test]
+fn init_refuses_overwrite_before_asking() {
+    let mut env = fake_env(&["claude"], &["claude"]);
+    assert_eq!(run_with(&env, &["init"]).0, exit::OK);
+    env.deps.interactive = true;
+    let (code, out, err) = run_with(&env, &["init"]);
+    assert_eq!(code, exit::FAILURE);
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(out, "", "nothing asked");
+}
+
+/// D-056: init asks how agents ask; "never" allows every tool in the user's settings,
+/// "ask" (the default without a terminal) leaves them alone.
+#[test]
+fn init_offers_never_asking() {
+    let env = fake_env(&["claude"], &["claude"]);
+    let (code, out, _) = run_with(&env, &["init"]);
+    assert_eq!(code, exit::OK);
+    assert!(out.contains("Approvals: ask"), "{out}");
+    assert!(!env.paths.settings.exists(), "ask writes no settings");
+    let (code, out, _) = run_with(&env, &["init", "--force", "--approvals", "never"]);
+    assert_eq!(code, exit::OK);
+    assert!(out.contains("Approvals: never ask"), "{out}");
+    let policy = openchef_permissions::load(Some(&env.paths.settings), None).unwrap();
+    let allowed: Vec<&str> = policy.allow.iter().map(|r| r.raw.as_str()).collect();
+    assert_eq!(allowed, openchef_permissions::remember::EVERYTHING);
+}
+
 #[test]
 fn init_dry_run_writes_nothing() {
     let env = fake_env(&["claude"], &["claude"]);
@@ -228,6 +262,53 @@ fn init_dry_run_writes_nothing() {
     assert_eq!(code, exit::OK);
     assert!(out.contains("[pools.claude]"), "{out}");
     assert!(!env.paths.config.exists(), "dry run wrote a file");
+}
+
+/// R7.5: init recommends the sandbox for unattended work and writes an `[unattended]`
+/// table whose commented examples parse once uncommented.
+#[test]
+fn init_recommends_the_sandbox_and_writes_unattended_examples() {
+    let env = fake_env(&["claude"], &["claude"]);
+    let (code, out, err) = run_with(&env, &["init"]);
+    assert_eq!(code, exit::OK, "{out}{err}");
+    assert!(out.contains("--unattended --sandbox"), "{out}");
+    let text = std::fs::read_to_string(&env.paths.config).unwrap();
+    assert!(
+        text.contains(
+            "
+[unattended]
+"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("# routine  = [\"Bash(make *)\""), "{text}");
+    let cfg = Config::load(&env.paths.config).unwrap();
+    assert!(cfg.unattended.routine.is_empty() && cfg.unattended.critical.is_empty());
+    let uncommented = text
+        .replace("# routine  = ", "routine  = ")
+        .replace("# critical = ", "critical = ");
+    let cfg = Config::parse(&uncommented).unwrap();
+    assert_eq!(cfg.unattended.routine, ["Bash(make *)", "Bash(npm run *)"]);
+    assert_eq!(cfg.unattended.critical, ["Bash(docker *)"]);
+}
+
+/// D-049: `--dir` picks the TUI's folder only; with another command it is refused,
+/// not ignored (the task would run in the current directory instead).
+#[test]
+fn dir_is_only_for_the_tui() {
+    let env = fake_env(&[], &[]);
+    for args in [
+        &["--dir", ".", "version"][..],
+        &["--dir", ".", "status"],
+        &["--continue", "status"],
+    ] {
+        let (code, _, err) = run_with(&env, args);
+        assert_eq!(code, exit::FAILURE, "{args:?}");
+        assert!(
+            err.contains("--dir and --continue only set how the TUI starts"),
+            "{args:?}: {err}"
+        );
+    }
 }
 
 #[test]
@@ -292,9 +373,9 @@ fn version() {
 #[test]
 fn pending_and_unknown_commands() {
     let env = fake_env(&[], &[]);
-    let (code, _, err) = run_with(&env, &["report"]);
+    let (code, _, err) = run_with(&env, &["attach"]);
     assert_eq!(code, exit::USAGE);
-    assert!(err.contains("not implemented yet (R7)"), "{err}");
+    assert!(err.contains("not implemented yet (R3)"), "{err}");
     let (code, _, err) = run_with(&env, &["frobnicate"]);
     assert_eq!(code, exit::USAGE);
     assert!(err.contains("unknown command"), "{err}");

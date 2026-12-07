@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 use super::args::{Launch, ask_user_tool, build_args, mcp_config_json, mode_and_tools};
 use super::protocol::{
     CanUseTool, ControlResponse, Envelope, ResultMessage, STRUCTURED_OUTPUT_TOOL, blocks,
-    control_request, error_response, permission_response, quota_signal, signature, text_delta,
-    tool_result_text, user_message,
+    context_of, control_request, error_response, permission_response, quota_signal, signature,
+    text_delta, tool_result_text, user_message,
 };
 use super::{ClaudeOptions, NAME};
 use crate::rawlog::{Dir, RawLog};
@@ -106,6 +106,8 @@ pub(crate) struct TurnState {
     tools: HashSet<String>,
     skip: HashSet<String>,
     done: CancellationToken,
+    /// The context at the turn's last model call (`context_of`).
+    context: Option<u64>,
 }
 
 pub(crate) struct Actor {
@@ -113,9 +115,8 @@ pub(crate) struct Actor {
     spec: SessionSpec,
     log: RawLog,
     session: SessionRef,
-    mcp_config: Option<PathBuf>,
-    /// Holds the MCP config; removed on shutdown, before close returns.
-    tmp: Option<tempfile::TempDir>,
+    /// The MCP config; removed on shutdown, before close returns.
+    mcp_config: Option<McpFile>,
     internal_tx: mpsc::UnboundedSender<Internal>,
     internal_rx: mpsc::UnboundedReceiver<Internal>,
     generations: HashMap<u64, Generation>,
@@ -138,7 +139,7 @@ pub(crate) struct Actor {
 /// The handle the engine holds.
 pub struct ClaudeSession {
     session: SessionRef,
-    tx: mpsc::UnboundedSender<Cmd>,
+    tx: mpsc::Sender<Cmd>,
 }
 
 impl std::fmt::Debug for ClaudeSession {
@@ -171,18 +172,11 @@ impl ClaudeSession {
             resume,
         );
         if let Some(server) = actor.spec.ask_user.clone() {
-            let tmp = tempfile::Builder::new()
-                .prefix("openchef-claude-")
-                .tempdir()
-                .map_err(|e| start_error(format!("temp dir: {e}")))?;
-            let path = tmp.path().join("mcp.json");
-            std::fs::write(&path, mcp_config_json(&server))
-                .map_err(|e| start_error(format!("write mcp config: {e}")))?;
-            actor.mcp_config = Some(path);
-            actor.tmp = Some(tmp);
+            let path = mcp_dir(&actor.spec)?.join(format!("mcp-{}.json", actor.session.id));
+            actor.mcp_config = Some(McpFile::write(path, &mcp_config_json(&server))?);
         }
         actor.spawn(None, false).await?;
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
         drop(tokio::spawn(actor.run(rx)));
         Ok(Self { session, tx })
@@ -204,6 +198,7 @@ impl ClaudeSession {
                 cancel,
                 reply,
             })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
@@ -212,16 +207,84 @@ impl ClaudeSession {
         let (reply, result) = oneshot::channel();
         self.tx
             .send(Cmd::Interrupt { reply })
+            .await
             .map_err(|_| Error::SessionClosed)?;
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
     pub(crate) async fn close(self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
-        if self.tx.send(Cmd::Close { reply }).is_err() {
+        if self.tx.send(Cmd::Close { reply }).await.is_err() {
             return Ok(()); // the actor is already gone
         }
         result.await.unwrap_or(Ok(()))
+    }
+}
+
+/// The directory for the session's MCP config, which holds a daemon token (Chef's, or
+/// the task's ask-only one), so only this session may read it. A confined CLI reads it
+/// inside its sandbox: the sandbox's private `TMPDIR`. Otherwise OpenChef's private
+/// session directory, beside the raw log; never the shared system temp directory.
+fn mcp_dir(spec: &SessionSpec) -> Result<PathBuf, Error> {
+    let dir = if spec.confine.is_some() {
+        spec.env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "TMPDIR")
+            .map(|(_, v)| PathBuf::from(v))
+    } else {
+        spec.log_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf)
+    };
+    dir.ok_or_else(|| {
+        start_error(
+            "no private directory for the MCP config (a log path, or TMPDIR when confined)"
+                .to_owned(),
+        )
+    })
+}
+
+/// The MCP config file: owner-only on Unix, removed when the session ends.
+struct McpFile(PathBuf);
+
+impl McpFile {
+    fn write(path: PathBuf, content: &str) -> Result<Self, Error> {
+        let fail = |e: std::io::Error| start_error(format!("write {}: {e}", path.display()));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        // A file left by a crashed run of the same session may have other permissions:
+        // replace it rather than reuse it.
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
+            Ok(()) | Err(_) => {}
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path).map_err(fail)?;
+        std::io::Write::write_all(&mut file, content.as_bytes()).map_err(fail)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    /// Removes the file now, to report a failure; `Drop` then finds nothing to do.
+    fn remove(self) -> std::io::Result<()> {
+        std::fs::remove_file(&self.0)
+    }
+}
+
+impl Drop for McpFile {
+    fn drop(&mut self) {
+        // The actor ended without shutdown (a panic, a dropped runtime): there is no
+        // one left to report to, and a missing file is the goal.
+        std::fs::remove_file(&self.0).ok();
     }
 }
 
@@ -247,7 +310,6 @@ impl Actor {
             log,
             session,
             mcp_config: None,
-            tmp: None,
             internal_tx,
             internal_rx,
             generations: HashMap::new(),
@@ -266,7 +328,7 @@ impl Actor {
         }
     }
 
-    async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>) {
         loop {
             tokio::select! {
                 biased;
@@ -377,7 +439,7 @@ impl Actor {
         let mcp = self
             .mcp_config
             .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
+            .map(|f| f.path().to_string_lossy().into_owned());
         let args = build_args(
             &self.spec,
             &Launch {
@@ -388,7 +450,7 @@ impl Actor {
             },
         );
         let spec = Spec {
-            program: self.options.binary.clone(),
+            program: crate::program::start_program(super::NAME, &self.options.binary)?,
             args: self
                 .options
                 .prefix_args
@@ -662,6 +724,7 @@ impl Actor {
             tools: HashSet::new(),
             skip: HashSet::new(),
             done: done.clone(),
+            context: None,
         };
         if let Some(q) = &self.quota {
             state.tx.emit(EventBody::Quota(q.clone())); // the latest known signal opens the turn
@@ -768,6 +831,8 @@ impl Actor {
         let mut result = Ok(());
         if let Some(current) = self.current {
             let deadline = Instant::now() + close_wait;
+            // Slow output after a kill is not a failure (busy Windows hosts): the reaping
+            // below is what guarantees nothing outlives close.
             if !self
                 .wait_until(deadline, |a| {
                     a.generations.get(&current).is_none_or(|g| g.done)
@@ -775,7 +840,6 @@ impl Actor {
                 .await
             {
                 self.kill(current);
-                result = Err(start_error("process output did not close".to_owned()));
             }
         }
         // Output closing is not the process being gone: wait until every generation is
@@ -797,11 +861,11 @@ impl Actor {
             "session closed",
         )));
         self.life.cancel();
-        if let Some(tmp) = self.tmp.take()
-            && let Err(e) = tmp.close()
+        if let Some(file) = self.mcp_config.take()
+            && let Err(e) = file.remove()
         {
             self.log
-                .note(Dir::Note, &format!("claude: remove temp dir: {e}"));
+                .note(Dir::Note, &format!("claude: remove mcp config: {e}"));
         }
         if let Some(e) = self.log.error() {
             result = result.and(Err(start_error(format!("raw log: {e}"))));
@@ -917,6 +981,9 @@ impl Actor {
         let Some(t) = self.active(generation) else {
             return;
         };
+        if let Some(n) = context_of(message) {
+            t.context = Some(n);
+        }
         for b in blocks(message) {
             if b.kind != "tool_use" || b.id.is_empty() {
                 continue;
@@ -983,7 +1050,10 @@ impl Actor {
             );
         }
         let stop = self.turn.as_ref().and_then(|t| t.stop);
-        let body = r.outcome(stop, self.quota.as_ref());
+        let mut body = r.outcome(stop, self.quota.as_ref());
+        if let EventBody::TurnCompleted(done) = &mut body {
+            done.context_tokens = self.turn.as_ref().and_then(|t| t.context);
+        }
         self.end_turn(body);
     }
 
@@ -1017,6 +1087,7 @@ impl Actor {
             tools: HashSet::new(),
             skip: HashSet::new(),
             done: CancellationToken::new(),
+            context: None,
         });
         rx
     }

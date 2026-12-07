@@ -20,7 +20,12 @@ time.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 tokio-util.workspace = true
 
+# AF_UNIX on Windows for the daemon socket (R3.3): std and tokio have none there.
+[target.'cfg(windows)'.dependencies]
+uds_windows.workspace = true
+
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 
 [lints]

@@ -8,15 +8,22 @@
 mod commit;
 mod git;
 mod integrate;
+mod shadow;
+mod size;
 #[cfg(test)]
 mod tests;
 mod worktree;
 
 use std::path::PathBuf;
 
-pub use commit::{StepCommit, TRAILER_AGENT, TRAILER_POOL, TRAILER_STEP, TRAILER_TASK};
-pub use git::Repo;
-pub use integrate::{Merged, Rebased};
+pub use commit::{
+    StepCommit, TRAILER_AGENT, TRAILER_DEFERRED, TRAILER_POOL, TRAILER_STEP, TRAILER_TASK,
+};
+pub use git::{GitDirs, Repo, linked_git_dirs};
+pub use integrate::{FileChange, Merged, Rebased};
+pub use shadow::{
+    DEFAULT_EXCLUDES, MAX_BYTES, MAX_FILES, Tracked, is_root, open_folder, track_folder,
+};
 pub use worktree::Worktree;
 
 /// The per-worktree directory OpenChef owns (patches, scratch files). Its contents
@@ -56,6 +63,9 @@ pub enum Error {
     /// The caller passed something unusable.
     #[error("gitws: {0}")]
     Invalid(String),
+    /// The caller cancelled a long operation (a folder's size scan or baseline).
+    #[error("gitws: cancelled")]
+    Cancelled,
     /// A file system or process operation failed.
     #[error("gitws: {context}: {source}")]
     Io {

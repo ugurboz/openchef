@@ -98,11 +98,41 @@ fn grants(policy: &Policy) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Error> {
             )));
         }
     }
+    let mut writable = Vec::new();
+    for p in rw {
+        split(p, &policy.protected, &mut ro, &mut writable);
+    }
     let exists = |p: &PathBuf| p.exists();
     Ok((
         ro.into_iter().filter(exists).collect(),
-        rw.into_iter().filter(exists).collect(),
+        writable.into_iter().filter(exists).collect(),
     ))
+}
+
+/// Grants `p` read-write, unless it is or holds a protected path. Landlock cannot deny
+/// a path inside a granted one, so a directory holding a protected path is only
+/// readable, and each of its entries is granted on its own (the same way down to the
+/// protected path, which stays read-only). The cost: no new entry can be made in such
+/// a directory itself, only inside its writable entries. Symbolic links among the
+/// entries are not followed: Landlock would grant their target.
+fn split(p: PathBuf, protected: &[PathBuf], ro: &mut Vec<PathBuf>, rw: &mut Vec<PathBuf>) {
+    if protected.iter().any(|q| p.starts_with(q)) {
+        ro.push(p);
+        return;
+    }
+    if !protected.iter().any(|q| q.starts_with(&p)) {
+        rw.push(p);
+        return;
+    }
+    // An unreadable directory is left out (nothing in it is granted): fail closed.
+    let entries: Vec<std::fs::DirEntry> =
+        std::fs::read_dir(&p).map_or_else(|_| Vec::new(), |d| d.filter_map(Result::ok).collect());
+    ro.push(p);
+    for e in entries {
+        if e.file_type().is_ok_and(|t| !t.is_symlink()) {
+            split(e.path(), protected, ro, rw);
+        }
+    }
 }
 
 fn landlock(policy: &Policy) -> Result<RulesetStatus, Error> {
@@ -150,23 +180,8 @@ fn seccomp() -> Result<(), Error> {
     seccompiler::apply_filter(&program).map_err(|e| fail(&e))
 }
 
-/// Parses `--policy <json> -- CMD…`.
-fn parse(args: &[OsString]) -> Result<(Policy, &[OsString]), Error> {
-    let usage = || Error::Helper("usage: __sandbox --policy <json> -- CMD [ARGS]...".into());
-    let [flag, json, dashes, cmd @ ..] = args else {
-        return Err(usage());
-    };
-    if flag != "--policy" || dashes != "--" || cmd.is_empty() {
-        return Err(usage());
-    }
-    let json = json.to_str().ok_or_else(usage)?;
-    let policy: Policy =
-        serde_json::from_str(json).map_err(|e| Error::Helper(format!("policy: {e}")))?;
-    Ok((policy.canonical()?, cmd))
-}
-
 pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, Error> {
-    let (policy, cmd) = parse(args)?;
+    let (policy, cmd) = crate::helper::parse(args)?;
     match landlock(&policy)? {
         RulesetStatus::FullyEnforced | RulesetStatus::PartiallyEnforced => {}
         // Fail closed: never run a command the kernel does not confine.
@@ -186,10 +201,7 @@ pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, 
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-    use std::path::PathBuf;
-
-    use super::{grants, parse};
+    use super::grants;
     use crate::Policy;
 
     #[test]
@@ -201,6 +213,7 @@ mod tests {
             writable: vec![home.clone()],
             readable: Vec::new(),
             private: vec![home.join(".openchef/state.db")],
+            protected: Vec::new(),
         };
         assert!(
             grants(&p).is_err(),
@@ -215,21 +228,41 @@ mod tests {
         assert!(rw.contains(&home.join("ws")));
     }
 
+    /// A writable directory holding a protected path is split: the directory and the
+    /// protected path are only readable, every other entry is writable.
     #[test]
-    fn helper_arguments() {
-        let json = serde_json::to_string(&Policy {
-            home: "/h".into(),
+    fn protected_paths_split_their_directory() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = std::fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        let state = home.join(".claude");
+        for d in ["projects", "plugins/cache"] {
+            std::fs::create_dir_all(state.join(d)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        for f in ["settings.json", "history.jsonl"] {
+            std::fs::write(state.join(f), "x").unwrap_or_else(|e| panic!("{e}"));
+        }
+        std::os::unix::fs::symlink(&home, state.join("link")).unwrap_or_else(|e| panic!("{e}"));
+        let p = Policy {
+            home: home.clone(),
+            writable: vec![state.clone()],
+            protected: vec![state.join("settings.json"), state.join("plugins")],
             ..Policy::default()
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
-        let args: Vec<OsString> = ["--policy", &json, "--", "/bin/true", "x"]
-            .iter()
-            .map(OsString::from)
-            .collect();
-        let (policy, cmd) = parse(&args).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(policy.home, PathBuf::from("/h"));
-        assert_eq!(cmd, [OsString::from("/bin/true"), OsString::from("x")]);
-        assert!(parse(&args[..3]).is_err(), "no command");
-        assert!(parse(&[OsString::from("--x")]).is_err());
+        };
+        let (ro, rw) = grants(&p).unwrap_or_else(|e| panic!("{e}"));
+        assert!(ro.contains(&state) && !rw.contains(&state), "{rw:?}");
+        assert!(rw.contains(&state.join("projects")));
+        assert!(rw.contains(&state.join("history.jsonl")));
+        for kept in [state.join("settings.json"), state.join("plugins")] {
+            assert!(ro.contains(&kept), "{} not readable", kept.display());
+            assert!(
+                !rw.iter().any(|w| kept.starts_with(w)),
+                "{} writable",
+                kept.display()
+            );
+        }
+        assert!(
+            !rw.contains(&state.join("link")),
+            "a link's target was granted"
+        );
     }
 }

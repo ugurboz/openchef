@@ -1,0 +1,2696 @@
+//! D-043: the TUI's behaviour as plain data: messages in, state and daemon calls out,
+//! and the screens as `TestBackend` snapshots.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::wildcard_enum_match_arm
+)]
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use openchef_api::{TaskDetail, TaskWire};
+use openchef_core::TaskId;
+use openchef_engine::{Event, EventKind};
+use openchef_tui::{App, Cmd, Focus, Link, Msg};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
+
+const A: &str = "aaaaaaaaa1";
+const B: &str = "bbbbbbbbb2";
+
+fn task(id: &str, status: &str, created: &str, prompt: &str) -> TaskWire {
+    serde_json::from_value(json!({
+        "id": id, "kind": "pipeline", "mode": "team", "importance": "high", "status": status,
+        "prompt": prompt, "repo": "/r", "permissionMode": "manual",
+        "createdAt": created, "updatedAt": created
+    }))
+    .unwrap()
+}
+
+fn detail(id: &str) -> TaskDetail {
+    serde_json::from_value(json!({
+        "task": serde_json::to_value(task(id, "running", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
+        "steps": [{"index": 1, "title": "one", "status": "verified", "retries": 0},
+                  {"index": 2, "title": "two", "status": "running", "retries": 0}],
+        "attempts": [], "debate_turns": 2, "debate_budget": 8, "driving": true
+    }))
+    .unwrap()
+}
+
+fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ev(id: &str, kind: EventKind) -> Event {
+    Event::new(
+        &id.parse::<TaskId>().unwrap(),
+        time::OffsetDateTime::UNIX_EPOCH,
+        kind,
+    )
+}
+
+fn notice(id: &str, text: &str) -> Event {
+    let mut e = ev(id, EventKind::Notice);
+    e.message = Some(text.into());
+    e
+}
+
+/// An app connected to a daemon with two tasks, the task list focused.
+fn connected() -> App {
+    let mut app = App::default();
+    assert_eq!(
+        app.update(Msg::Connected),
+        [
+            Cmd::RefreshTasks,
+            Cmd::RefreshApprovals,
+            Cmd::Quota,
+            Cmd::Chef,
+            Cmd::WatchApprovals(String::new())
+        ],
+        "D-068: the TUI shows its folder's requests"
+    );
+    assert_eq!(
+        app.update(Msg::Tasks(vec![
+            task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
+            task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting"),
+        ])),
+        [Cmd::Watch(A.into()), Cmd::Get(A.into())],
+        "the running task is followed for the centre"
+    );
+    assert_eq!(app.focus, Focus::Input, "the input has the keys at start");
+    app.update(key(KeyCode::Tab));
+    assert_eq!(app.focus, Focus::List);
+    app
+}
+
+#[test]
+fn unfinished_tasks_come_first_and_the_selection_is_kept() {
+    let mut app = connected();
+    assert_eq!(app.tasks[0].id, A, "running before done");
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.selected_task().unwrap().id, B);
+    app.update(Msg::Tasks(vec![
+        task(B, "done", "2026-11-30T09:00:00Z", "x"),
+        task(A, "running", "2026-11-30T08:00:00Z", "x"),
+        task("ccccccccc3", "running", "2026-11-30T11:00:00Z", "new"),
+    ]));
+    assert_eq!(
+        app.selected_task().unwrap().id,
+        B,
+        "a refresh keeps the selection"
+    );
+    app.update(key(KeyCode::Char('j')));
+    assert_eq!(
+        app.selected_task().unwrap().id,
+        B,
+        "the last row stays selected"
+    );
+}
+
+#[test]
+fn opening_watches_and_switching_unwatches() {
+    let mut app = connected();
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [
+            Cmd::Unwatch(A.into()),
+            Cmd::Watch(A.into()),
+            Cmd::Get(A.into())
+        ],
+        "watched for the centre already: watched again for the replay"
+    );
+    assert_eq!(app.focus, Focus::Task);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        Vec::new(),
+        "keys go to the task now"
+    );
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.focus, Focus::List);
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new(), "already open");
+    app.update(key(KeyCode::Left));
+    app.update(key(KeyCode::Down));
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Watch(B.into()), Cmd::Get(B.into())],
+        "the running task stays watched for the centre"
+    );
+}
+
+#[test]
+fn events_replay_then_follow_and_scrolling_holds_still() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: (0..30).map(|i| notice(A, &format!("past {i}"))).collect(),
+        omitted: 5,
+    });
+    let o = app.opened.as_ref().unwrap();
+    assert_eq!(o.transcript.len(), 31, "the omitted note and 30 events");
+    app.update(Msg::Event(Box::new(notice(B, "another task"))));
+    assert_eq!(app.opened.as_ref().unwrap().transcript.len(), 31);
+    app.update(key(KeyCode::PageUp));
+    let back = app.opened.as_ref().unwrap().back;
+    assert!(back > 0);
+    app.update(Msg::Event(Box::new(notice(A, "live"))));
+    assert_eq!(
+        app.opened.as_ref().unwrap().back,
+        back + 1,
+        "a scrolled view keeps its place"
+    );
+    app.update(key(KeyCode::End));
+    assert_eq!(app.opened.as_ref().unwrap().back, 0, "End follows again");
+    app.update(key(KeyCode::Home));
+    assert_eq!(app.opened.as_ref().unwrap().back, 32);
+    let mut status = ev(A, EventKind::TaskStatus);
+    status.status = Some("done".into());
+    assert_eq!(
+        app.update(Msg::Event(Box::new(status))),
+        [Cmd::Get(A.into()), Cmd::RefreshTasks],
+        "a status change refreshes the header and the list"
+    );
+}
+
+#[test]
+fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        app.update(Msg::Tick),
+        [Cmd::RefreshTasks, Cmd::RefreshApprovals, Cmd::Get(A.into())]
+    );
+    app.update(Msg::Disconnected("gone".into()));
+    assert_eq!(app.link, Link::Down("gone".into()));
+    assert_eq!(app.update(Msg::Tick), Vec::new());
+    assert_eq!(
+        app.update(Msg::Connected),
+        [
+            Cmd::RefreshTasks,
+            Cmd::RefreshApprovals,
+            Cmd::Quota,
+            Cmd::Chef,
+            Cmd::WatchApprovals(String::new()),
+            Cmd::Watch(A.into()),
+            Cmd::Get(A.into())
+        ]
+    );
+}
+
+fn ctrl(c: char) -> Msg {
+    Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+/// D-047: ctrl+c twice leaves, as Claude Code; the first clears a typed line or warns.
+#[test]
+fn quitting_takes_ctrl_c_twice_and_never_cancels() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    assert_eq!(app.update(ctrl('c')), Vec::new());
+    assert!(!app.quit, "one press only warns");
+    assert_eq!(app.notice.as_deref(), Some(openchef_tui::app::QUIT_HINT));
+    app.now = Some(t0 + time::Duration::seconds(1));
+    assert_eq!(app.update(ctrl('c')), Vec::new(), "leaving cancels nothing");
+    assert!(app.quit);
+
+    let mut app = connected();
+    app.now = Some(t0);
+    app.update(ctrl('c'));
+    app.now = Some(t0 + time::Duration::seconds(3));
+    app.update(ctrl('c'));
+    assert!(!app.quit, "too late: the second press warns again");
+
+    // #151: the warning leaves with its window, so it never asks for a press that
+    // would only warn again; a notice of its own stays.
+    let mut app = connected();
+    app.now = Some(t0);
+    app.update(ctrl('c'));
+    app.now = Some(t0 + time::Duration::seconds(1));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some(openchef_tui::app::QUIT_HINT));
+    app.now = Some(t0 + time::Duration::seconds(3));
+    app.update(Msg::Tick);
+    assert_eq!(app.notice, None, "the hint outlived its window");
+    app.notice = Some("request 1 allowed".into());
+    app.update(Msg::Tick);
+    assert_eq!(app.notice.as_deref(), Some("request 1 allowed"));
+
+    let mut app = connected();
+    for c in "q".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert!(!app.quit, "q is a letter, typed into the input");
+    assert_eq!(app.input.text(), "q");
+    app.update(ctrl('c'));
+    assert_eq!(app.input.text(), "", "ctrl+c clears a typed line first");
+    assert!(!app.quit);
+    app.update(ctrl('d'));
+    app.update(ctrl('d'));
+    assert!(app.quit, "ctrl+d twice on an empty line leaves too");
+}
+
+fn screen(app: &App, w: u16, h: u16) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let buf = t.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..h {
+        let line: String = (0..w).map(|x| buf[(x, y)].symbol().to_owned()).collect();
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// A live task: header, a step, a tool call, streamed text and verification.
+fn live() -> App {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(detail(A))));
+    let mut step = ev(A, EventKind::StepStarted);
+    (step.step, step.message) = (Some(2), Some("two".into()));
+    let mut call = ev(A, EventKind::Agent);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Bash".into(),
+            input: json!({"command": "cargo test"}),
+            signature: String::new(),
+        }),
+    });
+    let text = |t: &str| {
+        let mut e = ev(A, EventKind::Agent);
+        e.runtime = Some(openchef_runtime::Event {
+            at: time::OffsetDateTime::UNIX_EPOCH,
+            body: openchef_runtime::EventBody::Text(t.into()),
+        });
+        e
+    };
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![step, call, text("All tests "), text("pass.\nDone")],
+        omitted: 0,
+    });
+    app
+}
+
+#[test]
+fn wide_screen() {
+    insta::assert_snapshot!(screen(&live(), 100, 16));
+}
+
+#[test]
+fn narrow_screen_shows_one_pane() {
+    let mut app = live();
+    insta::assert_snapshot!("narrow_task", screen(&app, 60, 12));
+    app.update(key(KeyCode::Left));
+    insta::assert_snapshot!("narrow_list", screen(&app, 60, 12));
+}
+
+#[test]
+fn disconnected_banner() {
+    let mut app = connected();
+    app.update(Msg::Disconnected("connection refused".into()));
+    insta::assert_snapshot!(screen(&app, 90, 8));
+}
+
+/// Types `text` and presses Enter; the daemon calls, without the history write.
+fn typed(app: &mut App, text: &str) -> Vec<Cmd> {
+    answered(app, text, &[])
+}
+
+/// Types `text` and enter; a project search is answered with `dirs`, as the daemon
+/// would (D-053).
+fn answered(app: &mut App, text: &str, dirs: &[&str]) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    for c in text.chars() {
+        cmds.extend(app.update(key(KeyCode::Char(c))));
+    }
+    cmds.extend(app.update(key(KeyCode::Enter)));
+    cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
+    cmds.into_iter()
+        .flat_map(|c| match c {
+            Cmd::FindProject { request, .. } => app.update(Msg::Projects {
+                request,
+                dirs: dirs.iter().map(|d| (*d).to_owned()).collect(),
+            }),
+            other => vec![other],
+        })
+        .collect()
+}
+
+/// #318: `/agent` takes only a configured agent (or `auto`), as `/importance` takes
+/// only its words; an unknown name would start a task that stops at once.
+#[test]
+fn agent_must_be_configured() {
+    let mut app = connected();
+    app.agent_names = vec!["opus".into(), "gpt".into()];
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent nosuch");
+    assert_eq!(app.options.agent, None);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("/agent must be auto or one of: opus, gpt")
+    );
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent gpt");
+    assert_eq!(app.options.agent.as_deref(), Some("gpt"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent auto");
+    assert_eq!(app.options.agent, None);
+}
+
+/// R7.O4: plain text goes to Chef in the TUI's directory; `/run` starts a task with
+/// the options set by slash commands, and the started task opens.
+#[test]
+fn a_request_goes_to_chef_and_run_takes_the_options() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!((app.focus, app.input.text()), (Focus::Input, "/"));
+    assert_eq!(typed(&mut app, "mode team"), Vec::new());
+    assert_eq!(app.focus, Focus::Input, "the input keeps the keys");
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "importance high");
+    assert_eq!(
+        typed(&mut app, "add rate limiting"),
+        [Cmd::ChatSend {
+            dir: "/work/repo".into(),
+            conversation: None,
+            text: "add rate limiting".into(),
+            choices: openchef_api::ChatChoices {
+                mode: Some("team".into()),
+                importance: Some("high".into()),
+                ..openchef_api::ChatChoices::default()
+            },
+        }],
+        "Chef gets the choices set so far (#147)"
+    );
+    let cmds = typed(&mut app, "/run add rate limiting");
+    let [
+        Cmd::Start {
+            pipeline: false,
+            params,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (
+            params.prompt.as_str(),
+            params.dir.as_str(),
+            params.importance.as_deref()
+        ),
+        ("add rate limiting", "/work/repo", Some("high"))
+    );
+    assert_eq!(app.options_summary(), "team · high");
+    let started = task(
+        "ccccccccc3",
+        "planning",
+        "2026-11-30T12:00:00Z",
+        "add rate limiting",
+    );
+    assert_eq!(
+        app.update(Msg::Started(Box::new(started))),
+        [
+            Cmd::Watch("ccccccccc3".into()),
+            Cmd::Get("ccccccccc3".into()),
+            Cmd::RefreshTasks
+        ]
+    );
+    assert_eq!(app.focus, Focus::Input, "opened, and the input still types");
+    assert_eq!(app.opened.as_ref().unwrap().id, "ccccccccc3");
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .starts_with("started pipeline")
+    );
+}
+
+#[test]
+fn slash_commands_act_on_the_opened_task_and_report_mistakes() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "cancel"), Vec::new());
+    assert_eq!(app.notice.as_deref(), Some("open a task to cancel it"));
+    app.update(key(KeyCode::Tab));
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "retry"), [Cmd::Retry(A.into())]);
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(
+        typed(&mut app, "run fix it"),
+        vec![Cmd::Start {
+            pipeline: false,
+            params: openchef_api::RunParams {
+                prompt: "fix it".into(),
+                ..openchef_api::RunParams::default()
+            }
+        }]
+    );
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "mode solo");
+    assert!(app.notice.as_deref().unwrap().contains("isolated, team"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "help");
+    assert!(app.popup.is_some());
+    assert_eq!(app.update(key(KeyCode::Char('q'))), Vec::new());
+    assert!(
+        app.popup.is_none() && !app.quit,
+        "a key closes the box and does nothing else"
+    );
+}
+
+/// #247: a line the user sends clears the notice an earlier one left.
+#[test]
+fn a_new_line_clears_an_old_notice() {
+    let mut app = connected();
+    typed(&mut app, "/nope");
+    assert!(app.notice.as_deref().unwrap().contains("unknown command"));
+    typed(&mut app, "/quota");
+    assert_eq!(app.notice, None, "the old mistake is gone");
+    typed(&mut app, "/mode solo");
+    assert!(app.notice.as_deref().unwrap().contains("isolated, team"));
+}
+
+fn type_only(app: &mut App, text: &str) {
+    for c in text.chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+}
+
+/// D-047: `↑` recalls earlier inputs; the `/` popup is moved with arrows, completed with
+/// `tab`, run with `enter`, hidden with `esc`.
+#[test]
+fn history_and_completion_in_the_input_line() {
+    let mut app = connected();
+    type_only(&mut app, "first request");
+    assert_eq!(
+        app.update(key(KeyCode::Enter)).first(),
+        Some(&Cmd::Remember("first request".into())),
+        "a submitted line is kept for later sessions"
+    );
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.input.text(), "first request");
+    app.update(ctrl('u'));
+    type_only(&mut app, "/imp");
+    app.update(key(KeyCode::Tab));
+    assert_eq!(app.input.text(), "/importance ", "an argument follows");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.focus, Focus::Input);
+
+    app.update(ctrl('u'));
+    type_only(&mut app, "/m");
+    let names: Vec<&str> = app.menu().iter().map(|c| c.0).collect();
+    assert_eq!(names, ["/mode", "/model", "/merge"]);
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.completion, 1);
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.completion, 2, "the selection wraps");
+    app.update(key(KeyCode::Up));
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Remember("/model".into()), Cmd::GetSettings],
+        "enter runs a command without an argument"
+    );
+    app.update(key(KeyCode::Esc));
+
+    type_only(&mut app, "/chef");
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [Cmd::Remember("/chef".into()), Cmd::Chef],
+        "an optional argument runs the bare command"
+    );
+    assert_eq!(app.input.text(), "", "and clears the line");
+    app.update(key(KeyCode::Esc));
+
+    type_only(&mut app, "/");
+    app.update(key(KeyCode::Esc));
+    assert!(app.menu().is_empty(), "esc hides the popup");
+    app.update(key(KeyCode::Up));
+    assert_eq!(
+        app.input.text(),
+        "/chef",
+        "with it hidden, ↑ is history again"
+    );
+}
+
+#[test]
+fn typing_a_command_shows_completions() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    app.update(key(KeyCode::Char('m')));
+    insta::assert_snapshot!(screen(&app, 90, 14));
+}
+
+#[test]
+fn help_popup() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "help");
+    insta::assert_snapshot!(screen(&app, 100, 24));
+}
+
+/// `/help` on a 24-row terminal has more lines than fit: the arrows and page keys
+/// scroll to its last lines, any other key closes it; on a tall terminal any key does.
+#[test]
+fn a_long_popup_scrolls() {
+    let mut app = connected();
+    typed(&mut app, "/help");
+    let lines = app.popup.as_ref().unwrap().lines.len();
+    let first = screen(&app, 100, 24);
+    assert!(!first.contains("ctrl+c twice /quit"), "{first}");
+    app.update(key(KeyCode::End));
+    let last = screen(&app, 100, 24);
+    assert!(last.contains("ctrl+c twice /quit"), "{last}");
+    assert!(last.contains("/quit"), "{last}");
+    assert!(last.contains(&format!("–{lines} of {lines} ")), "{last}");
+    let end = app.popup.as_ref().unwrap().scroll;
+    app.update(key(KeyCode::PageUp));
+    assert!(
+        app.popup.as_ref().unwrap().scroll < end,
+        "page up scrolls back"
+    );
+    app.update(key(KeyCode::Home));
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 0);
+    assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 1);
+    app.update(key(KeyCode::Char('x')));
+    assert!(app.popup.is_none(), "another key closes it");
+
+    app.update(Msg::Resize(60));
+    typed(&mut app, "/help");
+    let tall = screen(&app, 100, 60);
+    assert!(tall.contains("any key closes"), "{tall}");
+    app.update(key(KeyCode::Down));
+    assert!(app.popup.is_none(), "a box that fits closes on any key");
+}
+
+fn request(id: i64, kind: &str, summary: &str, options: &[&str]) -> openchef_core::Approval {
+    serde_json::from_value(json!({
+        "id": id, "task": A, "agent": "opus", "kind": kind, "status": "pending",
+        "tool": (kind == "command").then_some("Bash"), "summary": summary,
+        "options": options, "created_at": "2026-11-30T10:00:00Z",
+        "expires_at": "2026-11-30T10:15:00Z"
+    }))
+    .unwrap()
+}
+
+/// A task's events show what an agent asked to do and how it was settled (they were
+/// empty lines; found in a real terminal).
+#[test]
+fn approval_events_name_the_request() {
+    let id: TaskId = A.parse().unwrap();
+    let mut asked = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalRequested,
+    );
+    asked.agent = Some("sonnet".into());
+    asked.approval = Some(request(3, "command", "chmod +x greet.sh", &[]));
+    let mut settled = request(3, "command", "chmod +x greet.sh", &[]);
+    settled.status = openchef_core::ApprovalStatus::Allowed;
+    settled.decided_by = Some(openchef_core::DecidedBy::User);
+    let mut decided = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalDecided,
+    );
+    decided.approval = Some(settled);
+    let mut t = openchef_tui::transcript::Transcript::default();
+    t.push(&asked);
+    t.push(&decided);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ? sonnet asks: Bash chmod +x greet.sh",
+            "  · decided: allowed by user: chmod +x greet.sh"
+        ]
+    );
+    // #342, #316: the event line and `ctrl+e` name the request too, at the user's
+    // local time.
+    let utc3 = time::UtcOffset::from_hms(3, 0, 0).unwrap();
+    assert_eq!(
+        openchef_tui::footer::happening(&asked, utc3).as_deref(),
+        Some(format!("03:00 {A} sonnet asks: Bash chmod +x greet.sh").as_str())
+    );
+    assert_eq!(
+        openchef_tui::footer::happening(&decided, utc3).as_deref(),
+        Some(format!("03:00 {A} decided: allowed by user: chmod +x greet.sh").as_str())
+    );
+}
+
+/// #175: a request Chef hands to the user is one request, shown as handed over, not
+/// asked twice; a reviewer's structured answer is summed up by the review line, not
+/// printed raw.
+#[test]
+fn a_handed_over_request_and_a_reviewers_answer_are_shown_once() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(detail(A))));
+    let pytest = "/bin/zsh -lc 'pytest -q'";
+    let asked = |chef: bool| {
+        let mut e = ev(A, EventKind::ApprovalRequested);
+        e.agent = Some("gpt".into());
+        let mut r = request(4, "command", pytest, &[]);
+        r.chef = chef;
+        e.approval = Some(r);
+        e
+    };
+    let mut settled = request(4, "command", pytest, &[]);
+    settled.status = openchef_core::ApprovalStatus::Allowed;
+    settled.decided_by = Some(openchef_core::DecidedBy::User);
+    let mut decided = ev(A, EventKind::ApprovalDecided);
+    decided.approval = Some(settled);
+    let mut review = ev(A, EventKind::ReviewStarted);
+    (review.attempt, review.agent, review.message) =
+        (Some(9), Some("gpt".into()), Some("round 1".into()));
+    let mut answer = ev(A, EventKind::Agent);
+    answer.attempt = Some(9);
+    answer.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::Text(
+            r#"{"findings":[{"id":"F1","severity":"nit","title":"name"}]}"#.into(),
+        ),
+    });
+    let mut reviewed = ev(A, EventKind::ReviewFinished);
+    (reviewed.attempt, reviewed.status, reviewed.message) =
+        (Some(9), Some("clean".into()), Some("1 nit(s)".into()));
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![asked(true), asked(false), decided, review, answer, reviewed],
+        omitted: 0,
+    });
+    let shown = screen(&app, 100, 18);
+    assert_eq!(shown.matches("gpt asks").count(), 2, "{shown}");
+    assert!(
+        shown.contains("gpt asks you (Chef passed it on)"),
+        "{shown}"
+    );
+    assert!(!shown.contains("findings"), "{shown}");
+    insta::assert_snapshot!(shown);
+}
+
+fn decide(id: i64, verdict: openchef_api::Verdict, text: Option<&str>) -> Cmd {
+    Cmd::Decide(openchef_api::DecideParams {
+        id,
+        verdict,
+        text: text.map(str::to_owned),
+        remember: None,
+    })
+}
+
+/// #107 item 2: the status line names Chef's model and effort, as `openchef chef
+/// status` does, and the economy step while Chef saves quota.
+#[test]
+fn status_line_shows_chefs_model_and_economy_step() {
+    let mut app = connected();
+    let chef = openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        model: Some("claude-opus".into()),
+        effort: Some("medium".into()),
+        ..openchef_api::ChefWire::default()
+    };
+    app.update(Msg::Chef(Box::new(chef.clone())));
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("◉ Chef claude-opus·medium idle"), "{shown}");
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        economy: Some("lower effort".into()),
+        effort: Some("low".into()),
+        ..chef
+    })));
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("◉ Chef claude-opus·low idle · saving quota: lower effort"),
+        "{shown}"
+    );
+}
+
+/// #317: at 80 columns the status line, the daemon banner and the task header end
+/// in `…` where they are cut, not in the middle of a word.
+#[test]
+fn one_row_lines_cut_with_an_ellipsis() {
+    let mut app = with_agents();
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "thinking".into(),
+        model: Some("claude-opus".into()),
+        effort: Some("medium".into()),
+        economy: Some("slow heartbeat".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(Msg::Approvals(vec![request(7, "command", "npm test", &[])]));
+    app.update(key(KeyCode::Esc));
+    let rows =
+        |app: &App| -> Vec<String> { screen(app, 80, 24).lines().map(str::to_owned).collect() };
+    let shown = rows(&app);
+    let status = shown.iter().find(|l| l.contains("◉ Chef")).unwrap();
+    assert!(status.trim_end().ends_with('…'), "{status}");
+
+    app.update(Msg::Disconnected(
+        "api: the OpenChef daemon is not running (start it with: openchef daemon start)".into(),
+    ));
+    let shown = rows(&app);
+    assert!(shown[0].trim_end().ends_with('…'), "{}", shown[0]);
+}
+
+/// #319: when the daemon goes away, nothing it showed stays as if live: the request
+/// box closes, no agent runs, Chef shows as stopped, and the notice says how to start
+/// it again. A reconnect reads everything anew.
+#[test]
+fn a_lost_daemon_takes_its_live_state_with_it() {
+    let mut app = with_agents();
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "thinking".into(),
+        agent: Some("opus".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(Msg::Approvals(vec![request(7, "command", "npm test", &[])]));
+    assert!(app.modal.is_some() && !app.agents().is_empty());
+
+    app.update(Msg::Disconnected("the daemon is not running".into()));
+    assert!(app.modal.is_none(), "the box closes");
+    assert!(app.approvals.is_empty() && app.agents().is_empty());
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("◉ Chef stopped") && shown.contains("0 agents"),
+        "{shown}"
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("openchef daemon start")),
+        "{:?}",
+        app.notice
+    );
+    let cmds = app.update(Msg::Connected);
+    assert!(cmds.contains(&Cmd::Chef) && cmds.contains(&Cmd::RefreshApprovals));
+}
+
+/// D-046: a request Chef decides first does not open a box; once Chef hands it over
+/// (no longer Chef's), it does.
+#[test]
+fn chef_requests_do_not_open_a_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let mut chefs = request(7, "command", "cargo test", &[]);
+    chefs.chef = true;
+    app.update(Msg::Approvals(vec![chefs.clone()]));
+    app.now = Some(t0 + time::Duration::seconds(5));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "Chef's to decide first");
+    // D-057: nothing calls the user while Chef decides; the footer says Chef is on it.
+    let shown = screen(&app, 120, 24);
+    assert!(!shown.contains("waiting"), "{shown}");
+    assert!(shown.contains("Chef deciding 1"), "{shown}");
+    chefs.chef = false;
+    app.update(Msg::Approvals(vec![chefs]));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_some(), "handed to the user");
+}
+
+/// #107 item 1: with one request Chef decides and one for the user, every count the
+/// user sees (footer, task list, the notice when the box steps aside) is 1.
+#[test]
+fn waiting_counts_only_the_users_requests() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let mut chefs = request(7, "command", "cargo test", &[]);
+    chefs.chef = true;
+    let users = request(8, "command", "npm ci", &[]);
+    app.update(Msg::Approvals(vec![chefs, users]));
+    app.now = Some(t0 + time::Duration::seconds(5));
+    app.update(Msg::Tick);
+    let shown = screen(&app, 120, 24);
+    assert_eq!(shown.matches("⚠ 1 waiting").count(), 2, "{shown}");
+    assert!(shown.contains("Chef deciding 1"), "{shown}");
+    assert!(app.modal.is_some(), "the user's request opens its box");
+    // A letter steps the box aside (D-047) and leaves a notice with the count.
+    app.now = Some(t0 + time::Duration::seconds(7));
+    app.update(key(KeyCode::Char('x')));
+    assert!(app.modal.is_none(), "stepped aside");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("1 waiting · /approvals to open"),
+        "Chef's request is not the user's to open"
+    );
+}
+
+/// D-068: in a sandboxed task the user may decide a request Chef is still deciding:
+/// its box opens, says so, and decides as usual.
+#[test]
+fn a_sandboxed_tasks_request_opens_while_chef_decides() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let mut sandboxed = task(A, "running", "2026-11-30T08:00:00Z", "add rate limiting");
+    sandboxed.sandbox = true;
+    app.update(Msg::Tasks(vec![sandboxed]));
+    let mut chefs = request(7, "command", "cargo test", &[]);
+    chefs.chef = true;
+    app.update(Msg::Approvals(vec![chefs]));
+    app.now = Some(t0 + time::Duration::seconds(5));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_some(), "the user may decide first");
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("Chef is deciding"), "{shown}");
+    app.now = Some(t0 + time::Duration::seconds(7));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [decide(7, openchef_api::Verdict::Allow, None)]
+    );
+}
+
+/// D-068: what Chef allowed on the host waits in a timed box with Chef's reason: "Let
+/// it run" runs it now, "Stop" and esc overrule Chef; the box goes with the request.
+#[test]
+fn chef_allowed_waits_in_a_timed_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let held = |id: i64| {
+        let mut r = request(id, "command", "cargo test", &[]);
+        r.chef = true;
+        r.answer = Some("Chef: tests are routine".into());
+        r.held_until = Some(t0 + time::Duration::seconds(3));
+        r
+    };
+    let open = |app: &mut App, id: i64| {
+        app.now = Some(t0);
+        app.update(Msg::Approvals(vec![held(id)]));
+        app.now = Some(t0 + time::Duration::milliseconds(1_200));
+        app.update(Msg::Tick);
+        assert!(app.modal.is_some(), "held for the user");
+        app.now = Some(t0 + time::Duration::milliseconds(2_400));
+    };
+    open(&mut app, 7);
+    insta::assert_snapshot!("held_box", screen(&app, 100, 20));
+    assert_eq!(
+        app.update(key(KeyCode::Char('2'))),
+        [decide(7, openchef_api::Verdict::Deny, None)]
+    );
+    open(&mut app, 8);
+    assert_eq!(
+        app.update(key(KeyCode::Esc)),
+        [decide(8, openchef_api::Verdict::Deny, None)],
+        "esc stops it, as it is No elsewhere"
+    );
+    open(&mut app, 9);
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [decide(9, openchef_api::Verdict::Allow, None)]
+    );
+    app.update(Msg::Approvals(Vec::new()));
+    assert!(app.modal.is_none(), "ran: the box is gone");
+}
+
+/// R6.3 + D-047: a waiting request opens its box by itself only on an empty input left
+/// alone for a moment; its first keys are dropped; a letter steps it aside into the
+/// input; only its digits decide. A question takes a number or typed text.
+#[test]
+fn requests_are_answered_in_their_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    let at = |app: &mut App, ms: i64| app.now = Some(t0 + time::Duration::milliseconds(ms));
+    at(&mut app, 0);
+    type_only(&mut app, "draft");
+    app.update(Msg::Approvals(vec![
+        request(7, "command", "cargo test", &[]),
+        request(8, "question", "Which database?", &["sqlite", "postgres"]),
+    ]));
+    assert!(app.modal.is_none(), "a typed draft is never interrupted");
+    app.update(ctrl('u'));
+    at(&mut app, 500);
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "typed a moment ago");
+    at(&mut app, 1_600);
+    app.update(Msg::Tick);
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals { index: 0, .. })
+    ));
+    at(&mut app, 1_800);
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        Vec::new(),
+        "too soon: dropped"
+    );
+    at(&mut app, 2_500);
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        Vec::new(),
+        "no letter approves"
+    );
+    assert!(app.modal.is_none(), "the box stepped aside");
+    assert_eq!(app.input.text(), "y", "and the letter was typed");
+    app.update(ctrl('u'));
+    at(&mut app, 5_000);
+    app.update(Msg::Tick);
+    assert!(
+        app.modal.is_none(),
+        "a dismissed request does not come back by itself"
+    );
+    typed(&mut app, "/approvals");
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals { index: 0, .. })
+    ));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [decide(7, openchef_api::Verdict::Allow, None)]
+    );
+    let mut allowed = request(7, "command", "cargo test", &[]);
+    allowed.status = openchef_core::ApprovalStatus::Allowed;
+    assert_eq!(
+        app.update(Msg::Decided(Box::new(allowed))),
+        [Cmd::RefreshApprovals]
+    );
+    assert_eq!(app.approvals.len(), 1);
+    assert!(
+        matches!(
+            app.modal,
+            Some(openchef_tui::Modal::Approvals { index: 0, .. })
+        ),
+        "the box moves on to the next request"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('2'))),
+        [decide(8, openchef_api::Verdict::Answer, Some("postgres"))]
+    );
+    for c in "mysql".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(8, openchef_api::Verdict::Answer, Some("mysql"))]
+    );
+    app.update(Msg::Approvals(Vec::new()));
+    assert!(app.modal.is_none(), "nothing left to answer");
+}
+
+/// #206: when the shown request is settled elsewhere, the box shows the next one with
+/// the default choice highlighted, and an Enter pressed just then is dropped: it was
+/// meant for the request the user read.
+#[test]
+fn a_request_settled_elsewhere_resets_the_box() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    let at = |app: &mut App, ms: i64| app.now = Some(t0 + time::Duration::milliseconds(ms));
+    at(&mut app, 0);
+    app.update(Msg::Approvals(vec![
+        request(7, "command", "cargo test", &[]),
+        request(8, "command", "rm -rf target", &[]),
+    ]));
+    at(&mut app, 1_000);
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals {
+            index: 0,
+            choice: 2,
+            ..
+        })
+    ));
+    at(&mut app, 2_000);
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "command",
+        "rm -rf target",
+        &[],
+    )]));
+    assert!(
+        matches!(
+            app.modal,
+            Some(openchef_tui::Modal::Approvals {
+                index: 0,
+                choice: 0,
+                ..
+            })
+        ),
+        "{:?}",
+        app.modal
+    );
+    at(&mut app, 2_100);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        Vec::new(),
+        "too soon: dropped"
+    );
+    at(&mut app, 2_600);
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(8, openchef_api::Verdict::Allow, None)]
+    );
+}
+
+#[test]
+fn request_box() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which database?",
+        &["sqlite", "postgres"],
+    )]));
+    assert!(app.modal.is_some(), "an idle, empty input lets it open");
+    app.update(key(KeyCode::Char('m')));
+    insta::assert_snapshot!(screen(&app, 100, 20));
+}
+
+/// A command longer than the screen is wrapped in its box, never cut: the user sees
+/// all of what they allow (found in a real terminal).
+#[test]
+fn a_long_command_is_wrapped_in_its_box() {
+    let mut app = connected();
+    let tail = "ends-here-visibly";
+    let long = format!(
+        "printf 'hi' > {}/hello.txt && cat {tail}",
+        "/very/long/path".repeat(8)
+    );
+    app.update(Msg::Approvals(vec![request(9, "command", &long, &[])]));
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains(tail),
+        "the end of the command shows:\n{shown}"
+    );
+}
+
+/// A finished task the user started stays in view with its events, instead of an
+/// empty "no agent is running" (found in a real terminal).
+#[test]
+fn a_finished_task_stays_in_view() {
+    let mut app = connected();
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "done",
+        "2026-11-30T10:00:00Z",
+        "create hello.txt",
+    )]));
+    let mut transcript = openchef_tui::transcript::Transcript::default();
+    transcript.note("created hello.txt and committed it");
+    app.opened = Some(openchef_tui::Opened {
+        id: A.into(),
+        detail: None,
+        transcript,
+        back: 0,
+        debate: false,
+        report: None,
+        decisions: false,
+    });
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("created hello.txt"), "{shown}");
+    assert!(!shown.contains("no agent is running"), "{shown}");
+}
+
+fn plan_result(id: &str) -> openchef_api::PlanResult {
+    serde_json::from_value(json!({
+        "task": serde_json::to_value(task(id, "awaiting_approval", "2026-11-30T10:00:00Z", "add rate limiting")).unwrap(),
+        "plan": {"title": "Rate limiting", "steps": [
+            {"title": "middleware", "prompt": "p", "files": ["src/limit.rs"], "verify": "cargo test",
+             "size": "small", "importance": "high", "reason": "the core of it"}]},
+        "findings": [{"step": 0, "round": 2, "id": "gpt/F1", "severity": "major",
+            "claim": "no burst limit", "evidence": "e", "fix": "f", "status": "open"}]
+    }))
+    .unwrap()
+}
+
+/// R6.3 + D-047: a plan awaiting approval opens its box by itself: 1 approves, 2
+/// rejects, 3 edits in the editor; an edited document is stored, anything else is
+/// refused. `/plan` reopens it.
+#[test]
+fn a_plan_is_approved_rejected_or_edited_in_its_box() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    assert_eq!(typed(&mut app, "/plan"), Vec::new());
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("no plan is waiting")
+    );
+    let mut d = detail(A);
+    d.task.status = "awaiting_approval".into();
+    assert_eq!(
+        app.update(Msg::Detail(Box::new(d))),
+        [Cmd::GetPlan(A.into())],
+        "the box opens by itself"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        Vec::new(),
+        "not before it is read"
+    );
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    let cmds = app.update(key(KeyCode::Char('3')));
+    let [Cmd::EditPlan { id, text }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(id, A);
+    assert!(text.contains("\"middleware\""));
+    let saved = app.update(Msg::Edited {
+        id: A.into(),
+        result: Ok(text.replace("middleware", "limiter")),
+    });
+    assert!(
+        matches!(saved.as_slice(), [Cmd::SavePlan(p)] if p.plan.steps[0].title == "limiter"),
+        "{saved:?}"
+    );
+    assert_eq!(
+        app.update(Msg::Edited {
+            id: A.into(),
+            result: Ok("not json".into())
+        }),
+        Vec::new()
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("not a plan document")
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::ApprovePlan(A.into())]
+    );
+    assert!(app.modal.is_none());
+    assert_eq!(typed(&mut app, "/plan"), [Cmd::GetPlan(A.into())]);
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+    assert!(app.notice.as_deref().unwrap().contains("/plan"));
+    assert!(
+        app.update(Msg::Tick)
+            .iter()
+            .all(|c| !matches!(c, Cmd::GetPlan(_))),
+        "dismissed"
+    );
+    typed(&mut app, "/plan");
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert_eq!(
+        app.update(key(KeyCode::Char('2'))),
+        [Cmd::RejectPlan(A.into())]
+    );
+}
+
+#[test]
+fn plan_box() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    let mut d = detail(A);
+    d.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(d)));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    insta::assert_snapshot!(screen(&app, 100, 24));
+}
+
+/// A task whose debate went through every phase.
+fn debated() -> TaskDetail {
+    let mut d = detail(A);
+    let attempts = json!([
+        {"id": 2, "step": 0, "role": "council", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 4, "step": 1, "role": "review", "agent": "gpt", "pool": "chatgpt-plus", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 5, "step": 1, "role": "review", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"},
+        {"id": 9, "step": 0, "role": "audit", "agent": "gem", "pool": "gemini", "status": "succeeded", "startedAt": "2026-11-30T10:00:00Z"}
+    ]);
+    d.attempts = serde_json::from_value(attempts).unwrap();
+    let f = |step: u32,
+             phase: &str,
+             round: u32,
+             attempt: Option<i64>,
+             id: &str,
+             sev: &str,
+             status: &str,
+             note: Option<&str>| {
+        json!({"step": step, "phase": phase, "round": round, "attempt": attempt, "id": id,
+            "severity": sev, "file": "src/limit.rs", "line": 12, "claim": format!("{id} is wrong"),
+            "evidence": "e", "fix": "f", "status": status, "note": note})
+    };
+    d.findings = serde_json::from_value(json!([
+        f(0, "council", 1, Some(2), "gpt/F1", "major", "fixed", None),
+        f(1, "review", 1, Some(4), "F1", "blocker", "fixed", None),
+        f(
+            1,
+            "review",
+            1,
+            Some(4),
+            "F2",
+            "major",
+            "disputed",
+            Some("the test covers it")
+        ),
+        f(
+            1,
+            "review",
+            2,
+            Some(5),
+            "F3",
+            "major",
+            "dismissed",
+            Some("arbiter: not a defect")
+        ),
+        f(0, "audit", 1, None, "V1", "blocker", "open", None),
+        f(0, "audit", 1, Some(9), "F1", "nit", "nit", None)
+    ]))
+    .unwrap();
+    d
+}
+
+/// R6.4: `d` switches the task pane to the debate: phases, rounds, who raised each
+/// finding and how it ended.
+#[test]
+fn debate_view() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(debated())));
+    app.update(ctrl('o'));
+    assert!(app.opened.as_ref().unwrap().debate);
+    insta::assert_snapshot!(screen(&app, 120, 26));
+    app.update(ctrl('o'));
+    assert!(
+        !app.opened.as_ref().unwrap().debate,
+        "ctrl+o goes back to the events"
+    );
+}
+
+/// R7.4 (§21.4): `/report` shows the opened task's report in the task pane, from its
+/// top; `/report` again goes back to the events.
+#[test]
+fn report_view() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(debated())));
+    assert_eq!(typed(&mut app, "/report"), [Cmd::Report(A.into())]);
+    let report: openchef_api::Report = serde_json::from_str(include_str!(
+        "../../openchef-api/tests/fixtures/report.json"
+    ))
+    .unwrap();
+    let mut other = report.clone();
+    other.task = B.parse().unwrap();
+    app.update(Msg::Report(Box::new(other)));
+    assert!(
+        app.opened.as_ref().unwrap().report.is_none(),
+        "another task's report is not shown"
+    );
+    app.update(Msg::Report(Box::new(report)));
+    assert_eq!(app.focus, Focus::Task, "the arrows scroll it");
+    insta::assert_snapshot!(screen(&app, 120, 26));
+    let back = app.opened.as_ref().unwrap().back;
+    app.update(Msg::Event(Box::new(notice(A, "live"))));
+    assert_eq!(
+        app.opened.as_ref().unwrap().back,
+        back,
+        "a live event does not move the report"
+    );
+    assert_eq!(typed(&mut app, "/report"), Vec::new());
+    assert!(
+        app.opened.as_ref().unwrap().report.is_none(),
+        "/report again goes back to the events"
+    );
+
+    let mut none = connected();
+    assert_eq!(typed(&mut none, "/report"), Vec::new());
+    assert_eq!(
+        none.notice.as_deref(),
+        Some("open a task to see its report")
+    );
+}
+
+/// R6.4: an edit in the stream shows its diff, cut to a few lines a side.
+#[test]
+fn edits_show_a_short_diff() {
+    let mut t = openchef_tui::transcript::Transcript::default();
+    let mut call = ev(A, EventKind::Agent);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Edit".into(),
+            input: json!({"file_path": "src/a.rs", "old_string": "let x = 1;",
+                "new_string": "let x = 2;\nlet y = 3;\na\nb\nc\nd"}),
+            signature: String::new(),
+        }),
+    });
+    assert_eq!(t.push(&call), 7);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  ● Edit  src/a.rs",
+            "    - let x = 1;",
+            "    + let x = 2;",
+            "    + let y = 3;",
+            "    + a",
+            "    + b",
+            "    + … 2 more"
+        ]
+    );
+}
+
+/// R6.7a: three agents at work on task A (claude implements, codex reviews, agy plans),
+/// each with a little output.
+fn with_agents() -> App {
+    let mut app = connected();
+    let attempt = |id: i64, step: u32, role: &str, runtime: &str, model: &str| {
+        json!({"id": id, "step": step, "role": role, "agent": runtime, "runtime": runtime,
+               "model": model, "pool": runtime, "status": "running",
+               "startedAt": format!("2026-11-30T10:0{id}:00Z")})
+    };
+    let mut d = serde_json::to_value(detail(A)).unwrap();
+    d["attempts"] = json!([
+        attempt(1, 2, "implement", "claude", "sonnet"),
+        attempt(2, 1, "review", "codex", "gpt-5"),
+        attempt(3, 0, "plan", "agy", "gemini"),
+        {"id": 9, "step": 1, "role": "implement", "agent": "claude", "runtime": "claude",
+         "pool": "claude", "status": "succeeded", "startedAt": "2026-11-30T09:00:00Z"}
+    ]);
+    app.update(Msg::Detail(Box::new(serde_json::from_value(d).unwrap())));
+    let said = |attempt: i64, text: &str| {
+        let mut e = ev(A, EventKind::Agent);
+        e.attempt = Some(attempt);
+        e.runtime = Some(openchef_runtime::Event {
+            at: time::OffsetDateTime::UNIX_EPOCH,
+            body: openchef_runtime::EventBody::Text(text.into()),
+        });
+        Msg::Event(Box::new(e))
+    };
+    app.update(said(1, "Moving the refund rule into the service.\n"));
+    app.update(said(2, "Blocker: the migration adds a NOT NULL column.\n"));
+    app.update(said(3, "Three steps: table, screen, check.\n"));
+    app.update(key(KeyCode::Esc)); // to the input
+    app.update(key(KeyCode::Tab)); // tab on an empty input: the agents
+    app
+}
+
+#[test]
+fn running_attempts_become_agents_with_their_own_streams() {
+    let app = with_agents();
+    let agents = app.agents();
+    let labels: Vec<String> = agents
+        .iter()
+        .map(openchef_tui::agents::Agent::label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["claude · sonnet", "codex · gpt-5", "agy · gemini"],
+        "running attempts only, oldest first"
+    );
+    assert_eq!(agents[0].place(), format!("{A} › step 2/2 › implement"));
+    assert_eq!(agents[2].place(), format!("{A} › plan › plan"));
+    assert_eq!(agents[1].stream.unwrap().len(), 1);
+    let mut app = app;
+    let mut ended = serde_json::to_value(app.details[A].clone()).unwrap();
+    ended["attempts"][1]["status"] = json!("succeeded");
+    app.update(Msg::Detail(Box::new(
+        serde_json::from_value(ended).unwrap(),
+    )));
+    assert_eq!(app.agents().len(), 2);
+    assert!(
+        !app.streams.contains_key(&2),
+        "an ended attempt's stream is dropped"
+    );
+}
+
+#[test]
+fn agents_keys_move_zoom_and_switch_layouts() {
+    let mut app = with_agents();
+    assert_eq!(app.focus, Focus::Agents);
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.cell, 2, "stops at the last agent");
+    app.update(key(KeyCode::Enter));
+    assert!(app.board && !app.zoom, "enter on the strip opens the board");
+    app.update(key(KeyCode::Enter));
+    assert!(app.zoom, "enter on the board opens the agent");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.zoom && app.board);
+    assert_eq!(app.focus, Focus::Agents, "esc left full screen first");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.board, "then the board, back to the conversation");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.focus, Focus::Input, "then goes back to the input");
+    app.update(key(KeyCode::Tab));
+    app.update(key(KeyCode::Char('x')));
+    assert_eq!(
+        (app.focus, app.input.text()),
+        (Focus::Input, "x"),
+        "a letter in the board is typed into the input"
+    );
+    app.update(ctrl('u'));
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::Tabs);
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::List);
+    app.update(ctrl('l'));
+    assert_eq!(app.layout, openchef_config::Layout::Grid);
+    assert_eq!(app.notice.as_deref(), Some("layout: grid"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "layout tabs");
+    assert_eq!(app.layout, openchef_config::Layout::Tabs);
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "layout split");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("/layout must be one of grid, tabs, list")
+    );
+    assert!(app.side);
+    app.update(ctrl('b'));
+    assert!(!app.side, "ctrl+b hides the right column");
+}
+
+#[test]
+fn agent_layouts() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.board = true;
+    insta::assert_snapshot!("agents_grid", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::Tabs;
+    insta::assert_snapshot!("agents_tabs", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::List;
+    insta::assert_snapshot!("agents_list", screen(&app, 140, 24));
+    app.layout = openchef_config::Layout::Grid;
+    app.cell = 1;
+    app.zoom = true;
+    insta::assert_snapshot!("agents_zoomed", screen(&app, 140, 24));
+}
+
+#[test]
+fn a_grid_that_does_not_fit_shows_tabs() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.board = true;
+    insta::assert_snapshot!("agents_narrow_fallback", screen(&app, 90, 16));
+    assert_eq!(
+        app.layout,
+        openchef_config::Layout::Grid,
+        "the fallback does not change the choice"
+    );
+}
+
+/// R6.7c: `shift+tab` cycles the permission mode of new tasks from the settings'
+/// default, `ctrl+t` the workspace mode; a submitted request carries both.
+#[test]
+fn shift_tab_and_ctrl_t_choose_the_modes_of_new_tasks() {
+    let mut app = connected();
+    app.default_permissions = "acceptEdits".into();
+    assert_eq!(app.permissions(), "acceptEdits");
+    let back_tab = Msg::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "plan");
+    app.update(back_tab.clone());
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "manual", "plan → auto → manual");
+    app.default_permissions = "bypassPermissions".into();
+    app.options.permissions = None;
+    app.update(back_tab.clone());
+    assert_eq!(app.permissions(), "manual", "bypass is never in the cycle");
+    assert_eq!(app.mode(), "isolated");
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(app.mode(), "team");
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap()
+            .contains("running tasks keep theirs")
+    );
+    app.update(back_tab);
+    let cmds = typed(&mut app, "/run add a refund rule");
+    let [
+        Cmd::Start {
+            pipeline: false,
+            params,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(params.permission_mode.as_deref(), Some("acceptEdits"));
+}
+
+#[test]
+fn the_status_line_command_runs_once_at_a_time() {
+    let mut app = connected();
+    assert!(
+        !app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_))),
+        "no command configured"
+    );
+    app.statusline = Some("status.sh".into());
+    let cmds = app.update(Msg::Tick);
+    let Some(Cmd::StatusLine(input)) = cmds.iter().find(|c| matches!(c, Cmd::StatusLine(_))) else {
+        panic!("{cmds:?}");
+    };
+    let input: serde_json::Value = serde_json::from_str(input).unwrap();
+    assert_eq!(
+        (
+            &input["permissionMode"],
+            &input["workspaceMode"],
+            &input["openTasks"]
+        ),
+        (&json!("manual"), &json!("isolated"), &json!(1))
+    );
+    assert!(
+        !app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_))),
+        "still running: not started again"
+    );
+    app.update(Msg::StatusLine(Ok(vec![
+        "⎇ main · 3 files".into(),
+        "two".into(),
+        "three".into(),
+    ])));
+    assert_eq!(app.status_extra, ["⎇ main · 3 files", "two"]);
+    app.update(Msg::StatusLine(Err("took longer than 1 s".into())));
+    assert_eq!(app.status_extra, ["status line: took longer than 1 s"]);
+    assert!(
+        app.update(Msg::Tick)
+            .iter()
+            .any(|c| matches!(c, Cmd::StatusLine(_)))
+    );
+}
+
+/// R6.6 (D-058): conhost's look, the console glyph set with `no_color`; the same
+/// screens as `wide_screen`, `agent_layouts` and `footer`, drawn without a colour.
+#[test]
+fn console_glyphs_without_colour() {
+    let console = |mut app: App| {
+        app.glyphs = openchef_tui::glyphs::Glyphs::Console;
+        app.no_color = true;
+        app
+    };
+    let app = console(live());
+    insta::assert_snapshot!("wide_screen_console", screen(&app, 100, 16));
+    assert_colourless(&app, 100, 16);
+    let mut app = console(with_agents());
+    app.cwd = "/work/repo".into();
+    app.board = true;
+    insta::assert_snapshot!("agents_grid_console", screen(&app, 140, 24));
+    assert_colourless(&app, 140, 24);
+    app.options.permissions = Some("acceptEdits".into());
+    app.status_extra = vec!["⎇ main · +14 −3".into()];
+    let footer = screen(&app, 120, 24);
+    let tail: Vec<&str> = footer.lines().rev().take(6).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    insta::assert_snapshot!("footer_accept_edits_console", tail.join("\n"));
+}
+
+/// Every cell of `app` drawn at `w`×`h` keeps the terminal's own colours.
+fn assert_colourless(app: &App, w: u16, h: u16) {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+    let reset = ratatui::style::Color::Reset;
+    for cell in &t.backend().buffer().content {
+        assert_eq!((cell.fg, cell.bg), (reset, reset), "{:?}", cell.symbol());
+    }
+}
+
+#[test]
+fn footer() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.options.permissions = Some("acceptEdits".into());
+    app.status_extra = vec!["⎇ main · +14 −3".into()];
+    let tail = |s: String| {
+        s.lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    insta::assert_snapshot!("footer_accept_edits", tail(screen(&app, 120, 24)));
+    app.options.permissions = Some("plan".into());
+    app.options.mode = Some("team".into());
+    app.status_extra.clear();
+    insta::assert_snapshot!("footer_plan_team", tail(screen(&app, 120, 24)));
+}
+
+#[test]
+fn agent_cells_show_how_long_they_ran() {
+    let mut app = with_agents();
+    app.now = Some(time::macros::datetime!(2026-11-30 10:05:12 UTC));
+    let s = screen(&app, 140, 24);
+    assert!(s.contains("4m12s"), "claude started 10:01: {s}");
+    assert!(s.contains("2m12s"), "agy started 10:03");
+}
+
+/// R6.7e: codex's request waits: its cell carries the question, the task list a badge.
+#[test]
+fn a_waiting_request_marks_its_agent() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.board = true;
+    let mut r = request(7, "file_change", "prisma/migrations/0012_refund.sql", &[]);
+    r.agent = "codex".into();
+    r.tool = Some("Edit".into());
+    app.update(Msg::Approvals(vec![r]));
+    // Later: typing steps the box aside (D-047); the marks stay.
+    app.update(key(KeyCode::Char('x')));
+    app.update(ctrl('u'));
+    insta::assert_snapshot!("agents_request", screen(&app, 140, 24));
+}
+
+/// D-056: a permission request reads and answers as Claude Code's prompt: ↑↓ and
+/// enter or a number; "don't ask again" for the project when the daemon found rules;
+/// "never ask again"; esc is "No", and with "No" highlighted the typed text tells the
+/// agent what to do instead.
+#[test]
+fn a_permission_request_answers_like_claude_code() {
+    let remembering = |id: i64, remember: Option<openchef_api::Remember>| {
+        Cmd::Decide(openchef_api::DecideParams {
+            id,
+            verdict: openchef_api::Verdict::Allow,
+            text: None,
+            remember,
+        })
+    };
+    let open = |options: &[&str]| {
+        let mut app = connected();
+        app.update(Msg::Approvals(vec![request(
+            7, "command", "npm test", options,
+        )]));
+        assert!(app.modal.is_some());
+        app
+    };
+    let mut app = open(&["Bash(npm test:*)"]);
+    insta::assert_snapshot!("permission_box", screen(&app, 100, 20));
+    app.update(key(KeyCode::Down));
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [remembering(7, Some(openchef_api::Remember::Project))]
+    );
+    let mut app = open(&["Bash(npm test:*)"]);
+    assert_eq!(app.update(key(KeyCode::Char('1'))), [remembering(7, None)]);
+    let mut app = open(&["Bash(npm test:*)"]);
+    assert_eq!(
+        app.update(key(KeyCode::Char('4'))),
+        [remembering(7, Some(openchef_api::Remember::Everything))]
+    );
+    // Nothing to remember: Yes, No, never ask again.
+    let mut app = open(&[]);
+    assert_eq!(
+        app.update(key(KeyCode::Char('3'))),
+        [remembering(7, Some(openchef_api::Remember::Everything))]
+    );
+    // "No" by number highlights it; what is typed goes with the refusal.
+    let mut app = open(&[]);
+    assert_eq!(app.update(key(KeyCode::Char('2'))), Vec::new());
+    for c in "use make test".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [decide(
+            7,
+            openchef_api::Verdict::Deny,
+            Some("use make test")
+        )]
+    );
+    let mut app = open(&[]);
+    assert_eq!(
+        app.update(key(KeyCode::Esc)),
+        [decide(7, openchef_api::Verdict::Deny, None)],
+        "esc is No"
+    );
+}
+
+#[test]
+fn notable_events_show_above_the_input_and_ctrl_e_lists_them() {
+    let mut app = with_agents();
+    let mut integrated = ev(A, EventKind::StepIntegrated);
+    (integrated.step, integrated.status) = (Some(1), Some("integrated".into()));
+    app.update(Msg::Event(Box::new(integrated)));
+    let mut said = ev(A, EventKind::Agent);
+    said.attempt = Some(1);
+    app.update(Msg::Event(Box::new(said)));
+    assert_eq!(
+        app.happenings,
+        [format!("00:00 {A} step 1 integrated (integrated)")]
+    );
+    app.notice = None;
+    let s = screen(&app, 140, 24);
+    assert!(
+        s.contains(&format!(" event 00:00 {A} step 1 integrated")),
+        "{s}"
+    );
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(app.popup.as_ref().unwrap().lines.len(), 1);
+}
+
+#[test]
+fn welcome_when_there_is_nothing_yet() {
+    let mut app = App::default();
+    app.update(Msg::Connected);
+    app.update(Msg::Tasks(Vec::new()));
+    app.cwd = "/work/repo".into();
+    insta::assert_snapshot!("welcome", screen(&app, 120, 24));
+}
+
+/// D-049 acceptance: the empty screen says what kind of folder new tasks run in.
+#[test]
+fn welcome_names_the_folder_kind() {
+    for (name, kind) in [
+        ("welcome_git", "git repository"),
+        ("welcome_folder", "folder — changes tracked by OpenChef"),
+        (
+            "welcome_plain",
+            "home folder — name a project to work in it, or /cd",
+        ),
+    ] {
+        let mut app = App::default();
+        app.update(Msg::Connected);
+        app.update(Msg::Tasks(Vec::new()));
+        app.cwd = "/work/notes".into();
+        app.cwd_kind = Some(kind.to_owned());
+        insta::assert_snapshot!(name, screen(&app, 120, 24));
+    }
+}
+
+/// D-049 acceptance: a request naming a project offers to move there first; with
+/// several, `tab` shows the next (D-053).
+#[test]
+fn the_folder_offer() {
+    let mut app = connected();
+    app.cwd = "/work/notes".into();
+    let cmds = typed_only(&mut app, "fix login in sahabook");
+    assert!(
+        matches!(&cmds[..], [Cmd::FindProject { text, cwd, .. }] if text == "fix login in sahabook" && cwd == "/work/notes"),
+        "the daemon is asked first: {cmds:?}"
+    );
+    answered(
+        &mut app,
+        "fix login in sahabook",
+        &["/work/sahabook", "/old/sahabook"],
+    );
+    insta::assert_snapshot!("folder_offer", screen(&app, 120, 24));
+}
+
+/// Types `text` and enter, without answering a project search.
+fn typed_only(app: &mut App, text: &str) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    for c in text.chars() {
+        cmds.extend(app.update(key(KeyCode::Char(c))));
+    }
+    cmds.extend(app.update(key(KeyCode::Enter)));
+    cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
+    cmds
+}
+
+#[test]
+fn no_color_drops_every_colour() {
+    let mut app = with_agents();
+    app.no_color = true;
+    let mut t = Terminal::new(TestBackend::new(140, 24)).unwrap();
+    t.draw(|f| openchef_tui::view::view(&app, f)).unwrap();
+    let buf = t.backend().buffer();
+    assert!(
+        buf.content
+            .iter()
+            .all(|c| c.fg == ratatui::style::Color::Reset && c.bg == ratatui::style::Color::Reset)
+    );
+    app.no_color = false;
+    let plain = screen(&app, 140, 24);
+    app.no_color = true;
+    assert_eq!(screen(&app, 140, 24), plain, "the same glyphs and text");
+}
+
+fn settings() -> openchef_api::SettingsWire {
+    serde_json::from_value(json!({
+        "targets": ["chef", "claude", "codex"],
+        "models": [["opus", "sonnet"], ["opus", "sonnet"], []],
+        "pins": [{"column": "quality", "target": "claude", "model": "opus", "effort": "high"}],
+        "preview": [
+            {"column": "economy", "target": "chef", "model": "opus", "effort": "medium"},
+            {"column": "economy", "target": "claude", "model": "sonnet", "effort": "low"},
+            {"column": "economy", "target": "codex", "model": "", "effort": "low"},
+            {"column": "balanced", "target": "chef", "model": "opus", "effort": "high"},
+            {"column": "balanced", "target": "claude", "model": "sonnet", "effort": "medium"},
+            {"column": "balanced", "target": "codex", "model": "", "effort": "medium"},
+            {"column": "quality", "target": "chef", "model": "opus", "effort": "max"},
+            {"column": "quality", "target": "claude", "model": "opus", "effort": "high"},
+            {"column": "quality", "target": "codex", "model": "", "effort": "high"}
+        ]
+    }))
+    .unwrap()
+}
+
+/// R6.7d: `/model` reads the matrix, edits cells with m/e, applies or saves.
+#[test]
+fn the_model_picker_edits_and_applies_the_matrix() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "model"), [Cmd::GetSettings]);
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(key(KeyCode::Down)); // chef → claude
+    app.update(key(KeyCode::Char('m'))); // economy · claude: auto → opus
+    app.update(key(KeyCode::Char('m'))); // → sonnet
+    app.update(key(KeyCode::Char('e'))); // auto → low
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up)); // profile row
+    app.update(key(KeyCode::Right)); // auto → minimal
+    app.update(key(KeyCode::Right)); // → economy
+    let cmds = app.update(key(KeyCode::Enter));
+    let [
+        Cmd::SetSettings {
+            settings,
+            persist: false,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(settings.profile.as_deref(), Some("economy"));
+    let pin = settings
+        .pins
+        .iter()
+        .find(|p| p.column == "economy" && p.target == "claude")
+        .unwrap();
+    assert_eq!(
+        (pin.model.as_deref(), pin.effort.as_deref()),
+        (Some("sonnet"), Some("low"))
+    );
+    let cmds = app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('s'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::SetSettings { persist: true, .. }]
+    ));
+    // R6.6: `s` alone saves too, for terminals that keep ctrl+s.
+    assert!(matches!(
+        app.update(key(KeyCode::Char('s'))).as_slice(),
+        [Cmd::SetSettings { persist: true, .. }]
+    ));
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+}
+
+fn office_config() -> openchef_api::ConfigWire {
+    serde_json::from_value(json!({
+        "pools": [{"pool": "claude", "max_concurrent": 2}, {"pool": "codex", "max_concurrent": 1}],
+        "reserve_percent": 20,
+        "spare_below_percent": 40,
+        "auto_start": false,
+        "merge": "auto",
+        "overrule_window": 2
+    }))
+    .unwrap()
+}
+
+/// R7.O6: `/settings` reads the file's values, changes them with ←→ and saves them;
+/// Chef's model row leads to `/model`.
+#[test]
+fn the_settings_screen_edits_and_saves_config() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    assert_eq!(typed(&mut app, "settings"), [Cmd::GetConfig]);
+    app.update(Msg::Config(Box::new(office_config())));
+    insta::assert_snapshot!(screen(&app, 100, 24));
+
+    app.update(key(KeyCode::Right)); // claude: 2 → 3
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Left)); // codex stays at 1, the least
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down)); // auto start
+    app.update(key(KeyCode::Right)); // → on
+    app.update(key(KeyCode::Down)); // merge
+    app.update(key(KeyCode::Right)); // → ask
+    app.update(key(KeyCode::Down)); // reserve
+    for _ in 0..40 {
+        app.update(key(KeyCode::Right));
+    }
+    let cmds = app.update(key(KeyCode::Enter));
+    let [Cmd::SetConfig(c)] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (c.pools[0].max_concurrent, c.pools[1].max_concurrent),
+        (3, 1)
+    );
+    assert!(c.auto_start);
+    assert_eq!(c.merge, "ask");
+    assert_eq!(c.reserve_percent, 49, "the reserve stops below half");
+    // #148, D-071: the save is reloaded at once; only what needs it says restart.
+    let saved = c.clone();
+    let after = |app: &mut App, reload| {
+        app.update(Msg::ConfigSaved {
+            config: saved.clone(),
+            reload,
+        });
+        app.notice.clone().unwrap_or_default()
+    };
+    let live = openchef_api::ReloadWire {
+        live: vec!["chef.merge".into()],
+        restart: Vec::new(),
+    };
+    let notice = after(&mut app, Ok(live));
+    assert!(
+        notice.contains("applied") && !notice.contains("daemon stop"),
+        "{notice}"
+    );
+    let partly = openchef_api::ReloadWire {
+        live: vec!["chef.merge".into()],
+        restart: vec!["pools.claude.max_concurrent".into()],
+    };
+    let notice = after(&mut app, Ok(partly));
+    assert!(
+        notice.contains("pools.claude.max_concurrent") && notice.contains("openchef daemon stop"),
+        "{notice}"
+    );
+    let notice = after(&mut app, Err("config.toml: bad value".into()));
+    assert!(
+        notice.contains("not applied") && notice.contains("bad value"),
+        "{notice}"
+    );
+    assert!(matches!(
+        app.update(key(KeyCode::Char('s'))).as_slice(),
+        [Cmd::SetConfig(_)]
+    ));
+
+    // D-068's window: seconds, `off` at 0, at most a few seconds.
+    app.update(key(KeyCode::Down)); // spare below
+    app.update(key(KeyCode::Down)); // overrule window
+    for _ in 0..3 {
+        app.update(key(KeyCode::Left));
+    }
+    assert!(screen(&app, 100, 24).contains(" off "), "0 is off");
+    let cmds = app.update(key(KeyCode::Enter));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::SetConfig(c)] if c.overrule_window == 0),
+        "{cmds:?}"
+    );
+    for _ in 0..40 {
+        app.update(key(KeyCode::Right));
+    }
+    let cmds = app.update(key(KeyCode::Enter));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::SetConfig(c)] if c.overrule_window == 10),
+        "{cmds:?}"
+    );
+
+    for _ in 0..5 {
+        app.update(key(KeyCode::Up)); // Chef's model
+    }
+    assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::GetSettings]);
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+}
+
+/// R6.6 risk 9: every ctrl key has a slash command, for terminals that keep the key.
+#[test]
+fn ctrl_keys_have_slash_commands() {
+    let mut app = connected();
+    let side = app.side;
+    typed(&mut app, "/side");
+    assert_eq!(app.side, !side, "/side is ctrl+b");
+    typed(&mut app, "/events");
+    assert_eq!(
+        app.popup.as_ref().map(|p| p.title.as_str()),
+        Some("events"),
+        "/events is ctrl+e"
+    );
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/debate");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("open a task to see its debate"),
+        "/debate is ctrl+o"
+    );
+}
+
+#[test]
+fn model_picker() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "model");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    insta::assert_snapshot!(screen(&app, 120, 24));
+}
+
+/// D-049, D-053: a request naming projects offers the move; `tab` picks another, enter
+/// runs it there, esc where the TUI is; `/cd` moves without asking.
+#[test]
+fn a_named_project_is_offered_and_cd_moves() {
+    let root = tempfile::tempdir().unwrap();
+    let canon = |p: &std::path::Path| {
+        openchef_tui::folders::canonical(p)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    std::fs::create_dir(root.path().join("sahabook")).unwrap();
+    std::fs::create_dir(root.path().join("sahabook-old")).unwrap();
+    let first = canon(&root.path().join("sahabook"));
+    let second = canon(&root.path().join("sahabook-old"));
+    let here = tempfile::tempdir().unwrap();
+    let here_dir = here.path().to_string_lossy().into_owned();
+    let mut app = connected();
+    app.cwd.clone_from(&here_dir);
+    // Moving also asks for the new folder's kind first, off the input loop (#105).
+    let dir_of = |cmds: &[Cmd]| match cmds {
+        [Cmd::ChatSend { dir, .. }] => dir.clone(),
+        [Cmd::FolderKind(kind_of), Cmd::ChatSend { dir, .. }] if kind_of == dir => dir.clone(),
+        other => panic!("{other:?}"),
+    };
+    let found = [first.as_str(), second.as_str()];
+
+    assert_eq!(
+        answered(&mut app, "fix login in sahabook", &found),
+        Vec::new(),
+        "asks first"
+    );
+    assert!(app.offer.is_some());
+    assert!(
+        app.update(key(KeyCode::Char('x'))).is_empty(),
+        "other keys wait"
+    );
+    assert_eq!(
+        dir_of(&app.update(key(KeyCode::Esc))),
+        here_dir,
+        "esc stays"
+    );
+
+    assert_eq!(
+        dir_of(&typed(&mut app, "fix login in sahabook")),
+        here_dir,
+        "nothing found: runs here"
+    );
+
+    answered(&mut app, "fix login in sahabook", &found);
+    assert!(
+        app.update(key(KeyCode::Tab)).is_empty(),
+        "tab shows the next"
+    );
+    assert_eq!(
+        dir_of(&app.update(key(KeyCode::Enter))),
+        second,
+        "enter moves"
+    );
+    assert_eq!(app.cwd, second, "and later tasks follow");
+
+    typed(&mut app, &format!("/cd {here_dir}"));
+    assert_eq!(app.cwd, canon(here.path()));
+}
+
+/// #105: `/cd` never runs git on a key press: the kind is asked for with a command,
+/// and an answer for a folder the user has left since is dropped.
+#[test]
+fn cd_asks_for_the_folder_kind() {
+    let here = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let mut app = connected();
+    app.cwd = here.path().to_string_lossy().into_owned();
+    app.cwd_kind = Some("git repository".into());
+    let cmds = typed(&mut app, &format!("/cd {}", there.path().display()));
+    let [Cmd::FolderKind(dir)] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(*dir, app.cwd);
+    assert_eq!(app.cwd_kind, None, "the old folder's kind is gone");
+    app.update(Msg::FolderKind {
+        dir: here.path().to_string_lossy().into_owned(),
+        kind: "git repository".into(),
+    });
+    assert_eq!(app.cwd_kind, None, "a stale answer is dropped");
+    app.update(Msg::FolderKind {
+        dir: dir.clone(),
+        kind: "folder — changes tracked by OpenChef".into(),
+    });
+    assert_eq!(
+        app.cwd_kind.as_deref(),
+        Some("folder — changes tracked by OpenChef")
+    );
+}
+
+/// R6.6: `text` as a Turkish Q keyboard sends it on Windows: the characters that need
+/// `AltGr` arrive with `ctrl+alt`, and every key has a release.
+fn turkish_keys(text: &str) -> Vec<KeyEvent> {
+    use crossterm::event::KeyEventKind;
+    let altgr = ['\\', '@', '#', '$', '{', '}', '[', ']', '|', '~', '€'];
+    text.chars()
+        .flat_map(|c| {
+            let mods = if altgr.contains(&c) {
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            } else {
+                KeyModifiers::NONE
+            };
+            [
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Press),
+                KeyEvent::new_with_kind(KeyCode::Char(c), mods, KeyEventKind::Release),
+            ]
+        })
+        .collect()
+}
+
+/// Feeds `text` through the Windows key rules, as the input thread does.
+fn type_on_windows(app: &mut App, text: &str) {
+    let mut keys = openchef_tui::keys::Normaliser::new(openchef_tui::keys::Platform::Windows);
+    for k in turkish_keys(text) {
+        if let Some(k) = keys.key(k) {
+            app.update(Msg::Key(k));
+        }
+    }
+}
+
+/// R6.6 risk 1: `AltGr` characters land in the input from every focus, once each.
+#[test]
+fn altgr_characters_are_typed_from_every_focus() {
+    for focus in [Focus::Input, Focus::List, Focus::Task, Focus::Agents] {
+        let mut app = connected();
+        app.focus = focus;
+        type_on_windows(&mut app, r"C:\work @a #1 {x} [y] | ~ $ €");
+        assert_eq!(
+            app.input.text(),
+            r"C:\work @a #1 {x} [y] | ~ $ €",
+            "from {focus:?}"
+        );
+        assert_eq!(app.focus, Focus::Input);
+    }
+}
+
+/// R6.6 risk 1: a question's answer box takes `AltGr` characters too.
+#[test]
+fn altgr_characters_reach_a_question_answer() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which path?",
+        &[],
+    )]));
+    type_on_windows(&mut app, r"C:\data @prod");
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open: {:?}", app.modal);
+    };
+    assert_eq!(answer.text(), r"C:\data @prod");
+}
+
+/// R6.6 risk 2: a paste becomes one line in the input and starts nothing.
+#[test]
+fn a_paste_is_one_line_and_never_submits() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Paste("a\nb\r\nc\n".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c");
+    app.focus = Focus::List;
+    assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
+    assert_eq!(app.input.text(), "a b c d", "from another focus too");
+    assert_eq!(app.focus, Focus::Input);
+
+    // The box waits while the input holds text.
+    app.update(ctrl('u'));
+    app.update(Msg::Approvals(vec![request(
+        8,
+        "question",
+        "Which database?",
+        &["sqlite", "postgres"],
+    )]));
+    assert_eq!(
+        app.update(Msg::Paste("1\n".into())),
+        Vec::new(),
+        "a pasted digit picks no option"
+    );
+    let Some(openchef_tui::Modal::Approvals { answer, .. }) = &app.modal else {
+        panic!("the question box is open");
+    };
+    assert_eq!(answer.text(), "1");
+}
+
+/// R6.6 risk 2: a permission request takes choices only; a paste there does nothing.
+#[test]
+fn a_paste_at_a_permission_request_does_nothing() {
+    let mut app = connected();
+    app.update(Msg::Approvals(vec![request(
+        9,
+        "command",
+        "rm -rf build",
+        &[],
+    )]));
+    assert_eq!(app.update(Msg::Paste("1".into())), Vec::new());
+    assert!(app.modal.is_some(), "still waiting for a choice");
+}
+
+/// R6.6 risk 4: conhost's resize carries the buffer size (9001 rows); the page is the
+/// height actually drawn.
+#[test]
+fn the_page_is_the_drawn_height() {
+    let mut app = connected();
+    app.update(Msg::Resize(9002));
+    let mut t = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    openchef_tui::view::draw(&mut t, &mut app).unwrap();
+    assert_eq!(app.rows, 30);
+}
+
+/// R6.6 risk 8: `ctrl+break` or closing the console ends the session as `/quit` does,
+/// so the terminal is restored.
+#[test]
+fn the_console_can_end_the_session() {
+    let mut app = connected();
+    assert_eq!(app.update(Msg::Leave), Vec::new());
+    assert!(app.quit);
+}
+
+/// #146: once a plan is answered its box stays closed while the task list still says
+/// `awaiting_approval` (the daemon's answer lags the key), and a box whose plan no
+/// longer waits closes by itself; in a real terminal it stayed up until the task was
+/// done and hid the next request.
+#[test]
+fn an_answered_plan_does_not_come_back() {
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    let mut waiting = detail(A);
+    waiting.task.status = "awaiting_approval".into();
+    app.update(Msg::Detail(Box::new(waiting.clone())));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::ApprovePlan(A.into())]
+    );
+
+    // The refresh that was already on its way still sees the plan waiting.
+    let reopened = app.update(Msg::Detail(Box::new(waiting.clone())));
+    assert!(
+        reopened.iter().all(|c| !matches!(c, Cmd::GetPlan(_))) && app.modal.is_none(),
+        "the answered plan came back: {reopened:?}"
+    );
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "a tick brought it back");
+
+    // A box open for a plan answered elsewhere (CLI) closes once the task moves on.
+    let mut app = connected();
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Detail(Box::new(waiting)));
+    app.update(Msg::Plan(Box::new(plan_result(A))));
+    assert!(app.modal.is_some());
+    let mut running = detail(A);
+    running.task.status = "running".into();
+    app.update(Msg::Detail(Box::new(running)));
+    assert!(app.modal.is_none(), "the box outlived its plan");
+}
+
+/// #152: on a narrow terminal nothing is cut mid-word: `/` popup descriptions end in
+/// `…`, the key hints drop whole items, and the header keeps a space before `●`.
+#[test]
+fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
+    let mut app = connected();
+    app.cwd = "/private/tmp/a-folder-with-a-rather-long-name/and-deeper".into();
+    let s = screen(&app, 80, 24);
+    let hint = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
+    assert!(hint.ends_with("enter open"), "whole items only: {hint:?}");
+
+    app.update(key(KeyCode::Char('/')));
+    // Tall enough that the whole command list fits; only the width matters here.
+    let s = screen(&app, 80, 40);
+    let run = s.lines().find(|l| l.contains("/run")).unwrap();
+    assert!(run.ends_with('…') && run.chars().count() <= 80, "{run:?}");
+    let help = s.lines().find(|l| l.contains("/help")).unwrap();
+    assert!(
+        help.ends_with("this list"),
+        "a short one stays whole: {help:?}"
+    );
+
+    app.update(key(KeyCode::Esc));
+    let s = screen(&app, 60, 20);
+    let header = s.lines().next().unwrap();
+    assert!(header.contains("… ●"), "{header:?}");
+}
+
+fn sandbox_ok() -> Msg {
+    Msg::SandboxCheck(Box::new(openchef_api::SandboxCheckWire {
+        supported: true,
+        reason: Some("seatbelt: enforced".into()),
+    }))
+}
+
+/// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
+/// mode, `1` saves the switch; once saved the status line says so and new tasks carry
+/// it.
+#[test]
+fn the_sandbox_switch_asks_first() {
+    let mut app = connected();
+    app.cwd = "/r".into();
+    assert_eq!(typed(&mut app, "/sandbox"), [Cmd::SandboxCheck]);
+    app.update(sandbox_ok());
+    insta::assert_snapshot!("sandbox_box", screen(&app, 120, 24));
+    assert_eq!(app.update(key(KeyCode::Char('2'))), Vec::new());
+    assert!(app.modal.is_none() && !app.sandbox);
+    assert_eq!(app.notice.as_deref(), Some("kept normal mode"));
+
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none() && !app.sandbox, "esc keeps it");
+
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert!(
+        app.update(key(KeyCode::Enter)).is_empty(),
+        "enter on the first highlight is No"
+    );
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert_eq!(app.update(key(KeyCode::Char('1'))), [Cmd::SetSandbox(true)]);
+    assert!(app.modal.is_none());
+    assert!(!app.sandbox, "not before the daemon saved it");
+    app.update(Msg::SandboxSet(true));
+    assert!(app.sandbox);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Sandbox mode on: new tasks run in the sandbox.")
+    );
+    let tail = screen(&app, 120, 24);
+    assert!(tail.contains("▣ sandbox"), "{tail}");
+    let cmds = typed(&mut app, "/run add a test");
+    let [Cmd::Start { params, .. }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert!(params.sandbox, "a new task carries the mode");
+}
+
+/// D-067: with a task running in this folder the box says it keeps its mode; where the
+/// sandbox does not work it says why and offers only esc; keys typed just before the
+/// box opened do not confirm.
+#[test]
+fn the_sandbox_box_notes_running_tasks_unsupported_and_guards_keys() {
+    let mut app = connected();
+    app.cwd = "/r".into(); // task A runs in /r
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    let s = screen(&app, 120, 24);
+    assert!(
+        s.contains("1 running task(s) keep normal mode until they finish."),
+        "{s}"
+    );
+    app.update(key(KeyCode::Esc));
+
+    typed(&mut app, "/sandbox");
+    app.update(Msg::SandboxCheck(Box::new(
+        openchef_api::SandboxCheckWire {
+            supported: false,
+            reason: Some("Landlock is not enabled in this kernel".into()),
+        },
+    )));
+    let s = screen(&app, 120, 24);
+    assert!(
+        s.contains("The sandbox does not work here: Landlock is not enabled in this kernel")
+            && !s.contains("Yes, switch"),
+        "{s}"
+    );
+    assert!(app.update(key(KeyCode::Char('1'))).is_empty(), "no Yes");
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new());
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+
+    let t = time::OffsetDateTime::UNIX_EPOCH;
+    app.now = Some(t);
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert!(
+        app.update(key(KeyCode::Char('1'))).is_empty(),
+        "typed as the box appeared"
+    );
+    app.now = Some(t + time::Duration::seconds(1));
+    assert_eq!(app.update(key(KeyCode::Char('1'))), [Cmd::SetSandbox(true)]);
+}
+
+/// D-067: the `/sandbox` box fits an 80-column terminal: nothing is cut.
+#[test]
+fn the_sandbox_box_fits_80_columns() {
+    let mut app = connected();
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    let s = screen(&app, 80, 24);
+    for want in [
+        "only the task's worktree",
+        "as the sandbox policy allows",
+        "Chef decides all, in the sandbox",
+        "pending requests shown to you",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+}
+
+/// R7.C4: `/decisions` shows what Chef did to the opened task and why, from the top;
+/// again, or `ctrl+o`, goes back to its events.
+#[test]
+fn the_chef_tab_lists_chefs_decisions() {
+    let mut app = connected();
+    typed(&mut app, "/decisions");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("open a task to see Chef's decisions")
+    );
+    app.focus = Focus::List;
+    app.update(key(KeyCode::Enter)); // open the selected task
+    let mut d = detail(A);
+    d.chef = serde_json::from_value(json!([
+        {"at": "2026-11-30T10:02:11Z", "agent": "opus", "tool": "approve",
+         "message": "request 7 (cargo test): a read-only check, routine"},
+        {"at": "2026-11-30T10:05:40Z", "agent": "opus", "tool": "restart",
+         "message": "attempt 3: no event for 4 minutes, stuck on a prompt"}
+    ]))
+    .unwrap();
+    app.update(Msg::Detail(Box::new(d)));
+    typed(&mut app, "/decisions");
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.decisions && !o.debate && o.report.is_none());
+    assert_eq!(app.focus, Focus::Task);
+    insta::assert_snapshot!("chef_tab", screen(&app, 120, 16));
+    app.update(ctrl('o'));
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.debate && !o.decisions, "the debate replaces it");
+    typed(&mut app, "/decisions");
+    typed(&mut app, "/decisions");
+    assert!(
+        !app.opened.as_ref().unwrap().decisions,
+        "back to the events"
+    );
+}
+
+/// #248: a line longer than the task pane wraps instead of being cut at its edge.
+#[test]
+fn long_lines_in_the_task_pane_wrap() {
+    let mut app = connected();
+    app.focus = Focus::List;
+    app.update(key(KeyCode::Enter));
+    let mut d = detail(A);
+    d.chef = serde_json::from_value(json!([
+        {"at": "2026-11-30T10:02:11Z", "agent": "opus", "tool": "wait",
+         "message": "waiting for quota: no eligible agent: pinned agent haiku cannot take the step because claude is full (2/2 sessions)"}
+    ]))
+    .unwrap();
+    app.update(Msg::Detail(Box::new(d)));
+    typed(&mut app, "/decisions");
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("(2/2 sessions)"), "{shown}");
+    insta::assert_snapshot!("task_pane_wraps", shown);
+}
+
+/// #146 round 3: the task pane wraps (#248), so an event's message is shown whole, and
+/// the header's request line, which cannot wrap, ends with `…` where it is cut.
+#[test]
+fn event_messages_are_shown_whole_and_the_request_line_is_marked_cut() {
+    let mut app = connected();
+    app.focus = Focus::List;
+    app.update(key(KeyCode::Enter));
+    let mut d = detail(A);
+    d.task.prompt = "add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused".into();
+    app.update(Msg::Detail(Box::new(d)));
+    let long = "integration audit review skipped: no provider that implemented none of the steps: no agent outside providers claude: no eligible agent for high importance (tiers frontier); a step is never silently downgraded";
+    app.update(Msg::Watched {
+        id: A.into(),
+        events: vec![notice(A, long)],
+        omitted: 0,
+    });
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("silently downgraded"), "{shown}");
+    assert!(shown.contains("unknown cod…"), "{shown}");
+    insta::assert_snapshot!("whole_event_messages", shown);
+}
+
+fn said(id: i64, conversation: i64, role: &str, text: &str) -> openchef_api::MessageWire {
+    serde_json::from_value(json!({
+        "id": id, "conversation": conversation, "role": role, "text": text,
+        "at": "2026-12-06T10:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn conversation(id: i64, title: &str) -> openchef_api::ConversationWire {
+    serde_json::from_value(json!({
+        "id": id, "folder": "/work/repo", "title": title,
+        "created_at": "2026-12-05T09:00:00Z", "updated_at": "2026-12-05T09:30:00Z"
+    }))
+    .unwrap()
+}
+
+/// R7.O4: the first message opens a conversation that is watched from then on;
+/// Chef's answers arrive on the watch, each message shown once and in order.
+#[test]
+fn the_conversation_with_chef() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    typed(&mut app, "add a dark mode");
+    let sent = openchef_api::ChatSent {
+        conversation: conversation(4, "add a dark mode"),
+        message: said(10, 4, "user", "add a dark mode"),
+    };
+    assert_eq!(
+        app.update(Msg::ChatSent(Box::new(sent))),
+        [Cmd::ChatWatch(4)]
+    );
+    // The watch's history repeats the user's message; another conversation's is stale.
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: conversation(4, "add a dark mode"),
+        messages: vec![said(10, 4, "user", "add a dark mode")],
+    })));
+    app.update(Msg::ChatMessage(Box::new(said(12, 9, "chef", "elsewhere"))));
+    let mut plan = said(
+        11,
+        4,
+        "chef",
+        "I planned it in two steps: codex builds the toggle, opus reviews it. Shall I start?",
+    );
+    plan.tasks = vec![A.into()];
+    app.update(Msg::ChatMessage(Box::new(plan)));
+    assert_eq!(app.chat.messages.len(), 2);
+    assert_eq!(
+        typed(&mut app, "başla"),
+        [Cmd::ChatSend {
+            dir: "/work/repo".into(),
+            conversation: Some(4),
+            text: "başla".into(),
+            choices: openchef_api::ChatChoices::default(),
+        }],
+        "the next message continues it, without a project search"
+    );
+    insta::assert_snapshot!("chat", screen(&app, 100, 20));
+
+    // Back after a lost connection: the watch starts again.
+    let cmds = app.update(Msg::Connected);
+    assert!(cmds.contains(&Cmd::ChatWatch(4)), "{cmds:?}");
+}
+
+/// R7.O4: the running agents are one line each under the conversation; `tab` moves
+/// to them, `enter` opens the board, `esc` goes back step by step.
+#[test]
+fn the_agent_strip_under_the_conversation() {
+    let mut app = with_agents();
+    app.cwd = "/work/repo".into();
+    app.chat.id = Some(4);
+    app.chat.messages = vec![
+        said(1, 4, "user", "add rate limiting"),
+        said(2, 4, "chef", "Started: three agents are on it."),
+    ];
+    insta::assert_snapshot!("chat_strip", screen(&app, 120, 24));
+    assert_eq!(app.focus, Focus::Agents);
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.cell, 1);
+    app.update(key(KeyCode::Enter));
+    assert!(app.board);
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Esc));
+    assert_eq!((app.board, app.focus), (false, Focus::Input));
+}
+
+/// R7.O4: `/new` leaves the conversation; `/resume` lists the folder's and opens the
+/// chosen one; `--continue` reopens the last one once connected.
+#[test]
+fn new_resume_and_continue() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.chat.id = Some(4);
+    app.chat.messages = vec![said(1, 4, "user", "hi")];
+    assert_eq!(typed(&mut app, "/new"), [Cmd::ChatUnwatch(4)]);
+    assert!(app.chat.id.is_none() && app.chat.messages.is_empty());
+
+    assert_eq!(
+        typed(&mut app, "/resume"),
+        [Cmd::ChatList {
+            dir: "/work/repo".into(),
+            resume: true
+        }]
+    );
+    app.update(Msg::Conversations {
+        list: vec![
+            conversation(4, "add a dark mode"),
+            conversation(2, "fix the flaky login test"),
+        ],
+        resume: true,
+    });
+    insta::assert_snapshot!("resume", screen(&app, 100, 16));
+    app.modal_opened = None;
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::ChatWatch(2)]);
+    assert_eq!(app.chat.id, Some(2));
+    assert!(app.modal.is_none());
+    app.update(Msg::Conversations {
+        list: Vec::new(),
+        resume: true,
+    });
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("no earlier conversation in this folder")
+    );
+
+    let mut app = App {
+        cwd: "/work/repo".into(),
+        ..App::default()
+    };
+    app.chat.continue_last = true;
+    let cmds = app.update(Msg::Connected);
+    assert!(
+        cmds.contains(&Cmd::ChatList {
+            dir: "/work/repo".into(),
+            resume: false
+        }),
+        "{cmds:?}"
+    );
+    assert_eq!(
+        app.update(Msg::Conversations {
+            list: vec![conversation(4, "add a dark mode")],
+            resume: false,
+        }),
+        [Cmd::ChatWatch(4)]
+    );
+}
+
+/// A transcript keeps the newest `MAX_LINES` lines, so a long-running task does not grow
+/// the TUI without limit; `openchef logs` has the whole log (#206).
+#[test]
+fn a_transcript_keeps_its_newest_lines() {
+    use openchef_tui::transcript::{MAX_LINES, Transcript};
+    let mut t = Transcript::default();
+    for i in 0..MAX_LINES * 2 {
+        t.note(&format!("line {i}"));
+    }
+    assert!(t.len() <= MAX_LINES, "{} lines kept", t.len());
+    let last = t.lines().last().unwrap().to_string();
+    assert_eq!(last, format!("· line {}", MAX_LINES * 2 - 1));
+}

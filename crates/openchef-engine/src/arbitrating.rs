@@ -82,7 +82,7 @@ impl Run<'_> {
         {
             TurnEnd::Completed(r) => r.final_text,
             TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Ruled::Exhausted(f)),
-            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) => {
+            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                 self.notice(
                     index,
                     Some(a.id),
@@ -95,6 +95,7 @@ impl Run<'_> {
             Reverified::Passed => {}
             Reverified::Exhausted => return Ok(Ruled::Failed),
             Reverified::Stagnated(s) => return Ok(Ruled::Stagnated(s)),
+            Reverified::OutOfQuota(f) => return Ok(Ruled::Exhausted(f)),
         }
         // No review is left to confirm these fixes: the implementer's FIXED claims stand.
         let claimed = review::fixed_claims(&answer);

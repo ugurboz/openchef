@@ -20,7 +20,9 @@ use openchef_store::Store;
 use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
-use crate::approver::{LateQueue, PolicyApprover};
+use crate::approver::{ChefRoute, Granted, LateQueue, PolicyApprover};
+use crate::awake::{KeepAwake, store_count, system_hold};
+use crate::chef::{Chef, ChefTap, DaemonKitchen, Tee};
 use crate::env::session_env;
 use crate::notify::desktop_notifier;
 use crate::policy::Policies;
@@ -38,6 +40,9 @@ const ASK_USER_GRACE: Duration = Duration::from_mins(1);
 /// The service's share of [`STOP_TIMEOUT`], leaving time to close the store.
 const SERVICE_STOP: Duration = Duration::from_secs(STOP_TIMEOUT.as_secs().saturating_sub(1));
 
+// Chef stops alongside the service: its wait must end within the service's share.
+const _: () = assert!(crate::chef::STOP_WAIT.as_secs() < SERVICE_STOP.as_secs());
+
 /// The daemon's options: its [`Init`] (run while the daemon holds the lock) loads the
 /// configuration, opens the store, recovers work left by a previous daemon and exposes
 /// the task API. `local_offset` decides when API budgets' days and months begin; read
@@ -52,7 +57,9 @@ pub fn daemon_options(
 ) -> Options {
     let init: Init = {
         let (paths, version) = (paths.clone(), version.clone());
-        Box::new(move || Box::pin(async move { services(paths, version, local_offset).await }))
+        Box::new(move |tokens| {
+            Box::pin(async move { services(paths, version, local_offset, tokens).await })
+        })
     };
     Options {
         paths,
@@ -64,27 +71,30 @@ pub fn daemon_options(
     }
 }
 
-async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Services, String> {
-    let cfg = match Config::load(&paths.config) {
-        Ok(cfg) => cfg,
-        Err(e @ openchef_config::Error::NotFound { .. }) => {
-            return Err(format!("{e} (run `openchef init` first)"));
-        }
-        Err(e) => return Err(e.to_string()),
-    };
+async fn services(
+    paths: Paths,
+    version: String,
+    offset: UtcOffset,
+    tokens: crate::auth::Tokens,
+) -> Result<Services, String> {
+    // A missing file's error already names `openchef init`.
+    let cfg = Config::load(&paths.config).map_err(|e| e.to_string())?;
     paths.ensure_dirs().map_err(|e| e.to_string())?;
     let store = Store::open(&paths.state).await.map_err(|e| e.to_string())?;
     let quota = match start_quota(&cfg, &store, offset).await {
         Ok(q) => q,
         Err(e) => return Err(close_after(store, e).await),
     };
-    let service = match build(&cfg, &paths, &version, &store, &quota) {
-        Ok(s) => s,
-        Err(e) => {
-            quota.stop().await;
-            return Err(close_after(store, e).await);
-        }
-    };
+    // Holds the machine awake while an unattended task is active (§21.1).
+    let awake = KeepAwake::start(store_count(store.clone()), system_hold());
+    let (service, router, chef, chat) =
+        match build(&cfg, &paths, &version, &store, &quota, tokens, &awake) {
+            Ok(s) => s,
+            Err(e) => {
+                quota.stop().await;
+                return Err(close_after(store, e).await);
+            }
+        };
     match service.start().await {
         Ok(0) => {}
         Ok(killed) => {
@@ -100,21 +110,59 @@ async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Se
             return Err(close_after(store, e.to_string()).await);
         }
     }
+    // Recovered tasks resume without a status change.
+    awake.recount().await;
     let mut methods = service_methods(service.clone());
-    methods.extend(quota_methods(quota.clone()));
+    methods.extend(approval_methods(&service, &paths, Arc::clone(&router)));
+    let reserve_of = Arc::clone(&router);
+    methods.extend(quota_methods(
+        quota.clone(),
+        Arc::new(move |pool| reserve_of.chef_reserve(pool)),
+    ));
+    let hands = crate::chef::Hands {
+        chat: Some(chat.clone()),
+        chef: chef.clone(),
+        service: Arc::new(std::sync::OnceLock::from(service.clone())),
+        notify: desktop_notifier(),
+        agents: cfg.agents.keys().cloned().collect(),
+        config_file: Some(paths.config.clone()),
+    };
+    methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    methods.extend(crate::sandbox::check_methods(|| {
+        openchef_sandbox::check()
+            .map(|s| format!("{}: {}", s.mechanism, s.detail))
+            .map_err(|e| e.to_string())
+    }));
+    let on_said: crate::chat::OnSaid = {
+        let chef = chef.clone();
+        Arc::new(move |said| {
+            let chef = chef.clone();
+            Box::pin(async move { chef.said(said).await })
+        })
+    };
+    methods.extend(crate::chat::chat_methods(chat, on_said));
+    methods.extend(crate::projects::project_methods(
+        service.clone(),
+        &cfg.workspace.roots,
+    ));
+    methods.extend(crate::settings::settings_methods(
+        router,
+        chef.clone(),
+        cfg.clone(),
+        paths.config.clone(),
+    ));
     let on_stop: OnStop = {
         let service = service.clone();
         Box::new(move || {
             Box::pin(async move {
-                // Runs that did not stop still use the store; the process is exiting,
-                // so leave the database to the OS rather than closing it under them.
-                service
-                    .stop(SERVICE_STOP)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                // After the engine: its last events may still carry quota records.
-                quota.stop().await;
-                store.close().await.map_err(|e| e.to_string())
+                shut_down(
+                    async { service.stop(SERVICE_STOP).await.map_err(|e| e.to_string()) },
+                    chef.stop(),
+                    awake.stop(),
+                    quota.stop(),
+                    async { store.close().await.map_err(|e| e.to_string()) },
+                )
+                .await
             })
         })
     };
@@ -122,6 +170,27 @@ async fn services(paths: Paths, version: String, offset: UtcOffset) -> Result<Se
         methods,
         on_stop: Some(on_stop),
     })
+}
+
+/// Stops the daemon's parts. Every step runs even when stopping the service failed,
+/// so the quota writer still stores its queued records (API spend) and Chef's CLI is
+/// closed; only the store stays open then: runs that did not stop still use it, and
+/// the process is exiting, so the database is left to the OS rather than closed under
+/// them. Chef stops alongside the service, its turn being independent of the tasks'
+/// runs, so the whole stays within [`STOP_TIMEOUT`].
+async fn shut_down(
+    service: impl Future<Output = Result<(), String>>,
+    chef: impl Future<Output = ()>,
+    awake: impl Future<Output = ()>,
+    quota: impl Future<Output = ()>,
+    close_store: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let (stopped, ()) = tokio::join!(service, chef);
+    awake.await;
+    // After the engine and Chef: their last events may still carry quota records.
+    quota.await;
+    stopped?;
+    close_store.await
 }
 
 async fn close_after(store: Store, error: String) -> String {
@@ -141,19 +210,14 @@ async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Q
         interval: DEFAULT_PROBE_INTERVAL,
         clock: Arc::new(OffsetDateTime::now_utc),
         budgets: budgets_for(cfg),
+        pools: cfg.pools.keys().cloned().collect(),
         offset,
     })
     .await
 }
 
-fn build(
-    cfg: &Config,
-    paths: &Paths,
-    version: &str,
-    store: &Store,
-    quota: &Quota,
-) -> Result<Service, String> {
-    let mut runtimes: Runtimes = HashMap::new();
+/// The agent CLIs OpenChef drives.
+fn runtimes(version: &str) -> Runtimes {
     let claude = ClaudeRuntime::new(ClaudeOptions::default());
     let codex = CodexRuntime::new(CodexOptions {
         client_version: version.to_owned(),
@@ -163,12 +227,106 @@ fn build(
         client_version: version.to_owned(),
         ..AgyOptions::default()
     });
+    let mut runtimes: Runtimes = HashMap::new();
     runtimes.insert("claude".into(), Arc::new(claude) as Arc<dyn DynRuntime>);
     runtimes.insert("codex".into(), Arc::new(codex) as Arc<dyn DynRuntime>);
     runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
+    runtimes
+}
+
+/// Chef over the daemon's agents (D-046); the service is connected through `cell`
+/// once it exists.
+fn start_chef(
+    cfg: &Config,
+    paths: &Paths,
+    router: &Arc<QuotaRouter>,
+    quota: &Quota,
+    runtimes: Runtimes,
+    (exe, token): (PathBuf, String),
+    (cell, chat): (
+        &Arc<std::sync::OnceLock<Service>>,
+        &Arc<std::sync::OnceLock<crate::chat::Chat>>,
+    ),
+) -> Chef {
+    Chef::start(
+        Arc::new(DaemonKitchen {
+            router: Arc::clone(router),
+            quota: quota.clone(),
+            service: Arc::clone(cell),
+            chat: Arc::clone(chat),
+            dir: paths.home.join(crate::policy::CHEF_DIR),
+            env: std::env::vars().collect(),
+            pools: cfg.pools.clone(),
+            exe,
+            home: paths.home.clone(),
+            token,
+        }),
+        runtimes,
+        (&cfg.chef).into(),
+    )
+}
+
+/// Checks a pipeline's verification commands with the task's policy and the risk
+/// classes (#206).
+fn verify_check(
+    policies: &Policies,
+    classes: &openchef_permissions::Classes,
+) -> openchef_engine::CheckVerify {
+    let (policies, classes) = (policies.clone(), classes.clone());
+    Arc::new(move |t: &Task, command: &str| policies.check_verify(t, &classes, command))
+}
+
+/// The unattended risk classes, checked once at start: a bad rule must not surface
+/// only when a task is away. The daemon log warns while the user has taken full
+/// responsibility (D-055).
+fn unattended_classes(
+    u: &openchef_config::Unattended,
+) -> Result<openchef_permissions::Classes, String> {
+    let mut classes = openchef_permissions::Classes::parse(&u.routine, &u.critical)
+        .map_err(|e| format!("config [unattended]: {e}"))?;
+    classes.full_responsibility = u.full_responsibility;
+    if classes.full_responsibility {
+        use std::io::Write as _;
+        // The daemon log is best effort; `doctor` says it too.
+        let _logged = writeln!(
+            std::io::stderr(),
+            "{}",
+            openchef_config::FULL_RESPONSIBILITY_WARNING
+        );
+    }
+    Ok(classes)
+}
+
+/// The approval methods: "never ask again" writes the user's settings file (D-056),
+/// and what Chef allows waits for a client that shows its folder (D-068).
+fn approval_methods(
+    service: &Service,
+    paths: &Paths,
+    router: Arc<QuotaRouter>,
+) -> std::collections::HashMap<String, crate::Method> {
+    let attached = crate::approvals::Attached::default();
+    service.set_overrule_window(crate::approvals::overrule_window(
+        attached.clone(),
+        move || router.config().chef.overrule_window,
+    ));
+    crate::approvals::approval_methods_with(service.clone(), Some(paths.settings.clone()), attached)
+}
+
+fn build(
+    cfg: &Config,
+    paths: &Paths,
+    version: &str,
+    store: &Store,
+    quota: &Quota,
+    tokens: crate::auth::Tokens,
+    awake: &KeepAwake,
+) -> Result<(Service, Arc<QuotaRouter>, Chef, crate::chat::Chat), String> {
+    let runtimes = runtimes(version);
+    let chef_runtimes = runtimes.clone();
 
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
     let policies = Policies::new(paths)?;
+    let classes = unattended_classes(&cfg.unattended)?;
     let queue = LateQueue::default();
     let exe =
         std::env::current_exe().map_err(|e| format!("locate the openchef executable: {e}"))?;
@@ -178,21 +336,48 @@ fn build(
         paths: paths.clone(),
         private: policies.private.clone(),
     };
+    let cell = Arc::new(std::sync::OnceLock::new());
+    let chat_cell = Arc::new(std::sync::OnceLock::new());
+    let chef = start_chef(
+        cfg,
+        paths,
+        &router,
+        quota,
+        chef_runtimes,
+        (exe.clone(), tokens.chef()),
+        (&cell, &chat_cell),
+    );
+    let check_verify = verify_check(&policies, &classes);
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
-        exe,
+        exe: exe.clone(),
         home: paths.home.clone(),
         env: std::env::vars().collect(),
         pools: cfg.pools.clone(),
         policies: policies.clone(),
         queue: queue.clone(),
+        classes,
+        tokens,
+        chef_ready: chef.ready(),
     };
-    let spec_for: SpecFor =
-        Arc::new(move |t: &Task, a: &Agent, role: AttemptRole| session.spec(t, a, role));
-    let mut engine = EngineConfig::new(store.clone(), runtimes, router, spec_for, &paths.home);
+    let spec_for: SpecFor = Arc::new(
+        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&openchef_store::Resume>| {
+            session.spec(t, a, role, granted)
+        },
+    );
+    let mut engine = EngineConfig::new(
+        store.clone(),
+        runtimes,
+        Arc::clone(&router) as _,
+        spec_for,
+        &paths.home,
+    );
     engine.verify_env = openchef_engine::verify::minimal_env(std::env::vars_os(), &[]);
+    // One name for the shadows, which the policies keep private (D-049).
+    engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
+    engine.check_verify = Some(check_verify);
     engine.pool_exhausted = Some({
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
@@ -215,8 +400,16 @@ fn build(
             let _logged = writeln!(std::io::stderr(), "event log: {message}");
         })),
         approval_timeout: None,
+        chef_window: Some(std::time::Duration::from_secs(
+            cfg.chef.decide_within.into(),
+        )),
         notify: desktop_notifier(),
-        tap: Some(Arc::new(tap)),
+        tap: Some(Arc::new(Tee(vec![
+            Arc::new(tap),
+            Arc::new(ChefTap(chef.clone())),
+            Arc::new(crate::chef::CapacityTap(Arc::clone(&router))),
+            Arc::new(awake.tap()),
+        ]))),
         sandbox_check: Some(Arc::new(|| {
             openchef_sandbox::check()
                 .map(|_| ())
@@ -225,7 +418,12 @@ fn build(
     })
     .map_err(|e| e.to_string())?;
     queue.set(service.clone());
-    Ok(service)
+    // Only this composition root sets the cell, once.
+    let _first = cell.set(service.clone());
+    // One stream for the chat methods and Chef's own lines (D-062).
+    let chat = crate::chat::Chat::new(service.clone());
+    let _first_chat = chat_cell.set(chat.clone());
+    Ok((service, router, chef, chat))
 }
 
 /// What every session spec is built from.
@@ -242,6 +440,12 @@ struct SessionDeps {
     policies: Policies,
     /// The service's approval queue, connected once the service exists.
     queue: LateQueue,
+    /// `[unattended]` rules, for unattended tasks' sessions (D-044).
+    classes: openchef_permissions::Classes,
+    /// Mints each task's ask-only token (D-048).
+    tokens: crate::auth::Tokens,
+    /// Chef takes routed requests now (D-046).
+    chef_ready: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionDeps {
@@ -249,7 +453,13 @@ impl SessionDeps {
     /// model, effort, log path and `on_spawn`). The settings files are read again for
     /// every session, so edits apply to the next one; `bypassPermissions` runs only in
     /// an isolated worktree (§9.3).
-    fn spec(&self, t: &Task, a: &Agent, role: AttemptRole) -> Result<SessionSpec, String> {
+    fn spec(
+        &self,
+        t: &Task,
+        a: &Agent,
+        role: AttemptRole,
+        granted: Option<&openchef_store::Resume>,
+    ) -> Result<SessionSpec, String> {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
         let confine = if t.backend == Backend::Sandbox {
@@ -273,12 +483,51 @@ impl SessionDeps {
                 eval: policy.eval,
                 task: t.id.clone(),
                 agent: a.name.clone(),
+                unattended: self.away(t, role)?,
+                chef: Some(ChefRoute {
+                    classes: self.classifier(t)?,
+                    sandboxed: t.backend == Backend::Sandbox,
+                    ready: Arc::clone(&self.chef_ready),
+                }),
+                reload: Some(self.reload(t, role)),
+                granted: granted.and_then(Granted::of),
             }),
             ask_user: Some(self.ask_user(t, a)),
             log_path: None,
             on_spawn: None,
             confine,
         })
+    }
+
+    /// Builds the session's policy again from the settings files (D-056).
+    fn reload(&self, t: &Task, role: AttemptRole) -> crate::approver::Reload {
+        let policies = self.policies.clone();
+        let task = t.clone();
+        Arc::new(move || policies.session(&task, role).map(|p| p.eval))
+    }
+
+    /// An unattended task's classifier over its worktree (D-044), for the roles that
+    /// work after plan approval; `None` when attended or still planning.
+    fn away(
+        &self,
+        t: &Task,
+        role: AttemptRole,
+    ) -> Result<Option<Arc<openchef_permissions::Classifier>>, String> {
+        if !t.unattended || !crate::approver::after_plan(role) {
+            return Ok(None);
+        }
+        self.classifier(t).map(Some)
+    }
+
+    /// The task's risk classes over its worktree (D-044).
+    fn classifier(&self, t: &Task) -> Result<Arc<openchef_permissions::Classifier>, String> {
+        let workspace = t
+            .worktree
+            .as_deref()
+            .ok_or_else(|| format!("task {} has no worktree yet", t.id))?;
+        openchef_permissions::Classifier::new(self.classes.clone(), workspace, &self.policies.home)
+            .map(Arc::new)
+            .map_err(|e| e.to_string())
     }
 
     /// The `ask_user` MCP server for one task's agent: this executable's hidden `mcp
@@ -298,10 +547,17 @@ impl SessionDeps {
             ]
             .map(str::to_owned)
             .to_vec(),
-            env: vec![(
-                openchef_config::HOME_ENV.to_owned(),
-                self.home.to_string_lossy().into_owned(),
-            )],
+            env: vec![
+                (
+                    openchef_config::HOME_ENV.to_owned(),
+                    self.home.to_string_lossy().into_owned(),
+                ),
+                // Questions for this task only; it cannot settle a request (#45).
+                (
+                    openchef_api::ASK_TOKEN_ENV.to_owned(),
+                    self.tokens.ask(t.id.as_str()),
+                ),
+            ],
             tool_timeout: Some(APPROVAL_TIMEOUT + ASK_USER_GRACE),
         }
     }
@@ -337,8 +593,15 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
 }
 
 #[cfg(test)]
+mod overnight_e2e;
+
+#[cfg(test)]
+mod unattended_e2e;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use openchef_config::{Agent, Config, PhaseRouting, Quota, Runtime, Strategy};
     use openchef_core::{Effort, Tier};
@@ -379,6 +642,12 @@ mod tests {
             routing,
             quota: Quota::default(),
             debate: openchef_core::Debate::default(),
+            tui: openchef_config::Tui::default(),
+            models: openchef_config::Models::default(),
+            unattended: openchef_config::Unattended::default(),
+            workspace: openchef_config::Workspace::default(),
+            chef: openchef_config::Chef::default(),
+            sandbox: openchef_config::Sandbox::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
@@ -405,6 +674,9 @@ mod tests {
             pools: BTreeMap::new(),
             policies,
             queue: crate::approver::LateQueue::default(),
+            classes: openchef_permissions::Classes::default(),
+            tokens: crate::auth::Tokens::from_secret([3; 32]),
+            chef_ready: std::sync::Arc::default(),
         };
         let t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::AcceptEdits);
         let a = openchef_engine::Agent {
@@ -415,7 +687,7 @@ mod tests {
             effort: None,
         };
         let spec = session
-            .spec(&t, &a, openchef_core::AttemptRole::Implement)
+            .spec(&t, &a, openchef_core::AttemptRole::Implement, None)
             .unwrap_or_else(|e| panic!("{e}"));
         let m = spec
             .ask_user
@@ -434,10 +706,157 @@ mod tests {
             ]
         );
         assert_eq!(m.env[0].0, openchef_config::HOME_ENV);
+        let tokens = crate::auth::Tokens::from_secret([3; 32]);
+        assert_eq!(
+            m.env[1],
+            (
+                openchef_api::ASK_TOKEN_ENV.to_owned(),
+                tokens.ask(t.id.as_str())
+            )
+        );
+        assert_eq!(
+            tokens.grant(&m.env[1].1),
+            Some(crate::auth::Grant::Ask(t.id.to_string())),
+            "the server may ask for its own task only"
+        );
         assert!(
             m.tool_timeout > Some(openchef_core::APPROVAL_TIMEOUT),
             "the queue, not the CLI, ends a wait"
         );
         assert_eq!(spec.mode, openchef_core::PermissionMode::AcceptEdits);
+    }
+
+    /// D-044: an unattended task settles requests itself only after plan approval. The
+    /// planner's and the council's requests still go to the user's queue (here not yet
+    /// connected, so asking fails), the other roles' are recorded as settled (failing
+    /// the same way, but as a record).
+    #[tokio::test]
+    async fn unattended_settling_starts_after_plan_approval() {
+        use openchef_core::AttemptRole;
+        use openchef_runtime::{ApprovalRequest, RequestKind, SessionRef};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (policies, ws) = crate::policy::tests::test_policies(dir.path(), "");
+        let session = super::SessionDeps {
+            sandboxes: crate::sandbox::Sandboxes {
+                exe: "/bin/openchef".into(),
+                home: dir.path().to_path_buf(),
+                paths: openchef_config::Paths::in_home(&dir.path().join("oc"))
+                    .unwrap_or_else(|e| panic!("{e}")),
+                private: Vec::new(),
+            },
+            exe: "/bin/openchef".into(),
+            home: dir.path().join("h"),
+            env: Vec::new(),
+            pools: BTreeMap::new(),
+            policies,
+            queue: crate::approver::LateQueue::default(),
+            classes: openchef_permissions::Classes::default(),
+            tokens: crate::auth::Tokens::from_secret([3; 32]),
+            chef_ready: std::sync::Arc::default(),
+        };
+        let mut t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::Manual);
+        t.unattended = true;
+        let a = openchef_engine::Agent {
+            name: "opus".into(),
+            runtime: "claude".into(),
+            model: None,
+            pool: "p".into(),
+            effort: None,
+        };
+        // Reading outside the workspace asks in every mode, plan mode included.
+        let outside = dir.path().join("elsewhere.txt");
+        let read = ApprovalRequest {
+            session: SessionRef {
+                runtime: "claude".into(),
+                id: "s".into(),
+            },
+            kind: RequestKind::Tool,
+            tool: "Read".into(),
+            command: None,
+            paths: vec![outside.to_string_lossy().into_owned()],
+            description: String::new(),
+            input: serde_json::Value::Null,
+            raw: serde_json::Value::Null,
+        };
+        for (role, away) in [
+            (AttemptRole::Plan, false),
+            (AttemptRole::Council, false),
+            (AttemptRole::Implement, true),
+            (AttemptRole::Audit, true),
+        ] {
+            let spec = session
+                .spec(&t, &a, role, None)
+                .unwrap_or_else(|e| panic!("{role}: {e}"));
+            let d = spec
+                .approver
+                .approve(read.clone(), tokio_util::sync::CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{role}: {e}"));
+            let want = if away {
+                "could not record this while the user is away"
+            } else {
+                "could not ask the user"
+            };
+            assert!(!d.allow && d.message.contains(want), "{role}: {d:?}");
+        }
+    }
+
+    /// Records the shutdown steps that ran.
+    #[derive(Clone, Default)]
+    struct Steps(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl Steps {
+        fn ran(&self, step: &'static str) {
+            self.0.lock().unwrap().push(step);
+        }
+
+        fn sorted(&self) -> Vec<&'static str> {
+            let mut steps = self.0.lock().unwrap().clone();
+            steps.sort_unstable();
+            steps
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_chef_and_quota_when_the_runs_do_not_stop() {
+        let steps = Steps::default();
+        let got = super::shut_down(
+            async { Err("runs still stopping".to_owned()) },
+            async { steps.ran("chef") },
+            async { steps.ran("awake") },
+            async { steps.ran("quota") },
+            async {
+                steps.ran("store");
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(got, Err("runs still stopping".to_owned()));
+        // The store stays open under the runs that did not stop.
+        assert_eq!(steps.sorted(), ["awake", "chef", "quota"]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_chef_while_the_runs_stop() {
+        let steps = Steps::default();
+        let (chef_stopped, stopped) = tokio::sync::oneshot::channel::<()>();
+        // The service finishes only once Chef has stopped: run one after the other,
+        // they would wait for each other forever.
+        let got = tokio::time::timeout(
+            Duration::from_secs(30),
+            super::shut_down(
+                async { stopped.await.map_err(|e| e.to_string()) },
+                async { chef_stopped.send(()).unwrap() },
+                async { steps.ran("awake") },
+                async { steps.ran("quota") },
+                async {
+                    steps.ran("store");
+                    Ok(())
+                },
+            ),
+        )
+        .await;
+        assert_eq!(got, Ok(Ok(())));
+        assert_eq!(steps.sorted(), ["awake", "quota", "store"]);
     }
 }

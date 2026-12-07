@@ -10,9 +10,10 @@ use openchef_api::{
     CODE_APPROVAL_SETTLED, CODE_INVALID_PARAMS, CODE_TASK_INVALID, EditParams, FindingWire,
     ListParams, METHOD_PLAN_APPROVE, METHOD_PLAN_EDIT, METHOD_PLAN_GET, METHOD_PLAN_REJECT,
     METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_PIPELINE,
-    METHOD_TASK_RETRY, METHOD_TASK_RUN, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH, MergeResult,
-    NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, PlanResult, RejectParams, RunParams,
-    TaskDetail, TaskParams, TaskWire, WatchEnded, WatchParams, WatchResult, finished, rpc_error,
+    METHOD_TASK_RETRY, METHOD_TASK_RUN, METHOD_TASK_UNDO, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH,
+    MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, PlanResult, RejectParams,
+    RunParams, TaskDetail, TaskParams, TaskWire, UndoResult, WatchEnded, WatchParams, WatchResult,
+    finished, rpc_error,
 };
 use openchef_core::{PermissionMode, TaskId};
 
@@ -97,6 +98,14 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
     methods.insert(
         METHOD_TASK_MERGE.into(),
         method(&h, |h, _, p| async move { h.merge(p).await }),
+    );
+    methods.insert(
+        METHOD_TASK_UNDO.into(),
+        method(&h, |h, _, p| async move { h.undo(p).await }),
+    );
+    methods.insert(
+        openchef_api::METHOD_TASK_REPORT.into(),
+        method(&h, |h, _, p| async move { h.report(p).await }),
     );
     methods.insert(
         METHOD_TASK_WATCH.into(),
@@ -240,14 +249,14 @@ fn plan_result(
         plan: Plan::from_steps(&openchef_engine::service::title(&t.prompt), steps),
         findings: findings
             .iter()
-            .filter(|f| f.step_index == 0)
+            .filter(|f| f.phase == "council")
             .map(finding_wire)
             .collect(),
     }
 }
 
 /// An optional vocabulary value; empty is none, anything unknown is refused.
-fn parse_opt<T>(v: Option<&str>) -> Result<Option<T>, RpcError>
+pub(crate) fn parse_opt<T>(v: Option<&str>) -> Result<Option<T>, RpcError>
 where
     T: std::str::FromStr,
     T::Err: std::fmt::Display,
@@ -279,6 +288,7 @@ fn request(p: RunParams) -> Result<RunRequest, RpcError> {
         mode: parse_opt(p.mode.as_deref())?,
         permissions,
         sandbox: p.sandbox,
+        unattended: p.unattended,
     };
     Ok(req)
 }
@@ -312,7 +322,30 @@ impl Handlers {
             debate_turns: d.debate_turns.0,
             debate_budget: d.debate_turns.1,
             driving: d.driving,
+            chef: d
+                .chef
+                .iter()
+                .map(|c| openchef_api::ChefActionWire {
+                    at: c
+                        .at
+                        .format(&time::format_description::well_known::Rfc3339)
+                        .unwrap_or_default(),
+                    agent: c.agent.clone(),
+                    tool: c.tool.clone(),
+                    message: c.message.clone(),
+                })
+                .collect(),
         })
+    }
+
+    async fn report(&self, params: Value) -> Result<Value, RpcError> {
+        let p: TaskParams = decode_required(params)?;
+        let r = self
+            .service
+            .report(&task_id(&p.id)?)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        encode(&r)
     }
 
     async fn cancel(&self, params: Value) -> Result<Value, RpcError> {
@@ -323,6 +356,20 @@ impl Handlers {
             .await
             .map_err(|e| rpc_err(&e))?;
         encode(&TaskWire::from(&t))
+    }
+
+    async fn undo(&self, params: Value) -> Result<Value, RpcError> {
+        let p: TaskParams = decode_required(params)?;
+        let u = self
+            .service
+            .undo(&task_id(&p.id)?)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        encode(&UndoResult {
+            task: TaskWire::from(&u.task),
+            saved: u.saved,
+            recover: u.recover,
+        })
     }
 
     async fn retry(&self, params: Value) -> Result<Value, RpcError> {
@@ -343,9 +390,10 @@ impl Handlers {
             .await
             .map_err(|e| rpc_err(&e))?;
         let (outcome, commit, conflicts) = match merged {
-            Merged::FastForward(c) => ("fast_forward", Some(c), Vec::new()),
-            Merged::Merge(c) => ("merge", Some(c), Vec::new()),
-            Merged::Conflict(files) => ("conflict", None, files),
+            Some(Merged::FastForward(c)) => ("fast_forward", Some(c), Vec::new()),
+            Some(Merged::Merge(c)) => ("merge", Some(c), Vec::new()),
+            Some(Merged::Conflict(files)) => ("conflict", None, files),
+            None => ("in_place", None, Vec::new()),
         };
         encode(&MergeResult {
             task: TaskWire::from(&t),
@@ -467,6 +515,8 @@ impl Handlers {
 fn finding_wire(f: &openchef_store::FindingRow) -> FindingWire {
     FindingWire {
         step: f.step_index,
+        phase_name: f.phase.clone(),
+        attempt: f.attempt_id,
         round: f.round,
         id: f.finding.clone(),
         severity: f.severity.clone(),

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use openchef_core::{AttemptRole, AttemptStatus, Step, StepStatus, Task, TaskStatus, TurnKind};
-use openchef_gitws::{CONTROL_DIR, Rebased, Repo, Worktree};
+use openchef_gitws::{Rebased, Repo, Worktree};
 use openchef_store::StepChange;
 use time::OffsetDateTime;
 use tokio::task::JoinSet;
@@ -451,9 +451,10 @@ impl Run<'_> {
             };
             return self.fail_step(j, board, reason).await;
         }
-        let rel = format!("{CONTROL_DIR}/patches/step-{index}-integration-{n}.patch");
+        let (abs, rel) =
+            crate::step::patch_path(wt, &format!("step-{index}-integration-{n}.patch"));
         self.ensure_active().await?;
-        let saved = wt.save_head_patch(&wt.path.join(&rel)).await?;
+        let saved = wt.save_head_patch(&abs).await?;
         wt.reset_to(tip).await?;
         self.step_to(
             j,

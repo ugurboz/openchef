@@ -20,6 +20,12 @@ pub(crate) struct Cli {
         help = "OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)"
     )]
     pub(crate) home: Option<PathBuf>,
+    /// The folder the TUI's new tasks run in (default: the current directory).
+    #[arg(long, value_name = "DIR")]
+    pub(crate) dir: Option<PathBuf>,
+    /// Reopen this folder's last conversation with Chef in the TUI.
+    #[arg(short = 'c', long = "continue")]
+    pub(crate) continue_last: bool,
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }
@@ -84,12 +90,36 @@ pub(crate) enum Command {
     /// commit. Refuses a detached HEAD or uncommitted changes to tracked files; a
     /// conflict is aborted and its files listed, leaving your branch as it was.
     Merge(TaskArgs),
+    /// Put a folder back as it was before a task.
+    ///
+    /// For tasks run in a folder that is not a git repository: files the task changed
+    /// are restored, with the permissions they had, and files it added removed. Files
+    /// .gitignore ignores and OpenChef's default excludes (dependencies, caches, build
+    /// output) are not tracked, so they are left as they are. Owners,
+    /// timestamps, Windows ACLs, alternate data streams and hard links are not restored.
+    /// Refuses while the task runs, or when the folder changed since the task.
+    Undo(TaskArgs),
+    /// Show what a task did: steps, failovers, approvals, deferred items, assumptions.
+    ///
+    /// The report an unattended task leaves for your return (an OS notification
+    /// names it): steps and their verification, failovers and quota waits, requests
+    /// OpenChef approved, deferred items, assumptions agents made while you were away,
+    /// review findings and how to merge.
+    Report(ReportArgs),
     /// List requests and questions waiting for you.
     ///
     /// Lists what agents are waiting for: permission requests (answer with `openchef
     /// approve <id>` or `openchef deny <id>`) and questions (`openchef answer <id>
     /// <text>`). Unanswered requests are denied after 15 minutes.
     Approvals(ApprovalsArgs),
+    /// List what was deferred while you were away, then approve or reject each.
+    ///
+    /// An unattended task (`--unattended`) never waits for you: critical requests
+    /// (network, installs, paths outside the workspace, …) are refused to the agent and
+    /// kept here. `openchef deferred approve <id>` lets the agent that asked finish that
+    /// part once its task has stopped: the step is verified again and the work
+    /// committed. `openchef deferred reject <id> [reason]` closes one.
+    Deferred(DeferredArgs),
     /// Allow a waiting request.
     Approve(DecideArgs),
     /// Deny a waiting request, optionally telling the agent why.
@@ -103,6 +133,22 @@ pub(crate) enum Command {
     /// seconds). Probes read the CLIs' stored logins and call undocumented provider
     /// endpoints; `openchef quota probes off` stops them.
     Quota(QuotaArgs),
+    /// The projects OpenChef knows, or the ones a text names.
+    ///
+    /// Without TEXT, lists the folders tasks ran in, most recent first. With TEXT, shows
+    /// the projects it names, from that memory and from the project folders on disk
+    /// ([workspace] roots in config.toml), best first.
+    Projects(ProjectsArgs),
+    /// Chef, the agent that supervises the others.
+    ///
+    /// Shows Chef's state, agent and last note; `on` and `off` turn it on or off until
+    /// the daemon restarts (`[chef] enabled` in config.toml keeps it).
+    Chef(ChefArgs),
+    /// Say something to Chef and print its answer.
+    ///
+    /// Continues the current folder's latest conversation (a new one if it has none),
+    /// the one the TUI shows. Ctrl-C stops waiting; Chef still answers there.
+    Chat(ChatArgs),
     /// MCP servers OpenChef gives its agents (started by the agents' CLIs).
     #[command(hide = true)]
     Mcp {
@@ -114,7 +160,7 @@ pub(crate) enum Command {
     Pending(Vec<String>),
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub(crate) struct InitArgs {
     /// Overwrite an existing configuration.
     #[arg(long)]
@@ -128,6 +174,18 @@ pub(crate) struct InitArgs {
     /// Read your CLIs' logins to check plan usage (asked when omitted).
     #[arg(long, value_enum, value_name = "ON|OFF")]
     pub(crate) quota_probes: Option<OnOff>,
+    /// Whether agents ask before doing more than reading (asked when omitted).
+    #[arg(long, value_enum, value_name = "ASK|NEVER")]
+    pub(crate) approvals: Option<Approvals>,
+}
+
+/// `init --approvals`: ask as Claude Code does, or never ask (D-056).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Approvals {
+    /// Ask before file changes and commands that do more than read.
+    Ask,
+    /// Never ask: agents do anything the deny rules do not refuse.
+    Never,
 }
 
 #[derive(Debug, Subcommand)]
@@ -141,6 +199,16 @@ pub(crate) enum DaemonCommand {
     Stop(JsonFlag),
     /// Show whether the daemon is running (exit status 3 when it is not).
     Status(JsonFlag),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ProjectsArgs {
+    /// A project's name or a request naming it.
+    #[arg(value_name = "TEXT")]
+    pub(crate) text: Vec<String>,
+    /// Print as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -169,6 +237,8 @@ pub(crate) enum QuotaCommand {
 pub(crate) enum McpCommand {
     /// Serve the `ask_user` tool on stdin/stdout for one task's agent.
     AskUser(AskUserArgs),
+    /// Serve Chef's tools on stdin/stdout for Chef's session (D-046).
+    Chef,
 }
 
 #[derive(Debug, clap::Args)]
@@ -206,13 +276,24 @@ pub(crate) struct RunArgs {
     pub(crate) permission_mode: Option<String>,
     /// Run the agents and verification inside OpenChef's OS sandbox: writes only in the
     /// worktree, no reads of your home directory's private files. Refused where the
-    /// sandbox cannot apply.
-    #[arg(long)]
+    /// sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode).
+    #[arg(long, conflicts_with = "no_sandbox")]
     pub(crate) sandbox: bool,
+    /// Run on the host (normal mode) even when `[sandbox] default` is on.
+    #[arg(long)]
+    pub(crate) no_sandbox: bool,
     /// How much a mistake would hurt: sets debate depth, the reviewer's tier and effort
     /// (default normal).
     #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]
     pub(crate) importance: Option<String>,
+    /// Finish without you: after plan approval routine requests are allowed, critical
+    /// ones deferred for later (`openchef deferred`), questions answered "away".
+    #[arg(long)]
+    pub(crate) unattended: bool,
+    /// Run in the current folder even when the request names a project elsewhere
+    /// (otherwise a terminal asks where to run it).
+    #[arg(long)]
+    pub(crate) here: bool,
     /// Print only the final result.
     #[arg(short, long)]
     pub(crate) quiet: bool,
@@ -312,6 +393,15 @@ pub(crate) struct TaskArgs {
 }
 
 #[derive(Debug, clap::Args)]
+pub(crate) struct ReportArgs {
+    /// The task id.
+    pub(crate) task: String,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
 pub(crate) struct ApprovalsArgs {
     /// Include settled requests.
     #[arg(long)]
@@ -325,6 +415,35 @@ pub(crate) struct ApprovalsArgs {
     /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct DeferredArgs {
+    #[command(subcommand)]
+    pub(crate) action: Option<DeferredAction>,
+    /// Only this task's deferred requests.
+    #[arg(long, value_name = "TASK")]
+    pub(crate) task: Option<String>,
+    /// Print as JSON.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DeferredAction {
+    /// Approve a deferred request: the agent that asked finishes it, the step is
+    /// verified again and the work committed. Only after its task has stopped.
+    Approve {
+        /// The request id from `openchef deferred`.
+        id: String,
+    },
+    /// Reject a deferred request, optionally saying why.
+    Reject {
+        /// The request id from `openchef deferred`.
+        id: String,
+        /// Why (kept for the report).
+        reason: Vec<String>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -360,6 +479,23 @@ pub(crate) struct AnswerArgs {
     pub(crate) json: bool,
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct ChatArgs {
+    /// What to say.
+    #[arg(required = true, num_args = 1..)]
+    pub(crate) text: Vec<String>,
+    /// Print Chef's answer as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ChefArgs {
+    /// Print as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum OnOff {
     On,
@@ -367,5 +503,4 @@ pub(crate) enum OnOff {
 }
 
 /// Commands of §12.1 that later milestones build, and the milestone that does.
-pub(crate) const PENDING: &[(&str, &str)] =
-    &[("deferred", "R7"), ("report", "R7"), ("attach", "R3")];
+pub(crate) const PENDING: &[(&str, &str)] = &[("attach", "R3")];

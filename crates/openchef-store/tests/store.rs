@@ -337,3 +337,138 @@ async fn attempt_roles_migration_keeps_history() {
     );
     store.close().await.unwrap();
 }
+
+/// The migrations before unattended mode (0008).
+fn migrations_through_0007() -> Vec<Migration> {
+    vec![
+        Migration::new("0001_init.sql", include_str!("../migrations/0001_init.sql")),
+        Migration::new(
+            "0002_quota.sql",
+            include_str!("../migrations/0002_quota.sql"),
+        ),
+        Migration::new(
+            "0003_attempt_roles.sql",
+            include_str!("../migrations/0003_attempt_roles.sql"),
+        ),
+        Migration::new(
+            "0004_findings.sql",
+            include_str!("../migrations/0004_findings.sql"),
+        ),
+        Migration::new(
+            "0005_parallel_critics.sql",
+            include_str!("../migrations/0005_parallel_critics.sql"),
+        ),
+        Migration::new(
+            "0006_debate_budget.sql",
+            include_str!("../migrations/0006_debate_budget.sql"),
+        ),
+        Migration::new(
+            "0007_integration_audit.sql",
+            include_str!("../migrations/0007_integration_audit.sql"),
+        ),
+    ]
+}
+
+/// Migration 0008 rebuilds `approvals` (D-044): earlier requests keep their rows, and the
+/// new statuses, decider and attempt link round-trip.
+#[tokio::test]
+async fn unattended_migration_keeps_approvals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = db_path(&dir);
+    let old = migrations_through_0007();
+    let store = Store::open_with(
+        &path,
+        OpenOptions {
+            migrations: Some(old),
+            ..OpenOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    store.close().await.unwrap();
+    let t = "2026-11-28T00:00:00.000000000Z";
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO tasks (id, kind, status, prompt, repo_root, mode, backend, importance,
+                            permission_mode, created_at, updated_at)
+             VALUES ('aaaaaaaaaa', 'run', 'running', 'p', '/r', 'isolated', 'local', 'normal',
+                     'manual', '{t}', '{t}');
+         INSERT INTO approvals (id, task_id, agent, kind, status, summary, answer, decided_by,
+                                created_at, expires_at, decided_at)
+             VALUES (5, 'aaaaaaaaaa', 'opus', 'command', 'allowed', 'cargo test', NULL, 'user',
+                     '{t}', '{t}', '{t}');"
+    ))
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).await.unwrap();
+    let kept = store.approval(5).await.unwrap();
+    assert_eq!(kept.summary, "cargo test");
+    assert_eq!(kept.status, openchef_core::ApprovalStatus::Allowed);
+    let id: openchef_core::TaskId = "aaaaaaaaaa".parse().unwrap();
+    assert!(
+        !store.task(&id).await.unwrap().unattended,
+        "existing tasks are attended"
+    );
+    assert_eq!(
+        store.task(&id).await.unwrap().workspace,
+        openchef_core::Workspace::Git,
+        "existing tasks are git tasks (0009)"
+    );
+
+    let deferred = store
+        .record_approval(
+            openchef_store::NewApproval {
+                task_id: id.clone(),
+                agent: "opus".into(),
+                kind: openchef_core::ApprovalKind::Command,
+                tool: Some("Bash".into()),
+                summary: "git push".into(),
+                options: Vec::new(),
+                request: None,
+                expires_at: None,
+                chef: false,
+            },
+            openchef_core::Decision {
+                status: openchef_core::ApprovalStatus::Deferred,
+                answer: Some("critical: network".into()),
+                decided_by: openchef_core::DecidedBy::Unattended,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let listed = store
+        .approvals(openchef_store::ApprovalFilter {
+            deferred: true,
+            ..openchef_store::ApprovalFilter::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed, std::slice::from_ref(&deferred));
+    let rejected = store
+        .reject_deferred(deferred.id, Some("not tonight".into()))
+        .await
+        .unwrap();
+    assert_eq!(rejected.status, openchef_core::ApprovalStatus::Rejected);
+    assert_eq!(rejected.decided_by, Some(openchef_core::DecidedBy::User));
+    assert_eq!(
+        rejected.answer.as_deref(),
+        Some("critical: network\nRejected by the user: not tonight"),
+        "the deferral's reason stays for the report"
+    );
+    assert_eq!(store.approval(deferred.id).await.unwrap(), rejected);
+    assert!(matches!(
+        store.reject_deferred(deferred.id, None).await,
+        Err(Error::Conflict { .. })
+    ));
+    assert!(
+        matches!(
+            store.reject_deferred(5, None).await,
+            Err(Error::Conflict { .. })
+        ),
+        "only a deferred request can be rejected"
+    );
+    store.close().await.unwrap();
+}

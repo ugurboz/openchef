@@ -21,6 +21,7 @@ mod id;
 mod machine;
 mod status;
 mod task;
+pub mod text;
 mod vocab;
 
 pub use approval::{APPROVAL_TIMEOUT, Approval, ApprovalKind, ApprovalStatus, DecidedBy, Decision};
@@ -29,7 +30,10 @@ pub use error::Error;
 pub use id::TaskId;
 pub use machine::{Entity, StateMachine};
 pub use status::{AttemptStatus, SessionState, StepStatus, TaskStatus, TurnStatus};
-pub use task::{Attempt, MAX_STEPS, Session, Step, Task, Turn, validate_plan};
+pub use task::{
+    Attempt, MAX_STEPS, MAX_STEPS_WITH_AUDIT, Session, Step, Task, Turn, validate_plan,
+};
 pub use vocab::{
-    AttemptRole, Backend, Effort, Importance, Kind, Mode, PermissionMode, Tier, TurnKind,
+    AttemptRole, Audit, Backend, ChefMoveKind, Effort, Importance, Kind, Mode, PermissionMode,
+    Tier, TurnKind, Workspace,
 };

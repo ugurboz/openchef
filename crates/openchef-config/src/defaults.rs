@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use openchef_core::Tier;
 
 use crate::model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Phase, PhaseRouting, PlanTier,
-    Pool, Provider, Quota, Runtime, Strategy,
+    Agent, Billing, Config, EffortProfile, Phase, PhaseRouting, PlanTier, Pool, Provider, Quota,
+    Runtime, Strategy,
 };
 
 /// An agent `init` generates: name, model alias, tier.
@@ -74,11 +74,12 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
             plan_tier: default_tier,
             agents: generated,
         } = runtime_defaults(runtime);
+        let tier = plan_tiers.get(&runtime).copied().unwrap_or(default_tier);
         let pool = Pool {
             provider,
             billing: Billing::Subscription,
-            plan_tier: Some(plan_tiers.get(&runtime).copied().unwrap_or(default_tier)),
-            max_concurrent: DEFAULT_MAX_CONCURRENT,
+            plan_tier: Some(tier),
+            max_concurrent: tier.suggested_sessions(),
             effort_profile: EffortProfile::Auto,
             api_key_env: None,
             daily_budget_usd: None,
@@ -120,5 +121,11 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         routing,
         quota: Quota::default(),
         debate: openchef_core::Debate::default(),
+        tui: crate::model::Tui::default(),
+        models: crate::models::Models::default(),
+        unattended: crate::model::Unattended::default(),
+        workspace: crate::model::Workspace::default(),
+        chef: crate::model::Chef::default(),
+        sandbox: crate::model::Sandbox::default(),
     }
 }

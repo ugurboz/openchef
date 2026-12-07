@@ -1,0 +1,16 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 60, 12)"
+---
+ ◉ OpenChef                             ● 1 task · 0 agents
+ task aaaaaaaaa1
+● running  pipeline, team, high importance
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8
+add rate limiting
+  Done
+
+────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll
+ ◉ Chef — · grid · 0 agents

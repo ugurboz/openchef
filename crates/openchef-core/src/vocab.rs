@@ -34,6 +34,28 @@ string_enum! {
 }
 
 string_enum! {
+    /// What a task works in (D-049).
+    pub enum Workspace: "workspace kind" {
+        /// A git repository: a task worktree and branch, merged by the user.
+        Git => "git",
+        /// A plain folder, changed in place and tracked by a private shadow repository.
+        Folder => "folder",
+        /// A folder too big (or too broad) to track: changed in place, untracked.
+        Plain => "plain",
+    }
+}
+
+string_enum! {
+    /// How a task's integration audit ended (§7.5 phase 5, D-042).
+    pub enum Audit: "audit state" {
+        /// Nothing to fix (or the review was skipped and verification passed).
+        Clean => "clean",
+        /// Blockers were found; the fix step was appended.
+        Fixing => "fixing",
+    }
+}
+
+string_enum! {
     /// Where a task's agents and verification run (§8.1, §21.3).
     pub enum Backend: "execution backend" {
         /// Directly on the host, in worktrees.
@@ -113,6 +135,18 @@ string_enum! {
     }
 }
 
+impl Effort {
+    /// One level lower (`low` stays `low`): Chef's economy ladder (R7.O3b).
+    #[must_use]
+    pub const fn lowered(self) -> Self {
+        match self {
+            Self::Low | Self::Medium => Self::Low,
+            Self::High => Self::Medium,
+            Self::Max => Self::High,
+        }
+    }
+}
+
 string_enum! {
     /// What an attempt's agent does (D-037). Task-level roles (`plan`, `council`,
     /// `audit`) belong to step 0.
@@ -149,5 +183,17 @@ string_enum! {
         Standard => "standard",
         /// The strongest models of each provider.
         Frontier => "frontier",
+    }
+}
+
+string_enum! {
+    /// How Chef changed agent (D-062, D-063), as the report lists it (#167).
+    pub enum ChefMoveKind: "chef move" {
+        /// Chef left an agent that failed or ran out; a successor took over.
+        Successor => "successor",
+        /// A step down the economy ladder: lower effort or a cheaper model.
+        LadderStep => "ladder_step",
+        /// Chef came back to its home agent.
+        BackHome => "back_home",
     }
 }

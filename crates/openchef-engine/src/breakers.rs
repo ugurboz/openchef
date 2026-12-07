@@ -16,14 +16,18 @@ pub(crate) struct Progress {
     states: Vec<String>,
     /// Blocking findings settled `fixed` in this step: id and file.
     fixed: Vec<(String, Option<String>)>,
+    /// Times Chef restarted this step, across attempts (D-046).
+    pub(crate) chef_restarts: u32,
 }
 
 impl Progress {
-    /// Forgets the signals (a failover resets the worktree); the retries stay.
+    /// Forgets the signals (a failover resets the worktree); the retries and Chef's
+    /// restarts stay.
     pub(crate) fn restart(&mut self) {
-        let retries = self.retries;
+        let (retries, chef_restarts) = (self.retries, self.chef_restarts);
         *self = Self {
             retries,
+            chef_restarts,
             ..Self::default()
         };
     }

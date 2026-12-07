@@ -4,6 +4,7 @@
 
 use std::io::{self, Write};
 
+use openchef_core::text::{first_line, sanitize_multiline as sanitize, short_sha};
 use openchef_core::{Approval, ApprovalKind, ApprovalStatus, AttemptStatus, DecidedBy, StepStatus};
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
@@ -44,39 +45,7 @@ impl<'w> Renderer<'w> {
             return writeln!(self.w, "{line}");
         }
         if self.quiet {
-            // Quiet still shows what needs the user: the outcome, and the requests that
-            // wait for them with their decisions.
-            return match ev.kind {
-                EventKind::TaskStatus => self.status(ev),
-                EventKind::ApprovalRequested => self.approval(ev, true),
-                EventKind::ApprovalDecided => self.approval(ev, false),
-                // A review that leaves findings matters to the user even in quiet mode.
-                EventKind::ReviewFinished if ev.status.as_deref() == Some("findings") => {
-                    self.review(ev)
-                }
-                EventKind::CouncilFinished if ev.status.as_deref() == Some("findings") => {
-                    self.council(ev)
-                }
-                EventKind::ArbitrationFinished if ev.status.as_deref() == Some("ruled") => {
-                    self.arbitration(ev)
-                }
-                EventKind::Stagnated => self.stagnated(ev),
-                EventKind::StepIntegrated
-                | EventKind::ReviewStarted
-                | EventKind::ReviewFinished
-                | EventKind::CouncilStarted
-                | EventKind::CouncilFinished
-                | EventKind::ArbitrationStarted
-                | EventKind::ArbitrationFinished
-                | EventKind::StepStarted
-                | EventKind::AttemptStarted
-                | EventKind::Agent
-                | EventKind::VerifyStarted
-                | EventKind::VerifyFinished
-                | EventKind::AttemptEnded
-                | EventKind::StepFinished
-                | EventKind::Notice => Ok(()),
-            };
+            return self.quiet(ev);
         }
         let msg = ev.message.as_deref().unwrap_or("");
         let step = ev.step.unwrap_or(0);
@@ -136,6 +105,52 @@ impl<'w> Renderer<'w> {
             EventKind::ArbitrationFinished => self.arbitration(ev),
             EventKind::Stagnated => self.stagnated(ev),
             EventKind::StepIntegrated => self.integrated(ev),
+            EventKind::AuditStarted => self.line(&format!(
+                "◇ integration audit by {}",
+                ev.agent.as_deref().unwrap_or("")
+            )),
+            EventKind::AuditFinished => self.audit(ev),
+            EventKind::ChefAction => self.chef(ev),
+            EventKind::DeferredResumed | EventKind::DeferredFinished => self.deferred(ev),
+        }
+    }
+
+    /// A deferred request's turn (R7.2): starting, and how it ended.
+    fn deferred(&mut self, ev: &Event) -> io::Result<()> {
+        let (id, summary) = ev
+            .approval
+            .as_ref()
+            .map_or((0, ""), |a| (a.id, a.summary.as_str()));
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        let status = ev.status.as_deref().unwrap_or("");
+        if ev.kind == EventKind::DeferredResumed {
+            return self.line(&format!(
+                "▸ Deferred request {id}: {} ({}, {status} session)",
+                sanitize(summary),
+                ev.agent.as_deref().unwrap_or("")
+            ));
+        }
+        match status {
+            "committed" => self.line(&format!("  ✓ deferred request {id} done ({msg})")),
+            "cancelled" => self.line(&format!("  ✖ deferred request {id} cancelled")),
+            _ => self.line(&format!("  ✗ deferred request {id} failed: {msg}")),
+        }
+    }
+
+    /// What Chef did to the task and why (D-046).
+    fn chef(&mut self, ev: &Event) -> io::Result<()> {
+        let tool = ev.status.as_deref().unwrap_or("");
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        self.line(&format!("◉ chef {tool}: {msg}"))
+    }
+
+    /// The integration audit's outcome.
+    fn audit(&mut self, ev: &Event) -> io::Result<()> {
+        let msg = sanitize(ev.message.as_deref().unwrap_or(""));
+        match ev.status.as_deref().unwrap_or("") {
+            "clean" => self.line(&format!("◇ integration audit: no blockers ({msg})")),
+            "fixing" => self.line(&format!("! integration audit: {msg}")),
+            _ => self.line(&format!("◇ integration audit: {msg}")),
         }
     }
 
@@ -149,6 +164,52 @@ impl<'w> Renderer<'w> {
             _ => self.line(&format!(
                 "  ! step {step} fails verification on the integrated work ({msg}); sent back"
             )),
+        }
+    }
+
+    /// Quiet still shows what needs the user: the outcome, and the requests that wait
+    /// for them with their decisions.
+    fn quiet(&mut self, ev: &Event) -> io::Result<()> {
+        // Quiet still shows what needs the user: the outcome, and the requests that
+        // wait for them with their decisions.
+        match ev.kind {
+            EventKind::TaskStatus => self.status(ev),
+            EventKind::ApprovalRequested => self.approval(ev, true),
+            EventKind::ApprovalDecided => self.approval(ev, false),
+            // A review that leaves findings matters to the user even in quiet mode.
+            EventKind::ReviewFinished if ev.status.as_deref() == Some("findings") => {
+                self.review(ev)
+            }
+            EventKind::CouncilFinished if ev.status.as_deref() == Some("findings") => {
+                self.council(ev)
+            }
+            EventKind::ArbitrationFinished if ev.status.as_deref() == Some("ruled") => {
+                self.arbitration(ev)
+            }
+            EventKind::Stagnated => self.stagnated(ev),
+            // What Chef decided for the user matters even in quiet mode.
+            EventKind::ChefAction => self.chef(ev),
+            // The outcome of what the user approved matters even in quiet mode.
+            EventKind::DeferredFinished => self.deferred(ev),
+            EventKind::AuditFinished if ev.status.as_deref() == Some("fixing") => self.audit(ev),
+            EventKind::AuditStarted
+            | EventKind::AuditFinished
+            | EventKind::DeferredResumed
+            | EventKind::StepIntegrated
+            | EventKind::ReviewStarted
+            | EventKind::ReviewFinished
+            | EventKind::CouncilStarted
+            | EventKind::CouncilFinished
+            | EventKind::ArbitrationStarted
+            | EventKind::ArbitrationFinished
+            | EventKind::StepStarted
+            | EventKind::AttemptStarted
+            | EventKind::Agent
+            | EventKind::VerifyStarted
+            | EventKind::VerifyFinished
+            | EventKind::AttemptEnded
+            | EventKind::StepFinished
+            | EventKind::Notice => Ok(()),
         }
     }
 
@@ -293,18 +354,6 @@ pub(crate) fn what(a: &Approval) -> String {
     }
 }
 
-/// Drops control characters other than newline and tab from agent text, so output
-/// prompted by repository content cannot drive the terminal (ANSI/OSC escapes).
-pub(crate) fn sanitize(s: &str) -> String {
-    s.chars()
-        .filter(|&c| {
-            c == '\n'
-                || c == '\t'
-                || !(c < '\u{20}' || c == '\u{7f}' || ('\u{80}'..'\u{a0}').contains(&c))
-        })
-        .collect()
-}
-
 /// The most telling argument of a tool call: the command for Bash, the path for file
 /// tools.
 fn tool_summary(tc: &ToolCall) -> String {
@@ -312,25 +361,6 @@ fn tool_summary(tc: &ToolCall) -> String {
         .iter()
         .find_map(|k| tc.input[*k].as_str().filter(|v| !v.is_empty()))
         .map_or_else(String::new, |v| first_line(v, 100))
-}
-
-/// The first line, sanitized and cut to `limit` characters.
-pub(crate) fn first_line(s: &str, limit: usize) -> String {
-    let clean = sanitize(s.trim());
-    let line = clean.lines().next().unwrap_or("");
-    if line.chars().count() > limit {
-        let cut: String = line.chars().take(limit - 1).collect();
-        format!("{cut}…")
-    } else {
-        line.to_owned()
-    }
-}
-
-/// Shortens the commit at the start of `s` and keeps any note after it.
-pub(crate) fn short_sha(s: &str) -> String {
-    let (sha, rest) = s.split_once(' ').map_or((s, None), |(a, b)| (a, Some(b)));
-    let sha = sha.get(..12).unwrap_or(sha);
-    rest.map_or_else(|| sha.to_owned(), |r| format!("{sha} {r}"))
 }
 
 /// An age for tables.
@@ -355,7 +385,7 @@ mod tests {
     use serde_json::json;
     use time::OffsetDateTime;
 
-    use super::{Renderer, first_line, sanitize, short_sha, since};
+    use super::{Renderer, since};
 
     fn ev(kind: EventKind) -> Event {
         Event::new(
@@ -425,13 +455,6 @@ mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(sanitize("a\x1b[31mb\tc\n"), "a[31mb\tc\n");
-        assert_eq!(first_line("  one\ntwo", 10), "one");
-        assert_eq!(first_line("abcdefghijkl", 5), "abcd…");
-        assert_eq!(
-            short_sha("0123456789abcdef (found after a restart)"),
-            "0123456789ab (found after a restart)"
-        );
         let now = OffsetDateTime::UNIX_EPOCH + time::Duration::days(10);
         assert_eq!(since(now - time::Duration::seconds(5), now), "just now");
         assert_eq!(since(now - time::Duration::minutes(5), now), "5m ago");

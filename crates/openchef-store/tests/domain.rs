@@ -75,7 +75,11 @@ fn new_run_task() -> (Task, Vec<Step>) {
         mode: Mode::Isolated,
         backend: Backend::Local,
         importance: Importance::Normal,
+        plan_approved_by_user: false,
+        verify: None,
         agent_pin: None,
+        unattended: false,
+        workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,
         branch: None,
         worktree: None,
@@ -171,7 +175,7 @@ fn change() -> TaskChange {
 fn reason(r: &str) -> TaskChange {
     TaskChange {
         reason: Some(r.to_owned()),
-        resume_at: None,
+        ..TaskChange::default()
     }
 }
 
@@ -189,6 +193,27 @@ async fn create_and_read_task() {
     assert_eq!(steps[0].files, ["api/**"]);
     assert_eq!(steps[0].verify.as_deref(), Some("cargo test"));
     assert_eq!(steps[0].task_id, created.id);
+}
+
+/// D-053: the folders tasks ran in, most recently used first, with their task counts.
+#[tokio::test]
+async fn folders_are_remembered_by_last_use() {
+    let db = open_domain().await;
+    assert_eq!(db.folders(10).await.unwrap(), []);
+    for root in ["/a", "/b", "/a"] {
+        let (mut task, steps) = new_run_task();
+        task.repo_root = PathBuf::from(root);
+        db.create_task(task, steps).await.unwrap();
+    }
+    let got = db.folders(10).await.unwrap();
+    let seen: Vec<(PathBuf, u32)> = got.iter().map(|f| (f.path.clone(), f.tasks)).collect();
+    assert_eq!(
+        seen,
+        [(PathBuf::from("/a"), 2), (PathBuf::from("/b"), 1)],
+        "the folder used last comes first"
+    );
+    assert!(got[0].last_used > got[1].last_used);
+    assert_eq!(db.folders(1).await.unwrap().len(), 1, "the limit holds");
 }
 
 /// A named change that makes a valid new task invalid.
@@ -302,8 +327,8 @@ async fn transition_task() {
             TaskStatus::Running,
             TaskStatus::WaitingQuota,
             TaskChange {
-                reason: None,
                 resume_at: Some(resume),
+                ..TaskChange::default()
             },
         )
         .await
@@ -1276,6 +1301,7 @@ async fn queue(db: &Store, task: &TaskId, kind: ApprovalKind) -> openchef_core::
         },
         request: Some(r#"{"command":"go test ./..."}"#.into()),
         expires_at: None,
+        chef: false,
     })
     .await
     .unwrap()
@@ -1352,6 +1378,7 @@ async fn approval_lifecycle() {
         .approvals(ApprovalFilter {
             task: Some(t.id.clone()),
             pending: false,
+            deferred: false,
             limit: Some(1),
         })
         .await
@@ -1382,6 +1409,7 @@ async fn approval_needs_active_task() {
             options: Vec::new(),
             request: None,
             expires_at: None,
+            chef: false,
         })
         .await;
     assert!(
@@ -1398,6 +1426,7 @@ async fn approval_needs_active_task() {
             options: Vec::new(),
             request: None,
             expires_at: None,
+            chef: false,
         })
         .await;
     assert!(

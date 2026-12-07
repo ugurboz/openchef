@@ -161,7 +161,7 @@ impl Run<'_> {
                 let why = failed(format!("failed ({}): {}", f.kind.as_str(), f.message));
                 return self.give_up(i, &a, live.take(), &why).await;
             }
-            TurnEnd::Loop | TurnEnd::Stall(_) => {
+            TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                 let why = failed("stopped making progress".to_owned());
                 return self.give_up(i, &a, live.take(), &why).await;
             }
@@ -209,7 +209,13 @@ impl Run<'_> {
             return Ok(None);
         }
         let wt = self.worktree()?;
-        let cycle = p.state(wt.state().await?);
+        // A folder grown past the size guard is not hashed for the cycle check; the step
+        // commit refuses it (#105).
+        let cycle = if self.folder_outgrown().await?.is_some() {
+            None
+        } else {
+            p.state(wt.state().await?)
+        };
         let same = p.failed(o, &wt.path);
         Ok(same
             .or(cycle)

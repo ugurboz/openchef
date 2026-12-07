@@ -6,7 +6,7 @@ use std::time::Duration;
 use openchef_core::{
     Attempt, AttemptStatus, Backend, SessionState, StepStatus, TaskStatus, TurnKind, TurnStatus,
 };
-use openchef_gitws::{CONTROL_DIR, StepCommit};
+use openchef_gitws::{StepCommit, Worktree};
 use openchef_runtime::{Failure, FailureKind, SessionRef};
 use openchef_store::{NewAttempt, StepChange};
 use time::OffsetDateTime;
@@ -15,13 +15,17 @@ use crate::breakers::Progress;
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
-    handoff_prompt, loop_prompt, recovery_prompt, resume_prompt, retry_prompt, stall_prompt,
-    step_prompt,
+    chef_prompt, handoff_prompt, loop_prompt, recovery_prompt, resume_prompt, retry_prompt,
+    stall_prompt, step_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
+use crate::steer::Order;
 use crate::turn::TurnEnd;
 use crate::verify::{self, Outcome};
+
+/// Restarts Chef may order on one step; later ones become messages (D-046).
+const MAX_CHEF_RESTARTS: u32 = 3;
 
 /// What the step loop does after an attempt.
 pub(crate) enum AttemptEnd {
@@ -38,6 +42,15 @@ pub(crate) enum AttemptEnd {
     Parked,
     /// A carried-over attempt could not resume: start afresh.
     Restart,
+    /// Chef restarted the step, on this agent when it named one (D-046).
+    Steered(Option<String>),
+    /// The routed agent could not start (its CLI or environment, not the task): route
+    /// again without its pool (#320).
+    CouldNotStart {
+        pool: String,
+        from: String,
+        why: String,
+    },
 }
 
 /// An attempt left running by a daemon that stopped mid-step (§5.3).
@@ -92,10 +105,15 @@ impl Run<'_> {
             let (c, k, m) = self.carry_over(i, a).await?;
             (carry, kind, msg) = (c, k, m);
         }
+        let mut chosen: Option<String> = None;
         loop {
-            let agent = match &carry {
-                Some(c) => c.agent.clone(),
-                None => match self
+            let named = chosen
+                .take()
+                .and_then(|n| self.e.cfg.router.agent_named(&n));
+            let agent = match (&carry, named) {
+                (Some(c), _) => c.agent.clone(),
+                (None, Some(a)) => a,
+                (None, None) => match self
                     .e
                     .cfg
                     .router
@@ -114,10 +132,22 @@ impl Run<'_> {
             {
                 AttemptEnd::Verified => return Ok(true),
                 AttemptEnd::Parked => return Ok(false),
-                AttemptEnd::Restart => {
+                end @ (AttemptEnd::Restart | AttemptEnd::Steered(_)) => {
+                    if let AttemptEnd::Steered(to) = end {
+                        progress.restart(); // the workspace was reset
+                        chosen = to;
+                    }
                     (kind, msg) = (
                         TurnKind::Prompt,
                         step_prompt(&self.task, &self.steps[i], self.total()),
+                    );
+                }
+                AttemptEnd::CouldNotStart { pool, from, why } => {
+                    exclude.push(pool);
+                    self.notice(
+                        index,
+                        None,
+                        format!("{from} could not start ({why}); trying another agent"),
                     );
                 }
                 AttemptEnd::Failover {
@@ -131,23 +161,34 @@ impl Run<'_> {
                     if let Some(r) = resets_at {
                         earliest_reset = Some(earliest_reset.map_or(r, |e| e.min(r)));
                     }
-                    kind = TurnKind::Handoff;
-                    msg = handoff_prompt(
-                        &self.task,
-                        &self.steps[i],
-                        self.total(),
-                        &from,
-                        &self.last_verified(i),
-                        patch.as_deref(),
-                    );
-                    self.notice(
-                        index,
-                        None,
-                        format!("{from} ran out of quota on pool {pool}; failing over"),
-                    );
+                    (kind, msg) = self.hand_off(i, &from, &pool, patch.as_deref());
                 }
             }
         }
+    }
+
+    /// The next agent's turn after `from` ran out of quota on `pool`, told so.
+    fn hand_off(
+        &self,
+        i: usize,
+        from: &str,
+        pool: &str,
+        patch: Option<&str>,
+    ) -> (TurnKind, String) {
+        self.notice(
+            self.steps[i].index,
+            None,
+            format!("{from} ran out of quota on pool {pool}; failing over"),
+        );
+        let msg = handoff_prompt(
+            &self.task,
+            &self.steps[i],
+            self.total(),
+            from,
+            &self.last_verified(i),
+            patch,
+        );
+        (TurnKind::Handoff, msg)
     }
 
     /// The implementer's attempt at a step still recorded as running (left by a daemon
@@ -225,18 +266,7 @@ impl Run<'_> {
                 .await?;
             return Ok((None, TurnKind::Prompt, fresh));
         };
-        let agent = self
-            .e
-            .cfg
-            .router
-            .agent_named(&a.agent)
-            .unwrap_or_else(|| Agent {
-                name: a.agent.clone(),
-                runtime: a.runtime.clone(),
-                model: (!a.model.is_empty()).then(|| a.model.clone()),
-                pool: a.pool.clone(),
-                effort: None,
-            });
+        let agent = self.agent_of(&a);
         let seq = u32::try_from(self.store().sessions(a.id).await?.len())
             .unwrap_or(u32::MAX)
             .saturating_add(1);
@@ -323,7 +353,7 @@ impl Run<'_> {
 
     /// Parks the task: `waiting_quota` when a pool resets at a known time,
     /// `needs_attention` otherwise.
-    async fn no_agent(
+    pub(crate) async fn no_agent(
         &mut self,
         no: NoAgent,
         earliest_reset: Option<OffsetDateTime>,
@@ -415,6 +445,19 @@ impl Run<'_> {
             match self.open_session(&a, agent, None, None, 1).await {
                 Ok(live) => (a, 1, live),
                 Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                // A routed step tries another agent; one the user pinned stops (#320).
+                Err(e) if self.task.agent_pin.is_none() => {
+                    let why = e.to_string();
+                    self.store()
+                        .end_attempt(a.id, AttemptStatus::Failed, &why)
+                        .await?;
+                    self.attempt_ended(index, &a, agent, AttemptStatus::Failed, &why);
+                    return Ok(AttemptEnd::CouldNotStart {
+                        pool: agent.pool.clone(),
+                        from: agent.name.clone(),
+                        why,
+                    });
+                }
                 Err(e) => {
                     return self
                         .give_up(
@@ -506,7 +549,7 @@ impl Run<'_> {
                             why.clone(),
                             stall_prompt(&self.task, &self.steps[i], self.total(), why),
                         ),
-                        TurnEnd::Completed(_) | TurnEnd::Failed(_) => {
+                        TurnEnd::Completed(_) | TurnEnd::Failed(_) | TurnEnd::Steered(_) => {
                             (String::new(), String::new())
                         }
                     };
@@ -521,6 +564,37 @@ impl Run<'_> {
                             .await;
                     }
                     (kind, msg) = (TurnKind::Nudge, next);
+                }
+                TurnEnd::Steered(Order::Message(text)) => {
+                    // Chef's word is not a failure: it spends no retry.
+                    (kind, msg) = (
+                        TurnKind::Nudge,
+                        chef_prompt(&self.task, &self.steps[i], self.total(), &text),
+                    );
+                }
+                TurnEnd::Steered(Order::Restart(reason) | Order::Reassign { reason, .. })
+                    if progress.chef_restarts >= MAX_CHEF_RESTARTS =>
+                {
+                    // Restarts are bounded like any breaker (D-046); the agent goes on.
+                    self.notice(
+                        self.steps[i].index,
+                        Some(a.id),
+                        format!("Chef's restart refused: {MAX_CHEF_RESTARTS} already on this step"),
+                    );
+                    (kind, msg) = (
+                        TurnKind::Nudge,
+                        chef_prompt(&self.task, &self.steps[i], self.total(), &reason),
+                    );
+                }
+                TurnEnd::Steered(Order::Restart(reason)) => {
+                    progress.chef_restarts += 1;
+                    return self.steered(i, a, agent, live.take(), &reason, None).await;
+                }
+                TurnEnd::Steered(Order::Reassign { agent: to, reason }) => {
+                    progress.chef_restarts += 1;
+                    return self
+                        .steered(i, a, agent, live.take(), &reason, Some(to))
+                        .await;
                 }
                 TurnEnd::Failed(f) => match f.kind {
                     FailureKind::RateLimited if rate_limits < lim.rate_limit_retries => {
@@ -588,6 +662,36 @@ impl Run<'_> {
         }
     }
 
+    /// Chef restarts the step (D-046): the attempt ends, its unverified work is
+    /// discarded, and the step routes again — to `to` when Chef named an agent.
+    async fn steered(
+        &mut self,
+        i: usize,
+        a: &Attempt,
+        agent: &Agent,
+        live: Option<Live>,
+        reason: &str,
+        to: Option<String>,
+    ) -> Result<AttemptEnd, Error> {
+        let index = self.steps[i].index;
+        self.close_quietly(live, index, a.id).await;
+        self.ensure_active().await?;
+        let wt = self.worktree()?;
+        // In the user's own folder (D-049) the work stays: a reset would also revert
+        // what the user changed there since the last verified state.
+        let why = if wt.in_place() {
+            format!("restarted by Chef, work kept in the folder: {reason}")
+        } else {
+            wt.reset_to(&self.last_verified(i)).await?;
+            format!("restarted by Chef: {reason}")
+        };
+        self.store()
+            .end_attempt(a.id, AttemptStatus::Interrupted, &why)
+            .await?;
+        self.attempt_ended(index, a, agent, AttemptStatus::Interrupted, &why);
+        Ok(AttemptEnd::Steered(to))
+    }
+
     /// Spends one retry of the step's budget; `false` when none is left.
     pub(crate) async fn retry(
         &mut self,
@@ -619,7 +723,13 @@ impl Run<'_> {
     }
 
     /// Closes the crashed session and continues its conversation in a new process.
-    async fn resume(&self, a: &Attempt, agent: &Agent, old: Live, seq: u32) -> Result<Live, Error> {
+    pub(crate) async fn resume(
+        &self,
+        a: &Attempt,
+        agent: &Agent,
+        old: Live,
+        seq: u32,
+    ) -> Result<Live, Error> {
         let reference = old.session.session_ref().clone();
         let from = old.row;
         if let Err(e) = self.close_session(old).await {
@@ -635,7 +745,13 @@ impl Run<'_> {
             .await
     }
 
-    async fn backoff(&self, step: u32, a: &Attempt, f: &Failure, n: u32) -> Result<(), Error> {
+    pub(crate) async fn backoff(
+        &self,
+        step: u32,
+        a: &Attempt,
+        f: &Failure,
+        n: u32,
+    ) -> Result<(), Error> {
         let mut wait = Duration::from_secs(30).saturating_mul(1 << (n - 1).min(10));
         if let Some(reset) = f.resets_at {
             let until = reset - self.e.now();
@@ -669,6 +785,22 @@ impl Run<'_> {
         let Some(command) = s.verify.clone() else {
             return Ok(None);
         };
+        // A pipeline's commands come from the planner, which reads the repository and
+        // may be steered by it; a run's come from the user. So do a pipeline's own
+        // `--verify` (#287) and the commands of a plan the user approved on screen (#309).
+        let users = task.plan_approved_by_user || task.verify.as_deref() == Some(&command);
+        if self.task.kind == openchef_core::Kind::Pipeline
+            && !users
+            && let Some(check) = &self.e.cfg.check_verify
+            && let Err(why) = check(task, &command)
+        {
+            return Err(Error::VerifyRefused(format!(
+                "step {}: OpenChef did not run the plan's verification command `{command}`: {why}. \
+                 A command the planner wrote runs only when it is read-only or routine; run it \
+                 yourself if you trust it",
+                s.index
+            )));
+        }
         let mut ev = self.event(EventKind::VerifyStarted);
         ev.step = Some(s.index);
         ev.message = Some(command.clone());
@@ -722,6 +854,9 @@ impl Run<'_> {
             pool: agent.pool.clone(),
             subject: self.steps[i].title.clone(),
         };
+        if let Some(why) = self.outgrown(index).await? {
+            return self.give_up(i, a, None, &why).await;
+        }
         let sha = self
             .worktree()?
             .commit_step(self.base_commit(), &step)
@@ -763,6 +898,37 @@ impl Run<'_> {
         Ok(AttemptEnd::Verified)
     }
 
+    /// Why step `index` cannot be committed in a folder task's folder that grew past the
+    /// size guard since its baseline (#105), or `None`. A replay that finds the step's
+    /// commit already made needs no check.
+    pub(crate) async fn outgrown(&self, index: u32) -> Result<Option<String>, Error> {
+        let wt = self.worktree()?;
+        if !wt.in_place()
+            || wt
+                .find_step_commit(self.base_commit(), self.task.id.as_str(), index)
+                .await?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        Ok(self.folder_outgrown().await?.map(|why| {
+            format!(
+                "step {index} was not committed: {why} now; remove what it does not need or add it to .gitignore, then `openchef retry {}`",
+                self.task.id
+            )
+        }))
+    }
+
+    /// Why a folder task's folder has grown past the size guard since its baseline, or
+    /// `None` (always for a task worktree). A stopping daemon stops the count (#105).
+    pub(crate) async fn folder_outgrown(&self) -> Result<Option<String>, Error> {
+        match self.worktree()?.outgrown(self.shutdown).await {
+            Ok(why) => Ok(why),
+            Err(openchef_gitws::Error::Cancelled) => Err(Error::Shutdown),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Saves the attempt's partial work as a patch, resets the workspace to the last
     /// verified commit and ends the attempt so the step can fail over (§7.2).
     pub(crate) async fn exhausted(
@@ -778,14 +944,20 @@ impl Run<'_> {
         self.ensure_active().await?;
         // The attempt id keeps patches of several failovers apart, and lets a replay of
         // this attempt (a crash after the reset) find the patch it saved.
-        let rel = format!(
-            "{CONTROL_DIR}/patches/step-{index}-{}-{}.patch",
-            agent.name, a.id
-        );
         let wt = self.worktree()?;
-        let abs = wt.path.join(&rel);
-        let saved = wt.capture_patch(&abs).await? || abs.exists();
-        wt.reset_to(&self.last_verified(i)).await?;
+        let (abs, rel) = patch_path(wt, &format!("step-{index}-{}-{}.patch", agent.name, a.id));
+        // The patch stages every change, so a folder grown past the size guard would be
+        // hashed into its shadow and copied into the patch: none is saved (#105).
+        let saved = if self.folder_outgrown().await?.is_some() {
+            abs.exists()
+        } else {
+            wt.capture_patch(&abs).await? || abs.exists()
+        };
+        // In the user's own folder (D-049) the next agent continues in place: a reset
+        // would also revert what the user changed there since the last verified state.
+        if !wt.in_place() {
+            wt.reset_to(&self.last_verified(i)).await?;
+        }
         self.store()
             .end_attempt(a.id, AttemptStatus::FailedOver, f.kind.as_str())
             .await?;
@@ -847,5 +1019,25 @@ impl Run<'_> {
         ev.status = Some(status.to_string());
         ev.message = Some(message.to_owned());
         self.publish(ev);
+        self.e.board.clear(a.id);
     }
+}
+
+/// Where a failover patch named `name` goes, and how the agent is told to find it:
+/// relative inside a task worktree, absolute beside a shadow (D-049), which keeps the
+/// user's folder clean.
+pub(crate) fn patch_path(wt: &Worktree, name: &str) -> (std::path::PathBuf, String) {
+    let abs = wt.control_dir().join("patches").join(name);
+    // Inside the worktree the agent gets a `/`-separated relative path on every OS,
+    // as before folder tasks; outside it, the absolute path as the OS writes it.
+    let shown = abs.strip_prefix(&wt.path).map_or_else(
+        |_| abs.display().to_string(),
+        |r| {
+            r.components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        },
+    );
+    (abs, shown)
 }

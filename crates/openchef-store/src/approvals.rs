@@ -31,6 +31,8 @@ pub struct NewApproval {
     pub request: Option<String>,
     /// When it expires; `None` is [`APPROVAL_TIMEOUT`] from now.
     pub expires_at: Option<OffsetDateTime>,
+    /// Chef decides it first (D-046).
+    pub chef: bool,
 }
 
 /// Selects requests for [`Store::approvals`].
@@ -40,14 +42,16 @@ pub struct ApprovalFilter {
     pub task: Option<TaskId>,
     /// Only requests still waiting.
     pub pending: bool,
+    /// Only requests deferred while the user was away (D-044).
+    pub deferred: bool,
     /// At most the newest this many.
     pub limit: Option<u32>,
 }
 
-const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
-     decided_by, created_at, expires_at, decided_at";
+pub(crate) const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
+     decided_by, created_at, expires_at, decided_at, chef, resume IS NOT NULL";
 
-fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
+pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
     let options: String = r.get(7)?;
     let options: Vec<String> = serde_json::from_str(&options)
         .map_err(|e| Error::Invalid(format!("approvals.options: {e}")))?;
@@ -71,6 +75,9 @@ fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
             "approvals.decided_at",
             r.get::<_, Option<String>>(12)?.as_deref(),
         )?,
+        chef: r.get::<_, i64>(13)? != 0,
+        resumed: r.get::<_, i64>(14)? != 0,
+        held_until: None,
     })
 }
 
@@ -95,8 +102,8 @@ impl Store {
         self.write(move |tx| {
             require_active(tx, a.task_id.as_str())?;
             let _ = tx.execute(
-                "INSERT INTO approvals (task_id, agent, kind, status, tool, summary, options, request, created_at, expires_at) \
-                 VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO approvals (task_id, agent, kind, status, tool, summary, options, request, created_at, expires_at, chef) \
+                 VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     a.task_id.as_str(),
                     a.agent,
@@ -107,6 +114,7 @@ impl Store {
                     a.request.as_deref().and_then(non_empty),
                     format_time(now),
                     format_time(expires),
+                    i64::from(a.chef),
                 ],
             )?;
             Ok(Approval {
@@ -123,7 +131,169 @@ impl Store {
                 created_at: now,
                 expires_at: expires,
                 decided_at: None,
+                chef: a.chef,
+                resumed: false,
+                held_until: None,
             })
+        })
+        .await
+    }
+
+    /// Whether `agent` has a request on `task` still waiting for a decision: the
+    /// agent is waiting, not stalled (#171).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn waiting_on(&self, task: &TaskId, agent: &str) -> Result<bool, Error> {
+        let (task, agent) = (task.clone(), agent.to_owned());
+        self.read(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM approvals WHERE task_id = ?1 AND agent = ?2 \
+                 AND status = 'pending')",
+                rusqlite::params![task.as_str(), agent],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+        .await
+    }
+
+    /// Records a request OpenChef settled at once, as unattended mode does (D-044):
+    /// an allowed routine request, an answered question, or a deferred critical one
+    /// with the attempt that asked. It never waits, so it is never pending.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::create_approval`]; [`Error::Domain`] when the decision does not fit
+    /// the request's kind or is pending.
+    pub async fn record_approval(
+        &self,
+        a: NewApproval,
+        d: Decision,
+        attempt: Option<i64>,
+    ) -> Result<Approval, Error> {
+        if a.summary.is_empty() || a.agent.is_empty() {
+            return Err(Error::Invalid(format!(
+                "approval for task {}: summary and agent are required",
+                a.task_id
+            )));
+        }
+        d.validate(a.kind)?;
+        if d.status == ApprovalStatus::Pending {
+            return Err(Error::Invalid("a recorded request is settled".to_owned()));
+        }
+        let options = serde_json::to_string(&a.options)
+            .map_err(|e| Error::Invalid(format!("approval options: {e}")))?;
+        let now = self.now();
+        self.write(move |tx| {
+            require_active(tx, a.task_id.as_str())?;
+            let _ = tx.execute(
+                "INSERT INTO approvals (task_id, attempt_id, agent, kind, status, tool, summary, options, request, \
+                 answer, decided_by, created_at, expires_at, decided_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?12)",
+                params![
+                    a.task_id.as_str(),
+                    attempt,
+                    a.agent,
+                    a.kind.as_str(),
+                    d.status.as_str(),
+                    a.tool.as_deref().and_then(non_empty),
+                    a.summary,
+                    options,
+                    a.request.as_deref().and_then(non_empty),
+                    d.answer.as_deref(),
+                    d.decided_by.as_str(),
+                    format_time(now),
+                ],
+            )?;
+            Ok(Approval {
+                id: tx.last_insert_rowid(),
+                task_id: a.task_id,
+                agent: a.agent,
+                kind: a.kind,
+                status: d.status,
+                tool: a.tool.filter(|t| !t.is_empty()),
+                summary: a.summary,
+                options: a.options,
+                answer: d.answer,
+                decided_by: Some(d.decided_by),
+                created_at: now,
+                expires_at: now,
+                decided_at: Some(now),
+                chef: false,
+                resumed: false,
+                held_until: None,
+            })
+        })
+        .await
+    }
+
+    /// Hands a pending request Chef did not decide in time to the user (D-046): the
+    /// changed request, or `None` when it is settled or was never Chef's.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn release_chef(&self, id: i64) -> Result<Option<Approval>, Error> {
+        self.write(move |tx| {
+            let mut stmt = tx.prepare(&format!(
+                "UPDATE approvals SET chef = 0 WHERE id = ?1 AND chef = 1 AND status = 'pending' \
+                 RETURNING {APPROVAL_COLUMNS}"
+            ))?;
+            let mut rows = stmt.query([id])?;
+            rows.next()?.map(scan_approval).transpose()
+        })
+        .await
+    }
+
+    /// Rejects a deferred request: the user looked and said no (D-044).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`]; [`Error::Conflict`] when it is not deferred.
+    pub async fn reject_deferred(
+        &self,
+        id: i64,
+        reason: Option<String>,
+    ) -> Result<Approval, Error> {
+        let now = self.now();
+        self.write(move |tx| {
+            let mut a = tx
+                .query_row(
+                    &format!("SELECT {APPROVAL_COLUMNS} FROM approvals WHERE id = ?1"),
+                    [id],
+                    |r| Ok(scan_approval(r)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound(format!("approval {id}")))??;
+            if a.status != ApprovalStatus::Deferred {
+                return Err(Error::Conflict {
+                    entity: "approval",
+                    key: id.to_string(),
+                    want: ApprovalStatus::Deferred.to_string(),
+                    got: a.status.to_string(),
+                });
+            }
+            // The deferral's reason stays: the report (R7.4) explains from it why the
+            // request waited; the user's reason follows it.
+            let rejected = match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => format!("Rejected by the user: {r}"),
+                None => "Rejected by the user.".to_owned(),
+            };
+            let answer = match a.answer.as_deref() {
+                Some(deferred) if !deferred.is_empty() => format!("{deferred}\n{rejected}"),
+                Some(_) | None => rejected,
+            };
+            let _updated = tx.execute(
+                "UPDATE approvals SET status = 'rejected', answer = ?1, decided_by = 'user', decided_at = ?2 \
+                 WHERE id = ?3 AND status = 'deferred'",
+                params![answer, format_time(now), id],
+            )?;
+            a.status = ApprovalStatus::Rejected;
+            a.answer = Some(answer);
+            a.decided_by = Some(DecidedBy::User);
+            a.decided_at = Some(now);
+            Ok(a)
         })
         .await
     }
@@ -228,6 +398,9 @@ impl Store {
         }
         if f.pending {
             sql.push_str(" AND status = 'pending'");
+        }
+        if f.deferred {
+            sql.push_str(" AND status = 'deferred'");
         }
         sql.push_str(" ORDER BY id DESC");
         if let Some(limit) = f.limit {

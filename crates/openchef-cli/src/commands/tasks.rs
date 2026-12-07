@@ -8,7 +8,7 @@ use openchef_api::{
     TaskDetail, TaskWire, WatchEnded, WatchParams, finished, friendly,
 };
 use openchef_config::Paths;
-use openchef_core::{AttemptRole, AttemptStatus, TaskStatus};
+use openchef_core::{AttemptRole, AttemptStatus, PermissionMode, TaskStatus};
 use openchef_engine::{Event, EventKind};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -16,8 +16,9 @@ use time::format_description::well_known::Rfc3339;
 use crate::cli::{LogsArgs, PipelineArgs, RunArgs, StatusArgs, TaskArgs};
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, launch, report};
 use crate::output::table;
-use crate::render::{Renderer, first_line, short_sha, since};
+use crate::render::{Renderer, since};
 use crate::{Deps, exit};
+use openchef_core::text::{first_line, short_sha};
 
 /// A change to one task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +36,7 @@ fn api(e: &openchef_api::Error) -> anyhow::Error {
 
 /// Dials the daemon. With `deps` (commands that start work) a daemon that is not
 /// running is started first.
-async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
+pub(crate) async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
     match Client::dial(&paths.socket, CLIENT_NAME).await {
         Err(openchef_api::Error::NotRunning) if deps.is_some() => {}
         other => return other.map_err(Into::into),
@@ -46,6 +47,35 @@ async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
     }
     Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
 }
+
+/// Whether the task runs in the sandbox (D-067): `--sandbox` or `--no-sandbox`, else
+/// `[sandbox] default` (normal mode when the file does not load; the daemon reports
+/// that file's problems itself).
+pub(crate) fn sandbox_mode(paths: &Paths, args: &RunArgs) -> bool {
+    if args.sandbox || args.no_sandbox {
+        return args.sandbox;
+    }
+    openchef_config::Config::load(&paths.config).is_ok_and(|c| c.sandbox.default)
+}
+
+/// The one-line recommendation for `--unattended` without `--sandbox` (§21.3, R7.5),
+/// on stderr so the output and `--json` stay clean. With `bypassPermissions` the
+/// daemon refuses the task instead, so the line would only repeat its error.
+pub(crate) fn recommend_sandbox(err: &mut dyn Write, args: &RunArgs) -> anyhow::Result<()> {
+    let bypass = args
+        .permission_mode
+        .as_deref()
+        .and_then(|m| m.parse::<PermissionMode>().ok())
+        == Some(PermissionMode::BypassPermissions);
+    if args.unattended && !args.sandbox && !bypass {
+        writeln!(err, "{SANDBOX_HINT}")?;
+    }
+    Ok(())
+}
+
+/// What `recommend_sandbox` prints.
+pub(crate) const SANDBOX_HINT: &str = "hint: add --sandbox to unattended work: the agents then \
+    cannot write outside the worktree or read your private files";
 
 pub(crate) fn run(
     out: &mut dyn Write,
@@ -82,6 +112,33 @@ struct Pipeline {
     mode: Option<String>,
 }
 
+/// The project the request names that the user chose to run it in (D-053); `None`
+/// runs it in `dir`. A failed search runs it in `dir` too.
+fn named_project(
+    out: &mut dyn Write,
+    deps: &Deps,
+    paths: &Paths,
+    prompt: &str,
+    dir: &std::path::Path,
+) -> anyhow::Result<Option<String>> {
+    let found = client_runtime()?.block_on(async {
+        let c = connect(Some(deps), paths).await?;
+        let found = c
+            .find_projects(&openchef_api::FindProjectParams {
+                text: prompt.to_owned(),
+                cwd: dir.to_string_lossy().into_owned(),
+            })
+            .await;
+        c.close();
+        anyhow::Ok(found.map_or_else(|_| Vec::new(), |f| f.projects))
+    })?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mut input = std::io::stdin().lock();
+    Ok(crate::commands::projects::choose(out, &mut input, &found)?)
+}
+
 /// Starts a run (`pipeline` is `None`) or a pipeline and follows it.
 fn start(
     out: &mut dyn Write,
@@ -95,10 +152,16 @@ fn start(
         None => std::env::current_dir().context("current directory")?,
     };
     let dir = std::path::absolute(&dir).context("current directory")?;
+    let prompt = args.prompt.join(" ");
+    let dir = if args.here || args.json || !deps.interactive {
+        dir
+    } else {
+        named_project(out, deps, paths, &prompt, &dir)?.map_or(dir, std::path::PathBuf::from)
+    };
     client_runtime()?.block_on(async {
         let mut c = connect(Some(deps), paths).await?;
         let params = RunParams {
-            prompt: args.prompt.join(" "),
+            prompt,
             dir: dir.to_string_lossy().into_owned(),
             verify: args.verify.clone(),
             agent: args.agent.clone(),
@@ -106,6 +169,7 @@ fn start(
             sandbox: args.sandbox,
             importance: args.importance.clone(),
             mode: pipeline.and_then(|p| p.mode.clone()),
+            unattended: args.unattended,
         };
         let started = match pipeline {
             None => c.run(&params).await,
@@ -342,6 +406,14 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
     if t.importance != "normal" {
         write!(out, ", {} importance", t.importance)?;
     }
+    if t.unattended {
+        write!(out, ", unattended")?;
+    }
+    match t.workspace.as_str() {
+        "folder" => write!(out, ", folder tracked by OpenChef")?,
+        "plain" => write!(out, ", folder not tracked")?,
+        _ => {}
+    }
     write!(out, ")\nstatus   {}", t.status)?;
     if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
         write!(out, ": {reason}")?;
@@ -350,6 +422,13 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         write!(out, " (resumes {})", short_time(at))?;
     }
     write!(out, "\nrepo     {}\n", t.repo)?;
+    if t.workspace == "folder" {
+        writeln!(
+            out,
+            "limits   {}",
+            openchef_engine::service::untracked_note()
+        )?;
+    }
     if let Some(branch) = &t.branch {
         writeln!(
             out,
@@ -366,11 +445,12 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         )?;
     }
     writeln!(out)?;
-    // Step 0: the planner and the plan council.
-    let council = latest_findings(&d.findings, 0);
-    if !council.is_empty() || d.attempts.iter().any(|a| a.step == 0) {
+    // Step 0: the planner and the plan council; the audit follows the steps.
+    let council = latest_findings(&d.findings, 0, "council");
+    let audit = AttemptRole::Audit.as_str();
+    if !council.is_empty() || d.attempts.iter().any(|a| a.step == 0 && a.role != audit) {
         writeln!(out, "plan")?;
-        write_attempts(out, d, 0)?;
+        write_attempts(out, d, 0, |role| role != audit)?;
         write_findings(out, &council)?;
     }
     for s in &d.steps {
@@ -379,15 +459,42 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
             write!(out, "  ({})", short_sha(commit))?;
         }
         writeln!(out)?;
-        write_attempts(out, d, s.index)?;
-        write_findings(out, &latest_findings(&d.findings, s.index))?;
+        write_attempts(out, d, s.index, |_| true)?;
+        write_findings(out, &latest_findings(&d.findings, s.index, "review"))?;
+    }
+    let audited = latest_findings(&d.findings, 0, "audit");
+    if !audited.is_empty() || d.attempts.iter().any(|a| a.role == audit) {
+        writeln!(out, "audit")?;
+        write_attempts(out, d, 0, |role| role == audit)?;
+        write_findings(out, &audited)?;
+    }
+    if !d.chef.is_empty() {
+        writeln!(out, "chef")?;
+        for c in &d.chef {
+            writeln!(
+                out,
+                "  ◉ {} {}: {}",
+                c.agent,
+                c.tool,
+                first_line(&c.message, 100)
+            )?;
+        }
     }
     Ok(())
 }
 
 /// The attempts at `step`, with their role unless they implement.
-fn write_attempts(out: &mut dyn Write, d: &TaskDetail, step: u32) -> std::io::Result<()> {
-    for a in d.attempts.iter().filter(|a| a.step == step) {
+fn write_attempts(
+    out: &mut dyn Write,
+    d: &TaskDetail,
+    step: u32,
+    role: impl Fn(&str) -> bool,
+) -> std::io::Result<()> {
+    for a in d
+        .attempts
+        .iter()
+        .filter(|a| a.step == step && role(&a.role))
+    {
         write!(out, "  attempt {}  ", a.id)?;
         if a.role != AttemptRole::Implement.as_str() {
             write!(out, "{} ", a.role)?;
@@ -405,9 +512,13 @@ fn write_attempts(out: &mut dyn Write, d: &TaskDetail, step: u32) -> std::io::Re
 
 /// Each finding of step `step` as its latest round left it: a finding the reviewer
 /// reports again in a later round keeps its id.
-pub(crate) fn latest_findings(all: &[FindingWire], step: u32) -> Vec<&FindingWire> {
+pub(crate) fn latest_findings<'f>(
+    all: &'f [FindingWire],
+    step: u32,
+    phase: &str,
+) -> Vec<&'f FindingWire> {
     let mut latest: Vec<&FindingWire> = Vec::new();
-    for f in all.iter().filter(|f| f.step == step) {
+    for f in all.iter().filter(|f| f.step == step && f.phase() == phase) {
         match latest.iter_mut().find(|l| l.id == f.id) {
             Some(l) if f.round >= l.round => *l = f,
             Some(_) => {}
@@ -490,6 +601,29 @@ pub(crate) fn act(
     })
 }
 
+/// `openchef undo`: puts a folder task's folder back as it was before the task (D-049),
+/// and says where the folder as it was just before is kept.
+pub(crate) fn undo(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
+    client_runtime()?.block_on(async {
+        let c = connect(None, paths).await?;
+        let result = c.undo(&args.task).await;
+        c.close();
+        let u = result.map_err(|e| api(&e))?;
+        let text = format!(
+            "{} is back as it was before task {}\nthe folder as it was before the undo is kept \
+             as {}; to bring it back: {}\n{}\n{}",
+            u.task.repo,
+            u.task.id,
+            short_sha(&u.saved),
+            u.recover,
+            openchef_engine::service::untracked_note(),
+            openchef_engine::service::UNDO_NOTE
+        );
+        report(out, args.json, &u, &text)?;
+        Ok(exit::OK)
+    })
+}
+
 /// `openchef merge`: brings a done task's branch into the user's branch. A conflict
 /// fails with its files; nothing changed.
 pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
@@ -503,6 +637,10 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
         let text = match m.outcome.as_str() {
             "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
             "merge" => format!("merged {branch} ({commit})"),
+            "in_place" => format!(
+                "task {} worked in {} itself; nothing to merge (undo: openchef undo {})",
+                m.task.id, m.task.repo, m.task.id
+            ),
             _ => format!(
                 "merging {branch} conflicts in {}; nothing was changed",
                 m.conflicts.join(", ")
@@ -515,4 +653,70 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
             exit::OK
         })
     })
+}
+
+/// How the TUI dials the daemon: like the task commands, starting it when it is not
+/// running (§3), but only on the first dial. A redial after the daemon went away does
+/// not start it again, so `openchef daemon stop` is not undone by an open TUI; the TUI
+/// keeps redialing and reconnects once the daemon is started. Errors are the
+/// user-facing text.
+pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
+    let (start, paths) = (deps.start_daemon.clone(), paths.clone());
+    let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    std::sync::Arc::new(move || {
+        let (start, paths) = (start.clone(), paths.clone());
+        let first = first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            match Client::dial(&paths.socket, CLIENT_NAME).await {
+                Err(openchef_api::Error::NotRunning) if first => {}
+                other => return other.map_err(|e| friendly(&e)),
+            }
+            match start {
+                Some(start) => start(&paths).map_err(|e| format!("{e:#}"))?,
+                None => drop(launch(&paths).await.map_err(|e| format!("{e:#}"))?),
+            }
+            Client::dial(&paths.socket, CLIENT_NAME)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// #303: the hint is one sentence, without a run of spaces in it.
+    #[test]
+    fn sandbox_hint_has_single_spaces() {
+        assert!(!SANDBOX_HINT.contains("  "), "{SANDBOX_HINT}");
+    }
+
+    /// The TUI starts a daemon that is not running only when it opens: a daemon gone
+    /// later (`openchef daemon stop`) stays stopped, and the TUI says so.
+    #[tokio::test]
+    async fn tui_starts_the_daemon_only_when_it_opens() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::in_home(home.path()).unwrap();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut deps = Deps::system();
+        let counted = Arc::clone(&starts);
+        deps.start_daemon = Some(Arc::new(move |_: &Paths| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let connect = tui_connect(&deps, &paths);
+        assert!(connect().await.is_err(), "no daemon in the test");
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            1,
+            "started when the TUI opens"
+        );
+        let again = connect().await.err().unwrap_or_default();
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "not started on a redial");
+        assert!(again.contains("not running"), "{again}");
+    }
 }

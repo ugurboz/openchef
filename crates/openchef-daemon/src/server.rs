@@ -1,17 +1,22 @@
 //! The daemon's API server (§5, §12.3): the single-instance lock, the JSON-RPC API on a
 //! local socket, and an orderly shutdown.
-// Until the Windows socket lands (R3.3) the server itself is Unix only; the types
-// stay so callers compile everywhere.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, clippy::unused_async))]
+// The server runs on Unix and Windows; elsewhere the types stay so callers compile.
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, clippy::unused_async)
+)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openchef_api::{
-    CODE_INVALID_PARAMS, CODE_NOT_INITIALIZED, CODE_VERSION_MISMATCH, InitializeParams,
-    InitializeResult, METHOD_INITIALIZE, METHOD_STATUS, METHOD_STOP, Status, VERSION, rpc_error,
+    CODE_INVALID_PARAMS, CODE_NOT_INITIALIZED, CODE_UNAUTHORIZED, CODE_VERSION_MISMATCH,
+    InitializeParams, InitializeResult, METHOD_APPROVAL_ASK, METHOD_INITIALIZE, METHOD_STATUS,
+    METHOD_STOP, Status, VERSION, rpc_error,
 };
+
+use crate::auth::{Grant, Tokens};
 use openchef_config::Paths;
 use openchef_runtime::BoxFuture;
 use openchef_runtime::linerpc::{
@@ -26,8 +31,8 @@ use crate::{Error, Lock};
 /// Bounds the shutdown work of `on_stop` (§5.4: graceful interrupt, then 10 s).
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The portable limit of a Unix socket path (`sun_path` is 104 bytes on macOS, 108 on
-/// Linux, including the terminating NUL).
+/// The portable limit of a socket path (`sun_path` is 104 bytes on macOS, 108 on Linux
+/// and Windows, including the terminating NUL).
 const MAX_SOCKET_PATH: usize = 103;
 
 /// One client connection, as a method handler sees it.
@@ -35,6 +40,14 @@ const MAX_SOCKET_PATH: usize = 103;
 pub struct Conn {
     id: u64,
     peer: Peer,
+}
+
+#[cfg(test)]
+impl Conn {
+    /// A connection over `peer`, for handlers' unit tests.
+    pub(crate) fn for_test(id: u64, peer: Peer) -> Self {
+        Self { id, peer }
+    }
 }
 
 impl Conn {
@@ -95,7 +108,8 @@ impl std::fmt::Debug for Services {
 
 /// Builds the daemon's services once it holds the single-instance lock, so only one
 /// daemon ever opens the state database or recovers earlier work (§5.3).
-pub type Init = Box<dyn FnOnce() -> BoxFuture<'static, Result<Services, String>> + Send>;
+/// It gets this start's [`Tokens`], to hand each task's `ask_user` server its token.
+pub type Init = Box<dyn FnOnce(Tokens) -> BoxFuture<'static, Result<Services, String>> + Send>;
 
 /// How to run the daemon.
 pub struct Options {
@@ -128,7 +142,8 @@ impl std::fmt::Debug for Options {
 struct Registry {
     next: u64,
     open: HashMap<u64, openchef_api::transport::Connection>,
-    initialized: HashSet<u64>,
+    /// What each initialized connection may do (D-048).
+    initialized: HashMap<u64, Grant>,
 }
 
 struct Server {
@@ -138,6 +153,7 @@ struct Server {
     methods: HashMap<String, Method>,
     stop: CancellationToken,
     registry: Mutex<Registry>,
+    tokens: Tokens,
 }
 
 impl Server {
@@ -169,11 +185,15 @@ impl Server {
         if method == METHOD_INITIALIZE {
             return ready(self.initialize(conn.id, params));
         }
-        if !self.registry().initialized.contains(&conn.id) {
+        let grant = self.registry().initialized.get(&conn.id).cloned();
+        let Some(grant) = grant else {
             return ready(Err(rpc_error(
                 CODE_NOT_INITIALIZED,
                 format!("call {METHOD_INITIALIZE} first"),
             )));
+        };
+        if let Err(e) = allowed(&grant, method, &params) {
+            return ready(Err(e));
         }
         match method {
             METHOD_STATUS => ready(
@@ -202,7 +222,17 @@ impl Server {
                 format!("daemon speaks {VERSION}, client {}", p.version),
             ));
         }
-        let _new = self.registry().initialized.insert(id);
+        let grant = p
+            .token
+            .as_deref()
+            .and_then(|t| self.tokens.grant(t))
+            .ok_or_else(|| {
+                rpc_error(
+                    CODE_UNAUTHORIZED,
+                    "missing or wrong token: only the user who started the daemon can use it (restart the daemon if it was upgraded)".to_owned(),
+                )
+            })?;
+        drop(self.registry().initialized.insert(id, grant));
         let result = InitializeResult {
             version: VERSION.to_owned(),
             daemon_version: self.version.clone(),
@@ -212,14 +242,14 @@ impl Server {
     }
 
     /// Registers an accepted stream and wires its handler.
-    #[cfg(unix)]
-    fn adopt(self: &Arc<Self>, stream: std::os::unix::net::UnixStream) {
+    #[cfg(any(unix, windows))]
+    fn adopt(self: &Arc<Self>, stream: openchef_api::transport::Stream) {
         let id = {
             let mut r = self.registry();
             r.next += 1;
             r.next
         };
-        // The peer starts dispatching before `from_unix` returns, so a request can
+        // The peer starts dispatching before `from_stream` returns, so a request can
         // arrive before the peer is known; its handler waits for it.
         let (ready_tx, ready_rx) = tokio::sync::watch::channel::<Option<Peer>>(None);
         let handler: Handler = {
@@ -247,7 +277,7 @@ impl Server {
             handler: Some(handler),
             ..PeerOptions::default()
         };
-        let connection = match openchef_api::transport::from_unix(stream, options) {
+        let connection = match openchef_api::transport::from_stream(stream, options) {
             Ok(c) => c,
             Err(e) => return eprintln_note(&format!("daemon: open connection: {e}")),
         };
@@ -265,9 +295,36 @@ impl Server {
 
     fn drop_conn(&self, id: u64) {
         let mut r = self.registry();
-        let _was = r.initialized.remove(&id);
+        drop(r.initialized.remove(&id));
         if let Some(c) = r.open.remove(&id) {
             c.shutdown();
+        }
+    }
+}
+
+/// Whether a connection with `grant` may call `method`: the user anything, a task's
+/// `ask_user` server only `approval/ask` for that task (D-048, #45).
+fn allowed(grant: &Grant, method: &str, params: &Value) -> Result<(), RpcError> {
+    match grant {
+        Grant::User => Ok(()),
+        Grant::Chef if method == openchef_api::METHOD_CHEF_ACT => Ok(()),
+        Grant::Chef => Err(rpc_error(
+            CODE_UNAUTHORIZED,
+            format!("Chef's connection may only use its tools, not call {method}"),
+        )),
+        Grant::Ask(task) => {
+            let asks_own = method == METHOD_APPROVAL_ASK
+                && params.get("task").and_then(Value::as_str) == Some(task.as_str());
+            if asks_own {
+                Ok(())
+            } else {
+                Err(rpc_error(
+                    CODE_UNAUTHORIZED,
+                    format!(
+                        "this connection may only ask questions for task {task}, not call {method}"
+                    ),
+                ))
+            }
         }
     }
 }
@@ -304,9 +361,20 @@ pub async fn run(options: Options) -> Result<(), Error> {
         });
     }
     let mut lock = Lock::acquire(&paths.lock)?;
+    // Holding the lock: this start's secret replaces the last daemon's token.
+    let tokens = match Tokens::generate().and_then(|t| {
+        t.write_user(&paths.token)?;
+        Ok(t)
+    }) {
+        Ok(t) => t,
+        Err(e) => {
+            drop(lock.release()); // the token failure is the error that matters
+            return Err(e);
+        }
+    };
     let on_stop = match init {
         None => on_stop,
-        Some(init) => match init().await {
+        Some(init) => match init(tokens.clone()).await {
             Ok(services) => {
                 methods.extend(services.methods);
                 chain(services.on_stop, on_stop)
@@ -318,7 +386,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
             }
         },
     };
-    let served = serve(paths, version, methods, on_stop, shutdown).await;
+    let served = serve(paths, version, methods, on_stop, shutdown, tokens).await;
     let released = lock.release();
     served.and(released)
 }
@@ -337,26 +405,36 @@ fn chain(first: Option<OnStop>, second: Option<OnStop>) -> Option<OnStop> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn serve(
     paths: Paths,
     version: String,
     methods: HashMap<String, Method>,
     on_stop: Option<OnStop>,
     shutdown: CancellationToken,
+    tokens: Tokens,
 ) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    // Holding the lock, any socket file left behind belongs to a dead daemon.
+    // Holding the lock, any socket file left behind belongs to a dead daemon. A bind
+    // over it would fail (EADDRINUSE, WSAEADDRINUSE).
     match std::fs::remove_file(&paths.socket) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::io("remove stale socket", e)),
     }
-    let listener = tokio::net::UnixListener::bind(&paths.socket)
+    // The socket accepts connections as soon as it is bound, before the file's own
+    // permissions can be tightened. Its directory makes it born owner-only: mode 0700
+    // on Unix; on Windows inheritable owner-only ACEs, because a directory ACL alone
+    // does not protect the file (S3 Part C).
+    if let Some(dir) = paths.socket.parent() {
+        openchef_sandbox::restrict_dir_to_owner(dir)
+            .map_err(|e| Error::io("restrict socket directory", std::io::Error::other(e)))?;
+    }
+    let mut listener = listener::Listener::bind(&paths.socket)
         .map_err(|e| Error::io(format!("listen on {}", paths.socket.display()), e))?;
-    std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| Error::io("restrict socket", e))?;
+    // Mode 0600 on Unix; on Windows a protected DACL for the current user alone, which
+    // also drops the SYSTEM ACE the file inherited.
+    openchef_sandbox::restrict_to_owner(&paths.socket)
+        .map_err(|e| Error::io("restrict socket", std::io::Error::other(e)))?;
     let stop = shutdown.child_token();
     let server = Arc::new(Server {
         paths,
@@ -365,6 +443,7 @@ async fn serve(
         methods,
         stop: stop.clone(),
         registry: Mutex::new(Registry::default()),
+        tokens,
     });
     eprintln_note(&format!(
         "daemon started: pid {} socket {}",
@@ -375,28 +454,215 @@ async fn serve(
         tokio::select! {
             () = stop.cancelled() => break,
             accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => match stream.into_std() {
-                    Ok(std_stream) => server.adopt(std_stream),
-                    Err(e) => eprintln_note(&format!("daemon: accept: {e}")),
-                },
+                Ok(stream) => server.adopt(stream),
+                Err(e) if accept_error_is_transient(&e) => {
+                    eprintln_note(&format!("daemon: accept: {e}; retrying"));
+                    // Backs off so a lasting shortage (EMFILE) does not spin the loop.
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        () = tokio::time::sleep(ACCEPT_RETRY) => {}
+                    }
+                }
                 Err(e) => {
-                    eprintln_note(&format!("daemon: accept: {e}"));
+                    eprintln_note(&format!("daemon: accept: {e}; stopping"));
                     break;
                 }
             },
         }
     }
-    drop(listener);
+    listener.close().await;
     shutdown_server(&server, on_stop).await
 }
 
-#[cfg(not(unix))]
+/// How long accepting waits after a transient error before it tries again.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// `accept` error codes that come from a resource the system frees again, not from a
+/// broken listener: ENFILE, EMFILE, ENOMEM, ENOBUFS, EPROTO.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[23, 24, 12, 105, 71];
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[23, 24, 12, 55, 100];
+/// WSAEMFILE, WSAENOBUFS.
+#[cfg(windows)]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[10024, 10055];
+#[cfg(not(any(unix, windows)))]
+const TRANSIENT_ACCEPT_CODES: &[i32] = &[];
+
+/// Whether an `accept` error concerns one connection (the client went away) or a
+/// shortage the system recovers from (file descriptors, buffers), rather than the
+/// listening socket itself. Only a broken listener may end the daemon: ending it on a
+/// transient error would stop every task.
+fn accept_error_is_transient(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        e.kind(),
+        ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::Interrupted
+            | ErrorKind::WouldBlock
+            | ErrorKind::TimedOut
+            | ErrorKind::OutOfMemory
+    ) || e
+        .raw_os_error()
+        .is_some_and(|code| TRANSIENT_ACCEPT_CODES.contains(&code))
+}
+
+/// The listening socket. Only accepting differs per OS; the accepted connections are
+/// the same blocking streams on both ([`openchef_api::transport::Stream`]).
+#[cfg(unix)]
+mod listener {
+    use std::io;
+    use std::path::Path;
+
+    use openchef_api::transport::Stream;
+
+    pub(super) struct Listener(tokio::net::UnixListener);
+
+    impl Listener {
+        pub(super) fn bind(path: &Path) -> io::Result<Self> {
+            tokio::net::UnixListener::bind(path).map(Self)
+        }
+
+        /// The next connection. A stream that cannot be converted is logged and
+        /// skipped; only a failing listener ends the loop.
+        pub(super) async fn accept(&mut self) -> io::Result<Stream> {
+            loop {
+                let (stream, _) = self.0.accept().await?;
+                match stream.into_std() {
+                    Ok(stream) => return Ok(stream),
+                    Err(e) => super::eprintln_note(&format!("daemon: accept: {e}")),
+                }
+            }
+        }
+
+        /// Stops listening.
+        #[expect(
+            clippy::unused_async,
+            reason = "same signature as the Windows listener, whose close blocks"
+        )]
+        pub(super) async fn close(self) {
+            drop(self);
+        }
+    }
+}
+
+/// tokio cannot poll an `AF_UNIX` socket on Windows, so a dedicated thread accepts and
+/// hands each connection over a channel. Closing wakes the blocked `accept` with a
+/// connection of its own and joins the thread, so the socket is closed before its file
+/// is removed.
+#[cfg(windows)]
+mod listener {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::JoinHandle;
+
+    use openchef_api::transport::Stream;
+    use tokio::sync::mpsc;
+
+    /// Accepted connections not yet adopted; the thread waits while it is full.
+    const BACKLOG: usize = 16;
+
+    pub(super) struct Listener {
+        accepted: mpsc::Receiver<io::Result<Stream>>,
+        closing: Arc<AtomicBool>,
+        path: PathBuf,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Listener {
+        pub(super) fn bind(path: &Path) -> io::Result<Self> {
+            let socket = uds_windows::UnixListener::bind(path)?;
+            let (tx, accepted) = mpsc::channel(BACKLOG);
+            let closing = Arc::new(AtomicBool::new(false));
+            let thread = {
+                let closing = Arc::clone(&closing);
+                std::thread::Builder::new()
+                    .name("openchef-daemon-accept".to_owned())
+                    .spawn(move || accept_loop(&socket, &tx, &closing))?
+            };
+            Ok(Self {
+                accepted,
+                closing,
+                path: path.to_path_buf(),
+                thread: Some(thread),
+            })
+        }
+
+        pub(super) async fn accept(&mut self) -> io::Result<Stream> {
+            self.accepted
+                .recv()
+                .await
+                .unwrap_or_else(|| Err(io::Error::other("accept thread ended")))
+        }
+
+        /// Stops listening and waits until the socket is closed. The wake-up connect
+        /// and the join block, so they run on the blocking pool, not on a runtime
+        /// worker.
+        pub(super) async fn close(mut self) {
+            self.closing.store(true, Ordering::SeqCst);
+            // Closing the channel first unblocks a thread waiting on a full backlog.
+            self.accepted.close();
+            let path = self.path.clone();
+            let thread = self.thread.take();
+            let joined = tokio::task::spawn_blocking(move || {
+                // The wake-up connection fails only when the thread has already ended
+                // (an accept error); either way it is about to exit.
+                drop(Stream::connect(&path));
+                if let Some(thread) = thread {
+                    // A panicked accept thread leaves nothing to clean up.
+                    drop(thread.join());
+                }
+            })
+            .await;
+            if let Err(e) = joined {
+                super::eprintln_note(&format!("daemon: close listener: {e}"));
+            }
+        }
+    }
+
+    fn accept_loop(
+        socket: &uds_windows::UnixListener,
+        tx: &mpsc::Sender<io::Result<Stream>>,
+        closing: &AtomicBool,
+    ) {
+        loop {
+            let accepted = socket.accept().map(|(stream, _)| stream);
+            if closing.load(Ordering::SeqCst) {
+                return;
+            }
+            match accepted {
+                Err(e) if super::accept_error_is_transient(&e) => {
+                    super::eprintln_note(&format!("daemon: accept: {e}; retrying"));
+                    // Backs off so a lasting shortage does not spin the thread.
+                    std::thread::sleep(super::ACCEPT_RETRY);
+                }
+                Err(e) => {
+                    // A broken listener: hand the error over and end the thread. A closed
+                    // channel means the server is already stopping, so it needs no report.
+                    drop(tx.blocking_send(Err(e)));
+                    return;
+                }
+                Ok(stream) => {
+                    if tx.blocking_send(Ok(stream)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn serve(
     paths: Paths,
     _version: String,
     _methods: HashMap<String, Method>,
     _on_stop: Option<OnStop>,
     _shutdown: CancellationToken,
+    _tokens: Tokens,
 ) -> Result<(), Error> {
     drop(paths);
     Err(Error::Unsupported)
@@ -404,7 +670,7 @@ async fn serve(
 
 /// Lets `on_stop` stop the sessions, closes every connection and removes the socket
 /// (§5.4).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn shutdown_server(server: &Arc<Server>, on_stop: Option<OnStop>) -> Result<(), Error> {
     eprintln_note("daemon stopping");
     let mut result = Ok(());
@@ -430,4 +696,58 @@ async fn shutdown_server(server: &Arc<Server>, on_stop: Option<OnStop>) -> Resul
     }
     eprintln_note("daemon stopped");
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error as IoError, ErrorKind};
+
+    use super::accept_error_is_transient;
+
+    #[test]
+    fn a_connection_that_went_away_does_not_stop_the_accept_loop() {
+        for kind in [
+            ErrorKind::ConnectionAborted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::Interrupted,
+            ErrorKind::WouldBlock,
+        ] {
+            assert!(accept_error_is_transient(&IoError::from(kind)), "{kind:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_out_of_file_descriptors_does_not_stop_the_accept_loop() {
+        // EMFILE and ENFILE have the same numbers on Linux and macOS.
+        for code in [24, 23] {
+            assert!(
+                accept_error_is_transient(&IoError::from_raw_os_error(code)),
+                "errno {code}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn running_out_of_sockets_does_not_stop_the_accept_loop() {
+        // WSAEMFILE, WSAENOBUFS.
+        for code in [10024, 10055] {
+            assert!(
+                accept_error_is_transient(&IoError::from_raw_os_error(code)),
+                "WSA error {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_broken_listener_stops_the_accept_loop() {
+        for kind in [
+            ErrorKind::InvalidInput,
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+        ] {
+            assert!(!accept_error_is_transient(&IoError::from(kind)), "{kind:?}");
+        }
+    }
 }

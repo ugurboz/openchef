@@ -43,11 +43,17 @@ string_enum! {
         Expired => "expired",
         /// The agent stopped waiting (its turn ended, the task was cancelled).
         Withdrawn => "withdrawn",
+        /// An unattended task's critical request (D-044): denied to the agent at once,
+        /// kept for the user, who approves it later (R7.2) or rejects it.
+        Deferred => "deferred",
+        /// The user rejected a deferred request.
+        Rejected => "rejected",
     }
 }
 
 impl ApprovalStatus {
-    /// Whether the request is settled.
+    /// Whether the request is settled for the agent (a deferred one is: the agent
+    /// was told no and went on).
     #[must_use]
     pub const fn is_final(self) -> bool {
         !matches!(self, Self::Pending)
@@ -63,6 +69,10 @@ string_enum! {
         Timeout => "timeout",
         /// The daemon: a restart, a cancel or a turn that ended.
         Daemon => "daemon",
+        /// Unattended mode's risk classes, while the user was away (D-044).
+        Unattended => "unattended",
+        /// Chef, the supervising agent (D-046).
+        Chef => "chef",
     }
 }
 
@@ -94,6 +104,13 @@ pub struct Approval {
     /// Who settled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<DecidedBy>,
+    /// Chef decides it first; the user gets it when Chef does not in time (D-046).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chef: bool,
+    /// The user approved it after it was deferred, which queued a deferred turn on its
+    /// task (R7.2, D-052). Set from the store's resume columns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumed: bool,
     /// When it was queued.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -107,6 +124,14 @@ pub struct Approval {
         skip_serializing_if = "Option::is_none"
     )]
     pub decided_at: Option<OffsetDateTime>,
+    /// Chef allowed it and the user may still stop it until then (D-068); `answer`
+    /// holds Chef's reason meanwhile. Known to the running daemon only, never stored.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub held_until: Option<OffsetDateTime>,
 }
 
 /// How a pending request is settled.
@@ -124,7 +149,10 @@ impl Decision {
     /// Checks that this decision can settle a request of `kind`.
     pub fn validate(&self, kind: ApprovalKind) -> Result<(), Error> {
         match self.status {
-            ApprovalStatus::Allowed | ApprovalStatus::Denied => {
+            ApprovalStatus::Allowed
+            | ApprovalStatus::Denied
+            | ApprovalStatus::Deferred
+            | ApprovalStatus::Rejected => {
                 if kind == ApprovalKind::Question {
                     return Err(Error::Invalid(format!(
                         "a question is answered, not {}",

@@ -6,10 +6,13 @@
 
 pub mod arbiter;
 mod arbitrating;
+pub mod audit;
+mod auditing;
 pub mod breakers;
 pub mod council;
 mod councilling;
 mod debate;
+mod deferred;
 mod engine;
 mod escalating;
 mod events;
@@ -23,14 +26,16 @@ mod router;
 mod runtimes;
 pub mod service;
 mod session;
+mod steer;
 mod step;
 mod team;
 mod turn;
 pub mod verify;
 
 pub use engine::{
-    Clock, Config, ConfineVerify, Engine, Error, Limits, PoolExhausted, Sleep, SpecFor,
+    CheckVerify, Clock, Config, ConfineVerify, Engine, Error, Limits, PoolExhausted, Sleep, SpecFor,
 };
 pub use events::{Discard, Event, EventKind, Sink};
 pub use router::{Agent, Avoid, Cooldown, NoAgent, Ordered, Router};
 pub use runtimes::{DynRuntime, DynSession, Runtimes};
+pub use steer::Order;

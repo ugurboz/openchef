@@ -74,6 +74,10 @@ cargo deny check
 Windows contributors run the same commands in PowerShell. If a test is flaky locally,
 it is a bug: fix it, do not retry until green.
 
+Documentation-only changes (`docs/` and Markdown files) also go through a pull request:
+CI sees that no code changed and skips the Rust steps, so the checks turn green in a
+minute. Nobody pushes to `main` directly, the maintainers included.
+
 ## 5. Tests
 
 - Port Go tests first (§2.3). Table-driven cases become `#[test]` functions or

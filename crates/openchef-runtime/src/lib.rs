@@ -4,6 +4,11 @@
 //! [`linerpc`] (JSON-RPC over newline-delimited JSON) and [`TurnSender`] (a turn's event
 //! stream that never blocks its producer).
 
+/// How many orders (turn, interrupt, close) may wait for a session's actor (D-030:
+/// bounded). One caller drives a session, so a handful is plenty; a full queue makes
+/// the caller wait, never grows memory.
+pub(crate) const SESSION_COMMANDS: usize = 8;
+
 pub mod agy;
 mod approval;
 pub mod claude;
@@ -11,6 +16,7 @@ pub mod codex;
 mod error;
 mod event;
 pub mod linerpc;
+mod program;
 pub mod rawlog;
 pub mod schema;
 mod spec;
@@ -24,6 +30,7 @@ pub use event::{
     Event, EventBody, Failure, FailureKind, QuotaSignal, QuotaWindow, ToolCall, ToolResult,
     TurnResult, Usage,
 };
+pub use program::{ProgramProblem, resolve_program};
 pub use spec::{
     INVARIANT_DENY_RULES, McpServer, OnSpawn, Runtime, Session, SessionRef, SessionSpec,
     TurnEvents, TurnInput, nearest_effort, parse_mode,

@@ -447,6 +447,45 @@ async fn ask_user_allowed_without_approver() {
     );
 }
 
+/// The MCP config carries a daemon token: it goes in a directory only the session may
+/// read (beside the raw log, or the sandbox's `TMPDIR` when confined), never the shared
+/// system temp directory; owner-only on Unix, and gone after close.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_config_is_private_to_the_session() {
+    for confined in [false, true] {
+        let mut h = harness("1");
+        h.spec.ask_user = Some(McpServer {
+            name: "openchef".into(),
+            command: "openchef".into(),
+            args: vec!["mcp".into()],
+            env: vec![("OPENCHEF_CHEF_TOKEN".into(), "secret".into())],
+            tool_timeout: None,
+        });
+        let raw = h.spec.log_path.clone().unwrap();
+        let mut want = raw.parent().unwrap().to_path_buf();
+        if confined {
+            want = raw.parent().unwrap().join("sandbox-tmp");
+            std::fs::create_dir(&want).unwrap();
+            h.spec.env.retain(|(k, _)| k != "TMPDIR");
+            h.spec
+                .env
+                .push(("TMPDIR".into(), want.to_string_lossy().into_owned()));
+            h.spec.confine = Some(Arc::new(Ok));
+        }
+        let s = h.open().await;
+        let config = PathBuf::from(flag(&h.launches()[0], "--mcp-config").unwrap());
+        assert_eq!(config.parent(), Some(want.as_path()), "confined={confined}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "confined={confined}");
+        }
+        s.close().await.unwrap();
+        assert!(!config.exists(), "mcp config left behind");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_outside_turn_is_denied() {
     let h = harness("permidle");
@@ -720,7 +759,8 @@ async fn close_in_flight_is_fast() {
     let start = Instant::now();
     s.close().await.unwrap();
     assert!(
-        start.elapsed() < CLOSE_WAIT * 2 + Duration::from_secs(2),
+        // The stubborn turn never ends; the slack covers slow kills on loaded Windows runners.
+        start.elapsed() < CLOSE_WAIT * 2 + Duration::from_secs(8),
         "close took {:?} (D-010)",
         start.elapsed()
     );

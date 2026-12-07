@@ -132,6 +132,24 @@ impl Fake {
                         "total": {"inputTokens": 5000, "cachedInputTokens": 0, "outputTokens": 500}}}));
                     self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": "old-turn", "status": "failed", "error": {"message": "stale"}}}));
                 }
+                if self.scenario == "latestart" && turn != "turn-1" {
+                    // What the session sees when the previous turn's own notifications
+                    // reach it after that turn ended and the next one began (#203).
+                    let before = format!("turn-{}", *self.turns.lock().unwrap() - 1);
+                    self.notify("turn/started", json!({"threadId": self.thread(), "turn": {"id": before}}));
+                    self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": before, "status": "interrupted"}}));
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                if self.scenario == "slowstart" {
+                    // turn/start in flight until the test opens the gate (the request log
+                    // path with a `gate` extension), so it can cancel the turn meanwhile.
+                    let log = std::env::var("OPENCHEF_FAKE_LOG").unwrap_or_default();
+                    let gate = std::path::Path::new(&log).with_extension("gate");
+                    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                    while !gate.exists() && std::time::Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                }
                 self.reply(id, json!({"turn": {"id": turn, "status": "inProgress"}}));
                 if self.scenario == "fastfail" {
                     self.notify("turn/completed", json!({"threadId": self.thread(), "turn": {"id": turn, "status": "failed",
@@ -150,8 +168,15 @@ impl Fake {
             "turn/started",
             json!({"threadId": thread, "turn": {"id": turn}}),
         );
+        if self.scenario == "stale" {
+            // The answer to an interrupt sent before the previous turn's id was known.
+            self.notify(
+                "turn/completed",
+                json!({"threadId": thread, "turn": {"id": "", "status": "interrupted"}}),
+            );
+        }
         match self.scenario.as_str() {
-            "ok" | "stale" => {
+            "ok" | "stale" | "latestart" => {
                 for d in ["Hel", "lo"] {
                     self.notify(
                         "item/agentMessage/delta",
@@ -221,7 +246,7 @@ impl Fake {
                     self.notify("item/agentMessage/delta", json!({"threadId": thread, "turnId": turn, "itemId": "msg", "delta": i.to_string()}));
                 }
             }
-            // "hang": wait for turn/interrupt (handled in `handle`).
+            // "hang", "slowstart": wait for turn/interrupt (handled in `handle`).
             _ => {}
         }
     }

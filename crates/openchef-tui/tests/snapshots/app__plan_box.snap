@@ -1,0 +1,28 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 100, 24)"
+---
+ ◉ OpenChef                                                                     ● 1 task · 0 agents
+ task aaaaaaaaa1                                                │ Quota
+⏸ awaiting_approval  pipeline, team, high importance            │ reading…
+/plan to review the plan  openchef/aaaaaaaaa1  steps 1/2  debat…│
+add rate limiting┌ plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later ──┐
+waiting for event│ Rate limiting                                                  │rate limiting
+                 │                                                                │r but finished
+                 │ 1. middleware  [high]                                          │
+                 │    files   src/limit.rs                                        │aaaaa1
+                 │    verify  cargo test                                          │
+                 │    why     the core of it                                      │───────╮
+                 │                                                                │       ○
+                 │ Open council findings:                                         │   ╭───┴───╮
+                 │   gpt/F1 [major] no burst limit                                │   ○       ○
+                 └────────────────────────────────────────────────────────────────┘ ╭─┴─╮   ╭─┴─╮
+                                                                │   ●   ●   ●   ●   ●   ◉   ○   ○
+                                                                │ ◉ delivery › implement › last ste…
+                                                                │ 8/15 stages
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
+ ◉ Chef — · grid · 0 agents

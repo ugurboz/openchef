@@ -1,0 +1,10 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "tail.join(\"\\n\")"
+---
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ►► accept edits (shift+tab) · isolated (ctrl+t) · normal   ←→ agent · enter full · tab tasks · esc chat
+ ◙ Chef — · grid · 3 agents
+ ⎇ main · +14 −3

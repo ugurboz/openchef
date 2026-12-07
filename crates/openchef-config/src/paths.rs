@@ -26,10 +26,16 @@ pub struct Paths {
     pub sessions: PathBuf,
     /// Task worktrees.
     pub worktrees: PathBuf,
+    /// Private git directories that track folder tasks (D-049); agents never touch them.
+    pub shadow: PathBuf,
     /// The daemon socket.
     pub socket: PathBuf,
     /// The daemon's single-instance lock.
     pub lock: PathBuf,
+    /// The user's API token, written by the daemon (D-048).
+    pub token: PathBuf,
+    /// The TUI's input history.
+    pub history: PathBuf,
 }
 
 impl Paths {
@@ -58,8 +64,12 @@ impl Paths {
             logs: home.join("logs"),
             sessions: home.join("sessions"),
             worktrees: home.join("worktrees"),
+            shadow: home.join("shadow"),
             socket: home.join("daemon.sock"),
             lock: home.join("daemon.lock"),
+            // The API client finds it beside the socket.
+            token: home.join("user.token"),
+            history: home.join("history"),
             home,
         })
     }
