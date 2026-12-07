@@ -597,6 +597,15 @@ fn approval_events_name_the_request() {
         EventKind::ApprovalDecided,
     );
     decided.approval = Some(settled);
+    // #342: the event line and `ctrl+e` name the request too.
+    assert_eq!(
+        openchef_tui::footer::happening(&asked).as_deref(),
+        Some("00:00 aaaaaaaaa1 sonnet asks: Bash chmod +x greet.sh")
+    );
+    assert_eq!(
+        openchef_tui::footer::happening(&decided).as_deref(),
+        Some("00:00 aaaaaaaaa1 decided: allowed by user: chmod +x greet.sh")
+    );
     let mut t = openchef_tui::transcript::Transcript::default();
     t.push(&asked);
     t.push(&decided);
