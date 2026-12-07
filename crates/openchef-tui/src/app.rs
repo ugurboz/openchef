@@ -624,6 +624,24 @@ impl App {
         cmds
     }
 
+    /// The daemon is gone: what it showed goes with it, so nothing looks live (#319).
+    /// A reconnect reads it all again. The TUI starts the daemon only when it opens.
+    fn disconnected(&mut self, why: String) -> Vec<Cmd> {
+        self.link = Link::Down(why);
+        self.approvals.clear();
+        self.details.clear();
+        self.chef = None;
+        if matches!(
+            self.modal,
+            Some(Modal::Approvals { .. } | Modal::Plan { .. })
+        ) {
+            self.modal = None;
+            self.modal_opened = None;
+        }
+        self.notice = Some("start the daemon again with: openchef daemon start".into());
+        Vec::new()
+    }
+
     /// A watch began: the task's past events replace its transcript.
     fn watched(&mut self, id: &str, events: &[Event], omitted: usize) -> Vec<Cmd> {
         self.replay_streams(events);
@@ -673,10 +691,7 @@ impl App {
                 Vec::new()
             }
             Msg::Connected => self.connected(),
-            Msg::Disconnected(why) => {
-                self.link = Link::Down(why);
-                Vec::new()
-            }
+            Msg::Disconnected(why) => self.disconnected(why),
             Msg::Tasks(tasks) => {
                 self.set_tasks(tasks);
                 let mut cmds = self.follow();

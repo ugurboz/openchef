@@ -101,9 +101,19 @@ impl Kitchen for TestKitchen {
         })
     }
 
-    fn digest(&self, why: Vec<String>, tools: Recent) -> BoxFuture<'static, String> {
+    fn digest(
+        &self,
+        why: Vec<String>,
+        tools: Recent,
+        ended: Vec<String>,
+    ) -> BoxFuture<'static, String> {
         self.whys.lock().unwrap().push(why.clone());
-        Box::pin(async move { format!("DIGEST {} | tools {tools:?}", why.join("; ")) })
+        Box::pin(async move {
+            format!(
+                "DIGEST {} | tools {tools:?} | ended {ended:?}",
+                why.join("; ")
+            )
+        })
     }
 
     fn chef_pool(&self, pool: Option<String>) {
@@ -235,6 +245,45 @@ async fn step_boundary_digest_and_quiet_when_idle() {
     assert!(sent[0].contains("step 1 started"), "{}", sent[0]);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(r.chef.status().await.turns, 1, "no heartbeat while idle");
+    r.chef.stop().await;
+}
+
+/// A task that ends wakes Chef (found in the 2026-12-07 live test): it said it would
+/// report and merge when the task is done, but a task's end triggered nothing and the
+/// digest showed active tasks only. The ended task now reaches the digest; a task that
+/// is still running or was cancelled does not wake Chef.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_task_wakes_chef_and_reaches_the_digest() {
+    let r = rig(settings(60, 60));
+    r.fake.push([Turn::completed("merged it")]);
+    let status = |s: &str| {
+        let mut ev = Event::new(
+            &r.task,
+            time::OffsetDateTime::now_utc(),
+            EventKind::TaskStatus,
+        );
+        ev.status = Some(s.into());
+        ChefTap(r.chef.clone()).publish(ev);
+    };
+    status("running");
+    status("cancelled");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        r.chef.status().await.turns,
+        0,
+        "no turn for running or cancelled"
+    );
+    status("done");
+    r.until("one turn", |s| s.turns == 1 && s.state == "idle")
+        .await;
+    let sent = r.fake.turns();
+    let want = format!("task {} done", r.task);
+    assert!(sent[0].contains(&want), "{}", sent[0]);
+    assert!(
+        sent[0].contains(&format!("ended [\"{}\"]", r.task)),
+        "the ended task is in the digest: {}",
+        sent[0]
+    );
     r.chef.stop().await;
 }
 
