@@ -697,6 +697,33 @@ fn status_line_shows_chefs_model_and_economy_step() {
     );
 }
 
+/// #317: at 80 columns the status line, the daemon banner and the task header end
+/// in `…` where they are cut, not in the middle of a word.
+#[test]
+fn one_row_lines_cut_with_an_ellipsis() {
+    let mut app = with_agents();
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "thinking".into(),
+        model: Some("claude-opus".into()),
+        effort: Some("medium".into()),
+        economy: Some("slow heartbeat".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(Msg::Approvals(vec![request(7, "command", "npm test", &[])]));
+    app.update(key(KeyCode::Esc));
+    let rows =
+        |app: &App| -> Vec<String> { screen(app, 80, 24).lines().map(str::to_owned).collect() };
+    let shown = rows(&app);
+    let status = shown.iter().find(|l| l.contains("◉ Chef")).unwrap();
+    assert!(status.trim_end().ends_with('…'), "{status}");
+
+    app.update(Msg::Disconnected(
+        "api: the OpenChef daemon is not running (start it with: openchef daemon start)".into(),
+    ));
+    let shown = rows(&app);
+    assert!(shown[0].trim_end().ends_with('…'), "{}", shown[0]);
+}
+
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
 /// (no longer Chef's), it does.
 #[test]

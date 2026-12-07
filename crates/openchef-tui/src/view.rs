@@ -131,8 +131,9 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
         Paragraph::new(crate::footer::mode_line(app, keys_area.width)),
         keys_area,
     );
-    let mut status = vec![crate::footer::status_line(app)];
-    status.extend(extra);
+    let width = usize::from(bottom.width);
+    let mut status = vec![fit(crate::footer::status_line(app), width)];
+    status.extend(extra.into_iter().map(|l| fit(l, width)));
     f.render_widget(Paragraph::new(status), bottom);
     if let Some(p) = &app.popup {
         popup(p, f, body);
@@ -163,7 +164,8 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     };
     if let Some((text, color)) = banner {
         f.render_widget(
-            Paragraph::new(text).style(Style::new().fg(Color::Black).bg(color)),
+            Paragraph::new(first_line(&text, usize::from(area.width)))
+                .style(Style::new().fg(Color::Black).bg(color)),
             area,
         );
         return;
@@ -954,7 +956,11 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [title_area, inner] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     f.render_widget(Paragraph::new(self::title(&title, focused)), title_area);
-    let header = header(app, &o.id, usize::from(inner.width));
+    let width = usize::from(inner.width);
+    let header: Vec<Line<'static>> = header(app, &o.id, width)
+        .into_iter()
+        .map(|l| fit(l, width))
+        .collect();
     let rows = u16::try_from(header.len()).unwrap_or(u16::MAX);
     let [head, stream] =
         Layout::vertical([Constraint::Length(rows), Constraint::Min(1)]).areas(inner);
@@ -1022,30 +1028,84 @@ fn page_of_rows(
     rows
 }
 
-/// `line` in rows of at most `width` characters, each span keeping its style.
-// shortcut: counts characters, not display columns (as `wrapped` does); a wide glyph
-// may still lose a column at the edge; measure with unicode-width if that shows.
-fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
-    let width = width.max(1);
-    let mut rows = vec![Vec::new()];
-    let mut used = 0;
-    for span in &line.spans {
-        let mut chars = span.content.chars().peekable();
-        while chars.peek().is_some() {
-            if used == width {
-                rows.push(Vec::new());
-                used = 0;
-            }
-            let piece: String = chars.by_ref().take(width - used).collect();
-            used += piece.chars().count();
-            if let Some(row) = rows.last_mut() {
-                row.push(Span::styled(piece, span.style));
-            }
+/// `line` cut to `width` characters, ending in `…` when it does not fit (#317): for
+/// rows that do not wrap.
+// shortcut: counts characters, not display columns, as `wrap_line` does.
+fn fit(line: Line<'static>, width: usize) -> Line<'static> {
+    if line.width() <= width {
+        return line;
+    }
+    let mut left = width.saturating_sub(1);
+    let mut spans = Vec::new();
+    for span in line.spans {
+        if left == 0 {
+            break;
+        }
+        let piece: String = span.content.chars().take(left).collect();
+        left -= piece.chars().count();
+        spans.push(Span::styled(piece, span.style));
+    }
+    spans.push(Span::raw("…"));
+    Line::from(spans).style(line.style)
+}
+
+/// Styled characters back into spans, one per run of a style.
+fn spans_of(cells: &[(char, Style)]) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for &(c, style) in cells {
+        match spans.last_mut() {
+            Some(s) if s.style == style => s.content.to_mut().push(c),
+            _ => spans.push(Span::styled(c.to_string(), style)),
         }
     }
-    rows.into_iter()
-        .map(|spans| Line::from(spans).style(line.style))
-        .collect()
+    spans
+}
+
+/// `line` in rows of at most `width` characters, each span keeping its style. Rows
+/// break between words; the next rows are indented two past the line's own indent
+/// (#317), and a word wider than a row is cut.
+// shortcut: counts characters, not display columns; a wide glyph may still lose a
+// column at the edge; measure with unicode-width if that shows.
+fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let cells: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
+        .collect();
+    let lead = cells.iter().take_while(|(c, _)| *c == ' ').count();
+    let indent = if (lead + 2) * 2 < width { lead + 2 } else { 0 };
+    let mut rows = Vec::new();
+    let mut pos = 0;
+    loop {
+        let first = rows.is_empty();
+        let room = if first { width } else { width - indent };
+        let end = (pos + room).min(cells.len());
+        // The last space that still leaves a word on the row; none cuts the word.
+        let keep = pos + if first { lead } else { 0 };
+        let cut = if end == cells.len() {
+            end
+        } else {
+            (keep + 1..=end)
+                .rev()
+                .find(|&i| cells[i].0 == ' ')
+                .unwrap_or(end)
+        };
+        let mut row = if first {
+            Vec::new()
+        } else {
+            vec![Span::raw(" ".repeat(indent))]
+        };
+        row.extend(spans_of(&cells[pos..cut]));
+        rows.push(Line::from(row).style(line.style));
+        pos = cut;
+        while cells.get(pos).is_some_and(|(c, _)| *c == ' ') {
+            pos += 1;
+        }
+        if pos >= cells.len() {
+            return rows;
+        }
+    }
 }
 
 /// The opened task's status, kind and mode, branch and debate spending; the request
@@ -1109,7 +1169,55 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
 mod tests {
     use std::path::{MAIN_SEPARATOR, Path};
 
-    use super::short_dir_in;
+    use ratatui::text::{Line, Span};
+
+    use super::{fit, short_dir_in, wrap_line};
+
+    fn text(l: &Line<'_>) -> String {
+        l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    /// #317: a one-row line that does not fit ends in `…`; one that fits is kept.
+    #[test]
+    fn a_cut_line_ends_in_an_ellipsis() {
+        let line = Line::from(vec![Span::raw(" ◉ Chef opus"), Span::raw(" · 1 agent")]);
+        assert_eq!(text(&fit(line.clone(), 14)), " ◉ Chef opus …");
+        assert_eq!(text(&fit(line.clone(), 22)), " ◉ Chef opus · 1 agent");
+    }
+
+    /// #317: a long line wraps between words, and its next rows are indented under it.
+    #[test]
+    fn a_long_line_wraps_between_words_indented() {
+        let line = Line::from(vec![
+            Span::raw("  ● Bash  "),
+            Span::raw("powershell -Command 'Get-Content cart.py,test_cart.py'"),
+        ]);
+        let rows: Vec<String> = wrap_line(&line, 30).iter().map(text).collect();
+        assert_eq!(
+            rows,
+            [
+                "  ● Bash  powershell -Command",
+                "    'Get-Content",
+                "    cart.py,test_cart.py'",
+            ]
+        );
+        let long = Line::raw("x".repeat(25));
+        let rows: Vec<String> = wrap_line(&long, 10).iter().map(text).collect();
+        assert_eq!(
+            rows,
+            [
+                "x".repeat(10),
+                format!("  {}", "x".repeat(8)),
+                format!("  {}", "x".repeat(7))
+            ],
+            "a word wider than the row is cut"
+        );
+        assert_eq!(
+            wrap_line(&Line::raw(""), 10).len(),
+            1,
+            "an empty line is one row"
+        );
+    }
 
     /// #206: the home folder is cut at a path boundary, never in the middle of a name.
     #[test]
