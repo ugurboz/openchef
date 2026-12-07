@@ -1819,3 +1819,23 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the router's reason. Neither or both is refused with a clear message.
 - **Consequences:** the router gains `route_runtime`; the recorded `chef_action` names
   the agent the router chose.
+
+## D-070 — `chat/send` carries the user's choices; Chef's `start_task` uses them
+*2026-12-07 · maintainer decision (#147)*
+
+- **Context:** plain text in the TUI goes to Chef (#241), so `/mode`, `ctrl+t`,
+  `/agent`, `/importance` and `/permissions` reached only `/run`. Work Chef started from
+  a message ignored them.
+- **Decision:** `chat/send` takes the same optional fields as `/run` on its object
+  (`agent`, `mode`, `importance`, `permissionMode`; `ChatChoices` beside
+  `ChatSendParams`), checked against their vocabularies before the message is recorded.
+  The daemon keeps the **latest** choices per conversation in memory; a message with
+  none forgets them. Chef's `start_task` in that conversation applies them over its own
+  arguments: the agent pin, importance and permission mode for any task, the workspace
+  mode for pipelines only (as `/mode`; a run is never team). Chef sees them above the
+  message in its prompt and picks an agent only when the user pinned none.
+- **Consequences:** kept per conversation, not per message: a later `start_task`
+  answering an older message uses the user's current choices, which is what they see
+  in the TUI. Not stored: after a daemon restart Chef no longer holds the pending
+  message either, and the next message brings the choices again. Old clients send none
+  and keep today's behaviour.
