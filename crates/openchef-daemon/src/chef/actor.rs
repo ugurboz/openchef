@@ -20,8 +20,8 @@ pub(super) fn triggers(ev: &Event) -> bool {
             ev.runtime.as_ref().map(|r| &r.body),
             Some(EventBody::ToolCall(_))
         ),
-        EventKind::TaskStatus
-        | EventKind::VerifyStarted
+        EventKind::TaskStatus => wakes(ev),
+        EventKind::VerifyStarted
         | EventKind::VerifyFinished
         | EventKind::Notice
         | EventKind::ReviewStarted
@@ -37,6 +37,24 @@ pub(super) fn triggers(ev: &Event) -> bool {
         | EventKind::DeferredResumed
         | EventKind::DeferredFinished => false,
     }
+}
+
+/// Whether a task's new status needs Chef: it ended (done, failed), needs the user, or
+/// waits for its plan to be approved. Chef said it would report and merge; a cancel is
+/// the user's own and wakes nobody.
+pub(super) fn wakes(ev: &Event) -> bool {
+    ev.status
+        .as_deref()
+        .and_then(|s| s.parse::<TaskStatus>().ok())
+        .is_some_and(|s| {
+            matches!(
+                s,
+                TaskStatus::Done
+                    | TaskStatus::Failed
+                    | TaskStatus::NeedsAttention
+                    | TaskStatus::AwaitingApproval
+            )
+        })
 }
 
 /// Whether the user stopped a request Chef allowed (D-068).
@@ -86,6 +104,8 @@ pub(super) struct Actor {
     /// The state summary a rotated session starts from.
     pub(super) summary: Option<String>,
     pub(super) tools: BTreeMap<String, VecDeque<String>>,
+    /// Tasks that ended since the last digest: shown in it although no longer active.
+    pub(super) ended: BTreeSet<String>,
     /// Running attempts: their task, where they belong (`task step N`) and their agent.
     pub(super) attempts: BTreeMap<i64, (String, String, String)>,
     /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
@@ -255,6 +275,11 @@ impl Actor {
                     }
                 }
             }
+            EventKind::TaskStatus if wakes(ev) => {
+                self.ended.insert(ev.task.to_string());
+                let status = ev.status.as_deref().unwrap_or_default();
+                self.want(format!("task {} {status}", ev.task));
+            }
             EventKind::TaskStatus
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
@@ -397,6 +422,7 @@ impl Actor {
             .iter()
             .map(|(t, calls)| (t.clone(), calls.iter().cloned().collect()))
             .collect();
+        let ended: Vec<String> = std::mem::take(&mut self.ended).into_iter().collect();
         // This digest still shows them; tasks with nothing running are dropped after.
         let attempts = &self.attempts;
         self.tools
@@ -423,7 +449,7 @@ impl Actor {
                     let digest = format!(
                         "{ran}{}{}",
                         user_messages(&said),
-                        kitchen.digest(why, tools).await
+                        kitchen.digest(why, tools, ended).await
                     );
                     let text = match (r.fresh, r.moved.or(summary)) {
                         (_, Some(sum)) => format!(
