@@ -285,3 +285,26 @@ fn chef_reserve_on_its_pool() {
     insta::assert_snapshot!("reserve_below", lines(0.9, Some(0.25), true));
     insta::assert_snapshot!("reserve_none", lines(0.9, None, false));
 }
+
+/// Live test 2026-12-07: Codex on a Plus plan reports one 30-day window named
+/// `window_43200m`; the label was its first three letters (`win`) and touched the bar.
+/// A window is labelled by its length, two columns and a space.
+#[test]
+fn a_window_is_labelled_by_its_length() {
+    let now = Some(datetime!(2026-11-30 12:00 UTC));
+    let p: openchef_api::PoolQuota = serde_json::from_value(json!({
+        "pool": "chatgpt", "windows": [
+            {"name": "window_43200m", "utilization": 0.07, "resetsAt": "2026-12-24T10:00:00Z", "duration": 2_592_000},
+            {"name": "daily", "utilization": 0.5, "resetsAt": "2026-11-30T20:00:00Z", "duration": 86_400},
+            {"name": "odd", "utilization": 0.5, "resetsAt": "2026-11-30T20:00:00Z"}],
+        "exhausted": false, "sources": ["L1"], "health": "green"
+    }))
+    .unwrap();
+    let lines: Vec<String> = openchef_tui::side::quota_lines(&p, now, false)
+        .iter()
+        .map(|l| l.to_string().trim_end().to_owned())
+        .collect();
+    assert!(lines[0].starts_with(" chatgpt mo █"), "{lines:?}");
+    assert!(lines[1].starts_with("         1d █"), "{lines:?}");
+    assert!(lines[2].starts_with("         od █"), "{lines:?}");
+}
