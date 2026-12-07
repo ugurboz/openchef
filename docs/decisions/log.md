@@ -1896,3 +1896,25 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   (`Bash(Remove-Item:*)`); PowerShell aliases of other cmdlets (`rm`, `del`, `ri`) are
   not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
   is unchanged.
+
+## D-075 — A harmless `NAME=value` prefix keeps a command matchable
+*2026-12-07 · #345 · amends D-021*
+
+- **Context:** D-021 makes any command with variable assignments dynamic
+  (`PATH=… x` changes what `x` is). Codex runs its tests as
+  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest`, so the line asked every time even
+  with `Bash(python3:*)`, the box offered no "don't ask again for this project", and an
+  unattended run deferred it.
+- **Options:** (a) a fixed list of variables that only change output, encoding,
+  locale or logging; (b) let a rule name the prefix (`Bash(PYTHONDONTWRITEBYTECODE=1
+  python3:*)`), which users would have to write by hand for every spelling; (c) ignore
+  all prefixes (unsafe: `LD_PRELOAD`, `PATH`, `PAGER`).
+- **Decision:** (a). A prefix whose every variable is in the list (`PYTHONDONTWRITEBYTECODE`,
+  `PYTHONUNBUFFERED`, `PYTHONIOENCODING`, `PYTHONHASHSEED`, `CI`, `NO_COLOR`,
+  `FORCE_COLOR`, `CLICOLOR(_FORCE)`, `TERM`, `COLUMNS`, `LINES`, `LANG`, `LANGUAGE`,
+  `LC_*`, `TZ`, `RUST_BACKTRACE`, `RUST_LOG`, `NODE_ENV`, `DEBIAN_FRONTEND`) with a
+  value known now leaves the command checked as the command alone. Any other variable,
+  or a value with `$`/`$(…)`, keeps D-021: the command is dynamic and asks.
+- **Consequences:** `Bash(python3:*)` allows the prefixed test line and the box offers
+  the project rule. Deny rules still see the command (`NO_COLOR=1 rm -rf x` is denied).
+  The list lives in `openchef-permissions`; adding a name is a reviewed change.

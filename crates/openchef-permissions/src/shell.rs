@@ -305,6 +305,12 @@ impl Walker {
         }
     }
 
+    /// `NAME=value` sets a variable from [`HARMLESS_ENV`] to a value known now (D-075).
+    fn harmless_assignment(&self, text: &str) -> bool {
+        text.split_once('=')
+            .is_some_and(|(name, value)| harmless_env(name) && self.literal(value).is_some())
+    }
+
     fn simple(&mut self, cmd: &SimpleCommand) -> R {
         let prefix = cmd.prefix.as_ref().map_or(&[][..], |p| &p.0[..]);
         let suffix = cmd.suffix.as_ref().map_or(&[][..], |s| &s.0[..]);
@@ -316,9 +322,13 @@ impl Walker {
         }
         // Only assignments before the command name change its environment; brush also
         // parses `NAME=value` arguments (env FOO=1 …, export X=…) as assignments.
-        let assigns = prefix
-            .iter()
-            .any(|i| matches!(i, CommandPrefixOrSuffixItem::AssignmentWord(..)));
+        // A harmless variable with a plain value (D-075) leaves the command matchable.
+        let assigns = prefix.iter().any(|i| match i {
+            CommandPrefixOrSuffixItem::AssignmentWord(_, w) => !self.harmless_assignment(&w.value),
+            CommandPrefixOrSuffixItem::IoRedirect(_)
+            | CommandPrefixOrSuffixItem::Word(_)
+            | CommandPrefixOrSuffixItem::ProcessSubstitution(..) => false,
+        });
         // The words: name, then suffix words and process substitutions in order.
         let mut words: Vec<WordOrProc<'_>> = Vec::new();
         if let Some(name) = &cmd.word_or_name {
@@ -845,4 +855,38 @@ fn unescape(e: &str) -> &str {
 
 fn is_fd(s: &str) -> bool {
     s == "-" || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Variables that only change output, encoding, locale or logging, never which program
+/// runs or what it loads (D-075): a `NAME=value` prefix of these keeps a command
+/// matchable by its rules. `PATH`, `LD_*`, `DYLD_*`, `PAGER`, `EDITOR`, `PYTHONPATH`,
+/// `PYTHONWARNINGS`, `NODE_OPTIONS`, `GIT_*` and every other name still ask.
+const HARMLESS_ENV: &[&str] = &[
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONUNBUFFERED",
+    "PYTHONIOENCODING",
+    "PYTHONHASHSEED",
+    "CI",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+    "TERM",
+    "COLUMNS",
+    "LINES",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "RUST_BACKTRACE",
+    "RUST_LOG",
+    "NODE_ENV",
+    "DEBIAN_FRONTEND",
+];
+
+/// Whether `name` is in [`HARMLESS_ENV`] or a locale category (`LC_*`).
+fn harmless_env(name: &str) -> bool {
+    HARMLESS_ENV.contains(&name)
+        || name.strip_prefix("LC_").is_some_and(|c| {
+            !c.is_empty() && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+        })
 }

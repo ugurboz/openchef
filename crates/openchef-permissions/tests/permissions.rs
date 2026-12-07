@@ -1028,3 +1028,39 @@ fn a_bare_tilde_is_the_home_folder() {
     assert_eq!(v.decision, Decision::Ask, "{v:?}");
     assert_eq!(v.rule.as_deref(), Some("invariant: private"), "{v:?}");
 }
+
+/// #345 (D-075): a `NAME=value` prefix of a known-harmless variable with a plain value
+/// does not make the command dynamic, so `Bash(python3:*)` covers Codex's
+/// `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest`. Variables that change what runs
+/// (`PATH`, `LD_PRELOAD`, `PAGER`, `PYTHONPATH`…) or a value known only at run time still ask,
+/// and deny rules still see the command.
+#[test]
+fn a_harmless_env_prefix_keeps_the_command_matchable() {
+    let e = evaluator(policy(
+        PermissionMode::Manual,
+        &["Bash(python3:*)"],
+        &[],
+        &["Bash(rm:*)"],
+    ));
+    for c in [
+        "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest",
+        "CI=true NO_COLOR=1 python3 -m pytest -q",
+        "LC_ALL=C LANG=C.UTF-8 TZ=UTC python3 t.py",
+        "/bin/bash -lc 'PYTHONDONTWRITEBYTECODE=1 python3 -m unittest'",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+    for (c, want) in [
+        ("PATH=/tmp/x python3 t.py", Decision::Ask),
+        ("LD_PRELOAD=/tmp/e.so python3 t.py", Decision::Ask),
+        ("PYTHONPATH=/tmp python3 t.py", Decision::Ask),
+        ("PAGER=/tmp/evil git log", Decision::Ask),
+        ("CI=$(id) python3 t.py", Decision::Ask),
+        ("CI=\"$X\" python3 t.py", Decision::Ask),
+        ("NO_COLOR=1 rm -rf x", Decision::Deny),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+}
