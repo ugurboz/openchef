@@ -342,6 +342,27 @@ fn answered(app: &mut App, text: &str, dirs: &[&str]) -> Vec<Cmd> {
         .collect()
 }
 
+/// #318: `/agent` takes only a configured agent (or `auto`), as `/importance` takes
+/// only its words; an unknown name would start a task that stops at once.
+#[test]
+fn agent_must_be_configured() {
+    let mut app = connected();
+    app.agent_names = vec!["opus".into(), "gpt".into()];
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent nosuch");
+    assert_eq!(app.options.agent, None);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("/agent must be auto or one of: opus, gpt")
+    );
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent gpt");
+    assert_eq!(app.options.agent.as_deref(), Some("gpt"));
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "agent auto");
+    assert_eq!(app.options.agent, None);
+}
+
 /// R7.O4: plain text goes to Chef in the TUI's directory; `/run` starts a task with
 /// the options set by slash commands, and the started task opens.
 #[test]
@@ -359,8 +380,14 @@ fn a_request_goes_to_chef_and_run_takes_the_options() {
         [Cmd::ChatSend {
             dir: "/work/repo".into(),
             conversation: None,
-            text: "add rate limiting".into()
-        }]
+            text: "add rate limiting".into(),
+            choices: openchef_api::ChatChoices {
+                mode: Some("team".into()),
+                importance: Some("high".into()),
+                ..openchef_api::ChatChoices::default()
+            },
+        }],
+        "Chef gets the choices set so far (#147)"
     );
     let cmds = typed(&mut app, "/run add rate limiting");
     let [
@@ -597,15 +624,6 @@ fn approval_events_name_the_request() {
         EventKind::ApprovalDecided,
     );
     decided.approval = Some(settled);
-    // #342: the event line and `ctrl+e` name the request too.
-    assert_eq!(
-        openchef_tui::footer::happening(&asked).as_deref(),
-        Some("00:00 aaaaaaaaa1 sonnet asks: Bash chmod +x greet.sh")
-    );
-    assert_eq!(
-        openchef_tui::footer::happening(&decided).as_deref(),
-        Some("00:00 aaaaaaaaa1 decided: allowed by user: chmod +x greet.sh")
-    );
     let mut t = openchef_tui::transcript::Transcript::default();
     t.push(&asked);
     t.push(&decided);
@@ -616,6 +634,17 @@ fn approval_events_name_the_request() {
             "  ? sonnet asks: Bash chmod +x greet.sh",
             "  · decided: allowed by user: chmod +x greet.sh"
         ]
+    );
+    // #342, #316: the event line and `ctrl+e` name the request too, at the user's
+    // local time.
+    let utc3 = time::UtcOffset::from_hms(3, 0, 0).unwrap();
+    assert_eq!(
+        openchef_tui::footer::happening(&asked, utc3).as_deref(),
+        Some(format!("03:00 {A} sonnet asks: Bash chmod +x greet.sh").as_str())
+    );
+    assert_eq!(
+        openchef_tui::footer::happening(&decided, utc3).as_deref(),
+        Some(format!("03:00 {A} decided: allowed by user: chmod +x greet.sh").as_str())
     );
 }
 
@@ -704,6 +733,66 @@ fn status_line_shows_chefs_model_and_economy_step() {
         shown.contains("◉ Chef claude-opus·low idle · saving quota: lower effort"),
         "{shown}"
     );
+}
+
+/// #317: at 80 columns the status line, the daemon banner and the task header end
+/// in `…` where they are cut, not in the middle of a word.
+#[test]
+fn one_row_lines_cut_with_an_ellipsis() {
+    let mut app = with_agents();
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "thinking".into(),
+        model: Some("claude-opus".into()),
+        effort: Some("medium".into()),
+        economy: Some("slow heartbeat".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(Msg::Approvals(vec![request(7, "command", "npm test", &[])]));
+    app.update(key(KeyCode::Esc));
+    let rows =
+        |app: &App| -> Vec<String> { screen(app, 80, 24).lines().map(str::to_owned).collect() };
+    let shown = rows(&app);
+    let status = shown.iter().find(|l| l.contains("◉ Chef")).unwrap();
+    assert!(status.trim_end().ends_with('…'), "{status}");
+
+    app.update(Msg::Disconnected(
+        "api: the OpenChef daemon is not running (start it with: openchef daemon start)".into(),
+    ));
+    let shown = rows(&app);
+    assert!(shown[0].trim_end().ends_with('…'), "{}", shown[0]);
+}
+
+/// #319: when the daemon goes away, nothing it showed stays as if live: the request
+/// box closes, no agent runs, Chef shows as stopped, and the notice says how to start
+/// it again. A reconnect reads everything anew.
+#[test]
+fn a_lost_daemon_takes_its_live_state_with_it() {
+    let mut app = with_agents();
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "thinking".into(),
+        agent: Some("opus".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(Msg::Approvals(vec![request(7, "command", "npm test", &[])]));
+    assert!(app.modal.is_some() && !app.agents().is_empty());
+
+    app.update(Msg::Disconnected("the daemon is not running".into()));
+    assert!(app.modal.is_none(), "the box closes");
+    assert!(app.approvals.is_empty() && app.agents().is_empty());
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("◉ Chef stopped") && shown.contains("0 agents"),
+        "{shown}"
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("openchef daemon start")),
+        "{:?}",
+        app.notice
+    );
+    let cmds = app.update(Msg::Connected);
+    assert!(cmds.contains(&Cmd::Chef) && cmds.contains(&Cmd::RefreshApprovals));
 }
 
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
@@ -1825,7 +1914,8 @@ fn office_config() -> openchef_api::ConfigWire {
         "reserve_percent": 20,
         "spare_below_percent": 40,
         "auto_start": false,
-        "merge": "auto"
+        "merge": "auto",
+        "overrule_window": 2
     }))
     .unwrap()
 }
@@ -1863,20 +1953,65 @@ fn the_settings_screen_edits_and_saves_config() {
     assert!(c.auto_start);
     assert_eq!(c.merge, "ask");
     assert_eq!(c.reserve_percent, 49, "the reserve stops below half");
+    // #148, D-071: the save is reloaded at once; only what needs it says restart.
+    let saved = c.clone();
+    let after = |app: &mut App, reload| {
+        app.update(Msg::ConfigSaved {
+            config: saved.clone(),
+            reload,
+        });
+        app.notice.clone().unwrap_or_default()
+    };
+    let live = openchef_api::ReloadWire {
+        live: vec!["chef.merge".into()],
+        restart: Vec::new(),
+    };
+    let notice = after(&mut app, Ok(live));
     assert!(
-        app.notice
-            .as_deref()
-            .unwrap()
-            .contains("openchef daemon stop"),
-        "{:?}",
-        app.notice
+        notice.contains("applied") && !notice.contains("daemon stop"),
+        "{notice}"
+    );
+    let partly = openchef_api::ReloadWire {
+        live: vec!["chef.merge".into()],
+        restart: vec!["pools.claude.max_concurrent".into()],
+    };
+    let notice = after(&mut app, Ok(partly));
+    assert!(
+        notice.contains("pools.claude.max_concurrent") && notice.contains("openchef daemon stop"),
+        "{notice}"
+    );
+    let notice = after(&mut app, Err("config.toml: bad value".into()));
+    assert!(
+        notice.contains("not applied") && notice.contains("bad value"),
+        "{notice}"
     );
     assert!(matches!(
         app.update(key(KeyCode::Char('s'))).as_slice(),
         [Cmd::SetConfig(_)]
     ));
 
+    // D-068's window: seconds, `off` at 0, at most a few seconds.
+    app.update(key(KeyCode::Down)); // spare below
+    app.update(key(KeyCode::Down)); // overrule window
     for _ in 0..3 {
+        app.update(key(KeyCode::Left));
+    }
+    assert!(screen(&app, 100, 24).contains(" off "), "0 is off");
+    let cmds = app.update(key(KeyCode::Enter));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::SetConfig(c)] if c.overrule_window == 0),
+        "{cmds:?}"
+    );
+    for _ in 0..40 {
+        app.update(key(KeyCode::Right));
+    }
+    let cmds = app.update(key(KeyCode::Enter));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::SetConfig(c)] if c.overrule_window == 10),
+        "{cmds:?}"
+    );
+
+    for _ in 0..5 {
         app.update(key(KeyCode::Up)); // Chef's model
     }
     assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::GetSettings]);
@@ -2450,7 +2585,8 @@ fn the_conversation_with_chef() {
         [Cmd::ChatSend {
             dir: "/work/repo".into(),
             conversation: Some(4),
-            text: "başla".into()
+            text: "başla".into(),
+            choices: openchef_api::ChatChoices::default(),
         }],
         "the next message continues it, without a project search"
     );

@@ -133,6 +133,10 @@ pub struct ConfigWire {
     /// `[chef] merge`: `auto` or `ask`.
     #[serde(default)]
     pub merge: String,
+    /// `[chef] overrule_window` in seconds: how long the user may stop what Chef
+    /// allows (D-068); `0` is off.
+    #[serde(default)]
+    pub overrule_window: u32,
     /// `[sandbox] default` (D-067): new tasks run in the sandbox. `/settings` shows it
     /// read-only; only `/sandbox` changes it, after a confirmation.
     #[serde(default)]

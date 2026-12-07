@@ -200,6 +200,32 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn changed(&self) -> Result<Vec<String>, Error> {
+        Ok(self
+            .status_entries()
+            .await?
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect())
+    }
+
+    /// [`Self::changed`] minus new build output the repository does not ignore (#347,
+    /// D-074): what a step commit takes. A tracked file is always taken.
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn changed_for_commit(&self) -> Result<Vec<String>, Error> {
+        Ok(self
+            .status_entries()
+            .await?
+            .into_iter()
+            .filter(|(untracked, p)| !(*untracked && is_build_output(p)))
+            .map(|(_, p)| p)
+            .collect())
+    }
+
+    /// `(untracked, path)` of every uncommitted change, as [`Self::changed`] lists them.
+    async fn status_entries(&self) -> Result<Vec<(bool, String)>, Error> {
         self.pin_ignore_files().await?;
         let out = self
             .git
@@ -219,8 +245,13 @@ impl Worktree {
         Ok(out
             .split(|b| *b == 0)
             .filter(|e| e.len() >= 4)
-            .map(|e| String::from_utf8_lossy(&e[3..]).into_owned())
-            .filter(|p| p != CONTROL_DIR && !p.starts_with(&control))
+            .map(|e| {
+                (
+                    e.starts_with(b"??"),
+                    String::from_utf8_lossy(&e[3..]).into_owned(),
+                )
+            })
+            .filter(|(_, p)| p != CONTROL_DIR && !p.starts_with(&control))
             .collect())
     }
 
@@ -352,3 +383,35 @@ impl Worktree {
 
 /// Heads a shadow's diff when the step changed ignore rules (#105).
 pub(crate) const IGNORE_NOTE: &str = "note: this change edits .gitignore; files the new rules hide are not shown here, and OpenChef neither reviews nor undoes them\n\n";
+
+/// Directories that only hold generated files, and file names and extensions that are
+/// build output in every project (D-074). Kept narrow: `build/`, `dist/` or `target/`
+/// may hold sources, so they are left to the repository's own `.gitignore`.
+const BUILD_DIRS: &[&str] = &[
+    "__pycache__",
+    "node_modules",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+];
+const BUILD_FILES: &[&str] = &[".DS_Store", "Thumbs.db"];
+const BUILD_EXTENSIONS: &[&str] = &["pyc", "pyo"];
+
+/// Whether `path` (relative, `/`-separated as git prints it) is build output (D-074).
+pub(crate) fn is_build_output(path: &str) -> bool {
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let last = parts.peek().is_none();
+        if !last && BUILD_DIRS.contains(&part) {
+            return true;
+        }
+        if last {
+            return BUILD_FILES.contains(&part)
+                || part
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| BUILD_EXTENSIONS.contains(&ext));
+        }
+    }
+    false
+}
