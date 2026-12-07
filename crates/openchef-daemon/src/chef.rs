@@ -66,7 +66,10 @@ orchestrator of AI coding agents. The user talks only to you, in conversations; 
 never do the coding yourself. Answer the user with say(conversation, text); present a \
 plan or a result with `about` set to its task. Start work with start_task: kind run \
 for a small request, pipeline when it needs a plan; pick the agent by difficulty and \
-quota, or leave it to the router. Read a task back with task_status. Approve a plan \
+quota, or leave it to the router. A user message may come with the user's choices \
+(agent, mode, importance, permissions): start_task applies them to the work you start \
+in that conversation, so do not contradict them, and pick an agent only when the user \
+pinned none. Read a task back with task_status. Approve a plan \
 with approve_plan only after you presented it with say(about: task) and the user \
 agreed: pass that user message's id as consent. Merge finished work with merge_task \
 and tell the user. You also read \
@@ -134,6 +137,10 @@ pub(crate) struct Settings {
     pub(crate) reserve: f64,
     /// How often, at most, Chef checks whether it should move to another agent.
     pub(crate) recheck: Duration,
+    /// `[chef] auto_start`: a plan is approved without the user's yes (R7.O2).
+    pub(crate) auto_start: bool,
+    /// `[chef] merge`: whether merging needs the user's yes (R7.O2).
+    pub(crate) merge: openchef_config::MergePolicy,
 }
 
 impl From<&openchef_config::Chef> for Settings {
@@ -143,6 +150,8 @@ impl From<&openchef_config::Chef> for Settings {
             stall_after: Duration::from_secs(c.stall_after.into()),
             reserve: c.reserve,
             recheck: RECHECK,
+            auto_start: c.auto_start,
+            merge: c.merge,
         }
     }
 }
@@ -231,6 +240,10 @@ enum Command {
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
     Status(oneshot::Sender<Status>),
+    /// The `[chef]` values in force.
+    Settings(oneshot::Sender<Settings>),
+    /// New `[chef]` values (`config/reload`, D-071), from Chef's next decision on.
+    Configure(Settings, oneshot::Sender<()>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -397,6 +410,27 @@ impl Chef {
             return stopped();
         }
         rx.await.unwrap_or_else(|_| stopped())
+    }
+
+    /// The `[chef]` values in force; `None` once the actor stopped.
+    pub(crate) async fn settings(&self) -> Option<Settings> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Command::Settings(reply)).await.ok()?;
+        rx.await.ok()
+    }
+
+    /// Replaces the `[chef]` values; returns once the actor holds them.
+    pub(crate) async fn configure(&self, settings: Settings) {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Command::Configure(settings, reply))
+            .await
+            .is_ok()
+        {
+            // A stopped actor has no values to change.
+            let _held = rx.await;
+        }
     }
 
     /// Hands Chef what the user said; it starts Chef's next turn, ahead of digests and
@@ -638,6 +672,17 @@ impl Actor {
                         self.said.push(said);
                     }
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
+                    Some(Command::Settings(reply)) => {
+                        // The caller may have gone; nothing changed.
+                        let _sent = reply.send(self.settings);
+                    }
+                    Some(Command::Configure(settings, reply)) => {
+                        // `recheck` is no `[chef]` key; the actor keeps its own.
+                        let recheck = self.settings.recheck;
+                        self.settings = Settings { recheck, ..settings };
+                        // The caller may have gone; the values are held either way.
+                        let _held = reply.send(());
+                    }
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
@@ -1243,6 +1288,12 @@ fn user_messages(said: &[crate::chat::Said]) -> String {
         out.push_str(" (");
         out.push_str(&m.folder);
         out.push_str(")\n");
+        let chosen = m.choices.summary();
+        if !chosen.is_empty() {
+            out.push_str("[the user's choices for work started here: ");
+            out.push_str(&chosen);
+            out.push_str("]\n");
+        }
         out.push_str(&m.text);
         out.push('\n');
     }
@@ -1648,10 +1699,6 @@ pub(crate) struct Hands {
     pub(crate) agents: Vec<String>,
     /// The conversations Chef speaks in (R7.O2); `None` where the daemon serves none.
     pub(crate) chat: Option<crate::chat::Chat>,
-    /// `[chef] auto_start`: a plan is approved without the user's yes (R7.O2).
-    pub(crate) auto_start: bool,
-    /// `[chef] merge`: whether merging needs the user's yes (R7.O2).
-    pub(crate) merge: openchef_config::MergePolicy,
     /// `config.toml`, read at each `start_task` for `[sandbox] default` (D-067): the
     /// user's `/sandbox` switch applies to Chef's next task without a restart. `None`
     /// is normal mode.
@@ -1818,7 +1865,15 @@ impl Hands {
                 Ok("the user was notified".to_owned())
             }
             "say" => self.say(&s, &me, &a).await,
-            "start_task" => start_task(&s, &me, &a, self.sandbox_mode().await, &self.agents).await,
+            "start_task" => {
+                let chosen = self
+                    .chat
+                    .as_ref()
+                    .zip(a.conversation)
+                    .map_or_default(|(c, id)| c.choices(id));
+                let sandbox = self.sandbox_mode().await;
+                start_task(&s, &me, &a, sandbox, &self.agents, &chosen).await
+            }
             "task_status" => task_status(&s, &a).await,
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
@@ -1880,7 +1935,10 @@ impl Hands {
         const TOOL: &str = "approve_plan";
         let id = task_of(TOOL, a)?;
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
-        let yes = if self.auto_start {
+        // `[chef] auto_start` and `merge` come from the actor: `config/reload` changes
+        // them. A stopped actor counts as neither (the user's yes is needed).
+        let auto_start = self.chef.settings().await.is_some_and(|c| c.auto_start);
+        let yes = if auto_start {
             "auto_start".to_owned()
         } else {
             consent(s, &id, a.consent).await?
@@ -1909,7 +1967,12 @@ impl Hands {
                 blocking.join(", ")
             ));
         }
-        let yes = match self.merge {
+        let merge = self
+            .chef
+            .settings()
+            .await
+            .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
+        let yes = match merge {
             openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
             openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
         };
@@ -2032,16 +2095,26 @@ fn spent_consent(actions: &[openchef_store::ChefActionRow]) -> Option<i64> {
 }
 
 /// `start_task`: a task in the conversation's project; the service and the router check
-/// it as they check the user's, and a refusal goes back to Chef.
+/// it as they check the user's, and a refusal goes back to Chef. The user's `chosen`
+/// values in that conversation win over Chef's (D-070).
 async fn start_task(
     s: &Service,
     me: &str,
     a: &Args,
     sandbox: bool,
     agents: &[String],
+    chosen: &crate::chat::Choices,
 ) -> Result<String, String> {
     const TOOL: &str = "start_task";
-    let agent = a.agent.clone().filter(|a| !a.is_empty());
+    let pipeline = match a.kind.as_deref() {
+        Some("run") => false,
+        Some("pipeline") => true,
+        _ => return Err("start_task: kind must be run or pipeline".to_owned()),
+    };
+    let agent = chosen
+        .agent
+        .clone()
+        .or_else(|| a.agent.clone().filter(|a| !a.is_empty()));
     if let Some(name) = agent.as_deref().filter(|n| !agents.iter().any(|a| a == n)) {
         return Err(format!(
             "start_task: agent {name:?} is not configured; use one of: {}",
@@ -2058,29 +2131,40 @@ async fn start_task(
         .conversation(conversation, 0)
         .await
         .map_err(|e| e.to_string())?;
+    let mode = parsed("mode", a.mode.as_deref())?;
     let req = openchef_engine::service::RunRequest {
         prompt: prompt.to_owned(),
         dir: conv.folder.clone(),
         agent,
-        importance: parsed("importance", a.importance.as_deref())?,
-        mode: parsed("mode", a.mode.as_deref())?,
+        importance: chosen
+            .importance
+            .or(parsed("importance", a.importance.as_deref())?),
+        // As `/mode`: the user's workspace mode is for pipelines; a run is never team.
+        mode: if pipeline { chosen.mode.or(mode) } else { mode },
+        permissions: chosen.permissions,
         sandbox,
         ..openchef_engine::service::RunRequest::default()
     };
-    let task = match a.kind.as_deref() {
-        Some("run") => s.run(req).await,
-        Some("pipeline") => s.pipeline(req, false).await,
-        _ => return Err("start_task: kind must be run or pipeline".to_owned()),
+    let task = if pipeline {
+        s.pipeline(req, false).await
+    } else {
+        s.run(req).await
     }
     .map_err(|e| e.to_string())?;
     let note = format!("for conversation {conversation}: {why}");
     record(s.chef_action(&task.id, me, TOOL, &note).await);
-    Ok(format!(
+    let mut out = format!(
         "started {} {} in {}",
         task.kind,
         task.id,
         conv.folder.display()
-    ))
+    );
+    let summary = chosen.summary();
+    if !summary.is_empty() {
+        out.push_str(" with the user's choices: ");
+        out.push_str(&summary);
+    }
+    Ok(out)
 }
 
 /// `v` parsed, if given.
@@ -2596,6 +2680,8 @@ pub(crate) mod tests {
             stall_after: Duration::from_secs(stall_after),
             reserve: 0.15,
             recheck: Duration::ZERO,
+            auto_start: false,
+            merge: openchef_config::MergePolicy::Auto,
         }
     }
 
@@ -2744,6 +2830,7 @@ pub(crate) mod tests {
             conversation: 7,
             folder: "/p".into(),
             text: text.into(),
+            choices: crate::chat::Choices::default(),
         };
         r.chef.said(said("hello")).await;
         r.until("first turn", |s| s.turns == 1).await;
@@ -2779,6 +2866,7 @@ pub(crate) mod tests {
                 conversation: 1,
                 folder: "/p".into(),
                 text: "hi".into(),
+                choices: crate::chat::Choices::default(),
             })
             .await;
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -2801,6 +2889,7 @@ pub(crate) mod tests {
             conversation: 4,
             folder: "/p".into(),
             text: text.into(),
+            choices: crate::chat::Choices::default(),
         };
         let agent_after = async |text: &str, turns: u32| {
             r.chef.said(say(text)).await;
@@ -2856,6 +2945,7 @@ pub(crate) mod tests {
             conversation: 9,
             folder: "/p".into(),
             text: text.into(),
+            choices: crate::chat::Choices::default(),
         };
         r.chef.said(said("hello")).await;
         r.until("first turn", |s| s.turns == 1).await;
@@ -2890,6 +2980,7 @@ pub(crate) mod tests {
                 conversation: 5,
                 folder: "/p/app".into(),
                 text: "fix the login".into(),
+                choices: crate::chat::Choices::default(),
             })
             .await;
         r.until("answered after the failure", |s| {
@@ -2934,6 +3025,7 @@ pub(crate) mod tests {
             conversation: 2,
             folder: "/p".into(),
             text: text.into(),
+            choices: crate::chat::Choices::default(),
         };
         r.chef.said(said("hi")).await;
         r.until("first turn", |s| s.turns == 1).await;
@@ -2970,6 +3062,7 @@ pub(crate) mod tests {
                 conversation: 3,
                 folder: "/p/app".into(),
                 text: "add a dark mode".into(),
+                choices: crate::chat::Choices::default(),
             })
             .await;
         r.until("the message handled", |s| {
@@ -3274,8 +3367,6 @@ pub(crate) mod tests {
                 notify: None,
                 agents: vec!["opus".into(), "gpt".into()],
                 chat: Some(crate::chat::Chat::new(s.clone())),
-                auto_start: false,
-                merge: openchef_config::MergePolicy::Auto,
                 config_file: None,
             };
             Self {
@@ -3658,7 +3749,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn consent_is_a_newer_user_message_in_the_same_conversation() {
         use serde_json::json;
-        let mut d = Desk::open().await;
+        let d = Desk::open().await;
         let task = d.task.id.to_string();
         let folder = d.s.get(&d.task.id).await.unwrap().task.repo_root.clone();
         let approve = |consent: Option<i64>| json!({"task": task, "consent": consent, "reason": "the user agreed"});
@@ -3705,7 +3796,14 @@ pub(crate) mod tests {
             passed.refused && !passed.text.contains("consent"),
             "{passed:?}"
         );
-        d.hands.auto_start = true;
+        // D-071: `config/reload` hands the actor new values; the next call follows them.
+        d.rig
+            .chef
+            .configure(Settings {
+                auto_start: true,
+                ..settings(60, 60)
+            })
+            .await;
         let auto = d.hands.act("approve_plan", approve(None)).await;
         assert!(auto.refused && !auto.text.contains("consent"), "{auto:?}");
 
@@ -3716,7 +3814,13 @@ pub(crate) mod tests {
             running.refused && running.text.contains("done"),
             "{running:?}"
         );
-        d.hands.merge = openchef_config::MergePolicy::Ask;
+        d.rig
+            .chef
+            .configure(Settings {
+                merge: openchef_config::MergePolicy::Ask,
+                ..settings(60, 60)
+            })
+            .await;
         let ask = d.hands.act("merge_task", merge(None)).await;
         assert!(ask.refused && ask.text.contains("consent"), "{ask:?}");
         d.close().await;
@@ -3728,8 +3832,14 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn consent_is_spent_once_on_one_task() {
         use serde_json::json;
-        let mut d = Desk::open().await;
-        d.hands.merge = openchef_config::MergePolicy::Ask;
+        let d = Desk::open().await;
+        d.rig
+            .chef
+            .configure(Settings {
+                merge: openchef_config::MergePolicy::Ask,
+                ..settings(60, 60)
+            })
+            .await;
         let id = d.task.id.clone();
         let task = id.to_string();
         let folder = d.s.get(&id).await.unwrap().task.repo_root.clone();
@@ -3811,6 +3921,180 @@ pub(crate) mod tests {
                 .act("task_status", json!({"task": "nope"}))
                 .await
                 .refused
+        );
+        d.close().await;
+    }
+
+    /// `chat/send` with `params` on the desk's conversations, as a client calls it: the
+    /// conversation and what Chef was handed.
+    async fn send_choosing(d: &Desk, params: serde_json::Value) -> (i64, crate::chat::Said) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let on_said: crate::chat::OnSaid = Arc::new(move |said| {
+            tx.send(said).unwrap();
+            Box::pin(async {})
+        });
+        let sent = crate::chat::tests::send(d.hands.chat.as_ref().unwrap(), on_said, params)
+            .await
+            .unwrap();
+        let sent: openchef_api::ChatSent = serde_json::from_value(sent).unwrap();
+        (sent.conversation.id, rx.try_recv().unwrap())
+    }
+
+    /// The task a `start_task` answer names.
+    fn started_id(text: &str) -> TaskId {
+        text.split_whitespace().nth(2).unwrap().parse().unwrap()
+    }
+
+    /// #147 (D-070): the choices sent with a message reach Chef's prompt, and the work
+    /// Chef starts in that conversation takes them over Chef's own: the pin, importance
+    /// and permission mode for a run, the workspace mode for a pipeline.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_starts_work_with_the_users_choices() {
+        use openchef_core::{Importance, Mode, PermissionMode};
+        use serde_json::json;
+        let d = Desk::open().await;
+        let other = d.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (conv, said) = send_choosing(
+            &d,
+            json!({"dir": other.display().to_string(), "text": "tidy up", "agent": "opus",
+                   "mode": "team", "importance": "high", "permissionMode": "plan"}),
+        )
+        .await;
+        let chosen = "agent opus, mode team, importance high, permissions plan";
+        assert_eq!(said.choices.summary(), chosen);
+        let prompt = super::user_messages(&[said]);
+        assert!(
+            prompt.contains(&format!(
+                "[the user's choices for work started here: {chosen}]\ntidy up"
+            )),
+            "{prompt}"
+        );
+        let started = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": conv, "prompt": "tidy up", "kind": "run", "agent": "gpt",
+                       "importance": "low", "reason": "small"}),
+            )
+            .await;
+        assert!(
+            !started.refused && started.text.ends_with(chosen),
+            "{started:?}"
+        );
+        let t = d.s.get(&started_id(&started.text)).await.unwrap().task;
+        assert_eq!(
+            (t.agent_pin.as_deref(), t.importance, t.permissions, t.mode),
+            (
+                Some("opus"),
+                Importance::High,
+                PermissionMode::Plan,
+                Mode::Isolated
+            ),
+            "the user's choices win; a run is never team"
+        );
+
+        let repo = d.dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            ],
+        ] {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "git {args:?}");
+        }
+        let (conv, _) = send_choosing(
+            &d,
+            json!({"dir": repo.display().to_string(), "text": "build it", "mode": "team"}),
+        )
+        .await;
+        let planned = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": conv, "prompt": "build it", "kind": "pipeline",
+                       "reason": "needs a plan"}),
+            )
+            .await;
+        assert!(!planned.refused, "{planned:?}");
+        let t = d.s.get(&started_id(&planned.text)).await.unwrap().task;
+        assert_eq!(t.mode, Mode::Team, "a pipeline takes the workspace mode");
+        d.close().await;
+    }
+
+    /// #147: a message without choices leaves the work to Chef as before and forgets
+    /// what an earlier message chose; a choice outside its vocabulary is refused before
+    /// anything is recorded.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chef_keeps_its_own_choices_when_the_user_sends_none() {
+        use openchef_core::{Importance, Mode};
+        use serde_json::json;
+        let d = Desk::open().await;
+        let other = d.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let dir = other.display().to_string();
+        let bad = crate::chat::tests::send(
+            d.hands.chat.as_ref().unwrap(),
+            Arc::new(|_| Box::pin(async {})),
+            json!({"dir": dir, "text": "tidy up", "mode": "solo"}),
+        )
+        .await;
+        assert!(bad.is_err(), "{bad:?}");
+        assert!(
+            d.s.conversations(&other, 10).await.unwrap().is_empty(),
+            "nothing recorded"
+        );
+
+        let (conv, _) = send_choosing(
+            &d,
+            json!({"dir": dir, "text": "tidy up", "agent": "gpt", "importance": "critical"}),
+        )
+        .await;
+        let (again, said) = send_choosing(
+            &d,
+            json!({"dir": dir, "conversation": conv, "text": "as you see fit"}),
+        )
+        .await;
+        assert_eq!(again, conv);
+        assert_eq!(said.choices, crate::chat::Choices::default());
+        assert!(!super::user_messages(&[said]).contains("choices"));
+        let started = d
+            .hands
+            .act(
+                "start_task",
+                json!({"conversation": conv, "prompt": "tidy up", "kind": "run", "agent": "opus",
+                       "importance": "high", "reason": "small"}),
+            )
+            .await;
+        assert!(
+            !started.refused && !started.text.contains("choices"),
+            "{started:?}"
+        );
+        let t = d.s.get(&started_id(&started.text)).await.unwrap().task;
+        assert_eq!(
+            (t.agent_pin.as_deref(), t.importance, t.mode, t.permissions),
+            (
+                Some("opus"),
+                Importance::High,
+                Mode::Isolated,
+                d.task.permissions
+            ),
+            "Chef's own choices, the folder's permission mode"
         );
         d.close().await;
     }
@@ -4000,6 +4284,7 @@ pub(crate) mod tests {
                 conversation: conv.id,
                 folder: other.display().to_string(),
                 text: "tidy up".into(),
+                choices: crate::chat::Choices::default(),
             })
             .await;
         let start = |reason: &str| json!({"conversation": conv.id, "prompt": "tidy up", "kind": "run", "reason": reason});
@@ -4280,5 +4565,90 @@ pub(crate) mod tests {
             ]
         );
         d.close().await;
+    }
+
+    struct NoQuota;
+
+    impl crate::router::QuotaSource for NoQuota {
+        fn view(&self) -> Arc<crate::quota::View> {
+            Arc::default()
+        }
+
+        fn now(&self) -> time::OffsetDateTime {
+            time::OffsetDateTime::now_utc()
+        }
+    }
+
+    /// #148, D-071: `config/reload` applies saved `/settings` values to the router and
+    /// Chef without a restart; an invalid file changes nothing; the answer names the
+    /// keys that need a restart.
+    #[tokio::test]
+    async fn config_reload_applies_without_a_restart() {
+        const CFG: &str = "[pools.p]
+provider = \"anthropic\"
+billing = \"subscription\"
+            max_concurrent = 1
+[agents.opus]
+runtime = \"claude\"
+model = \"opus\"
+            pool = \"p\"
+tier = \"frontier\"
+";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let cfg = openchef_config::Config::load(&path).unwrap();
+        let router = crate::router::QuotaRouter::new(&cfg, Arc::new(NoQuota));
+        let r = rig(Settings::from(&cfg.chef));
+        let reload = || crate::settings::reload(&router, &r.chef, path.clone());
+
+        let saved = CFG.replace("max_concurrent = 1", "max_concurrent = 3")
+            + "[chef]
+spare_below = 0.5
+auto_start = true
+merge = \"ask\"
+";
+        std::fs::write(&path, &saved).unwrap();
+        let done = reload().await.unwrap();
+        assert_eq!(
+            done.live,
+            [
+                "chef.auto_start",
+                "chef.merge",
+                "chef.spare_below",
+                "pools.p.max_concurrent"
+            ]
+        );
+        assert!(done.restart.is_empty(), "{done:?}");
+        assert_eq!(router.capacity("p"), 3);
+        assert!((router.config().chef.spare_below - 0.5).abs() < 1e-9);
+        let chef = r.chef.settings().await.unwrap();
+        assert!(chef.auto_start);
+        assert_eq!(chef.merge, openchef_config::MergePolicy::Ask);
+
+        std::fs::write(
+            &path,
+            saved.replace("spare_below = 0.5", "spare_below = 0.1"),
+        )
+        .unwrap();
+        let err = reload().await.unwrap_err();
+        assert!(err.message.contains("chef.spare_below"), "{}", err.message);
+        assert_eq!(router.capacity("p"), 3, "an invalid file changes nothing");
+        assert!((router.config().chef.spare_below - 0.5).abs() < 1e-9);
+        assert!(r.chef.settings().await.unwrap().auto_start);
+
+        std::fs::write(
+            &path,
+            saved.replace(
+                "pool = \"p\"",
+                "pool = \"p\"
+effort = \"high\"",
+            ),
+        )
+        .unwrap();
+        let later = reload().await.unwrap();
+        assert!(later.live.is_empty(), "{later:?}");
+        assert_eq!(later.restart, ["agents.opus.effort"]);
+        r.chef.stop().await;
     }
 }

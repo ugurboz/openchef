@@ -1819,3 +1819,44 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the router's reason. Neither or both is refused with a clear message.
 - **Consequences:** the router gains `route_runtime`; the recorded `chef_action` names
   the agent the router chose.
+
+## D-070 — `chat/send` carries the user's choices; Chef's `start_task` uses them
+*2026-12-07 · maintainer decision (#147)*
+
+- **Context:** plain text in the TUI goes to Chef (#241), so `/mode`, `ctrl+t`,
+  `/agent`, `/importance` and `/permissions` reached only `/run`. Work Chef started from
+  a message ignored them.
+- **Decision:** `chat/send` takes the same optional fields as `/run` on its object
+  (`agent`, `mode`, `importance`, `permissionMode`; `ChatChoices` beside
+  `ChatSendParams`), checked against their vocabularies before the message is recorded.
+  The daemon keeps the **latest** choices per conversation in memory; a message with
+  none forgets them. Chef's `start_task` in that conversation applies them over its own
+  arguments: the agent pin, importance and permission mode for any task, the workspace
+  mode for pipelines only (as `/mode`; a run is never team). Chef sees them above the
+  message in its prompt and picks an agent only when the user pinned none.
+- **Consequences:** kept per conversation, not per message: a later `start_task`
+  answering an older message uses the user's current choices, which is what they see
+  in the TUI. Not stored: after a daemon restart Chef no longer holds the pending
+  message either, and the next message brings the choices again. Old clients send none
+  and keep today's behaviour.
+
+## D-071 — `config/reload`: `/settings` values apply without a restart
+*2026-12-07 · maintainer decision (#148)*
+
+- **Context:** `/settings` writes `config.toml` through `config/set`, but the daemon read
+  the file only when it started, so a saved pool limit or Chef policy waited for
+  `openchef daemon stop`.
+- **Decision:** `config/reload` re-reads and validates the file; an invalid file changes
+  nothing and returns the error. The values that apply live are every pool's
+  `max_concurrent`, `[chef]` (`reserve`, `spare_below`, `auto_start`, `merge`,
+  `heartbeat`, `stall_after`), `[models]` (replacing the `/model` pins only when the
+  file's tables changed) and `[sandbox] default` (already read at each task start,
+  D-067). The router swaps the configuration it reads, a pointer behind a leaf lock
+  like its pins (D-030); Chef's actor takes its new `[chef]` values as a command, and
+  Chef's tools ask it for `auto_start` and `merge`. The answer lists the dotted keys
+  that took effect (`live`) and those that differ from the file but need a restart
+  (`restart`): pools, agents, routing, quota probes and budgets, `decide_within`,
+  workspace roots and the rest.
+- **Consequences:** running tasks keep going and keep their slots; new limits apply to
+  the next routing decision. The quota monitor's probes and budgets stay restart-only
+  until a user needs them live.

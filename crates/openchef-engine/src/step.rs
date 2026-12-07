@@ -753,7 +753,9 @@ impl Run<'_> {
             && let Err(why) = check(task, &command)
         {
             return Err(Error::VerifyRefused(format!(
-                "step {}: OpenChef did not run the plan's verification command `{command}`: {why}.                  A command the planner wrote runs only when it is read-only or routine; run it                  yourself if you trust it",
+                "step {}: OpenChef did not run the plan's verification command `{command}`: {why}. \
+                 A command the planner wrote runs only when it is read-only or routine; run it \
+                 yourself if you trust it",
                 s.index
             )));
         }

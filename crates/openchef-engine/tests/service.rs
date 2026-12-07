@@ -1471,6 +1471,10 @@ async fn planner_verification_is_checked_before_it_runs() {
         reason.contains("did not run") && reason.contains("git --version"),
         "{reason}"
     );
+    assert!(
+        !reason.contains("  "),
+        "one space between words (#303): {reason}"
+    );
     assert_eq!(*checked.lock().unwrap(), ["git --version"]);
     assert!(
         events_of(&s, &id, EventKind::VerifyStarted)
@@ -3340,6 +3344,7 @@ async fn folder_admission_refusals_leave_nothing_behind() {
     };
     let err = s.run(sandboxed).await.unwrap_err().to_string();
     assert!(err.contains("--sandbox cannot bound"), "{err}");
+    assert!(!err.contains("  "), "one space between words (#303): {err}");
 
     let own = e.dir.path().join("inside-openchef");
     std::fs::create_dir_all(&own).unwrap();
