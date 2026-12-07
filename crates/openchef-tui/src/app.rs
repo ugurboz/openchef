@@ -63,6 +63,14 @@ pub enum Msg {
     },
     /// The `/settings` values in `config.toml`.
     Config(Box<openchef_api::ConfigWire>),
+    /// `/settings` saved into `config.toml`, then reloaded by the daemon (#148): what
+    /// took effect, or why the reload failed.
+    ConfigSaved {
+        /// The file's values after the save.
+        config: Box<openchef_api::ConfigWire>,
+        /// `config/reload`'s answer.
+        reload: Result<openchef_api::ReloadWire, String>,
+    },
     /// Whether this machine can sandbox, for `/sandbox`.
     SandboxCheck(Box<openchef_api::SandboxCheckWire>),
     /// The sandbox mode was saved: on or off (D-067).
@@ -201,6 +209,8 @@ pub enum Cmd {
         conversation: Option<i64>,
         /// What the user said.
         text: String,
+        /// The user's current `/agent`, `/mode`, `/importance`, `/permissions` (#147).
+        choices: openchef_api::ChatChoices,
     },
     /// Follow a conversation: its history, then each new message.
     ChatWatch(i64),
@@ -443,6 +453,8 @@ pub struct App {
     pub now: Option<time::OffsetDateTime>,
     /// The configured agents, which `/agent` accepts (#318); empty accepts any name.
     pub agent_names: Vec<String>,
+    /// The user's UTC offset, read at start; event times are shown in it (#316).
+    pub local_offset: time::UtcOffset,
     /// Ticks since start: the quota refresh period and the stage tree's pulse.
     pub ticks: u64,
     /// The pools' quota, for the right column.
@@ -531,6 +543,7 @@ impl Default for App {
             chat: crate::chat::Chat::default(),
             now: None,
             agent_names: Vec::new(),
+            local_offset: time::UtcOffset::UTC,
             ticks: 0,
             quota: None,
             chef: None,
@@ -642,15 +655,13 @@ impl App {
                 Vec::new()
             }
             Msg::Tick => self.tick(),
-            Msg::Settings(s) => {
-                self.got_settings(*s);
-                Vec::new()
-            }
+            Msg::Settings(s) => self.got_settings(*s),
             Msg::ChatSent(s) => self.chat_sent(*s),
             Msg::Chat(c) => self.chat_history(*c),
             Msg::ChatMessage(m) => self.chat_message(*m),
             Msg::Conversations { list, resume } => self.got_conversations(list, resume),
             Msg::Config(c) => self.got_config(*c),
+            Msg::ConfigSaved { config, reload } => self.config_saved(*config, reload),
             Msg::SandboxCheck(w) => self.got_sandbox_check(*w),
             Msg::SandboxSet(on) => self.sandbox_saved(on),
             Msg::StatusLine(out) => self.status_line_done(out),
@@ -849,7 +860,7 @@ impl App {
     }
 
     fn event(&mut self, ev: &Event) -> Vec<Cmd> {
-        if let Some(line) = crate::footer::happening(ev) {
+        if let Some(line) = crate::footer::happening(ev, self.local_offset) {
             self.happenings.push(line);
             let over = self.happenings.len().saturating_sub(HAPPENINGS);
             self.happenings.drain(..over);

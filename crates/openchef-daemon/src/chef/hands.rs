@@ -1,0 +1,803 @@
+//! Chef's tools (R7.C2, R7.O2): what Chef may do to tasks, requests and the office,
+//! each checked and recorded as a Chef action.
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+
+/// The longest reason Chef may give, in characters.
+pub(super) const MAX_REASON: usize = 500;
+
+/// Carries out Chef's tool calls after checking them (D-046): every call names a
+/// reason, touches one existing task or request, and is recorded on that task. No tool
+/// changes permissions, rules, Chef's authority or the debate budget.
+#[derive(Clone)]
+pub(crate) struct Hands {
+    pub(crate) chef: Chef,
+    pub(crate) service: Arc<std::sync::OnceLock<openchef_engine::service::Service>>,
+    pub(crate) notify: Option<openchef_engine::service::Notify>,
+    /// The configured agents' names, which a successor must be one of.
+    pub(crate) agents: Vec<String>,
+    /// The conversations Chef speaks in (R7.O2); `None` where the daemon serves none.
+    pub(crate) chat: Option<crate::chat::Chat>,
+    /// `config.toml`, read at each `start_task` for `[sandbox] default` (D-067): the
+    /// user's `/sandbox` switch applies to Chef's next task without a restart. `None`
+    /// is normal mode.
+    pub(crate) config_file: Option<std::path::PathBuf>,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub(super) struct Args {
+    pub(super) request: Option<i64>,
+    pub(super) attempt: Option<i64>,
+    pub(super) task: Option<String>,
+    pub(super) plan: Option<String>,
+    pub(super) agent: Option<String>,
+    pub(super) runtime: Option<String>,
+    pub(super) text: Option<String>,
+    pub(super) reason: Option<String>,
+    pub(super) conversation: Option<i64>,
+    pub(super) about: Option<String>,
+    pub(super) consent: Option<i64>,
+    pub(super) prompt: Option<String>,
+    pub(super) kind: Option<String>,
+    pub(super) importance: Option<String>,
+    pub(super) mode: Option<String>,
+    /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
+    pub(super) step: Option<serde_json::Value>,
+    pub(super) after: Option<i64>,
+}
+
+/// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
+pub(super) fn text_of(tool: &str, what: &str, field: Option<&str>) -> Result<String, String> {
+    let t = field.map_or("", str::trim);
+    if t.is_empty() || t.chars().count() > MAX_REASON {
+        return Err(format!(
+            "{tool} needs a {what} of 1 to {MAX_REASON} characters"
+        ));
+    }
+    Ok(t.to_owned())
+}
+
+/// What a call is known by across a failed turn and its retry (#206): the tool and its
+/// arguments without the reason, which a retry words anew. `None` for a read.
+pub(super) fn repeat_key(tool: &str, args: &serde_json::Value) -> Option<String> {
+    if tool == "task_status" {
+        return None;
+    }
+    let mut args = args.clone();
+    if let Some(o) = args.as_object_mut() {
+        drop(o.remove("reason"));
+    }
+    Some(format!("{tool} {args}"))
+}
+
+pub(super) fn task_of(tool: &str, a: &Args) -> Result<openchef_core::TaskId, String> {
+    a.task
+        .as_deref()
+        .ok_or_else(|| format!("{tool} needs a task"))?
+        .parse()
+        .map_err(|e: openchef_core::Error| e.to_string())
+}
+
+pub(super) type Service = openchef_engine::service::Service;
+
+impl Hands {
+    /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
+    /// the file does not load (the daemon reports its problems itself).
+    pub(super) async fn sandbox_mode(&self) -> bool {
+        let Some(path) = self.config_file.clone() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            openchef_config::Config::load(&path).is_ok_and(|c| c.sandbox.default)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Runs one tool call; a refusal is a result Chef reads, not an error.
+    pub(crate) async fn act(
+        &self,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> openchef_api::ChefActResult {
+        let key = repeat_key(tool, &args);
+        if let Some(key) = &key
+            && let Some(done) = self.chef.ran(key.clone()).await
+        {
+            return openchef_api::ChefActResult {
+                text: format!("{done} (done earlier in this turn; not run again)"),
+                refused: false,
+            };
+        }
+        let task = args
+            .get("task")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|t| t.parse::<openchef_core::TaskId>().ok());
+        match self.run(tool, args).await {
+            Ok(text) => {
+                if let Some(key) = key {
+                    self.chef.acted(key, format!("{tool}: {text}")).await;
+                }
+                openchef_api::ChefActResult {
+                    text,
+                    refused: false,
+                }
+            }
+            Err(text) => {
+                // A refused call on a task is recorded too (D-046: Chef cannot widen
+                // what it may do, and people can see it tried).
+                if let (Some(task), Some(s)) = (task, self.service.get()) {
+                    let tool: String = tool.chars().take(64).collect();
+                    let why: String = format!("refused: {text}")
+                        .chars()
+                        .take(MAX_REASON)
+                        .collect();
+                    record(s.chef_action(&task, "chef", &tool, &why).await);
+                }
+                openchef_api::ChefActResult {
+                    text,
+                    refused: true,
+                }
+            }
+        }
+    }
+
+    pub(super) async fn run(&self, tool: &str, args: serde_json::Value) -> Result<String, String> {
+        let a: Args = serde_json::from_value(args).map_err(|e| format!("{tool}: {e}"))?;
+        let s = self
+            .service
+            .get()
+            .cloned()
+            .ok_or("the daemon is still starting")?;
+        let status = self.chef.status().await;
+        let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
+        match tool {
+            "approve" | "deny" => decide(&s, &me, tool, &a).await,
+            "cancel" => {
+                let (id, why) = (
+                    task_of(tool, &a)?,
+                    text_of(tool, "reason", a.reason.as_deref())?,
+                );
+                if !chef_started(&s, &id).await? {
+                    return Err(format!(
+                        "task {id} was started by the user; only the user cancels it: \
+                         tell them with say or notify_user"
+                    ));
+                }
+                s.cancel_by(&id, &format!("cancelled by Chef: {why}"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                record(s.chef_action(&id, &me, tool, &why).await);
+                Ok(format!("task {id} cancelled"))
+            }
+            "edit_plan" => edit_plan(&s, &me, &a).await,
+            "add_step" | "remove_step" => change_step(&s, &me, tool, &a).await,
+            "message" | "restart" | "reassign" => steer(&s, &me, tool, &a).await,
+            "notify_user" => {
+                let text = text_of(tool, "text", a.text.as_deref())?;
+                let notify = self
+                    .notify
+                    .as_ref()
+                    .ok_or("desktop notifications are unavailable here")?;
+                notify("OpenChef — Chef", &text);
+                Ok("the user was notified".to_owned())
+            }
+            "say" => self.say(&s, &me, &a).await,
+            "start_task" => {
+                let chosen = self
+                    .chat
+                    .as_ref()
+                    .zip(a.conversation)
+                    .map_or_default(|(c, id)| c.choices(id));
+                let sandbox = self.sandbox_mode().await;
+                start_task(&s, &me, &a, sandbox, &self.agents, &chosen).await
+            }
+            "task_status" => task_status(&s, &a).await,
+            "approve_plan" => self.approve_plan(&s, &me, &a).await,
+            "merge_task" => self.merge_task(&s, &me, &a).await,
+            "nominate_successor" => {
+                let why = text_of(tool, "reason", a.reason.as_deref())?;
+                let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
+                if !self.agents.contains(&agent) {
+                    return Err(format!("no agent named {agent}"));
+                }
+                self.chef.nominate(agent.clone(), why).await;
+                Ok(format!("{agent} nominated"))
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+}
+
+/// The longest message Chef may say at once: a plan's explanation fits, a dump does not.
+pub(super) const MAX_SAY: usize = 8_000;
+
+impl Hands {
+    /// `say`: a message to the user in a conversation, shown to its watchers.
+    pub(super) async fn say(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
+        let chat = self
+            .chat
+            .as_ref()
+            .ok_or("this daemon serves no conversations")?;
+        let conversation = a.conversation.ok_or("say needs a conversation")?;
+        let text = a.text.as_deref().map_or("", str::trim);
+        if text.is_empty() || text.chars().count() > MAX_SAY {
+            return Err(format!("say needs a text of 1 to {MAX_SAY} characters"));
+        }
+        let about = a
+            .about
+            .as_deref()
+            .map(str::parse::<openchef_core::TaskId>)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = &about {
+            s.get(id).await.map_err(|e| e.to_string())?;
+        }
+        let tasks = about.iter().map(ToString::to_string).collect();
+        let msg = chat
+            .chef_said(conversation, text, tasks)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = &about {
+            let note = format!("said in conversation {conversation}: {}", one_line(text));
+            record(s.chef_action(id, me, "say", &note).await);
+        }
+        Ok(format!("said (message {})", msg.id))
+    }
+}
+
+impl Hands {
+    /// `approve_plan`: the plan goes ahead with the user's recorded yes, or by itself
+    /// with `auto_start`.
+    pub(super) async fn approve_plan(
+        &self,
+        s: &Service,
+        me: &str,
+        a: &Args,
+    ) -> Result<String, String> {
+        pub(super) const TOOL: &str = "approve_plan";
+        let id = task_of(TOOL, a)?;
+        let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+        // `[chef] auto_start` and `merge` come from the actor: `config/reload` changes
+        // them. A stopped actor counts as neither (the user's yes is needed).
+        let auto_start = self.chef.settings().await.is_some_and(|c| c.auto_start);
+        let yes = if auto_start {
+            "auto_start".to_owned()
+        } else {
+            consent(s, &id, a.consent).await?
+        };
+        s.approve_by_chef(&id).await.map_err(|e| e.to_string())?;
+        record(s.chef_action(&id, me, TOOL, &format!("{why}; {yes}")).await);
+        Ok(format!("plan of {id} approved ({yes})"))
+    }
+
+    /// `merge_task`: a done task with no open blocking finding goes into the user's
+    /// branch; a conflict becomes a task that resolves it.
+    pub(super) async fn merge_task(
+        &self,
+        s: &Service,
+        me: &str,
+        a: &Args,
+    ) -> Result<String, String> {
+        pub(super) const TOOL: &str = "merge_task";
+        let id = task_of(TOOL, a)?;
+        let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+        let detail = s.get(&id).await.map_err(|e| e.to_string())?;
+        let blocking: Vec<&str> = detail
+            .findings
+            .iter()
+            .filter(|f| f.status == "open" && matches!(f.severity.as_str(), "blocker" | "major"))
+            .map(|f| f.finding.as_str())
+            .collect();
+        if !blocking.is_empty() {
+            return Err(format!(
+                "{id} has open review findings: {}; fix them first",
+                blocking.join(", ")
+            ));
+        }
+        let merge = self
+            .chef
+            .settings()
+            .await
+            .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
+        let yes = match merge {
+            openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
+            openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
+        };
+        let (merged_task, merged) = s.merge(&id).await.map_err(|e| e.to_string())?;
+        let outcome = match merged {
+            None => "nothing to merge: the task changed the folder in place".to_owned(),
+            Some(
+                openchef_engine::service::Merged::FastForward(commit)
+                | openchef_engine::service::Merged::Merge(commit),
+            ) => {
+                format!("merged at {}", commit.chars().take(12).collect::<String>())
+            }
+            Some(openchef_engine::service::Merged::Conflict(files)) => {
+                let fix = s
+                    .run(openchef_engine::service::RunRequest {
+                        prompt: format!(
+                            "Merge branch {} (task {id}) into the current branch and resolve the conflicts in: {}. Keep the intent of both sides.",
+                            merged_task.branch.as_deref().unwrap_or_default(),
+                            files.join(", ")
+                        ),
+                        dir: merged_task.repo_root.clone(),
+                        ..openchef_engine::service::RunRequest::default()
+                    })
+                    .await
+                    .map_err(|e| format!("{id} conflicts in {}; {e}", files.join(", ")))?;
+                record(
+                    s.chef_action(&fix.id, me, TOOL, &format!("resolves the conflict of {id}"))
+                        .await,
+                );
+                format!(
+                    "conflict in {}; started {} to resolve it",
+                    files.join(", "),
+                    fix.id
+                )
+            }
+        };
+        record(
+            s.chef_action(&id, me, TOOL, &format!("{why}; {yes}; {outcome}"))
+                .await,
+        );
+        Ok(outcome)
+    }
+}
+
+/// How a spent consent is recorded in the task's `chef_action`; [`spent_consent`] reads
+/// it back.
+pub(super) const CONSENT_MARK: &str = "the user said (message ";
+
+/// How many of a conversation's latest messages are searched for the presentation a
+/// consent answers; an older yes is stale and Chef must present the task again.
+pub(super) const CONSENT_WINDOW: u32 = 200;
+
+/// The user's recorded yes for `task` (D-061): message `consent` must be the user's, in
+/// the conversation where Chef last presented the task, and newer than that
+/// presentation. It answers one task and one action: the presentation it answers is
+/// Chef's last one before it, which must be this task's, and a yes already spent on the
+/// task (a plan approval, a merge) does not count again: Chef presents the task anew
+/// and the user agrees anew. Returns how it is recorded: the message and its words.
+pub(super) async fn consent(
+    s: &Service,
+    task: &openchef_core::TaskId,
+    consent: Option<i64>,
+) -> Result<String, String> {
+    let shown = s
+        .presented(task)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "present {task} to the user with say(about: {task}) and wait for their answer first"
+            )
+        })?;
+    let id = consent.ok_or("name the user's message that agreed as consent")?;
+    let m = s.message(id).await.map_err(|e| e.to_string())?;
+    if m.role != openchef_store::Role::User {
+        return Err(format!("message {id} is not the user's"));
+    }
+    if m.conversation != shown.conversation || m.id <= shown.id {
+        return Err(format!(
+            "message {id} does not answer your presentation of {task} (message {} in conversation {})",
+            shown.id, shown.conversation
+        ));
+    }
+    let detail = s.get(task).await.map_err(|e| e.to_string())?;
+    if let Some(spent) = spent_consent(&detail.chef)
+        && shown.id <= spent
+    {
+        return Err(format!(
+            "the user's yes in message {spent} was already used for {task}; present what you ask for now with say(about: {task}) and wait for a new answer"
+        ));
+    }
+    let (_, recent) = s
+        .conversation(shown.conversation, CONSENT_WINDOW)
+        .await
+        .map_err(|e| e.to_string())?;
+    let answered = recent
+        .iter()
+        .filter(|r| r.role == openchef_store::Role::Chef && !r.tasks.is_empty() && r.id < id)
+        .map(|r| r.id)
+        .max();
+    if answered != Some(shown.id) {
+        return Err(format!(
+            "message {id} answers another presentation, not yours of {task} (message {}); present {task} again and wait for the user's answer",
+            shown.id
+        ));
+    }
+    Ok(format!("{CONSENT_MARK}{id}): \"{}\"", one_line(&m.text)))
+}
+
+/// The newest user message already spent as consent on a task, from its recorded
+/// `approve_plan` and `merge_task` actions. Text Chef wrote into a reason can only add
+/// ids here, which makes the check stricter, never looser.
+pub(super) fn spent_consent(actions: &[openchef_store::ChefActionRow]) -> Option<i64> {
+    actions
+        .iter()
+        .filter(|a| matches!(a.tool.as_str(), "approve_plan" | "merge_task"))
+        .flat_map(|a| a.message.split(CONSENT_MARK).skip(1))
+        .filter_map(|rest| rest.split(')').next()?.parse::<i64>().ok())
+        .max()
+}
+
+/// `start_task`: a task in the conversation's project; the service and the router check
+/// it as they check the user's, and a refusal goes back to Chef. The user's `chosen`
+/// values in that conversation win over Chef's (D-070).
+pub(super) async fn start_task(
+    s: &Service,
+    me: &str,
+    a: &Args,
+    sandbox: bool,
+    agents: &[String],
+    chosen: &crate::chat::Choices,
+) -> Result<String, String> {
+    pub(super) const TOOL: &str = "start_task";
+    let pipeline = match a.kind.as_deref() {
+        Some("run") => false,
+        Some("pipeline") => true,
+        _ => return Err("start_task: kind must be run or pipeline".to_owned()),
+    };
+    let agent = chosen
+        .agent
+        .clone()
+        .or_else(|| a.agent.clone().filter(|a| !a.is_empty()));
+    if let Some(name) = agent.as_deref().filter(|n| !agents.iter().any(|a| a == n)) {
+        return Err(format!(
+            "start_task: agent {name:?} is not configured; use one of: {}",
+            agents.join(", ")
+        ));
+    }
+    let conversation = a.conversation.ok_or("start_task needs a conversation")?;
+    let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+    let prompt = a.prompt.as_deref().map_or("", str::trim);
+    if prompt.is_empty() {
+        return Err("start_task needs a prompt".to_owned());
+    }
+    let (conv, _) = s
+        .conversation(conversation, 0)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mode = parsed("mode", a.mode.as_deref())?;
+    let req = openchef_engine::service::RunRequest {
+        prompt: prompt.to_owned(),
+        dir: conv.folder.clone(),
+        agent,
+        importance: chosen
+            .importance
+            .or(parsed("importance", a.importance.as_deref())?),
+        // As `/mode`: the user's workspace mode is for pipelines; a run is never team.
+        mode: if pipeline { chosen.mode.or(mode) } else { mode },
+        permissions: chosen.permissions,
+        sandbox,
+        ..openchef_engine::service::RunRequest::default()
+    };
+    let task = if pipeline {
+        s.pipeline(req, false).await
+    } else {
+        s.run(req).await
+    }
+    .map_err(|e| e.to_string())?;
+    let note = format!("for conversation {conversation}: {why}");
+    record(s.chef_action(&task.id, me, TOOL, &note).await);
+    let mut out = format!(
+        "started {} {} in {}",
+        task.kind,
+        task.id,
+        conv.folder.display()
+    );
+    let summary = chosen.summary();
+    if !summary.is_empty() {
+        out.push_str(" with the user's choices: ");
+        out.push_str(&summary);
+    }
+    Ok(out)
+}
+
+/// `v` parsed, if given.
+pub(super) fn parsed<T>(what: &str, v: Option<&str>) -> Result<Option<T>, String>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    v.filter(|v| !v.is_empty())
+        .map(|v| v.parse().map_err(|e| format!("{what}: {e}")))
+        .transpose()
+}
+
+/// `task_status`: what a task did so far, without diffs.
+pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String> {
+    let id = task_of("task_status", a)?;
+    let d = s.get(&id).await.map_err(|e| e.to_string())?;
+    let steps: Vec<String> = d
+        .steps
+        .iter()
+        .map(|st| format!("{} {} — {}", st.index, st.status, one_line(&st.title)))
+        .collect();
+    let attempts: Vec<String> = d
+        .attempts
+        .iter()
+        .map(|at| {
+            format!(
+                "{} {} {} on {}: {}",
+                at.id, at.role, at.status, at.agent, at.pool
+            )
+        })
+        .collect();
+    let findings: Vec<String> = d
+        .findings
+        .iter()
+        .map(|f| one_line(&format!("[{} {}] {}", f.severity, f.status, f.finding)))
+        .collect();
+    let files: Vec<String> = s
+        .changed_files(&id)
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|f| format!("{} +{} -{}", f.path, f.added, f.removed))
+        .collect();
+    let merged = s.merged_into(&d.task).await;
+    let mut view = task_view(&d, &[], merged.as_deref(), time::OffsetDateTime::now_utc());
+    if let Some(o) = view.as_object_mut() {
+        drop(o.insert("changed_files".into(), serde_json::json!(files)));
+        drop(o.insert("steps".into(), serde_json::json!(steps)));
+        drop(o.insert("attempt_list".into(), serde_json::json!(attempts)));
+        drop(o.insert("findings".into(), serde_json::json!(findings)));
+    }
+    Ok(view.to_string())
+}
+
+/// A failed record leaves the action done; the daemon log says so.
+pub(super) fn record(r: Result<(), openchef_engine::service::Error>) {
+    if let Err(e) = r {
+        use std::io::Write as _;
+        // The daemon log is best effort.
+        let _logged = writeln!(std::io::stderr(), "chef: action not recorded: {e}");
+    }
+}
+
+/// Chef decided a request the user settled first (D-068): the user's decision stands,
+/// and Chef's is recorded as superseded, not refused.
+pub(super) async fn superseded(
+    s: &Service,
+    me: &str,
+    tool: &str,
+    id: i64,
+    why: &str,
+) -> Result<String, String> {
+    let a = s.approval(id).await.map_err(|e| e.to_string())?;
+    if !a.chef || a.decided_by != Some(openchef_core::DecidedBy::User) {
+        return Err(format!("request {id} is not pending"));
+    }
+    let note = format!("request {id}: {why}; superseded by the user");
+    record(s.chef_action(&a.task_id, me, tool, &note).await);
+    Ok(format!(
+        "request {id} was already {} by the user; their decision stands",
+        a.status
+    ))
+}
+
+/// `approve` / `deny`: only a pending permission request, never a question.
+pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
+    let why = text_of(tool, "reason", a.reason.as_deref())?;
+    let id = a
+        .request
+        .ok_or_else(|| format!("{tool} needs a request id"))?;
+    let open = openchef_store::ApprovalFilter {
+        pending: true,
+        ..openchef_store::ApprovalFilter::default()
+    };
+    let pending = s.approvals(open).await.map_err(|e| e.to_string())?;
+    let Some(req) = pending.iter().find(|r| r.id == id) else {
+        return superseded(s, me, tool, id, &why).await;
+    };
+    if req.kind == openchef_core::ApprovalKind::Question {
+        return Err(format!("request {id} is a question for the user"));
+    }
+    if !req.chef {
+        return Err(format!("request {id} is the user's to decide"));
+    }
+    // #246: Chef never refuses the user's own task on its own; the user decides.
+    if tool == "deny" && !chef_started(s, &req.task_id).await? {
+        s.hand_over(id).await.map_err(|e| e.to_string())?;
+        record(
+            s.chef_action(
+                &req.task_id,
+                me,
+                tool,
+                &format!("request {id}: handed to the user (their task): {why}"),
+            )
+            .await,
+        );
+        return Ok(format!(
+            "request {id} is on a task the user started: it went to the user to decide"
+        ));
+    }
+    let (status, done) = if tool == "approve" {
+        (openchef_core::ApprovalStatus::Allowed, "allowed")
+    } else {
+        (openchef_core::ApprovalStatus::Denied, "denied")
+    };
+    let decided = s
+        .decide_as(
+            id,
+            status,
+            Some(format!("Chef: {why}")),
+            openchef_core::DecidedBy::Chef,
+        )
+        .await;
+    match decided {
+        Ok(_) => {}
+        Err(e @ openchef_engine::service::Error::Settled { .. }) => {
+            // Not the user's: Chef's own decision, held for the user (D-068), is final.
+            return superseded(s, me, tool, id, &why)
+                .await
+                .map_err(|_| e.to_string());
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    record(
+        s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"))
+            .await,
+    );
+    Ok(format!("request {id} {done}"))
+}
+
+/// Whether Chef started `task` with `start_task`; every other task is the user's (#246).
+pub(super) async fn chef_started(
+    s: &Service,
+    task: &openchef_core::TaskId,
+) -> Result<bool, String> {
+    let d = s.get(task).await.map_err(|e| e.to_string())?;
+    Ok(started_by_chef(&d.chef))
+}
+
+/// Whether these recorded Chef actions include the task's `start_task`.
+pub(super) fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool {
+    actions.iter().any(|c| c.tool == "start_task")
+}
+
+/// `message`, `restart`, `reassign`: an order to a running implementer (R7.C2b).
+pub(super) async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
+    let id = task_of(tool, a)?;
+    let attempt = a
+        .attempt
+        .ok_or_else(|| format!("{tool} needs an attempt"))?;
+    let (order, note) = match tool {
+        "message" => {
+            let text = text_of(tool, "text", a.text.as_deref())?;
+            let why = text_of(tool, "reason", a.reason.as_deref())?;
+            let note = format!("{text} (reason: {why})");
+            (openchef_engine::Order::Message(text), note)
+        }
+        "restart" => {
+            let why = text_of(tool, "reason", a.reason.as_deref())?;
+            (openchef_engine::Order::Restart(why.clone()), why)
+        }
+        _ => {
+            let why = text_of(tool, "reason", a.reason.as_deref())?;
+            let agent = reassign_to(s, &id, attempt, a).await?;
+            let note = format!("to {agent}: {why}");
+            (
+                openchef_engine::Order::Reassign { agent, reason: why },
+                note,
+            )
+        }
+    };
+    s.steer(&id, attempt, order)
+        .await
+        .map_err(|e| e.to_string())?;
+    record(
+        s.chef_action(&id, me, tool, &format!("attempt {attempt}: {note}"))
+            .await,
+    );
+    Ok(format!("attempt {attempt}: {tool} sent"))
+}
+
+/// The agent `reassign` moves the attempt to: the named `agent`, or the router's pick
+/// among `runtime`'s agents (D-069); exactly one of the two.
+pub(super) async fn reassign_to(
+    s: &Service,
+    id: &openchef_core::TaskId,
+    attempt: i64,
+    a: &Args,
+) -> Result<String, String> {
+    match (&a.agent, &a.runtime) {
+        (Some(agent), None) => Ok(agent.clone()),
+        (None, Some(runtime)) => {
+            let runtime: openchef_config::Runtime = runtime.parse().map_err(|e| format!("{e}"))?;
+            s.route_runtime(id, attempt, runtime.as_str())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        _ => Err("reassign needs exactly one of agent or runtime".to_owned()),
+    }
+}
+
+/// `edit_plan`: the planner's validation applies.
+pub(super) async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    let tool = "edit_plan";
+    let (id, why) = (
+        task_of(tool, a)?,
+        text_of(tool, "reason", a.reason.as_deref())?,
+    );
+    let text = a.plan.as_deref().ok_or("edit_plan needs a plan")?;
+    let plan = openchef_engine::plan::parse(None, text)
+        .map_err(|problems| format!("the plan is not valid: {}", problems.join("; ")))?;
+    let steps = s
+        .edit_plan_by_chef(&id, &plan)
+        .await
+        .map_err(|e| e.to_string())?;
+    record(
+        s.chef_action(&id, me, tool, &format!("{} steps: {why}", steps.len()))
+            .await,
+    );
+    Ok(format!("task {id}: plan replaced, {} steps", steps.len()))
+}
+
+/// `add_step` / `remove_step`: one step of a plan awaiting approval, through
+/// `edit_plan`'s consent and validation. A verified step is never removed.
+pub(super) async fn change_step(
+    s: &Service,
+    me: &str,
+    tool: &str,
+    a: &Args,
+) -> Result<String, String> {
+    let (id, why) = (
+        task_of(tool, a)?,
+        text_of(tool, "reason", a.reason.as_deref())?,
+    );
+    let detail = s.get(&id).await.map_err(|e| e.to_string())?;
+    let mut plan = openchef_engine::plan::Plan::from_steps(
+        &openchef_engine::service::title(&detail.task.prompt),
+        &detail.steps,
+    );
+    let note = if tool == "add_step" {
+        let raw = a.step.clone().ok_or("add_step needs a step")?;
+        let step: openchef_engine::plan::PlanStep =
+            serde_json::from_value(raw).map_err(|e| format!("the step is not valid: {e}"))?;
+        let len = plan.steps.len();
+        let at = match a.after {
+            None => len,
+            Some(after) => usize::try_from(after)
+                .ok()
+                .filter(|at| *at <= len)
+                .ok_or_else(|| format!("no step {after} to add after"))?,
+        };
+        let title = step.title.trim().to_owned();
+        plan.steps.insert(at, step);
+        format!("step {} {title:?}", at + 1)
+    } else {
+        let number = a
+            .step
+            .as_ref()
+            .and_then(serde_json::Value::as_i64)
+            .ok_or("remove_step needs a step number")?;
+        let pos = usize::try_from(number)
+            .ok()
+            .and_then(|k| k.checked_sub(1))
+            .filter(|k| *k < plan.steps.len())
+            .ok_or_else(|| format!("no step {number}"))?;
+        if detail
+            .steps
+            .get(pos)
+            .is_some_and(|st| st.verified_commit.is_some())
+        {
+            return Err(format!("step {number} is verified"));
+        }
+        let gone = plan.steps.remove(pos);
+        format!("step {number} {:?}", gone.title)
+    };
+    let steps = s
+        .edit_plan_by_chef(&id, &plan)
+        .await
+        .map_err(|e| e.to_string())?;
+    record(
+        s.chef_action(&id, me, tool, &format!("{note}: {why}"))
+            .await,
+    );
+    Ok(format!("task {id}: {} steps", steps.len()))
+}

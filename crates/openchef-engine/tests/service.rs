@@ -358,6 +358,81 @@ async fn cancel_stops_the_run() {
     stop(&s).await;
 }
 
+/// #288: once a done task's branch is in the user's checkout, the report says so and
+/// no longer suggests `openchef merge`.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_tells_a_merged_task() {
+    use openchef_engine::service::Merge;
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let before = s.report(&t.id).await.unwrap();
+    assert!(
+        matches!(&before.merge, Some(Merge::Branch { command, .. }) if command.contains("openchef merge")),
+        "{:?}",
+        before.merge
+    );
+    s.merge(&t.id).await.unwrap();
+    let after = s.report(&t.id).await.unwrap();
+    let Some(Merge::Merged { branch, into }) = &after.merge else {
+        panic!("not reported as merged: {:?}", after.merge);
+    };
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(Some(branch), done.branch.as_ref());
+    assert_ne!(into.as_str(), "HEAD", "the user is on a branch");
+    let text = after.lines().join("\n");
+    assert!(text.contains("merged: branch"), "{text}");
+    assert!(!text.contains("openchef merge"), "{text}");
+    stop(&s).await;
+}
+
+/// #312: the plan events name who edited and approved the plan, and
+/// `Service::merged_into` tells Chef a done task the user merged.
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_events_name_the_actor_and_a_merge_is_known() {
+    use openchef_engine::plan::Plan;
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([
+        Turn::completed(plan_answer(&[("a", "true")])),
+        Turn::editing("done", write_file),
+    ]);
+    let t = s.pipeline(e.run("edit me"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let p = Plan::from_steps("Edited", &s.get(&t.id).await.unwrap().steps);
+    s.edit_plan(&t.id, &p).await.unwrap();
+    s.edit_plan_by_chef(&t.id, &p).await.unwrap();
+    let notes: Vec<String> = events_of(&s, &t.id, EventKind::Notice)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.message)
+        .collect();
+    assert!(
+        notes.contains(&"plan edited by the user: 1 steps".to_owned())
+            && notes.contains(&"plan edited by Chef: 1 steps".to_owned()),
+        "{notes:?}"
+    );
+    s.approve(&t.id).await.unwrap();
+    let statuses: Vec<String> = events_of(&s, &t.id, EventKind::TaskStatus)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.message)
+        .collect();
+    assert!(
+        statuses.contains(&"plan approved by the user".to_owned()),
+        "{statuses:?}"
+    );
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(s.merged_into(&done).await, None, "not merged yet");
+    s.merge(&t.id).await.unwrap();
+    let into = s.merged_into(&done).await;
+    assert!(into.as_deref().is_some_and(|b| b != "HEAD"), "{into:?}");
+    stop(&s).await;
+}
+
 /// Records the status events a tap receives.
 #[derive(Default)]
 struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);
@@ -395,6 +470,48 @@ async fn a_cancel_reaches_the_tap() {
         "{:?}",
         seen.0.lock().unwrap()
     );
+    stop(&s).await;
+}
+
+/// Records the kinds of events a tap receives.
+#[derive(Default)]
+struct Kinds(std::sync::Mutex<Vec<EventKind>>);
+
+impl Sink for Kinds {
+    fn publish(&self, ev: Event) {
+        self.0.lock().unwrap().push(ev.kind);
+    }
+}
+
+/// #314: a permission request and its decision reach the daemon's taps, so Chef hears
+/// of the requests it must decide (D-046) and of the user's that wait (#172).
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_reach_the_tap() {
+    let e = env().await;
+    let seen = Arc::new(Kinds::default());
+    let tap = Arc::clone(&seen);
+    let s = e.service_deps(|d| d.tap = Some(tap));
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let t = s.run(e.run("hang")).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 1).await;
+    let res = ask(
+        &s,
+        chef_request(&t.id, "cargo test"),
+        CancellationToken::new(),
+    );
+    let r = pending_one(&s, &t.id).await;
+    s.decide(r.id, ApprovalStatus::Allowed, None).await.unwrap();
+    asked(res).await;
+    let kinds = seen.0.lock().unwrap().clone();
+    assert!(
+        kinds.contains(&EventKind::ApprovalRequested)
+            && kinds.contains(&EventKind::ApprovalDecided),
+        "{kinds:?}"
+    );
+    s.cancel(&t.id).await.unwrap();
     stop(&s).await;
 }
 

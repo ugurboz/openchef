@@ -24,8 +24,6 @@ pub struct Candidate {
     pub headroom: f64,
     /// How soon that window resets (use it or lose it); `None` if unknown.
     pub reset_in: Option<Duration>,
-    /// The share of recent attempts on this agent that failed, in `[0, 1]`.
-    pub failure_rate: f64,
     /// Pay-per-use pools rank below subscriptions.
     pub api: bool,
     /// Removed for this attempt (pool exhausted on this step, not admitted, …).
@@ -41,9 +39,6 @@ pub struct Request {
     pub strategy: Strategy,
     /// The step's importance.
     pub importance: Importance,
-    /// Lets a step use a lower tier than its importance permits when no permitted agent
-    /// is available (`--allow-downgrade`). Never implied.
-    pub allow_downgrade: bool,
 }
 
 /// The weighted strategy's running state, by agent. The caller keeps it (and may
@@ -57,8 +52,6 @@ pub struct Decision {
     pub agent: String,
     /// Why, for status and plan approval.
     pub reason: String,
-    /// `allow_downgrade` let a lower tier through.
-    pub downgraded: bool,
 }
 
 /// No agent passed the filters.
@@ -83,8 +76,6 @@ pub const fn allowed_tiers(i: Importance) -> &'static [Tier] {
     }
 }
 
-const ALL_TIERS: &[Tier] = &[Tier::Frontier, Tier::Standard, Tier::Fast];
-
 /// Filters candidates by tier and health and picks one with the strategy.
 ///
 /// # Errors
@@ -95,12 +86,7 @@ pub fn choose(
     cands: &[Candidate],
     counters: &mut Counters,
 ) -> Result<Decision, NoCandidate> {
-    let mut eligible = filter(cands, allowed_tiers(req.importance));
-    let mut downgraded = false;
-    if eligible.is_empty() && req.allow_downgrade {
-        eligible = filter(cands, ALL_TIERS);
-        downgraded = !eligible.is_empty();
-    }
+    let eligible = filter(cands, allowed_tiers(req.importance));
     if eligible.is_empty() {
         let tiers: Vec<&str> = allowed_tiers(req.importance)
             .iter()
@@ -111,21 +97,14 @@ pub fn choose(
             tiers: tiers.join(", "),
         });
     }
-    let mut d = match req.strategy {
+    Ok(match req.strategy {
         Strategy::Ordered => Decision {
             agent: eligible[0].agent.clone(),
             reason: "first available in order".to_owned(),
-            downgraded: false,
         },
         Strategy::Weighted => weighted(&eligible, counters),
         Strategy::Auto => auto(&eligible),
-    };
-    if downgraded {
-        d.downgraded = true;
-        d.reason
-            .push_str(" (downgraded: no agent of an allowed tier was available)");
-    }
-    Ok(d)
+    })
 }
 
 fn filter<'a>(cands: &'a [Candidate], tiers: &[Tier]) -> Vec<&'a Candidate> {
@@ -144,7 +123,6 @@ fn weighted(eligible: &[&Candidate], counters: &mut Counters) -> Decision {
         return Decision {
             agent: eligible[0].agent.clone(),
             reason: "weighted (no weights; first available)".to_owned(),
-            downgraded: false,
         };
     }
     let mut best: Option<(&Candidate, i64)> = None;
@@ -160,7 +138,6 @@ fn weighted(eligible: &[&Candidate], counters: &mut Counters) -> Decision {
         return Decision {
             agent: eligible[0].agent.clone(),
             reason: "weighted".to_owned(),
-            downgraded: false,
         };
     };
     let _previous = counters.insert(pick.agent.clone(), value - total);
@@ -170,7 +147,6 @@ fn weighted(eligible: &[&Candidate], counters: &mut Counters) -> Decision {
             "weighted ({}% target share)",
             100 * i64::from(pick.weight) / total
         ),
-        downgraded: false,
     }
 }
 
@@ -194,7 +170,6 @@ fn auto(eligible: &[&Candidate]) -> Decision {
             100.0 * best.headroom,
             best.health.as_str()
         ),
-        downgraded: false,
     }
 }
 
@@ -210,7 +185,6 @@ fn score(c: &Candidate) -> f64 {
         // Use it or lose it: headroom that resets within the day is worth up to 50 % more.
         s *= 1.0 + 0.5 * (1.0 - reset.as_secs_f64() / DAY.as_secs_f64());
     }
-    s *= 1.0 - 0.8 * c.failure_rate;
     if c.api {
         s *= 0.3;
     }
@@ -239,7 +213,6 @@ mod tests {
             health: Health::Green,
             headroom,
             reset_in: None,
-            failure_rate: 0.0,
             api: false,
             excluded: false,
             weight,
@@ -259,7 +232,6 @@ mod tests {
         Request {
             strategy,
             importance,
-            allow_downgrade: false,
         }
     }
 
@@ -277,10 +249,6 @@ mod tests {
             err.to_string().contains("never silently downgraded"),
             "{err}"
         );
-        let mut down = req(Strategy::Ordered, Importance::High);
-        down.allow_downgrade = true;
-        let d = choose(down, &c, &mut n).unwrap();
-        assert!(d.agent == "haiku" && d.downgraded, "{d:?}");
     }
 
     #[test]
@@ -373,9 +341,7 @@ mod tests {
             "gemini",
             "headroom that resets soon is worth more"
         );
-        c[2].failure_rate = 1.0;
-        assert_eq!(pick(&c), "gpt", "failing agent avoided");
-        c[1].api = true;
-        assert_eq!(pick(&c), "opus", "API pools rank below subscriptions");
+        c[2].api = true;
+        assert_eq!(pick(&c), "gpt", "API pools rank below subscriptions");
     }
 }

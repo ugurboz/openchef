@@ -53,6 +53,8 @@ fn tui_start(
         sandbox,
         continue_last: false,
         agents,
+        // Before the TUI's runtime starts threads.
+        local_offset: time::UtcOffset::current_local_offset().ok(),
     })
 }
 
