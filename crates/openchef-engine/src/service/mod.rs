@@ -1254,7 +1254,8 @@ impl Inner {
         }
         if sandbox && openchef_gitws::is_root(&folder, cfg.user_home.as_deref()) {
             return Err(Error::Invalid(format!(
-                "--sandbox cannot bound {}: a sandbox in a whole home or root folder could                  write everywhere in it",
+                "--sandbox cannot bound {}: a sandbox in a whole home or root folder could \
+                 write everywhere in it",
                 folder.display()
             )));
         }
