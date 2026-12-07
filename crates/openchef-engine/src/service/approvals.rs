@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{Error, Inner, Service};
-use crate::events::{Event, EventKind, Sink as _};
+use crate::events::{Event, EventKind};
 
 /// Settles requests a previous daemon left pending (D-022).
 const RESTART_REASON: &str = "The daemon restarted while this request was waiting; the agent asks again if it still needs it.";
@@ -551,7 +551,7 @@ impl Inner {
         let mut ev = Event::new(&a.task_id, self.now(), kind);
         ev.agent = Some(a.agent.clone());
         ev.approval = Some(a.clone());
-        self.events.publish(ev);
+        self.sink.publish(ev);
     }
 }
 

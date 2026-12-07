@@ -731,7 +731,7 @@ impl Service {
         ev.status = Some("cancelled".to_owned());
         ev.message = Some(why.clone());
         ev.approval = Some(r.approval.clone());
-        self.inner.events.publish(ev);
+        self.inner.sink.publish(ev);
         self.inner.status_event(&t.id, got.status, &why);
         if !driving && got.status.is_terminal() {
             self.inner.events.close_task(&t.id);
@@ -999,7 +999,7 @@ impl Service {
         ev.agent = Some(agent.to_owned());
         ev.status = Some(tool.to_owned());
         ev.message = Some(message.to_owned());
-        self.inner.events.publish(ev);
+        self.inner.sink.publish(ev);
         let row = openchef_store::ChefActionRow {
             at,
             agent: agent.to_owned(),
@@ -1111,7 +1111,7 @@ impl Service {
             })?;
         let mut ev = Event::new(id, self.inner.now(), EventKind::Notice);
         ev.message = Some(format!("plan edited: {} steps", steps.len()));
-        self.inner.events.publish(ev);
+        self.inner.sink.publish(ev);
         Ok(steps)
     }
 
@@ -1439,7 +1439,7 @@ impl Inner {
                 Err(e) => {
                     let mut ev = Event::new(&id, inner.now(), EventKind::Notice);
                     ev.message = Some(format!("run failed: {e}"));
-                    inner.events.publish(ev);
+                    inner.sink.publish(ev);
                     false
                 }
             };
@@ -1459,7 +1459,7 @@ impl Inner {
                 if let Err(e) = inner.approve(&id, "approved by --yes", false).await {
                     let mut ev = Event::new(&id, inner.now(), EventKind::Notice);
                     ev.message = Some(format!("automatic approval failed: {e}"));
-                    inner.events.publish(ev);
+                    inner.sink.publish(ev);
                 }
             } else if t.status.is_active() && ok && !stopped {
                 // A retry or approval landed while this run was still cleaning up: its
@@ -1522,7 +1522,7 @@ impl Inner {
                 Err(e) => {
                     let mut ev = Event::new(&id, inner.now(), EventKind::Notice);
                     ev.message = Some(format!("wake after quota reset failed: {e}"));
-                    inner.events.publish(ev);
+                    inner.sink.publish(ev);
                 }
             }
         }));
