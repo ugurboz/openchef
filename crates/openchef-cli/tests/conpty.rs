@@ -332,3 +332,34 @@ fn a_pasted_burst_and_a_resize() {
     t.send("\x03");
     t.exits_ok();
 }
+
+/// #315: a console writes a key that needs `Shift` or `AltGr` as a piece of its own, a
+/// moment after the keys before it. A pasted line ending in such a key (an upper-case
+/// letter on any layout, `i` on a Turkish Q one) is still one paste with its break.
+#[test]
+fn a_paste_with_shifted_keys_at_line_ends() {
+    let home = configured_home();
+    let _daemon = Daemon(home.path().to_owned());
+    let cwd = tempfile::tempdir().unwrap();
+    let mut t = Term::spawn(home.path(), cwd.path());
+    t.wait_for("talk to Chef, or / for commands");
+    t.wait_for("0 agents");
+
+    t.send("/xq iB\r\nuC\r\nab");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        history(home.path()),
+        Vec::<String>::new(),
+        "the paste submitted nothing"
+    );
+    t.send("\r");
+    wait_for_file(&home.path().join("history"), "/xq");
+    assert_eq!(
+        history(home.path()),
+        ["/xq iB uC ab"],
+        "one line in the input"
+    );
+    t.send("\x03");
+    t.send("\x03");
+    t.exits_ok();
+}

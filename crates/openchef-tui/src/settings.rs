@@ -1,10 +1,10 @@
 //! `/settings` (R7.O6): the office's values in `config.toml` (every pool's session
 //! limit and how Chef works), changed with ←→ and saved into the file in place. The
-//! daemon reads the file when it starts, so a saved value applies after
-//! `openchef daemon stop`.
+//! daemon then reloads the file (#148, D-071); a value it cannot change live applies
+//! after `openchef daemon stop`, and the notice names it.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use openchef_api::ConfigWire;
+use openchef_api::{ConfigWire, ReloadWire};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -12,6 +12,9 @@ use crate::app::{App, Cmd, Modal};
 
 /// The highest reserve `/settings` offers: the configuration refuses half or more.
 const RESERVE_MAX: u32 = 49;
+/// The longest overrule window `/settings` offers: a hold of more than a few seconds
+/// only slows Chef down (D-068).
+const OVERRULE_MAX: u32 = 10;
 /// The label `openchef init` uses too (R7.O5): keep the two the same.
 pub const RESERVE_LABEL: &str = "Chef's reserve — the share of Chef's CLI quota kept for Chef";
 
@@ -26,6 +29,8 @@ enum Row {
     Merge,
     Reserve,
     SpareBelow,
+    /// `[chef] overrule_window` (D-068).
+    Overrule,
     /// Read-only: only `/sandbox` changes it, after a confirmation (D-067).
     Sandbox,
 }
@@ -38,6 +43,7 @@ fn rows(c: &ConfigWire) -> Vec<Row> {
         Row::Merge,
         Row::Reserve,
         Row::SpareBelow,
+        Row::Overrule,
         Row::Sandbox,
     ]);
     rows
@@ -77,6 +83,12 @@ fn shown(c: &ConfigWire, row: Row) -> (String, String) {
             "Workers ease off Chef's CLI below".into(),
             format!("{} % left", c.spare_below_percent),
         ),
+        Row::Overrule => ("Time to stop what Chef allows".into(), {
+            match c.overrule_window {
+                0 => "off".into(),
+                s => format!("{s} s"),
+            }
+        }),
         Row::Sandbox => (
             "New tasks run in".into(),
             format!(
@@ -106,6 +118,7 @@ fn change(c: &mut ConfigWire, row: Row, forward: bool) {
         }
         Row::Reserve => c.reserve_percent = stepped(c.reserve_percent, step, RESERVE_MAX),
         Row::SpareBelow => c.spare_below_percent = stepped(c.spare_below_percent, 5 * step, 100),
+        Row::Overrule => c.overrule_window = stepped(c.overrule_window, step, OVERRULE_MAX),
     }
 }
 
@@ -126,6 +139,25 @@ impl App {
             *values = Some(Box::new(c));
         }
         Vec::new()
+    }
+
+    /// The save landed in `config.toml`; the notice says what the reload applied.
+    pub(crate) fn config_saved(
+        &mut self,
+        c: ConfigWire,
+        reload: Result<ReloadWire, String>,
+    ) -> Vec<Cmd> {
+        self.notice = Some(match reload {
+            Ok(r) if r.restart.is_empty() => "settings: saved and applied".into(),
+            Ok(r) => format!(
+                "settings: saved · {} apply after openchef daemon stop",
+                r.restart.join(", ")
+            ),
+            Err(e) => format!(
+                "settings: saved to config.toml, not applied ({e}) · apply after openchef daemon stop"
+            ),
+        });
+        self.got_config(c)
     }
 
     #[allow(
@@ -153,9 +185,7 @@ impl App {
             KeyCode::Enter if here == Row::Sandbox => return self.open_sandbox(),
             // `s` too: some terminals keep ctrl+s for themselves (R6.6).
             KeyCode::Enter | KeyCode::Char('s') => {
-                self.notice = Some(
-                    "settings: saved to config.toml · apply after openchef daemon stop".into(),
-                );
+                self.notice = Some("settings: saving…".into());
                 let cmd = Cmd::SetConfig(c.clone());
                 self.modal = Some(Modal::Settings {
                     values: Some(c),
@@ -223,10 +253,6 @@ pub fn lines(c: Option<&ConfigWire>, row: usize) -> Vec<Line<'static>> {
     out.push(Line::raw(""));
     out.push(Line::styled(
         "   ↑↓ row · ←→ change · enter save · esc close",
-        dim(),
-    ));
-    out.push(Line::styled(
-        "   saved values apply after: openchef daemon stop",
         dim(),
     ));
     out

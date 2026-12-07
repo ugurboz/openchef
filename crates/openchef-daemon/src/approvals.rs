@@ -56,11 +56,16 @@ impl Attached {
     }
 }
 
-/// How long the user may stop what Chef allows on a task (D-068): `seconds` on the
-/// host while a client shows its folder. A sandboxed task's decisions are final, and an
-/// unattended task has nobody to hold them for.
-pub(crate) fn overrule_window(attached: Attached, seconds: u32) -> OverruleWindow {
+/// How long the user may stop what Chef allows on a task (D-068): `seconds()` on the
+/// host while a client shows its folder, read per request so `config/reload` applies it
+/// (#148). A sandboxed task's decisions are final, and an unattended task has nobody to
+/// hold them for.
+pub(crate) fn overrule_window(
+    attached: Attached,
+    seconds: impl Fn() -> u32 + Send + Sync + 'static,
+) -> OverruleWindow {
     Arc::new(move |t: &Task| {
+        let seconds = seconds();
         let held = seconds > 0
             && t.backend != Backend::Sandbox
             && !t.unattended
@@ -529,12 +534,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_s, task) = running(dir.path()).await;
         let attached = Attached::default();
-        let window = overrule_window(attached.clone(), 2);
+        let seconds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(2));
+        let window = overrule_window(attached.clone(), {
+            let seconds = std::sync::Arc::clone(&seconds);
+            move || seconds.load(std::sync::atomic::Ordering::Relaxed)
+        });
         assert_eq!(window(&task), Duration::ZERO, "no client shows the folder");
         attached.attach(7, dir.path().join("elsewhere"));
         assert_eq!(window(&task), Duration::ZERO, "a client of another folder");
         attached.attach(8, task.repo_root.clone());
         assert_eq!(window(&task), Duration::from_secs(2), "a client shows it");
+        seconds.store(4, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            window(&task),
+            Duration::from_secs(4),
+            "a reloaded window applies to the next request (#148)"
+        );
         let sandboxed = Task {
             backend: openchef_core::Backend::Sandbox,
             ..task.clone()
@@ -546,7 +561,7 @@ mod tests {
         };
         assert_eq!(window(&unattended), Duration::ZERO, "an unattended task");
         assert_eq!(
-            overrule_window(attached.clone(), 0)(&task),
+            overrule_window(attached.clone(), || 0)(&task),
             Duration::ZERO,
             "the window is off"
         );

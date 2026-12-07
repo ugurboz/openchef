@@ -189,7 +189,9 @@ pub fn happening(ev: &openchef_engine::Event, offset: time::UtcOffset) -> Option
             ev.agent.as_deref().unwrap_or("an agent"),
             crate::transcript::asked(ev, msg)
         ),
-        EventKind::ApprovalDecided => format!(" decided: {}", crate::transcript::decided(ev, msg)),
+        EventKind::ApprovalDecided => {
+            format!(" decided: {}", crate::transcript::decided(ev, msg))
+        }
         EventKind::TaskStatus => match status {
             "waiting_quota" => format!(" waiting for quota: {msg}"),
             "done" => " done".to_owned(),
