@@ -975,6 +975,8 @@ pub struct Start {
     pub sandbox: bool,
     /// `openchef --continue`: reopen the folder's last conversation (R7.O4).
     pub continue_last: bool,
+    /// The agents in `config.toml`, for `/agent` (#318).
+    pub agents: Vec<String>,
 }
 
 /// Opens the TUI on this terminal until the user quits, set up from `start`.
@@ -1017,6 +1019,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
             },
             notice: legacy.then(|| LEGACY_CONSOLE.to_owned()),
             sandbox: start.sandbox,
+            agent_names: start.agents,
             chat: crate::chat::Chat {
                 continue_last: start.continue_last,
                 ..crate::chat::Chat::default()

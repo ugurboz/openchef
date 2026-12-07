@@ -441,6 +441,8 @@ pub struct App {
     pub chat: crate::chat::Chat,
     /// The time now, set by the runtime before each update; countdowns use it.
     pub now: Option<time::OffsetDateTime>,
+    /// The configured agents, which `/agent` accepts (#318); empty accepts any name.
+    pub agent_names: Vec<String>,
     /// Ticks since start: the quota refresh period and the stage tree's pulse.
     pub ticks: u64,
     /// The pools' quota, for the right column.
@@ -528,6 +530,7 @@ impl Default for App {
             board: false,
             chat: crate::chat::Chat::default(),
             now: None,
+            agent_names: Vec::new(),
             ticks: 0,
             quota: None,
             chef: None,
