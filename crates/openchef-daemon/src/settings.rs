@@ -147,6 +147,7 @@ fn config_wire(cfg: &Config) -> ConfigWire {
         spare_below_percent: percent(cfg.chef.spare_below),
         auto_start: cfg.chef.auto_start,
         merge: cfg.chef.merge.as_str().to_owned(),
+        overrule_window: cfg.chef.overrule_window,
         sandbox: cfg.sandbox.default,
     }
 }
@@ -186,6 +187,13 @@ fn config_changes(
     }
     if w.merge != chef.merge.as_str() {
         changes.push(("chef".into(), "merge", toml::Value::String(w.merge.clone())));
+    }
+    if w.overrule_window != chef.overrule_window {
+        changes.push((
+            "chef".into(),
+            "overrule_window",
+            toml::Value::Integer(i64::from(w.overrule_window)),
+        ));
     }
     if w.sandbox != cfg.sandbox.default {
         changes.push(("sandbox".into(), "default", toml::Value::Boolean(w.sandbox)));
@@ -492,6 +500,7 @@ mod tests {
         w.reserve_percent = 25;
         w.merge = "ask".into();
         w.sandbox = true;
+        w.overrule_window = 5;
         let saved = save_config(&path, &w).unwrap();
         assert_eq!(saved, w);
         let text = std::fs::read_to_string(&path).unwrap();
@@ -504,6 +513,7 @@ mod tests {
         assert_eq!(cfg.pools["p"].max_concurrent, 3);
         assert_eq!(cfg.chef.merge.as_str(), "ask");
         assert!(cfg.sandbox.default, "[sandbox] default is written");
+        assert_eq!(cfg.chef.overrule_window, 5, "D-068's window is written");
     }
 
     #[test]

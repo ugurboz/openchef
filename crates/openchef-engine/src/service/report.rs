@@ -279,6 +279,14 @@ pub enum Merge {
         /// `openchef merge <task>`.
         command: String,
     },
+    /// A git task whose branch is already in the user's checkout (#288): merged by
+    /// Chef, `openchef merge` or git.
+    Merged {
+        /// The task's branch.
+        branch: String,
+        /// The branch it is in; `HEAD` on a detached checkout.
+        into: String,
+    },
     /// A folder task (D-049): the work is in the folder already.
     InPlace {
         /// The folder.
@@ -937,6 +945,9 @@ impl Report {
         match m {
             Merge::Branch { branch, command } => {
                 out.push(format!("  {command}   (branch {branch})"));
+            }
+            Merge::Merged { branch, into } => {
+                out.push(format!("  merged: branch {branch} is in {into}"));
             }
             Merge::InPlace { folder, undo } => {
                 out.push(format!("  the work is already in {folder}"));

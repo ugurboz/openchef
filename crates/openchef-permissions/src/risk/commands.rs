@@ -750,6 +750,158 @@ static PWD: Spec = Spec {
     single_dash_long: false,
 };
 
+/// The read-only cmdlets (D-072): PowerShell parameters take one dash, and the
+/// splitter gives them in lower case.
+static GET_CONTENT: Spec = Spec {
+    long: &[
+        ("path", Read),
+        ("literalpath", Read),
+        ("erroraction", T),
+        ("ea", T),
+        ("raw", N),
+        ("totalcount", T),
+        ("head", T),
+        ("first", T),
+        ("tail", T),
+        ("last", T),
+        ("encoding", T),
+        ("readcount", T),
+        ("delimiter", T),
+    ],
+    short: &[],
+    words: Words::Read,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
+static GET_CHILDITEM: Spec = Spec {
+    long: &[
+        ("path", Read),
+        ("literalpath", Read),
+        ("erroraction", T),
+        ("ea", T),
+        ("filter", T),
+        ("include", T),
+        ("exclude", T),
+        ("recurse", N),
+        ("depth", T),
+        ("force", N),
+        ("name", N),
+        ("file", N),
+        ("directory", N),
+        ("hidden", N),
+    ],
+    short: &[],
+    words: Words::Read,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
+static SELECT_STRING: Spec = Spec {
+    long: &[
+        ("path", Read),
+        ("literalpath", Read),
+        ("erroraction", T),
+        ("ea", T),
+        ("pattern", T),
+        ("simplematch", N),
+        ("casesensitive", N),
+        ("context", T),
+        ("list", N),
+        ("notmatch", N),
+        ("quiet", N),
+        ("allmatches", N),
+        ("encoding", T),
+        ("include", T),
+        ("exclude", T),
+        ("raw", N),
+    ],
+    short: &[],
+    words: Words::Search,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
+static TEST_PATH: Spec = Spec {
+    long: &[
+        ("path", Read),
+        ("literalpath", Read),
+        ("erroraction", T),
+        ("ea", T),
+        ("pathtype", T),
+        ("isvalid", N),
+        ("filter", T),
+        ("include", T),
+        ("exclude", T),
+    ],
+    short: &[],
+    words: Words::Read,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
+static RESOLVE_PATH: Spec = Spec {
+    long: &[
+        ("path", Read),
+        ("literalpath", Read),
+        ("erroraction", T),
+        ("ea", T),
+        ("relative", N),
+    ],
+    short: &[],
+    words: Words::Read,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
+static GET_LOCATION: Spec = Spec {
+    long: &[],
+    short: &[],
+    words: Words::None,
+    dashdash: DashDash::Refuse,
+    single_dash_long: true,
+};
+
+static WRITE_OUTPUT: Spec = Spec {
+    long: &[("noenumerate", N)],
+    short: &[],
+    words: Words::Text,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
+/// Select-Object, Measure-Object and Sort-Object: they shape what the pipeline hands
+/// them and name no file.
+static PIPELINE_SHAPERS: Spec = Spec {
+    long: &[
+        ("first", T),
+        ("last", T),
+        ("skip", T),
+        ("skiplast", T),
+        ("unique", N),
+        ("index", T),
+        ("property", T),
+        ("expandproperty", T),
+        ("excludeproperty", T),
+        ("line", N),
+        ("word", N),
+        ("character", N),
+        ("sum", N),
+        ("average", N),
+        ("maximum", N),
+        ("minimum", N),
+        ("ignorewhitespace", N),
+        ("descending", N),
+        ("top", T),
+        ("bottom", T),
+        ("casesensitive", N),
+    ],
+    short: &[],
+    words: Words::Text,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
 /// The table for `program` after its subcommand `sub` (the first word), if the command
 /// is one of the built-in routine ones.
 pub(super) fn spec(program: &str, sub: Option<&str>) -> Option<&'static Spec> {
@@ -778,6 +930,14 @@ pub(super) fn spec(program: &str, sub: Option<&str>) -> Option<&'static Spec> {
         ("mv", _) => &MV,
         ("rm", _) => &RM,
         ("pwd", _) => &PWD,
+        ("Get-Content", _) => &GET_CONTENT,
+        ("Get-ChildItem", _) => &GET_CHILDITEM,
+        ("Select-String", _) => &SELECT_STRING,
+        ("Test-Path", _) => &TEST_PATH,
+        ("Resolve-Path", _) => &RESOLVE_PATH,
+        ("Get-Location", _) => &GET_LOCATION,
+        ("Write-Output", _) => &WRITE_OUTPUT,
+        ("Select-Object" | "Measure-Object" | "Sort-Object", _) => &PIPELINE_SHAPERS,
         _ => return None,
     };
     Some(spec)

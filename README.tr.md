@@ -20,6 +20,7 @@
   <img src="https://img.shields.io/badge/durum-geli%C5%9Ftiriliyor-e3b55b" alt="Durum: geliştiriliyor">
   <img src="https://img.shields.io/badge/rust-1.100-8d877d" alt="Rust 1.100">
   <a href="#katkıda-bulun"><img src="https://img.shields.io/badge/PR-a%C3%A7%C4%B1k-8fb573" alt="PR'lara açık"></a>
+  <a href="https://github.com/ugurboz/openchef/discussions"><img src="https://img.shields.io/badge/tart%C4%B1%C5%9Fmalar-kat%C4%B1l-8fb573" alt="Tartışmalar"></a>
 </p>
 
 <p align="center">
@@ -200,8 +201,10 @@ OpenChef açık geliştiriliyor ve **yardımına çok seviniriz**; Rust bilsen d
 
 ## Destek
 
-- **Hatalar ve özellik istekleri:** [GitHub Issues](https://github.com/ugurboz/openchef/issues).
-- **Sorular, destek ya da herkese açık yazmak istemediğin bir güvenlik sorunu:**
+- **Sorular, fikirler ve yaptıklarını göstermek:** [GitHub Discussions](https://github.com/ugurboz/openchef/discussions)
+  ([buradan başla](https://github.com/ugurboz/openchef/discussions/336)); Türkçe yazabilirsin.
+- **Hatalar:** [GitHub Issues](https://github.com/ugurboz/openchef/issues).
+- **Güvenlik sorunu ya da herkese açık yazmak istemediğin bir şey:**
   **iletisim.ugurboz@gmail.com** adresine yaz.
 
 ## Güvenlik notları

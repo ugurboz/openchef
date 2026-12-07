@@ -20,6 +20,7 @@
   <img src="https://img.shields.io/badge/status-work%20in%20progress-e3b55b" alt="Status: work in progress">
   <img src="https://img.shields.io/badge/rust-1.100-8d877d" alt="Rust 1.100">
   <a href="#contributing"><img src="https://img.shields.io/badge/PRs-welcome-8fb573" alt="PRs welcome"></a>
+  <a href="https://github.com/ugurboz/openchef/discussions"><img src="https://img.shields.io/badge/discussions-join-8fb573" alt="Discussions"></a>
 </p>
 
 <p align="center">
@@ -201,8 +202,10 @@ not.
 
 ## Support
 
-- **Bugs and feature requests:** [GitHub Issues](https://github.com/ugurboz/openchef/issues).
-- **Questions, support, or a security issue you would rather not post in public:**
+- **Questions, ideas and showing what you built:** [GitHub Discussions](https://github.com/ugurboz/openchef/discussions)
+  ([start here](https://github.com/ugurboz/openchef/discussions/336)).
+- **Bugs:** [GitHub Issues](https://github.com/ugurboz/openchef/issues).
+- **A security issue or anything you would rather not post in public:**
   write to **iletisim.ugurboz@gmail.com**.
 
 ## Safety notes
