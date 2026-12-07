@@ -43,7 +43,9 @@ impl QuotaSource for Quota {
 
 /// The engine's router once quota is tracked.
 pub(crate) struct QuotaRouter {
-    cfg: Config,
+    /// The configuration in force; `config/reload` replaces it (D-071). A small leaf
+    /// value (a pointer), cloned out and never held across `.await` (D-030).
+    cfg: Mutex<Arc<Config>>,
     /// Config order.
     agents: Vec<Agent>,
     quota: Arc<dyn QuotaSource>,
@@ -84,7 +86,7 @@ impl QuotaRouter {
     pub(crate) fn new(cfg: &Config, quota: Arc<dyn QuotaSource>) -> Self {
         Self {
             agents: agents(cfg),
-            cfg: cfg.clone(),
+            cfg: Mutex::new(Arc::new(cfg.clone())),
             quota,
             counters: Mutex::new(Counters::new()),
             review_counters: Mutex::new(Counters::new()),
@@ -154,7 +156,8 @@ impl QuotaRouter {
             .unwrap_or_else(PoisonError::into_inner)
             .as_deref()
             == Some(pool);
-        let (spare, reserve) = (self.cfg.chef.spare_below, self.cfg.chef.reserve);
+        let cfg = self.config();
+        let (spare, reserve) = (cfg.chef.spare_below, cfg.chef.reserve);
         if !chefs || spare <= reserve {
             return 1.0;
         }
@@ -164,7 +167,7 @@ impl QuotaRouter {
 
     /// `pool`'s `max_concurrent`.
     pub(crate) fn capacity(&self, pool: &str) -> u32 {
-        self.cfg
+        self.config()
             .pools
             .get(pool)
             .map_or(openchef_config::DEFAULT_MAX_CONCURRENT, |p| {
@@ -186,7 +189,7 @@ impl QuotaRouter {
             .chef_pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        (chef.as_deref() == Some(pool)).then_some(self.cfg.chef.reserve)
+        (chef.as_deref() == Some(pool)).then_some(self.config().chef.reserve)
     }
 
     /// How much room Chef's `pool` has left: its health and the tightest window's free
@@ -202,6 +205,17 @@ impl QuotaRouter {
             headroom(&state, now).0
         };
         (health, free)
+    }
+
+    /// The configuration in force.
+    pub(crate) fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.cfg.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Replaces the configuration in force (`config/reload`): the next routing decision
+    /// uses it; running attempts keep their slots.
+    pub(crate) fn set_config(&self, cfg: Config) {
+        *self.cfg.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(cfg);
     }
 
     /// The pins in force.
@@ -223,7 +237,8 @@ impl QuotaRouter {
         a: &Agent,
         models: &openchef_config::Models,
     ) -> Option<openchef_config::Column> {
-        let pool = self.cfg.pools.get(&a.pool)?;
+        let cfg = self.config();
+        let pool = cfg.pools.get(&a.pool)?;
         Some(openchef_config::column(
             models.profile.unwrap_or(pool.effort_profile),
             pool.plan_tier,
@@ -399,7 +414,7 @@ impl QuotaRouter {
                         .and_then(|p| p.model.as_deref())
                         .is_none_or(|m| a.model.as_deref() == Some(m));
                     let tier_ok = self
-                        .cfg
+                        .config()
                         .agents
                         .get(&a.name)
                         .is_some_and(|c| allowed.contains(&c.tier));
@@ -414,7 +429,7 @@ impl QuotaRouter {
                     });
                     continue;
                 };
-                let plan = self.cfg.pools.get(&a.pool).and_then(|p| p.plan_tier);
+                let plan = self.config().pools.get(&a.pool).and_then(|p| p.plan_tier);
                 let effort = resolve_effort(EffortInput {
                     importance,
                     profile,
@@ -460,7 +475,7 @@ impl QuotaRouter {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_deref()
                 == Some(a.pool.as_str())
-            && headroom(&state, now).0 <= self.cfg.chef.reserve;
+            && headroom(&state, now).0 <= self.config().chef.reserve;
         // Chef is never refused for capacity: it must always be able to work (D-062).
         let (busy, cap) = (self.busy(&a.pool), self.capacity(&a.pool));
         let full = !for_chef && busy >= cap;
@@ -477,12 +492,12 @@ impl QuotaRouter {
             }
         };
         let (free, reset_in) = headroom(&state, now);
-        let phase = self.cfg.routing.get(&Phase::Implement);
+        let cfg = self.config();
+        let phase = cfg.routing.get(&Phase::Implement);
         let cand = Candidate {
             agent: a.name.clone(),
             pool: a.pool.clone(),
-            tier: self
-                .cfg
+            tier: cfg
                 .agents
                 .get(&a.name)
                 .map_or(openchef_core::Tier::Standard, |c| c.tier),
@@ -490,8 +505,7 @@ impl QuotaRouter {
             headroom: free,
             reset_in,
             failure_rate: 0.0,
-            api: self
-                .cfg
+            api: cfg
                 .pools
                 .get(&a.pool)
                 .is_some_and(|p| p.billing == Billing::Api),
@@ -518,7 +532,8 @@ impl QuotaRouter {
 
     /// The chosen agent's effort for its pool now (§7.4).
     fn effort(&self, a: &Agent, importance: Importance, view: &View, now: OffsetDateTime) -> Agent {
-        let Some(pool) = self.cfg.pools.get(&a.pool) else {
+        let cfg = self.config();
+        let Some(pool) = cfg.pools.get(&a.pool) else {
             return a.clone();
         };
         let state = view.state(&a.pool, now);
@@ -620,7 +635,7 @@ impl QuotaRouter {
             }
         } else {
             let strategy = models.strategy.unwrap_or_else(|| {
-                self.cfg
+                self.config()
                     .routing
                     .get(&Phase::Implement)
                     .map_or(Strategy::Auto, |p| p.strategy)
@@ -698,7 +713,7 @@ impl Router for QuotaRouter {
     }
 
     fn pressure(&self, pool: &str) -> Option<String> {
-        let profile = self.cfg.pools.get(pool)?.effort_profile;
+        let profile = self.config().pools.get(pool)?.effort_profile;
         if profile != openchef_config::EffortProfile::Auto {
             return None;
         }
@@ -723,7 +738,7 @@ impl Router for QuotaRouter {
             refused.extend(r);
         }
         let strategy = self
-            .cfg
+            .config()
             .routing
             .get(&Phase::Review)
             .map_or(Strategy::Auto, |p| p.strategy);
@@ -1324,6 +1339,50 @@ mod tests {
         // Chef's session counts on its pool.
         r.set_chef_pool(Some(first.pool.clone()));
         assert!(worker().is_err(), "Chef's session fills the last slot");
+    }
+
+    /// D-071: a reloaded configuration applies to the next routing decision: a raised
+    /// `max_concurrent` takes another worker and a higher `spare_below` spares Chef's
+    /// pool sooner; the running attempt keeps its slot.
+    #[test]
+    fn a_reloaded_config_applies_to_the_next_decision() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.55, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let task: TaskId = "aaaaaaaaaa".parse().unwrap();
+        let first = route(&r, Importance::Normal, None, &[]).unwrap();
+        r.attempt_started(&task, 1, &first.name);
+        let mut more = cfg.clone();
+        for p in more.pools.values_mut() {
+            p.max_concurrent = 2;
+        }
+        let cfg = more.clone();
+        r.set_config(more);
+        assert_eq!(r.busy(&first.pool), 1, "the running attempt keeps its slot");
+        assert_eq!(r.capacity(&first.pool), 2);
+        assert_eq!(
+            route(&r, Importance::Normal, None, &[]).unwrap().pool,
+            first.pool,
+            "the raised limit takes another worker"
+        );
+
+        r.set_chef_pool(Some("claude-max".into()));
+        assert!(
+            (r.spare_factor("claude-max") - 1.0).abs() < 1e-9,
+            "45 % left, spare_below 40 %: not yet"
+        );
+        let mut sooner = cfg;
+        sooner.chef.spare_below = 0.6;
+        r.set_config(sooner);
+        assert!(
+            (r.spare_factor("claude-max") - 0.625).abs() < 1e-9,
+            "45 % left, spare_below 60 %: (45 - 20) / (60 - 20)"
+        );
     }
 
     /// #245: a task that ends frees the slots of its attempts, also those whose

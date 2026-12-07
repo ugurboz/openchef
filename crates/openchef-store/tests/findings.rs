@@ -16,21 +16,20 @@ async fn open() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-#[tokio::test]
-async fn findings_record_settle_and_list() {
-    let (dir, db) = open().await;
-    let now = datetime!(2026-11-28 10:00 UTC);
-    let id = TaskId::generate().unwrap();
-    let task = Task {
+/// A planning pipeline task in `dir`, created at `now`.
+fn pipeline_task(id: &TaskId, dir: &std::path::Path, now: time::OffsetDateTime) -> Task {
+    Task {
         id: id.clone(),
         kind: Kind::Pipeline,
         status: TaskStatus::Planning,
         prompt: "p".into(),
-        repo_root: dir.path().to_path_buf(),
+        repo_root: dir.to_path_buf(),
         base_commit: None,
         mode: Mode::Isolated,
         backend: openchef_core::Backend::Local,
         importance: Importance::Normal,
+        plan_approved_by_user: false,
+        verify: None,
         agent_pin: None,
         unattended: false,
         workspace: openchef_core::Workspace::Git,
@@ -41,8 +40,17 @@ async fn findings_record_settle_and_list() {
         reason: None,
         created_at: now,
         updated_at: now,
-    };
-    db.create_task(task, Vec::new()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn findings_record_settle_and_list() {
+    let (dir, db) = open().await;
+    let now = datetime!(2026-11-28 10:00 UTC);
+    let id = TaskId::generate().unwrap();
+    db.create_task(pipeline_task(&id, dir.path(), now), Vec::new())
+        .await
+        .unwrap();
     let row = |f: &str, severity: &str, status: &str| FindingRow {
         id: 0,
         task_id: id.clone(),
@@ -136,6 +144,8 @@ async fn debate_budget_is_spent_up_to_its_limit() {
         mode: Mode::Isolated,
         backend: openchef_core::Backend::Local,
         importance: Importance::Normal,
+        plan_approved_by_user: false,
+        verify: None,
         agent_pin: None,
         unattended: false,
         workspace: openchef_core::Workspace::Git,
@@ -215,6 +225,8 @@ async fn reviewing(db: &Store, dir: &std::path::Path, steps: u32) -> TaskId {
         mode: Mode::Isolated,
         backend: openchef_core::Backend::Local,
         importance: Importance::High,
+        plan_approved_by_user: false,
+        verify: None,
         agent_pin: None,
         unattended: false,
         workspace: openchef_core::Workspace::Git,

@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Client, Error};
 
-/// Says something to Chef: [`ChatSendParams`] → [`ChatSent`].
+/// Says something to Chef: [`ChatSendParams`], with the user's [`ChatChoices`] on the
+/// same object → [`ChatSent`].
 pub const METHOD_CHAT_SEND: &str = "chat/send";
 /// A folder's conversations: [`ChatListParams`] → [`ConversationsWire`].
 pub const METHOD_CHAT_LIST: &str = "chat/list";
@@ -37,6 +38,29 @@ pub struct ChatSendParams {
     pub conversation: Option<i64>,
     /// What the user says.
     pub text: String,
+}
+
+/// The user's current choices, sent on the same `chat/send` object as
+/// [`ChatSendParams`] (#147, D-070): Chef uses them for the work it starts in that
+/// conversation, as `/run` would. None set leaves the choice to Chef.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatChoices {
+    /// The agent pinned for that work; none lets Chef or the router choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The workspace mode of pipelines Chef starts (`isolated`, `team`; §8.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The importance floor (`low`, `normal`, `high`, `critical`; §7.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importance: Option<String>,
+    /// Overrides the repository's default permission mode.
+    #[serde(
+        rename = "permissionMode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission_mode: Option<String>,
 }
 
 /// `chat/send`'s result.
@@ -134,6 +158,28 @@ impl Client {
     /// When the call fails.
     pub async fn chat_send(&self, params: &ChatSendParams) -> Result<ChatSent, Error> {
         self.call(METHOD_CHAT_SEND, params).await
+    }
+
+    /// Says `params.text` to Chef with the user's current `choices` for the work Chef
+    /// starts in the conversation (#147).
+    ///
+    /// # Errors
+    ///
+    /// When the call fails, or a choice is not in its vocabulary.
+    pub async fn chat_send_choosing(
+        &self,
+        params: &ChatSendParams,
+        choices: &ChatChoices,
+    ) -> Result<ChatSent, Error> {
+        /// One object on the wire: the message and the choices side by side.
+        #[derive(Serialize)]
+        struct Both<'a> {
+            #[serde(flatten)]
+            params: &'a ChatSendParams,
+            #[serde(flatten)]
+            choices: &'a ChatChoices,
+        }
+        self.call(METHOD_CHAT_SEND, Both { params, choices }).await
     }
 
     /// A folder's conversations.

@@ -74,7 +74,8 @@ pub(crate) fn recommend_sandbox(err: &mut dyn Write, args: &RunArgs) -> anyhow::
 }
 
 /// What `recommend_sandbox` prints.
-pub(crate) const SANDBOX_HINT: &str = "hint: add --sandbox to unattended work:      the agents then cannot write outside the worktree or read your private files";
+pub(crate) const SANDBOX_HINT: &str = "hint: add --sandbox to unattended work: the agents then \
+    cannot write outside the worktree or read your private files";
 
 pub(crate) fn run(
     out: &mut dyn Write,
@@ -687,6 +688,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// #303: the hint is one sentence, without a run of spaces in it.
+    #[test]
+    fn sandbox_hint_has_single_spaces() {
+        assert!(!SANDBOX_HINT.contains("  "), "{SANDBOX_HINT}");
+    }
 
     /// The TUI starts a daemon that is not running only when it opens: a daemon gone
     /// later (`openchef daemon stop`) stays stopped, and the TUI says so.

@@ -7,11 +7,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use openchef_api::{
-    ChatGetParams, ChatListParams, ChatSendParams, ChatSent, ChatWatchEnded, ChatWire,
+    ChatChoices, ChatGetParams, ChatListParams, ChatSendParams, ChatSent, ChatWatchEnded, ChatWire,
     ConversationWire, ConversationsWire, DEFAULT_MESSAGES, METHOD_CHAT_GET, METHOD_CHAT_LIST,
     METHOD_CHAT_SEND, METHOD_CHAT_UNWATCH, METHOD_CHAT_WATCH, MessageWire, NOTIFY_CHAT_MESSAGE,
     NOTIFY_CHAT_WATCH_ENDED,
 };
+use openchef_core::{Importance, Mode, PermissionMode};
 use openchef_engine::service::Service;
 use openchef_runtime::BoxFuture;
 use openchef_runtime::linerpc::RpcError;
@@ -22,7 +23,7 @@ use time::format_description::well_known::Rfc3339;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use crate::tasks::{decode, decode_required, encode, rpc_err};
+use crate::tasks::{decode, decode_required, encode, parse_opt, rpc_err};
 use crate::{Conn, Method};
 
 /// How many new messages a slow viewer may miss before its watch ends (it is told,
@@ -40,6 +41,49 @@ pub struct Said {
     pub folder: String,
     /// What the user said.
     pub text: String,
+    /// The user's choices it came with.
+    pub choices: Choices,
+}
+
+/// The user's choices for the work Chef starts in a conversation (#147, D-070), as
+/// `/run` takes them; none set leaves each to Chef.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choices {
+    /// The agent pinned.
+    pub agent: Option<String>,
+    /// The workspace mode of the pipelines Chef starts.
+    pub mode: Option<Mode>,
+    /// The importance floor.
+    pub importance: Option<Importance>,
+    /// The permission mode, over the repository's default.
+    pub permissions: Option<PermissionMode>,
+}
+
+impl Choices {
+    /// The choices from the wire, each checked against its vocabulary.
+    fn from_wire(c: ChatChoices) -> Result<Self, RpcError> {
+        Ok(Self {
+            agent: c.agent.filter(|a| !a.is_empty()),
+            mode: parse_opt(c.mode.as_deref())?,
+            importance: parse_opt(c.importance.as_deref())?,
+            permissions: parse_opt(c.permission_mode.as_deref())?,
+        })
+    }
+
+    /// The choices set, as `agent opus, mode team`; empty when none is.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        [
+            ("agent", self.agent.as_deref()),
+            ("mode", self.mode.map(Mode::as_str)),
+            ("importance", self.importance.map(Importance::as_str)),
+            ("permissions", self.permissions.map(PermissionMode::as_str)),
+        ]
+        .iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{k} {v}")))
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
 }
 
 /// Hands what the user said to Chef (the daemon wires Chef's actor).
@@ -62,6 +106,9 @@ struct Watches {
 pub struct Chat {
     service: Service,
     live: broadcast::Sender<MessageWire>,
+    /// The user's latest choices per conversation, for Chef's `start_task` (D-070). A
+    /// small leaf value, never held across `.await` (D-030).
+    choices: Arc<Mutex<HashMap<i64, Choices>>>,
 }
 
 impl Chat {
@@ -69,7 +116,34 @@ impl Chat {
     #[must_use]
     pub fn new(service: Service) -> Self {
         let (live, _) = broadcast::channel(LIVE_BUFFER);
-        Self { service, live }
+        Self {
+            service,
+            live,
+            choices: Arc::default(),
+        }
+    }
+
+    /// The user's latest choices in `conversation` (D-070).
+    #[must_use]
+    pub fn choices(&self, conversation: i64) -> Choices {
+        self.chosen()
+            .get(&conversation)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Keeps `choices` as the user's latest in `conversation`; none set forgets them.
+    fn chose(&self, conversation: i64, choices: Choices) {
+        let mut chosen = self.chosen();
+        if choices == Choices::default() {
+            drop(chosen.remove(&conversation));
+        } else {
+            drop(chosen.insert(conversation, choices));
+        }
+    }
+
+    fn chosen(&self) -> MutexGuard<'_, HashMap<i64, Choices>> {
+        self.choices.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Records what Chef said in `conversation`, about `tasks`, and shows it.
@@ -157,9 +231,11 @@ impl Hub {
     }
 
     /// Records the user's message, shows it to the conversation's viewers and hands it
-    /// to Chef.
+    /// to Chef with the user's choices, which Chef's next tasks there use (D-070).
     async fn send(&self, params: Value) -> Result<Value, RpcError> {
-        let p: ChatSendParams = decode_required(params)?;
+        let p: ChatSendParams = decode_required(params.clone())?;
+        // Checked before anything is recorded: a bad choice leaves no message behind.
+        let choices = Choices::from_wire(decode(params)?)?;
         let (conv, msg) = self
             .service
             .user_said(Path::new(&p.dir), p.conversation, &p.text)
@@ -167,10 +243,12 @@ impl Hub {
             .map_err(|e| rpc_err(&e))?;
         let message = message_wire(&msg);
         self.chat.publish(&message);
+        self.chat.chose(conv.id, choices.clone());
         (self.on_said)(Said {
             conversation: conv.id,
             folder: conv.folder.display().to_string(),
             text: msg.text.clone(),
+            choices,
         })
         .await;
         encode(&ChatSent {
@@ -324,7 +402,7 @@ fn message_wire(m: &MessageRow) -> MessageWire {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io;
     use std::sync::{Arc, Mutex};
 
@@ -347,6 +425,22 @@ mod tests {
             drop(self.0.send(v));
             Box::pin(async { Ok(()) })
         }
+    }
+
+    /// `chat/send` with `params` on `chat`, as a client calls it; what the user said
+    /// goes to `on_said`.
+    pub(crate) async fn send(
+        chat: &Chat,
+        on_said: super::OnSaid,
+        params: Value,
+    ) -> Result<Value, openchef_runtime::linerpc::RpcError> {
+        let hub = Hub {
+            service: chat.service.clone(),
+            chat: chat.clone(),
+            on_said,
+            watches: Mutex::default(),
+        };
+        hub.send(params).await
     }
 
     fn message(conversation: i64, id: i64) -> MessageWire {

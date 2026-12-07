@@ -91,6 +91,14 @@ pub fn schema() -> Value {
     })
 }
 
+/// The shell a step's `verify` runs in, as the planner is told (#310): the planner's
+/// own CLI may use another one (Codex uses PowerShell on Windows).
+const VERIFY_SHELL: &str = if cfg!(windows) {
+    "Windows `cmd.exe` (cmd syntax; not PowerShell)"
+} else {
+    "`/bin/sh`"
+};
+
 /// The planner's instructions for a goal.
 #[must_use]
 pub fn planner_prompt(goal: &str, verify: Option<&str>) -> String {
@@ -106,8 +114,9 @@ pub fn planner_prompt(goal: &str, verify: Option<&str>) -> String {
          - Each step must be independently verifiable and leave the repository working.\n\
          - Prompts are self-contained: name the files, the behaviour and the constraints.\n\
          - `files` lists paths relative to the repository root that the step will change.\n\
-         - `verify` is a shell command run in the repository root that fails when the step is \
-           wrong (tests, a build, a type check); `null` only when nothing can check it.\n\
+         - `verify` is one plain command run by {VERIFY_SHELL} in the repository root that fails \
+           when the step is wrong (tests, a build, a type check, e.g. `python -m unittest`, \
+           `npm test`, `cargo test`), not a script; `null` only when nothing can check it.\n\
          - `importance`: low (cheap to get wrong), normal, high (needs the strongest agents), \
            critical (security, data loss, money).\n\
          - Prefer fewer, smaller steps; never more than {MAX_STEPS}.\n\
@@ -272,7 +281,17 @@ impl Plan {
 mod tests {
     use serde_json::json;
 
-    use super::{parse, problems, schema};
+    use super::{parse, planner_prompt, problems, schema};
+
+    /// #310: the planner hears which shell runs its `verify` here, so a Windows planner
+    /// whose own shell is PowerShell writes a command `cmd.exe` can run.
+    #[test]
+    fn the_planner_hears_the_verify_shell() {
+        let prompt = planner_prompt("goal", None);
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        assert!(prompt.contains(shell), "{prompt}");
+        assert!(prompt.contains("not a script"), "{prompt}");
+    }
 
     fn step() -> serde_json::Value {
         json!({"title": "Add the parser", "prompt": "Write src/parse.rs", "files": ["src/parse.rs"],

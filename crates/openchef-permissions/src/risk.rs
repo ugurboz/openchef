@@ -472,7 +472,7 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
     };
     let program = program.as_str();
     match program {
-        "git" => return git(rest).map(|()| args::Parsed::default()),
+        "git" => return git(rest),
         "find" => return find(rest),
         "sed" => return sed(rest),
         // Both only print; a redirect is checked as a write on its own.
@@ -516,21 +516,75 @@ fn recursive(args: &[String]) -> bool {
     })
 }
 
-fn git(args: &[String]) -> Result<(), String> {
-    let Some(sub) = args.first() else {
+/// Read-only git and the files it reads. Every operand counts as a path: `git diff a b`
+/// with a path outside the working tree compares files on disk (as `--no-index` does),
+/// and `git blame --contents f` prints `f`. A revision such as `HEAD~1` lands inside
+/// the workspace, so checking it costs nothing.
+fn git(args: &[String]) -> Result<args::Parsed, String> {
+    let Some((sub, rest)) = args.split_first() else {
         return Err("is not read-only git".into());
     };
     // `git diff --output=f` writes a file anywhere.
     if args.iter().any(|a| a.starts_with("--output")) {
         return Err("writes a file".into());
     }
-    if GIT_READ.contains(&sub.as_str()) || (sub == "branch" && args.len() == 1) {
-        return Ok(());
+    let sub = sub.as_str();
+    let branch =
+        sub == "branch" && (rest.is_empty() || (rest.len() == 1 && rest[0] == "--show-current"));
+    if branch {
+        return Ok(args::Parsed::default());
     }
-    if sub == "branch" && args.get(1).is_some_and(|a| a == "--show-current") && args.len() == 2 {
-        return Ok(());
+    if !GIT_READ.contains(&sub) {
+        return Err("is not read-only git".into());
     }
-    Err("is not read-only git".into())
+    let mut out = args::Parsed::default();
+    let mut options = true;
+    for a in rest {
+        if options && a == "--" {
+            options = false;
+        } else if options && a.starts_with('-') && a != "-" {
+            out.reads.extend(git_file_value(sub, a));
+        } else if !git_object(a) {
+            out.reads.push(a.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an operand names an object in the repository (`HEAD:src/a.rs`, `:0:a.rs`)
+/// rather than a file: git reads it from its own store, never from the file system.
+/// A path that only contains a colon (`/tmp/a:b`, or `C:` on Windows) is a file.
+fn git_object(a: &str) -> bool {
+    let Some((before, _)) = a.split_once(':') else {
+        return false;
+    };
+    let drive = before.len() == 1 && before.bytes().all(|b| b.is_ascii_alphabetic());
+    !drive && !a.starts_with(['/', '\\', '~', '.'])
+}
+
+/// The file an option of a read-only git subcommand names in the same word
+/// (`--contents=f`, `-Of`); a file given as the next word is an operand and is
+/// checked as one.
+fn git_file_value(sub: &str, a: &str) -> Option<String> {
+    const LONG: &[&str] = &[
+        "--contents",
+        "--orderfile",
+        "--ignore-revs-file",
+        "--pathspec-from-file",
+        "--exclude-from",
+        "--exclude-per-directory",
+    ];
+    if let Some((option, value)) = a.split_once('=') {
+        return LONG.contains(&option).then(|| value.to_owned());
+    }
+    // Short options with a file attached; blame's `-S` takes a file, log's a string.
+    let short: &[&str] = match sub {
+        "blame" => &["-S"],
+        "ls-files" => &["-X"],
+        _ => &["-O"],
+    };
+    let (option, value) = (a.get(..2)?, a.get(2..)?);
+    (short.contains(&option) && !value.is_empty()).then(|| value.to_owned())
 }
 
 /// `find [-H|-P] start… [expression]` with only testing and printing primaries.
@@ -672,6 +726,9 @@ mod tests {
             "git rev-parse HEAD",
             "git ls-files",
             "git blame src/main.rs",
+            "git show HEAD:src/main.rs",
+            "git log -S needle",
+            "git diff -- src",
             "git branch",
             "git branch --show-current",
             "ls -la src",
@@ -733,6 +790,15 @@ mod tests {
             "git commit -m x",
             "git branch -D x",
             "git diff --output=/tmp/x",
+            "git diff --no-index /etc/passwd /dev/null",
+            "git diff /etc/passwd README.md",
+            "git blame --contents /etc/passwd README.md",
+            "git blame --contents=/etc/passwd README.md",
+            "git blame -S/etc/passwd README.md",
+            "git diff --orderfile=/etc/passwd",
+            "git diff -O/etc/passwd",
+            "git ls-files --exclude-from=/etc/passwd",
+            "git log -- ../other",
             "npm install",
             "npm i left-pad",
             "pnpm add x",
