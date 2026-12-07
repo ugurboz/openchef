@@ -111,8 +111,14 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn agent(&self) -> Result<Agent, String>;
     /// The session settings for Chef on `agent`.
     fn spec(&self, agent: &Agent) -> Result<SessionSpec, String>;
-    /// A digest of the daemon's work for these triggers.
-    fn digest(&self, why: Vec<String>, tools: Recent) -> BoxFuture<'static, String>;
+    /// A digest of the daemon's work for these triggers: the active tasks, and the
+    /// `ended` ones (by id) that are no longer active but Chef has not seen end.
+    fn digest(
+        &self,
+        why: Vec<String>,
+        tools: Recent,
+        ended: Vec<String>,
+    ) -> BoxFuture<'static, String>;
     /// Tells the router the pool Chef works on (`None`: Chef has no agent), so workers leave
     /// its reserve alone (R7.C1b).
     fn chef_pool(&self, pool: Option<String>);
@@ -392,6 +398,7 @@ impl Chef {
             talked: Vec::new(),
             summary: None,
             tools: BTreeMap::new(),
+            ended: BTreeSet::new(),
             attempts: BTreeMap::new(),
             deciding: BTreeMap::new(),
             stalled: BTreeSet::new(),
