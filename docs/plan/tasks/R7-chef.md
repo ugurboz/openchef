@@ -82,6 +82,11 @@ Order: invariants, deny rules → allow rules → R7.1 risk class → Chef → u
   out of quota → the pre-Chef path. A request Chef decided records `decided_by = chef`
   and the reason; the user can overrule a pending or a just-made decision from the TUI
   while the call has not run.
+- [x] Overruling Chef (D-068): in a sandboxed task the user may decide a request Chef
+  is still deciding (shown as "Chef is deciding"), the user's decision wins and Chef's
+  later one is recorded as superseded; Chef's made decision is final. On the host,
+  Chef's "allow" waits `[chef] overrule_window` (default 2 s, `0` off) while a TUI shows
+  the task's folder; "Stop" denies it as overruled and Chef sees it in its next digest.
 
 ### R7.C4 — Visibility
 
