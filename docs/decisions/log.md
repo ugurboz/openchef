@@ -1897,6 +1897,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
   is unchanged.
 
+## D-074 — A step commit leaves out new build output
+*2026-12-07 · #347*
+
+- **Context:** a step commit takes every uncommitted path the repository does not
+  ignore. In a repository without a `.gitignore`, the verify run's `__pycache__/*.pyc`
+  went into the step commit, and a merge put them in the user's branch (found in #195
+  on Linux and again in the macOS live test).
+- **Options:** (a) leave out new files that are build output in every project;
+  (b) commit only the files the agent's tool calls named (misses files a command
+  wrote on purpose, e.g. a generator); (c) write a `.gitignore` for the user (changes
+  their repository on its own).
+- **Decision:** (a). An untracked path under `__pycache__`, `node_modules`,
+  `.pytest_cache`, `.mypy_cache`, `.ruff_cache` or `.tox`, a `.pyc`/`.pyo` file, or
+  `.DS_Store`/`Thumbs.db` is not staged for a step commit. A tracked file is always
+  committed, so a repository that keeps such a file on purpose still sees its changes.
+  `build/`, `dist/` and `target/` are left to the repository's `.gitignore`: they may
+  hold sources.
+- **Consequences:** the files stay in the task's worktree, uncommitted, and never
+  reach a merge. The list is fixed in `openchef-gitws`; a project needing more adds a
+  `.gitignore`.
+
 ## D-075 — Variables that cannot pick the code to run keep a command static
 *2026-12-07 · #345 · amends D-021*
 

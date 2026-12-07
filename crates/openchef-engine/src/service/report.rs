@@ -740,7 +740,15 @@ impl Report {
         }
         section(out, "Steps");
         for s in &self.steps {
-            let mut parts = vec![format!("  {} {} — {}", s.index, s.title, s.status)];
+            // A step with no command to run is marked verified, but nothing checked it.
+            let unchecked =
+                s.status == StepStatus::Verified && s.verify.is_none() && s.verification.is_none();
+            let status = if unchecked {
+                "done, nothing checked it".to_owned()
+            } else {
+                s.status.to_string()
+            };
+            let mut parts = vec![format!("  {} {} — {status}", s.index, s.title)];
             let command = s.verify.as_deref().unwrap_or("verify");
             match &s.verification {
                 Some(v) => {
