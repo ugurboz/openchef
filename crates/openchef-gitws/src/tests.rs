@@ -198,6 +198,64 @@ async fn create_worktree_is_idempotent() {
     );
 }
 
+/// #347 (D-074): a step commit leaves out new build output the repository does not
+/// ignore (`__pycache__`, `.pyc`, `node_modules`, `.DS_Store`…); the agent's own new
+/// files and changes to tracked files, `.pyc` included, are committed.
+#[tokio::test]
+async fn step_commit_leaves_out_new_build_output() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    write(&wt.path.join("cart.py"), "x = 1\n");
+    write(
+        &wt.path.join("__pycache__").join("cart.cpython-314.pyc"),
+        "bin",
+    );
+    write(&wt.path.join("pkg").join("mod.pyc"), "bin");
+    write(
+        &wt.path
+            .join("web")
+            .join("node_modules")
+            .join("a")
+            .join("i.js"),
+        "x",
+    );
+    write(&wt.path.join(".pytest_cache").join("v").join("x"), "x");
+    write(&wt.path.join(".DS_Store"), "x");
+    write(&wt.path.join("build").join("make.sh"), "echo\n");
+    let sha = wt
+        .commit_step(&base, &step(1, "gpt", "chatgpt"))
+        .await
+        .unwrap();
+    let mut files: Vec<String> = must(
+        &f.git,
+        &wt.path,
+        &["show", "--name-only", "--format=", &sha],
+    )
+    .await
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect();
+    files.sort();
+    assert_eq!(files, ["build/make.sh", "cart.py"]);
+    // A tracked .pyc the user keeps on purpose is still committed when it changes.
+    write(&wt.path.join("kept.pyc"), "v1");
+    must(&f.git, &wt.path, &["add", "-f", "kept.pyc"]).await;
+    must(&f.git, &wt.path, &["commit", "-qm", "keep"]).await;
+    let base2 = must(&f.git, &wt.path, &["rev-parse", "HEAD"]).await;
+    write(&wt.path.join("kept.pyc"), "v2");
+    let sha = wt
+        .commit_step(base2.trim(), &step(2, "gpt", "chatgpt"))
+        .await
+        .unwrap();
+    let files = must(
+        &f.git,
+        &wt.path,
+        &["show", "--name-only", "--format=", &sha],
+    )
+    .await;
+    assert_eq!(files.trim(), "kept.pyc");
+}
+
 #[tokio::test]
 async fn commit_step() {
     let mut f = new_repo().await;
