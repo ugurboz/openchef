@@ -48,7 +48,7 @@ fn tool_summary(tc: &ToolCall) -> String {
 }
 
 /// What an approval event asks: the tool and the request's summary.
-fn asked(ev: &Event, msg: &str) -> String {
+pub(crate) fn asked(ev: &Event, msg: &str) -> String {
     ev.approval.as_ref().map_or_else(
         || msg.to_owned(),
         |a| match &a.tool {
@@ -59,7 +59,7 @@ fn asked(ev: &Event, msg: &str) -> String {
 }
 
 /// How an approval event was settled: status, by whom, and the request.
-fn decided(ev: &Event, msg: &str) -> String {
+pub(crate) fn decided(ev: &Event, msg: &str) -> String {
     ev.approval.as_ref().map_or_else(
         || msg.to_owned(),
         |a| {

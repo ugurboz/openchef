@@ -120,6 +120,49 @@ fn hostile_nesting_fails_closed_without_crashing() {
 
 const ALPHABET: &str = "abc xyz;&|()<>{}[]$`'\"\\!*?~=-0123456789#\n\t";
 
+/// D-072: a plain `powershell -Command` script is split into its commands; cmdlets get
+/// their canonical name and lower-case parameters.
+#[test]
+fn powershell_scripts_split_into_commands() {
+    let plain = |args: &[&str]| Simple {
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        ..Simple::default()
+    };
+    let cases: [(&str, Vec<Simple>); 3] = [
+        (
+            r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -Command "gc -LITERALPATH a.txt,'b c.txt' | select -First 5""#,
+            vec![
+                plain(&["Get-Content", "-literalpath", "a.txt", "b c.txt"]),
+                plain(&["Select-Object", "-first", "5"]),
+            ],
+        ),
+        (
+            "pwsh.exe -NoProfile -c 'if (Test-Path x) { rg -n Foo x } else { Write-Output none }'",
+            vec![
+                plain(&["Test-Path", "x"]),
+                plain(&["rg", "-n", "Foo", "x"]),
+                plain(&["Write-Output", "none"]),
+            ],
+        ),
+        (
+            "powershell -Command 'Get-Content a.txt; Get-Content $x'",
+            vec![plain(&[
+                "powershell",
+                "-Command",
+                "Get-Content a.txt; Get-Content $x",
+            ])],
+        ),
+    ];
+    for (input, mut want) in cases {
+        if let Some(last) = want.last_mut()
+            && last.args[0] == "powershell"
+        {
+            last.dynamic = true;
+        }
+        assert_eq!(split(input).unwrap(), want, "{input}");
+    }
+}
+
 fn shellish() -> impl Strategy<Value = String> {
     let chars: Vec<char> = ALPHABET.chars().collect();
     prop::collection::vec(prop::sample::select(chars), 0..60).prop_map(|v| v.into_iter().collect())
@@ -142,6 +185,17 @@ proptest! {
             }
         }
         prop_assert!(start.elapsed() < Duration::from_secs(5), "{input:?} took {:?}", start.elapsed());
+    }
+
+    /// The PowerShell splitter on arbitrary scripts: no panic, no empty static command.
+    #[test]
+    fn fuzz_powershell(script in shellish()) {
+        let input = format!("pwsh -Command '{}'", script.replace('\'', "'\"'\"'"));
+        if let Ok(cmds) = split(&input) {
+            for c in &cmds {
+                prop_assert!(!c.args.is_empty() || c.dynamic, "empty static command for {input:?}");
+            }
+        }
     }
 
     #[test]

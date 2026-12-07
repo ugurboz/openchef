@@ -1,0 +1,210 @@
+//! [`DaemonKitchen`]: what Chef needs from the daemon, over the service, router and
+//! quota.
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+
+/// The daemon's [`Kitchen`]: the router picks Chef's agent; the service and quota
+/// fill the digest. The service is connected after it is built (it needs this tap).
+pub(crate) struct DaemonKitchen {
+    pub(crate) router: Arc<crate::router::QuotaRouter>,
+    pub(crate) quota: crate::quota::Quota,
+    pub(crate) service: Arc<std::sync::OnceLock<openchef_engine::service::Service>>,
+    /// Where Chef's own lines go (who took over, when it continues), once it exists.
+    pub(crate) chat: Arc<std::sync::OnceLock<crate::chat::Chat>>,
+    /// Chef's working directory and raw log (`<home>/chef`).
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) pools: BTreeMap<String, openchef_config::Pool>,
+    /// This executable, which serves Chef's tools (`openchef mcp chef`).
+    pub(crate) exe: std::path::PathBuf,
+    /// The OpenChef home, so the tool server finds this daemon's socket.
+    pub(crate) home: std::path::PathBuf,
+    /// Chef's tool-only token (D-048).
+    pub(crate) token: String,
+}
+
+impl Kitchen for DaemonKitchen {
+    fn agent(&self) -> Result<Agent, String> {
+        self.router.chef().map_err(|e| e.reason)
+    }
+
+    fn spec(&self, agent: &Agent) -> Result<SessionSpec, String> {
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("create {}: {e}", self.dir.display()))?;
+        Ok(SessionSpec {
+            dir: self.dir.clone(),
+            model: agent.model.clone(),
+            effort: agent.effort,
+            // Manual: every tool comes to `NoTools`, which lets only Chef's own run.
+            mode: openchef_core::PermissionMode::Manual,
+            deny_rules: openchef_runtime::INVARIANT_DENY_RULES
+                .iter()
+                .map(|r| (*r).to_owned())
+                .collect(),
+            ask_rules: Vec::new(),
+            web_access: false,
+            env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
+            approver: Arc::new(NoTools),
+            ask_user: Some(openchef_runtime::McpServer {
+                name: openchef_api::mcp::SERVER_NAME.to_owned(),
+                command: self.exe.clone(),
+                args: vec!["mcp".to_owned(), "chef".to_owned()],
+                env: vec![
+                    (
+                        openchef_config::HOME_ENV.to_owned(),
+                        self.home.to_string_lossy().into_owned(),
+                    ),
+                    (openchef_api::CHEF_TOKEN_ENV.to_owned(), self.token.clone()),
+                ],
+                tool_timeout: None,
+            }),
+            log_path: Some(self.dir.join("raw.jsonl")),
+            on_spawn: None,
+            confine: None,
+        })
+    }
+
+    fn digest(&self, why: Vec<String>, tools: Recent) -> BoxFuture<'static, String> {
+        let service = self.service.get().cloned();
+        let quota = self.quota.clone();
+        let router = Arc::clone(&self.router);
+        Box::pin(async move {
+            let now = time::OffsetDateTime::now_utc();
+            let mut tasks = Vec::new();
+            let mut pending = Vec::new();
+            if let Some(s) = &service {
+                let filter = openchef_store::TaskFilter {
+                    active: true,
+                    limit: Some(20),
+                };
+                for t in s.list(filter).await.unwrap_or_default() {
+                    if let Ok(d) = s.get(&t.id).await {
+                        let calls = tools.get(t.id.as_str()).cloned().unwrap_or_default();
+                        tasks.push(task_view(&d, &calls, None, now));
+                    }
+                }
+                let open = openchef_store::ApprovalFilter {
+                    pending: true,
+                    limit: Some(20),
+                    ..openchef_store::ApprovalFilter::default()
+                };
+                pending = s
+                    .approvals(open)
+                    .await
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|a| {
+                        let whose = if a.chef { "yours" } else { "user's" };
+                        one_line(&format!(
+                            "{} ({whose}) task {} {}: {}",
+                            a.id, a.task_id, a.kind, a.summary
+                        ))
+                    })
+                    .collect();
+            }
+            let pools = quota.report(false).await.map_or_else(
+                |_| Vec::new(),
+                |r| {
+                    r.pools
+                        .iter()
+                        .map(|p| {
+                            let mut v = pool_view(p);
+                            // D-064: what Chef may still start there.
+                            v["sessions"] = serde_json::json!(format!(
+                                "{}/{}",
+                                router.busy(&p.state.pool),
+                                router.capacity(&p.state.pool)
+                            ));
+                            // D-065: how much workers still lean on Chef's own pool.
+                            let spare = router.spare_factor(&p.state.pool);
+                            if spare < 1.0 {
+                                v["spared_for_you"] = serde_json::json!(format!(
+                                    "workers weighed down to {:.0} %",
+                                    spare * 100.0
+                                ));
+                            }
+                            v
+                        })
+                        .collect()
+                },
+            );
+            digest(&why, &tasks, &pools, &pending)
+        })
+    }
+
+    fn chef_pool(&self, pool: Option<String>) {
+        self.router.set_chef_pool(pool);
+    }
+
+    fn room(&self, pool: &str) -> (Health, f64) {
+        self.router.room(pool)
+    }
+
+    fn successor(
+        &self,
+        leaving_pool: &str,
+        preferred: Option<&str>,
+    ) -> Result<Agent, (String, Option<time::OffsetDateTime>)> {
+        self.router
+            .chef_successor(leaving_pool, preferred)
+            .map_err(|e| (e.reason, e.resume_at))
+    }
+
+    fn cheaper(&self, agent: &Agent) -> Option<Agent> {
+        self.router.chef_cheaper(agent)
+    }
+
+    fn announce(&self, conversation: i64, text: String) {
+        let Some(chat) = self.chat.get().cloned() else {
+            return;
+        };
+        drop(tokio::spawn(async move {
+            // The line is best effort: a conversation deleted meanwhile has no reader.
+            let _said = chat.chef_said(conversation, &text, Vec::new()).await;
+        }));
+    }
+
+    fn release(&self) {
+        if let Some(s) = self.service.get() {
+            s.release_chef_all();
+        }
+    }
+
+    fn metered(&self, pool: &str, ev: &openchef_runtime::Event) {
+        // The engine reports its agents' quota failures itself; Chef's are reported here.
+        if let EventBody::TurnFailed(f) = &ev.body
+            && matches!(
+                f.kind,
+                openchef_runtime::FailureKind::QuotaExhausted
+                    | openchef_runtime::FailureKind::RateLimited
+            )
+        {
+            self.quota.exhausted(pool, f.resets_at);
+        }
+        self.quota.metered(pool, ev.at, &ev.body);
+    }
+
+    fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str) {
+        let Some(service) = self.service.get().cloned() else {
+            return;
+        };
+        let (from, to, why) = (label(from), label(to), why.to_owned());
+        drop(tokio::spawn(async move {
+            if let Err(e) = service.chef_moved(kind, &from, &to, &why).await {
+                use std::io::Write as _;
+                // The daemon log is best effort; the conversations heard the move.
+                let _logged = writeln!(std::io::stderr(), "chef: move not recorded: {e}");
+            }
+        }));
+    }
+}
+
+/// An agent as a report names it: `name (model, effort)`.
+pub(super) fn label(a: &Agent) -> String {
+    let model = a.model.as_deref().unwrap_or(&a.runtime);
+    match a.effort {
+        Some(e) => format!("{} ({model}, {e})", a.name),
+        None => format!("{} ({model})", a.name),
+    }
+}

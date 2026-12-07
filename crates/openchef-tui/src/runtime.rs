@@ -523,12 +523,16 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             dir,
             conversation,
             text,
+            choices,
         } => match client
-            .chat_send(&openchef_api::ChatSendParams {
-                dir,
-                conversation,
-                text,
-            })
+            .chat_send_choosing(
+                &openchef_api::ChatSendParams {
+                    dir,
+                    conversation,
+                    text,
+                },
+                &choices,
+            )
             .await
         {
             Ok(s) => Msg::ChatSent(Box::new(s)),
@@ -560,7 +564,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Err(e) => failed(&e),
         },
         Cmd::SetConfig(c) => match client.set_config(&c).await {
-            Ok(c) => Msg::Config(Box::new(c)),
+            Ok(config) => Msg::ConfigSaved {
+                config: Box::new(config),
+                reload: client.reload_config().await.map_err(|e| e.to_string()),
+            },
             Err(e) => failed(&e),
         },
         Cmd::SandboxCheck => match client.sandbox_check().await {
@@ -731,11 +738,17 @@ fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
             }
             _ => {}
         }
-        if crossterm::event::poll(Duration::ZERO).ok()? {
+        let windows = Platform::current() == Platform::Windows;
+        let next_key = if windows {
+            crate::keys::KEY_GAP
+        } else {
+            Duration::ZERO
+        };
+        if crossterm::event::poll(next_key).ok()? {
             continue;
         }
         // A console writes a paste line by line: wait briefly for the next piece.
-        let piece = Platform::current() == Platform::Windows && crate::keys::may_continue(&burst);
+        let piece = windows && crate::keys::may_continue(&burst);
         if !piece || !crossterm::event::poll(crate::keys::PASTE_GAP).ok()? {
             break;
         }
