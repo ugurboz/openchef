@@ -1896,3 +1896,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   (`Bash(Remove-Item:*)`); PowerShell aliases of other cmdlets (`rm`, `del`, `ri`) are
   not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
   is unchanged.
+
+## D-075 — Variables that cannot pick the code to run keep a command static
+*2026-12-07 · #345 · amends D-021*
+
+- **Context:** D-021 makes any `NAME=value cmd` dynamic. Codex on Linux runs its tests
+  as `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest`, so with `Bash(python3:*)` allowed
+  that line still asked every time, had no "don't ask again for this project" option and
+  was deferred in unattended runs. Meanwhile `env PATH=/tmp/x python3 t.py` was *not*
+  dynamic: the `env` wrapper dropped its `NAME=value` words, so `Bash(python3:*)`
+  allowed a `python3` picked from another folder.
+- **Options:** (a) a short list of variables that cannot choose the program or the code
+  it loads is static, everything else stays dynamic, and `env NAME=value` follows the
+  same rule; (b) keep D-021 and only close the `env` gap.
+- **Decision:** (a). The list: `PYTHONDONTWRITEBYTECODE`, `PYTHONUNBUFFERED`,
+  `NO_COLOR`, `FORCE_COLOR`, `CI`, `TERM`, `LANG`, `LC_ALL`, `TZ`. A command with only
+  these before it (or after `env`) is checked as itself. Any other name (`PATH`,
+  `LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`, `GIT_*` …), before the command or after
+  `env`, makes it known only at run time; `env NAME=value -S '…'` asks as a whole.
+- **Consequences:** the Go corpus case `env FOO=1 timeout 5 nice -n 3 go test` is now
+  dynamic (listed in `tests/shell.rs`). Adding a name to the list needs the same test:
+  it must not select a program, a library, a module path or startup code.
