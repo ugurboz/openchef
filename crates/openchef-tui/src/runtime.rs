@@ -523,12 +523,16 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             dir,
             conversation,
             text,
+            choices,
         } => match client
-            .chat_send(&openchef_api::ChatSendParams {
-                dir,
-                conversation,
-                text,
-            })
+            .chat_send_choosing(
+                &openchef_api::ChatSendParams {
+                    dir,
+                    conversation,
+                    text,
+                },
+                &choices,
+            )
             .await
         {
             Ok(s) => Msg::ChatSent(Box::new(s)),

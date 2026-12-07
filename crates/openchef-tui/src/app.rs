@@ -201,6 +201,8 @@ pub enum Cmd {
         conversation: Option<i64>,
         /// What the user said.
         text: String,
+        /// The user's current `/agent`, `/mode`, `/importance`, `/permissions` (#147).
+        choices: openchef_api::ChatChoices,
     },
     /// Follow a conversation: its history, then each new message.
     ChatWatch(i64),

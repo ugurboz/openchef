@@ -359,8 +359,14 @@ fn a_request_goes_to_chef_and_run_takes_the_options() {
         [Cmd::ChatSend {
             dir: "/work/repo".into(),
             conversation: None,
-            text: "add rate limiting".into()
-        }]
+            text: "add rate limiting".into(),
+            choices: openchef_api::ChatChoices {
+                mode: Some("team".into()),
+                importance: Some("high".into()),
+                ..openchef_api::ChatChoices::default()
+            },
+        }],
+        "Chef gets the choices set so far (#147)"
     );
     let cmds = typed(&mut app, "/run add rate limiting");
     let [
@@ -2441,7 +2447,8 @@ fn the_conversation_with_chef() {
         [Cmd::ChatSend {
             dir: "/work/repo".into(),
             conversation: Some(4),
-            text: "başla".into()
+            text: "başla".into(),
+            choices: openchef_api::ChatChoices::default(),
         }],
         "the next message continues it, without a project search"
     );
