@@ -137,6 +137,10 @@ pub(crate) struct Settings {
     pub(crate) reserve: f64,
     /// How often, at most, Chef checks whether it should move to another agent.
     pub(crate) recheck: Duration,
+    /// `[chef] auto_start`: a plan is approved without the user's yes (R7.O2).
+    pub(crate) auto_start: bool,
+    /// `[chef] merge`: whether merging needs the user's yes (R7.O2).
+    pub(crate) merge: openchef_config::MergePolicy,
 }
 
 impl From<&openchef_config::Chef> for Settings {
@@ -146,6 +150,8 @@ impl From<&openchef_config::Chef> for Settings {
             stall_after: Duration::from_secs(c.stall_after.into()),
             reserve: c.reserve,
             recheck: RECHECK,
+            auto_start: c.auto_start,
+            merge: c.merge,
         }
     }
 }
@@ -234,6 +240,10 @@ enum Command {
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
     Status(oneshot::Sender<Status>),
+    /// The `[chef]` values in force.
+    Settings(oneshot::Sender<Settings>),
+    /// New `[chef]` values (`config/reload`, D-071), from Chef's next decision on.
+    Configure(Settings, oneshot::Sender<()>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -400,6 +410,27 @@ impl Chef {
             return stopped();
         }
         rx.await.unwrap_or_else(|_| stopped())
+    }
+
+    /// The `[chef]` values in force; `None` once the actor stopped.
+    pub(crate) async fn settings(&self) -> Option<Settings> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Command::Settings(reply)).await.ok()?;
+        rx.await.ok()
+    }
+
+    /// Replaces the `[chef]` values; returns once the actor holds them.
+    pub(crate) async fn configure(&self, settings: Settings) {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Command::Configure(settings, reply))
+            .await
+            .is_ok()
+        {
+            // A stopped actor has no values to change.
+            let _held = rx.await;
+        }
     }
 
     /// Hands Chef what the user said; it starts Chef's next turn, ahead of digests and
@@ -641,6 +672,17 @@ impl Actor {
                         self.said.push(said);
                     }
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
+                    Some(Command::Settings(reply)) => {
+                        // The caller may have gone; nothing changed.
+                        let _sent = reply.send(self.settings);
+                    }
+                    Some(Command::Configure(settings, reply)) => {
+                        // `recheck` is no `[chef]` key; the actor keeps its own.
+                        let recheck = self.settings.recheck;
+                        self.settings = Settings { recheck, ..settings };
+                        // The caller may have gone; the values are held either way.
+                        let _held = reply.send(());
+                    }
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
@@ -1657,10 +1699,6 @@ pub(crate) struct Hands {
     pub(crate) agents: Vec<String>,
     /// The conversations Chef speaks in (R7.O2); `None` where the daemon serves none.
     pub(crate) chat: Option<crate::chat::Chat>,
-    /// `[chef] auto_start`: a plan is approved without the user's yes (R7.O2).
-    pub(crate) auto_start: bool,
-    /// `[chef] merge`: whether merging needs the user's yes (R7.O2).
-    pub(crate) merge: openchef_config::MergePolicy,
     /// `config.toml`, read at each `start_task` for `[sandbox] default` (D-067): the
     /// user's `/sandbox` switch applies to Chef's next task without a restart. `None`
     /// is normal mode.
@@ -1897,7 +1935,10 @@ impl Hands {
         const TOOL: &str = "approve_plan";
         let id = task_of(TOOL, a)?;
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
-        let yes = if self.auto_start {
+        // `[chef] auto_start` and `merge` come from the actor: `config/reload` changes
+        // them. A stopped actor counts as neither (the user's yes is needed).
+        let auto_start = self.chef.settings().await.is_some_and(|c| c.auto_start);
+        let yes = if auto_start {
             "auto_start".to_owned()
         } else {
             consent(s, &id, a.consent).await?
@@ -1926,7 +1967,12 @@ impl Hands {
                 blocking.join(", ")
             ));
         }
-        let yes = match self.merge {
+        let merge = self
+            .chef
+            .settings()
+            .await
+            .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
+        let yes = match merge {
             openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
             openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
         };
@@ -2634,6 +2680,8 @@ pub(crate) mod tests {
             stall_after: Duration::from_secs(stall_after),
             reserve: 0.15,
             recheck: Duration::ZERO,
+            auto_start: false,
+            merge: openchef_config::MergePolicy::Auto,
         }
     }
 
@@ -3319,8 +3367,6 @@ pub(crate) mod tests {
                 notify: None,
                 agents: vec!["opus".into(), "gpt".into()],
                 chat: Some(crate::chat::Chat::new(s.clone())),
-                auto_start: false,
-                merge: openchef_config::MergePolicy::Auto,
                 config_file: None,
             };
             Self {
@@ -3703,7 +3749,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn consent_is_a_newer_user_message_in_the_same_conversation() {
         use serde_json::json;
-        let mut d = Desk::open().await;
+        let d = Desk::open().await;
         let task = d.task.id.to_string();
         let folder = d.s.get(&d.task.id).await.unwrap().task.repo_root.clone();
         let approve = |consent: Option<i64>| json!({"task": task, "consent": consent, "reason": "the user agreed"});
@@ -3750,7 +3796,14 @@ pub(crate) mod tests {
             passed.refused && !passed.text.contains("consent"),
             "{passed:?}"
         );
-        d.hands.auto_start = true;
+        // D-071: `config/reload` hands the actor new values; the next call follows them.
+        d.rig
+            .chef
+            .configure(Settings {
+                auto_start: true,
+                ..settings(60, 60)
+            })
+            .await;
         let auto = d.hands.act("approve_plan", approve(None)).await;
         assert!(auto.refused && !auto.text.contains("consent"), "{auto:?}");
 
@@ -3761,7 +3814,13 @@ pub(crate) mod tests {
             running.refused && running.text.contains("done"),
             "{running:?}"
         );
-        d.hands.merge = openchef_config::MergePolicy::Ask;
+        d.rig
+            .chef
+            .configure(Settings {
+                merge: openchef_config::MergePolicy::Ask,
+                ..settings(60, 60)
+            })
+            .await;
         let ask = d.hands.act("merge_task", merge(None)).await;
         assert!(ask.refused && ask.text.contains("consent"), "{ask:?}");
         d.close().await;
@@ -3773,8 +3832,14 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn consent_is_spent_once_on_one_task() {
         use serde_json::json;
-        let mut d = Desk::open().await;
-        d.hands.merge = openchef_config::MergePolicy::Ask;
+        let d = Desk::open().await;
+        d.rig
+            .chef
+            .configure(Settings {
+                merge: openchef_config::MergePolicy::Ask,
+                ..settings(60, 60)
+            })
+            .await;
         let id = d.task.id.clone();
         let task = id.to_string();
         let folder = d.s.get(&id).await.unwrap().task.repo_root.clone();
@@ -4500,5 +4565,90 @@ pub(crate) mod tests {
             ]
         );
         d.close().await;
+    }
+
+    struct NoQuota;
+
+    impl crate::router::QuotaSource for NoQuota {
+        fn view(&self) -> Arc<crate::quota::View> {
+            Arc::default()
+        }
+
+        fn now(&self) -> time::OffsetDateTime {
+            time::OffsetDateTime::now_utc()
+        }
+    }
+
+    /// #148, D-071: `config/reload` applies saved `/settings` values to the router and
+    /// Chef without a restart; an invalid file changes nothing; the answer names the
+    /// keys that need a restart.
+    #[tokio::test]
+    async fn config_reload_applies_without_a_restart() {
+        const CFG: &str = "[pools.p]
+provider = \"anthropic\"
+billing = \"subscription\"
+            max_concurrent = 1
+[agents.opus]
+runtime = \"claude\"
+model = \"opus\"
+            pool = \"p\"
+tier = \"frontier\"
+";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let cfg = openchef_config::Config::load(&path).unwrap();
+        let router = crate::router::QuotaRouter::new(&cfg, Arc::new(NoQuota));
+        let r = rig(Settings::from(&cfg.chef));
+        let reload = || crate::settings::reload(&router, &r.chef, path.clone());
+
+        let saved = CFG.replace("max_concurrent = 1", "max_concurrent = 3")
+            + "[chef]
+spare_below = 0.5
+auto_start = true
+merge = \"ask\"
+";
+        std::fs::write(&path, &saved).unwrap();
+        let done = reload().await.unwrap();
+        assert_eq!(
+            done.live,
+            [
+                "chef.auto_start",
+                "chef.merge",
+                "chef.spare_below",
+                "pools.p.max_concurrent"
+            ]
+        );
+        assert!(done.restart.is_empty(), "{done:?}");
+        assert_eq!(router.capacity("p"), 3);
+        assert!((router.config().chef.spare_below - 0.5).abs() < 1e-9);
+        let chef = r.chef.settings().await.unwrap();
+        assert!(chef.auto_start);
+        assert_eq!(chef.merge, openchef_config::MergePolicy::Ask);
+
+        std::fs::write(
+            &path,
+            saved.replace("spare_below = 0.5", "spare_below = 0.1"),
+        )
+        .unwrap();
+        let err = reload().await.unwrap_err();
+        assert!(err.message.contains("chef.spare_below"), "{}", err.message);
+        assert_eq!(router.capacity("p"), 3, "an invalid file changes nothing");
+        assert!((router.config().chef.spare_below - 0.5).abs() < 1e-9);
+        assert!(r.chef.settings().await.unwrap().auto_start);
+
+        std::fs::write(
+            &path,
+            saved.replace(
+                "pool = \"p\"",
+                "pool = \"p\"
+effort = \"high\"",
+            ),
+        )
+        .unwrap();
+        let later = reload().await.unwrap();
+        assert!(later.live.is_empty(), "{later:?}");
+        assert_eq!(later.restart, ["agents.opus.effort"]);
+        r.chef.stop().await;
     }
 }
