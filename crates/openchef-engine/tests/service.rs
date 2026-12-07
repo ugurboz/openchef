@@ -553,6 +553,40 @@ fn event_log_after_cut_short_line() {
     assert_eq!(messages, ["one", "two"]);
 }
 
+/// #206: after a restart a new log takes the old file's length from its size, not by
+/// reading it: a viewer before the first new event replays everything there (a line cut
+/// short skipped), and one after it sees the new event too, each once.
+#[test]
+fn event_log_after_restart_replays_by_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let id: TaskId = "k3m9x2q7ab".parse().unwrap();
+    let fail = || -> openchef_engine::service::OnFail { Arc::new(|e| panic!("event log: {e}")) };
+    let before = EventLog::new(dir.path().to_path_buf(), fail());
+    before.publish(notice(&id, "one", 1));
+    before.publish(notice(&id, "two", 2));
+    let path = before.path(&id);
+    drop(before);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"{\"task\":\"k3m").unwrap(); // a crash mid-line
+    drop(f);
+    let after = EventLog::new(dir.path().to_path_buf(), fail());
+    let messages = |log: &EventLog| {
+        let (past, sub) = log.subscribe(&id, true).unwrap();
+        log.unsubscribe(&sub);
+        past.iter()
+            .filter_map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(messages(&after), ["one", "two"]);
+    after.publish(notice(&id, "three", 3));
+    assert_eq!(messages(&after), ["one", "two", "three"]);
+    let report = after.history(&id, |_| true).unwrap();
+    assert_eq!(report.len(), 3);
+}
+
 /// Every event reaches a viewer exactly once, by replay or live, while the engine keeps
 /// publishing during the subscribe.
 #[tokio::test(flavor = "multi_thread")]
