@@ -3,7 +3,6 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                                                                     ● 1 task · 0 agents
-                                                                │ Quota
 ┌ /settings — saved in config.toml ────────────────────────────────────────────────────────────────┐
 │                                                                                                  │
 │  › claude: sessions at once                                       2                              │
@@ -14,6 +13,7 @@ expression: "screen(&app, 100, 24)"
 │    Chef merges finished work                                      by itself                      │
 │    Chef's reserve — the share of Chef's CLI quota kept for Chef   20 %                           │
 │    Workers ease off Chef's CLI below                              40 % left                      │
+│    Time to stop what Chef allows                                  2 s                            │
 │    New tasks run in                                               normal mode — change with /sand│
 │                                                                                                  │
 │    ↑↓ row · ←→ change · enter save · esc close                                                   │
