@@ -94,6 +94,7 @@ mod tests {
             decided_by: None,
             chef,
             resumed: false,
+            held_until: None,
             created_at: wall,
             expires_at: wall + expires_in,
             decided_at: None,

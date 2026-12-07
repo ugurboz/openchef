@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 pub use env::{CACHE_VARS, sandbox_env};
 use openchef_procs::Spec;
 pub use owner::{restrict_dir_to_owner, restrict_to_owner};
-pub use policy::{AgentCli, Policy, agent_env, agent_state};
+pub use policy::{AgentCli, AgentState, Policy, agent_env, agent_state};
 
 /// The hidden subcommand of the `openchef` binary that confines a command: on Linux it
 /// confines itself and execs; on Windows it starts the command in an `AppContainer`.

@@ -81,7 +81,11 @@ fn run_confined(s: &Scene, cli: AgentCli, program: &str, args: &[String]) {
         cache.clone(),
         root.join("repo/.git/worktrees/ws"),
     ];
-    writable.extend(agent_state(cli, &s.home, uid));
+    let state = agent_state(cli, &s.home, uid);
+    for d in &state.dirs {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    writable.extend(state.writable);
     let mut readable = Policy::toolchains(&s.home);
     readable.push(root.join("repo/.git"));
     let policy = Policy {
@@ -89,6 +93,7 @@ fn run_confined(s: &Scene, cli: AgentCli, program: &str, args: &[String]) {
         writable,
         readable,
         private: Vec::new(),
+        protected: state.protected,
     };
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     env.extend(

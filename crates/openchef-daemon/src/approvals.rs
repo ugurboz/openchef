@@ -2,16 +2,19 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use openchef_api::{
-    ApprovalListParams, ApproveDeferredParams, AskParams, AskResult, CODE_INVALID_PARAMS,
-    CODE_TASK_INVALID, DecideParams, METHOD_APPROVAL_APPROVE_DEFERRED, METHOD_APPROVAL_ASK,
-    METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, METHOD_APPROVAL_REJECT, RejectDeferredParams,
-    Remember, Verdict, rpc_error,
+    ApprovalListParams, ApprovalWatchParams, ApproveDeferredParams, AskParams, AskResult,
+    CODE_INVALID_PARAMS, CODE_TASK_INVALID, DecideParams, METHOD_APPROVAL_APPROVE_DEFERRED,
+    METHOD_APPROVAL_ASK, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_LIST, METHOD_APPROVAL_REJECT,
+    METHOD_APPROVAL_WATCH, RejectDeferredParams, Remember, Verdict, rpc_error,
 };
-use openchef_core::{ApprovalKind, ApprovalStatus, AttemptStatus, DecidedBy, Decision};
-use openchef_engine::service::{AskRequest, Error as ServiceError, Service};
+use openchef_core::{
+    ApprovalKind, ApprovalStatus, AttemptStatus, Backend, DecidedBy, Decision, Task,
+};
+use openchef_engine::service::{AskRequest, Error as ServiceError, OverruleWindow, Service};
 use openchef_runtime::linerpc::RpcError;
 use openchef_store::ApprovalFilter;
 use serde_json::Value;
@@ -19,13 +22,55 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Method;
 use crate::approver::{AWAY, log_unrecorded};
+use crate::server::Conn;
 use crate::tasks::{decode, decode_required, encode, rpc_err, task_id};
 
 /// The approval methods, served by `service`. Without the user's settings file
 /// "never ask again" is refused (D-056).
 #[must_use]
 pub fn approval_methods(service: Service) -> HashMap<String, Method> {
-    approval_methods_with(service, None)
+    approval_methods_with(service, None, Attached::default())
+}
+
+/// The folders whose requests a connected client shows the user, by connection
+/// (D-068). A small leaf value, never held across `.await` (D-030).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Attached(Arc<Mutex<HashMap<u64, PathBuf>>>);
+
+impl Attached {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u64, PathBuf>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn attach(&self, conn: u64, folder: PathBuf) {
+        drop(self.lock().insert(conn, folder));
+    }
+
+    fn detach(&self, conn: u64) {
+        drop(self.lock().remove(&conn));
+    }
+
+    /// Whether a client shows `folder`'s requests now.
+    fn shows(&self, folder: &Path) -> bool {
+        self.lock().values().any(|f| f == folder)
+    }
+}
+
+/// How long the user may stop what Chef allows on a task (D-068): `seconds` on the
+/// host while a client shows its folder. A sandboxed task's decisions are final, and an
+/// unattended task has nobody to hold them for.
+pub(crate) fn overrule_window(attached: Attached, seconds: u32) -> OverruleWindow {
+    Arc::new(move |t: &Task| {
+        let held = seconds > 0
+            && t.backend != Backend::Sandbox
+            && !t.unattended
+            && attached.shows(&t.repo_root);
+        if held {
+            Duration::from_secs(seconds.into())
+        } else {
+            Duration::ZERO
+        }
+    })
 }
 
 /// The approval methods; `settings` is the user's settings file that "never ask
@@ -34,6 +79,7 @@ pub fn approval_methods(service: Service) -> HashMap<String, Method> {
 pub(crate) fn approval_methods_with(
     service: Service,
     settings: Option<PathBuf>,
+    attached: Attached,
 ) -> HashMap<String, Method> {
     let service = Arc::new(service);
     let settings = Arc::new(settings);
@@ -71,6 +117,14 @@ pub(crate) fn approval_methods_with(
             Box::pin(async move { approve_deferred(&s, params).await })
         }),
     );
+    let s = Arc::clone(&service);
+    methods.insert(
+        METHOD_APPROVAL_WATCH.into(),
+        Arc::new(move |conn, params, _cancel| {
+            let (s, attached) = (Arc::clone(&s), attached.clone());
+            Box::pin(async move { watch(&s, &attached, conn, params).await })
+        }),
+    );
     let s = service;
     methods.insert(
         METHOD_APPROVAL_ASK.into(),
@@ -92,6 +146,28 @@ async fn list(s: &Service, params: Value) -> Result<Value, RpcError> {
         limit: p.limit,
     };
     encode(&s.approvals(filter).await.map_err(|e| rpc_err(&e))?)
+}
+
+/// `approval/watch`: the connection shows the folder of `dir` until it closes.
+async fn watch(
+    s: &Service,
+    attached: &Attached,
+    conn: Conn,
+    params: Value,
+) -> Result<Value, RpcError> {
+    let p: ApprovalWatchParams = decode_required(params)?;
+    let folder = s
+        .project_of(Path::new(&p.dir))
+        .await
+        .map_err(|e| rpc_err(&e))?;
+    let id = conn.id();
+    attached.attach(id, folder);
+    let (attached, closed) = (attached.clone(), conn.closed());
+    drop(tokio::spawn(async move {
+        closed.cancelled().await;
+        attached.detach(id);
+    }));
+    Ok(Value::Object(serde_json::Map::new()))
 }
 
 async fn reject(s: &Service, params: Value) -> Result<Value, RpcError> {
@@ -322,7 +398,10 @@ mod tests {
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
-    use super::{decide, ignore_locally};
+    use openchef_core::DecidedBy;
+    use openchef_engine::service::OVERRULED;
+
+    use super::{Attached, decide, ignore_locally, overrule_window};
 
     /// A running folder task on a fake agent that never finishes its turn.
     async fn running(dir: &std::path::Path) -> (Service, Task) {
@@ -350,6 +429,16 @@ mod tests {
         task: &Task,
         options: &[&str],
     ) -> (i64, tokio::task::JoinHandle<Approval>) {
+        ask_as(s, task, options, false).await
+    }
+
+    /// [`ask`], routed to Chef first when `chef` (D-046).
+    async fn ask_as(
+        s: &Service,
+        task: &Task,
+        options: &[&str],
+        chef: bool,
+    ) -> (i64, tokio::task::JoinHandle<Approval>) {
         let req = AskRequest {
             task: task.id.clone(),
             agent: "opus".into(),
@@ -358,7 +447,7 @@ mod tests {
             summary: "npm test".into(),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
             raw: None,
-            chef: false,
+            chef,
         };
         let service = s.clone();
         let asked =
@@ -368,7 +457,10 @@ mod tests {
             ..ApprovalFilter::default()
         };
         for _ in 0..500 {
-            if let Some(a) = s.approvals(pending.clone()).await.unwrap().last() {
+            if let Some(a) = s.approvals(pending.clone()).await.unwrap().last()
+                && a.status == ApprovalStatus::Pending
+                && a.held_until.is_none()
+            {
                 return (a.id, asked);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -428,6 +520,159 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(asked.await.unwrap().status, ApprovalStatus::Denied);
+    }
+
+    /// D-068: Chef's "allow" is held only on the host, only while a client shows the
+    /// task's folder, only for an attended task, and not with the window at `0`.
+    #[tokio::test]
+    async fn a_hold_needs_a_watching_client_on_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, task) = running(dir.path()).await;
+        let attached = Attached::default();
+        let window = overrule_window(attached.clone(), 2);
+        assert_eq!(window(&task), Duration::ZERO, "no client shows the folder");
+        attached.attach(7, dir.path().join("elsewhere"));
+        assert_eq!(window(&task), Duration::ZERO, "a client of another folder");
+        attached.attach(8, task.repo_root.clone());
+        assert_eq!(window(&task), Duration::from_secs(2), "a client shows it");
+        let sandboxed = Task {
+            backend: openchef_core::Backend::Sandbox,
+            ..task.clone()
+        };
+        assert_eq!(window(&sandboxed), Duration::ZERO, "a sandboxed task");
+        let unattended = Task {
+            unattended: true,
+            ..task.clone()
+        };
+        assert_eq!(window(&unattended), Duration::ZERO, "an unattended task");
+        assert_eq!(
+            overrule_window(attached.clone(), 0)(&task),
+            Duration::ZERO,
+            "the window is off"
+        );
+        attached.detach(8);
+        assert_eq!(window(&task), Duration::ZERO, "the client left");
+    }
+
+    /// Holds Chef's "allow" on every task for `seconds`, as a watching TUI does.
+    fn hold_for(s: &Service, seconds: u64) {
+        s.set_overrule_window(std::sync::Arc::new(move |_| Duration::from_secs(seconds)));
+    }
+
+    /// D-068: what Chef allows waits for the window, shown to the user with Chef's
+    /// reason, then runs as Chef decided.
+    #[tokio::test]
+    async fn chef_allowed_runs_after_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, task) = running(dir.path()).await;
+        hold_for(&s, 2);
+        let (id, asked) = ask_as(&s, &task, &[], true).await;
+        let start = std::time::Instant::now();
+        let held = s
+            .decide_as(
+                id,
+                ApprovalStatus::Allowed,
+                Some("Chef: routine".into()),
+                DecidedBy::Chef,
+            )
+            .await
+            .unwrap();
+        assert!(held.held_until.is_some(), "{held:?}");
+        let pending = ApprovalFilter {
+            pending: true,
+            ..ApprovalFilter::default()
+        };
+        let shown = s.approvals(pending).await.unwrap();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].answer.as_deref(), Some("Chef: routine"));
+        assert!(shown[0].held_until.is_some());
+        let again = s
+            .decide_as(
+                id,
+                ApprovalStatus::Denied,
+                Some("no".into()),
+                DecidedBy::Chef,
+            )
+            .await;
+        assert!(again.is_err(), "Chef's decision is made: {again:?}");
+        let got = asked.await.unwrap();
+        assert!(
+            start.elapsed() >= Duration::from_secs(2),
+            "held for the window"
+        );
+        assert_eq!(
+            (got.status, got.decided_by, got.answer.as_deref()),
+            (
+                ApprovalStatus::Allowed,
+                Some(DecidedBy::Chef),
+                Some("Chef: routine")
+            )
+        );
+    }
+
+    /// D-068: "Stop" within the window denies the request for the user and records
+    /// Chef's action as overruled; "Let it run" runs it at once as Chef decided; a
+    /// denial by Chef is never held.
+    #[tokio::test]
+    async fn the_user_stops_or_lets_run_what_chef_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, task) = running(dir.path()).await;
+        hold_for(&s, 600);
+        let (stop, stopped) = ask_as(&s, &task, &[], true).await;
+        let allow = |id| {
+            s.decide_as(
+                id,
+                ApprovalStatus::Allowed,
+                Some("Chef: routine".into()),
+                DecidedBy::Chef,
+            )
+        };
+        allow(stop).await.unwrap();
+        decide(&s, json!({"id": stop, "verdict": "deny"}), None)
+            .await
+            .unwrap();
+        let got = stopped.await.unwrap();
+        assert_eq!(
+            (got.status, got.decided_by, got.answer.as_deref()),
+            (
+                ApprovalStatus::Denied,
+                Some(DecidedBy::User),
+                Some(OVERRULED)
+            )
+        );
+        let actions: Vec<String> = s
+            .get(&task.id)
+            .await
+            .unwrap()
+            .chef
+            .iter()
+            .map(|c| format!("{}: {}", c.tool, c.message))
+            .collect();
+        assert_eq!(
+            actions,
+            [format!(
+                "approve: request {stop}: routine; overruled by the user"
+            )]
+        );
+
+        let (run, ran) = ask_as(&s, &task, &[], true).await;
+        allow(run).await.unwrap();
+        decide(&s, json!({"id": run, "verdict": "allow"}), None)
+            .await
+            .unwrap();
+        let got = ran.await.unwrap();
+        assert_eq!(
+            (got.status, got.decided_by),
+            (ApprovalStatus::Allowed, Some(DecidedBy::Chef))
+        );
+
+        let (deny, denied) = ask_as(&s, &task, &[], true).await;
+        let refused = s
+            .decide_as(deny, ApprovalStatus::Denied, None, DecidedBy::Chef)
+            .await
+            .unwrap();
+        assert_eq!(refused.held_until, None, "a denial is never held");
+        assert_eq!(denied.await.unwrap().status, ApprovalStatus::Denied);
     }
 
     #[tokio::test]

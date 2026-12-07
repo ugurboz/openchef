@@ -208,6 +208,9 @@ pub struct Chef {
     pub stall_after: u32,
     /// How long Chef has for a request routed to it before the user gets it.
     pub decide_within: u32,
+    /// How long the user may stop a request Chef allowed on the host while a TUI
+    /// watches its folder; `0` turns the hold off (D-068).
+    pub overrule_window: u32,
     /// The share of Chef's pool kept for Chef: workers stop using it there.
     pub reserve: f64,
     /// Below this share left on Chef's pool, workers are weighed away from it in
@@ -246,6 +249,7 @@ impl Default for Chef {
             heartbeat: 300,
             stall_after: 180,
             decide_within: 60,
+            overrule_window: 2,
             reserve: 0.20,
             spare_below: 0.40,
             auto_start: false,
