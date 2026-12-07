@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-pub use approvals::{AskRequest, Notify};
+pub use approvals::{AskRequest, Notify, OVERRULED, OverruleWindow};
 pub use events::{EventLog, OnFail, SUBSCRIBER_BUFFER, Subscription};
 use openchef_core::StateMachine as _;
 use openchef_core::{
@@ -237,6 +237,8 @@ struct State {
     stopped: bool,
     /// Who waits for which approval request; a decision is sent once.
     waiting: HashMap<i64, tokio::sync::oneshot::Sender<Approval>>,
+    /// Requests Chef allowed that the user may still stop (D-068).
+    held: HashMap<i64, approvals::Held>,
     /// The final state (its time) each unattended task last notified the user of, so
     /// one final state is told once (§21.4).
     notified: HashMap<TaskId, OffsetDateTime>,
@@ -248,6 +250,9 @@ struct Inner {
     store: Store,
     engine: Engine,
     events: Arc<EventLog>,
+    /// The engine's sink: the tap, then the event log. Status changes made here go
+    /// through it as the engine's do, so the daemon's taps see them (#245).
+    sink: Arc<dyn Sink>,
     now: Option<Clock>,
     sandbox_check: Option<SandboxCheck>,
     default_permissions: Option<DefaultPermissions>,
@@ -268,6 +273,8 @@ struct Inner {
     /// Bumped when Chef stops deciding (it cannot work): every request
     /// waiting for Chef goes to the user at once (D-046).
     chef_gone: tokio::sync::watch::Sender<u64>,
+    /// How long the user may stop what Chef allows; unset holds nothing (D-068).
+    overrule: std::sync::OnceLock<OverruleWindow>,
     /// Where operational problems go (`Deps::on_fail`).
     on_fail: OnFail,
 }
@@ -338,12 +345,14 @@ impl Service {
         };
         let now = cfg.now.clone();
         let store = cfg.store.clone();
+        let sink = cfg.sink.clone();
         let engine = Engine::new(cfg)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 store,
                 engine,
                 events,
+                sink,
                 now,
                 default_permissions: deps.default_permissions,
                 approval_timeout: deps
@@ -357,6 +366,7 @@ impl Service {
                 state: Mutex::new(State::default()),
                 announce: tokio::sync::Mutex::new(()),
                 chef_gone: tokio::sync::watch::Sender::new(0),
+                overrule: std::sync::OnceLock::new(),
                 on_fail,
             }),
         })
@@ -1213,7 +1223,7 @@ impl Inner {
         let mut ev = Event::new(id, self.now(), EventKind::TaskStatus);
         ev.status = Some(status.to_string());
         ev.message = (!message.is_empty()).then(|| message.to_owned());
-        self.events.publish(ev);
+        self.sink.publish(ev);
     }
 
     /// Where a request works (D-049): a git repository, or a folder outside any, which
@@ -1259,7 +1269,8 @@ impl Inner {
         }
         if sandbox && openchef_gitws::is_root(&folder, cfg.user_home.as_deref()) {
             return Err(Error::Invalid(format!(
-                "--sandbox cannot bound {}: a sandbox in a whole home or root folder could                  write everywhere in it",
+                "--sandbox cannot bound {}: a sandbox in a whole home or root folder could \
+                 write everywhere in it",
                 folder.display()
             )));
         }
@@ -1441,10 +1452,11 @@ impl Inner {
                     ev.message = Some(format!("automatic approval failed: {e}"));
                     inner.events.publish(ev);
                 }
-            } else if t.status == TaskStatus::Running && ok && !stopped {
-                // A retry landed while this run was still cleaning up: its drive was a
-                // no-op, so run again. A failed run is not restarted here, or a
-                // persistent error would spin; the next start recovers it.
+            } else if t.status.is_active() && ok && !stopped {
+                // A retry or approval landed while this run was still cleaning up: its
+                // drive was a no-op, so run again. A pipeline without a plan is retried
+                // to planning, not running (#269). A failed run is not restarted here,
+                // or a persistent error would spin; the next start recovers it.
                 inner.drive(&id);
             }
         }));

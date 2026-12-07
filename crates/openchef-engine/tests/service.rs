@@ -358,6 +358,46 @@ async fn cancel_stops_the_run() {
     stop(&s).await;
 }
 
+/// Records the status events a tap receives.
+#[derive(Default)]
+struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);
+
+impl Sink for Statuses {
+    fn publish(&self, ev: Event) {
+        if ev.kind == EventKind::TaskStatus
+            && let Some(s) = ev.status
+        {
+            self.0.lock().unwrap().push((ev.task, s));
+        }
+    }
+}
+
+/// #245: the status a cancel sets reaches the tap too, not only the event log, so the
+/// daemon's taps (pool slots, the awake hold) see the task end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_reaches_the_tap() {
+    let e = env().await;
+    let seen = Arc::new(Statuses::default());
+    let tap = Arc::clone(&seen);
+    let s = e.service_deps(|d| d.tap = Some(tap));
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let t = s.run(e.run("hang")).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 1).await;
+    s.cancel(&t.id).await.unwrap();
+    assert!(
+        seen.0
+            .lock()
+            .unwrap()
+            .contains(&(t.id.clone(), "cancelled".to_owned())),
+        "{:?}",
+        seen.0.lock().unwrap()
+    );
+    stop(&s).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn retry_after_attention() {
     let e = env().await;
@@ -511,6 +551,40 @@ fn event_log_after_cut_short_line() {
     log.unsubscribe(&sub);
     let messages: Vec<_> = past.iter().filter_map(|e| e.message.clone()).collect();
     assert_eq!(messages, ["one", "two"]);
+}
+
+/// #206: after a restart a new log takes the old file's length from its size, not by
+/// reading it: a viewer before the first new event replays everything there (a line cut
+/// short skipped), and one after it sees the new event too, each once.
+#[test]
+fn event_log_after_restart_replays_by_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let id: TaskId = "k3m9x2q7ab".parse().unwrap();
+    let fail = || -> openchef_engine::service::OnFail { Arc::new(|e| panic!("event log: {e}")) };
+    let before = EventLog::new(dir.path().to_path_buf(), fail());
+    before.publish(notice(&id, "one", 1));
+    before.publish(notice(&id, "two", 2));
+    let path = before.path(&id);
+    drop(before);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"{\"task\":\"k3m").unwrap(); // a crash mid-line
+    drop(f);
+    let after = EventLog::new(dir.path().to_path_buf(), fail());
+    let messages = |log: &EventLog| {
+        let (past, sub) = log.subscribe(&id, true).unwrap();
+        log.unsubscribe(&sub);
+        past.iter()
+            .filter_map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(messages(&after), ["one", "two"]);
+    after.publish(notice(&id, "three", 3));
+    assert_eq!(messages(&after), ["one", "two", "three"]);
+    let report = after.history(&id, |_| true).unwrap();
+    assert_eq!(report.len(), 3);
 }
 
 /// Every event reaches a viewer exactly once, by replay or live, while the engine keeps
@@ -1238,6 +1312,56 @@ async fn pipeline_repairs_once_then_needs_attention() {
     stop(&s).await;
 }
 
+/// An event tap that holds the engine run on the first event of a status until the test
+/// lets it go: the store already has the status, the run has not ended yet.
+struct HoldAt {
+    status: &'static str,
+    reached: tokio::sync::mpsc::UnboundedSender<()>,
+    release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Sink for HoldAt {
+    fn publish(&self, event: Event) {
+        if event.kind != EventKind::TaskStatus || event.status.as_deref() != Some(self.status) {
+            return;
+        }
+        let Some(release) = self.release.lock().unwrap().take() else {
+            return;
+        };
+        let _told = self.reached.send(()); // a test that stopped listening fails anyway
+        // Blocks one worker thread; the test runs on the other. A timeout only lets go.
+        let _released = release.recv_timeout(WAIT);
+    }
+}
+
+/// A retry that lands while the run that parked a pipeline is still ending plans again
+/// (#269): the ending run drives the task on, as it does for a running task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_retried_while_its_run_ends_plans_again() {
+    let e = env().await;
+    let (reached_tx, mut reached) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let hold = HoldAt {
+        status: "needs_attention",
+        reached: reached_tx,
+        release: std::sync::Mutex::new(Some(release_rx)),
+    };
+    let s = e.service_deps(|d| d.tap = Some(Arc::new(hold)));
+    e.claude
+        .push([Turn::completed("prose"), Turn::completed("prose again")]);
+    let t = s.pipeline(e.run("hopeless"), false).await.unwrap();
+    tokio::time::timeout(WAIT, reached.recv())
+        .await
+        .expect("the pipeline was never parked");
+    e.claude
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let again = s.retry(&t.id).await.unwrap();
+    assert_eq!(again.status, TaskStatus::Planning);
+    release.send(()).unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    stop(&s).await;
+}
+
 /// A planner out of quota hands planning to the next pool, like a step does; the task
 /// waits for quota only when no pool is left.
 #[tokio::test(flavor = "multi_thread")]
@@ -1391,6 +1515,10 @@ async fn planner_verification_is_checked_before_it_runs() {
     assert!(
         reason.contains("did not run") && reason.contains("git --version"),
         "{reason}"
+    );
+    assert!(
+        !reason.contains("  "),
+        "one space between words (#303): {reason}"
     );
     assert_eq!(*checked.lock().unwrap(), ["git --version"]);
     assert!(
@@ -3286,6 +3414,7 @@ async fn folder_admission_refusals_leave_nothing_behind() {
     };
     let err = s.run(sandboxed).await.unwrap_err().to_string();
     assert!(err.contains("--sandbox cannot bound"), "{err}");
+    assert!(!err.contains("  "), "one space between words (#303): {err}");
 
     let own = e.dir.path().join("inside-openchef");
     std::fs::create_dir_all(&own).unwrap();

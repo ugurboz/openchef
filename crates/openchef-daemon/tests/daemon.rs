@@ -621,4 +621,44 @@ mod socket {
         r.shutdown.cancel();
         r.done.await.unwrap().unwrap();
     }
+
+    /// #147: the user's choices travel on `chat/send`'s object and reach Chef checked;
+    /// one outside its vocabulary is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chat_send_carries_the_users_choices() {
+        use openchef_api::{ChatChoices, ChatSendParams};
+        let (paths, dir) = short_home();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let service = chat_service(dir.path()).await;
+        let (said_tx, mut said_rx) = tokio::sync::mpsc::unbounded_channel();
+        let on_said: openchef_daemon::OnSaid = Arc::new(move |said| {
+            let tx = said_tx.clone();
+            Box::pin(async move { tx.send(said).unwrap() })
+        });
+        let methods = openchef_daemon::chat_methods(openchef_daemon::Chat::new(service), on_said);
+        let r = start(methods, None, Some(paths)).await;
+        let user = Client::dial(&r.paths.socket, "test").await.unwrap();
+        let send = ChatSendParams {
+            dir: project.display().to_string(),
+            conversation: None,
+            text: "tidy up".into(),
+        };
+        let mut choices = ChatChoices {
+            agent: Some("opus".into()),
+            mode: Some("team".into()),
+            importance: Some("high".into()),
+            permission_mode: Some("plan".into()),
+        };
+        user.chat_send_choosing(&send, &choices).await.unwrap();
+        assert_eq!(
+            said_rx.recv().await.unwrap().choices.summary(),
+            "agent opus, mode team, importance high, permissions plan"
+        );
+        choices.permission_mode = Some("yolo".into());
+        assert!(user.chat_send_choosing(&send, &choices).await.is_err());
+        user.close();
+        r.shutdown.cancel();
+        r.done.await.unwrap().unwrap();
+    }
 }

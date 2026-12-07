@@ -65,6 +65,8 @@ struct RawChef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decide_within: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    overrule_window: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     reserve: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spare_below: Option<f64>,
@@ -80,6 +82,7 @@ impl RawChef {
             && self.heartbeat.is_none()
             && self.stall_after.is_none()
             && self.decide_within.is_none()
+            && self.overrule_window.is_none()
             && self.reserve.is_none()
             && self.spare_below.is_none()
             && self.auto_start.is_none()
@@ -372,6 +375,7 @@ const ROOT: Schema = Schema::Keys(&[
             ("heartbeat", Schema::Leaf),
             ("stall_after", Schema::Leaf),
             ("decide_within", Schema::Leaf),
+            ("overrule_window", Schema::Leaf),
             ("reserve", Schema::Leaf),
             ("spare_below", Schema::Leaf),
             ("auto_start", Schema::Leaf),
@@ -936,6 +940,9 @@ fn validate_chef(raw: &RawChef, p: &mut Problems) -> crate::model::Chef {
             None => {}
         }
     }
+    if let Some(n) = count("chef.overrule_window", raw.overrule_window, p) {
+        chef.overrule_window = n;
+    }
     let timeout = openchef_core::APPROVAL_TIMEOUT.as_secs();
     if u64::from(chef.decide_within) >= timeout {
         // Past the approval timeout a request Chef leaves would expire, never reaching
@@ -1100,6 +1107,8 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 stall_after: (c.stall_after != d.stall_after).then_some(i64::from(c.stall_after)),
                 decide_within: (c.decide_within != d.decide_within)
                     .then_some(i64::from(c.decide_within)),
+                overrule_window: (c.overrule_window != d.overrule_window)
+                    .then_some(i64::from(c.overrule_window)),
                 reserve: ((c.reserve - d.reserve).abs() > f64::EPSILON).then_some(c.reserve),
                 spare_below: ((c.spare_below - d.spare_below).abs() > f64::EPSILON)
                     .then_some(c.spare_below),
