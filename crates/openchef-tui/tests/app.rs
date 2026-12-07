@@ -359,8 +359,14 @@ fn a_request_goes_to_chef_and_run_takes_the_options() {
         [Cmd::ChatSend {
             dir: "/work/repo".into(),
             conversation: None,
-            text: "add rate limiting".into()
-        }]
+            text: "add rate limiting".into(),
+            choices: openchef_api::ChatChoices {
+                mode: Some("team".into()),
+                importance: Some("high".into()),
+                ..openchef_api::ChatChoices::default()
+            },
+        }],
+        "Chef gets the choices set so far (#147)"
     );
     let cmds = typed(&mut app, "/run add rate limiting");
     let [
@@ -597,6 +603,15 @@ fn approval_events_name_the_request() {
         EventKind::ApprovalDecided,
     );
     decided.approval = Some(settled);
+    // #342: the event line and `ctrl+e` name the request too.
+    assert_eq!(
+        openchef_tui::footer::happening(&asked).as_deref(),
+        Some("00:00 aaaaaaaaa1 sonnet asks: Bash chmod +x greet.sh")
+    );
+    assert_eq!(
+        openchef_tui::footer::happening(&decided).as_deref(),
+        Some("00:00 aaaaaaaaa1 decided: allowed by user: chmod +x greet.sh")
+    );
     let mut t = openchef_tui::transcript::Transcript::default();
     t.push(&asked);
     t.push(&decided);
@@ -2465,7 +2480,8 @@ fn the_conversation_with_chef() {
         [Cmd::ChatSend {
             dir: "/work/repo".into(),
             conversation: Some(4),
-            text: "başla".into()
+            text: "başla".into(),
+            choices: openchef_api::ChatChoices::default(),
         }],
         "the next message continues it, without a project search"
     );

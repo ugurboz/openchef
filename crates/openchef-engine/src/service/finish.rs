@@ -1,0 +1,139 @@
+//! Taking a task's work in: merge into the user's checkout, or undo a folder task.
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+
+impl Service {
+    /// Brings a finished task's branch into the user's current branch (`openchef
+    /// merge`, §8.2): a fast-forward when possible, else a merge commit; a conflict is
+    /// aborted and reported. The one request that writes the user's working tree.
+    ///
+    /// # Errors
+    ///
+    /// `None` for a folder task (D-049): its work is already in place.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] unless the task is done, on a detached HEAD or a tree with
+    /// tracked changes, or when git fails.
+    pub async fn merge(&self, id: &TaskId) -> Result<(Task, Option<Merged>), Error> {
+        let t = self.inner.store.task(id).await?;
+        if t.status != TaskStatus::Done {
+            return Err(Error::Invalid(format!(
+                "task {id} is {}; only done tasks can be merged",
+                t.status
+            )));
+        }
+        if t.workspace != Workspace::Git {
+            return Ok((t, None));
+        }
+        let Some(branch) = t.branch.clone() else {
+            return Err(Error::Invalid(format!("task {id} has no branch")));
+        };
+        let repo = Repo::open(&t.repo_root)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        let merged = repo
+            .merge_into_current(&branch)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        Ok((t, Some(merged)))
+    }
+
+    /// Puts a folder task's folder back as it was before the task (`openchef undo`,
+    /// D-049): changed files restored, added files removed, excluded files and the
+    /// folder's own empty directories untouched. The folder as it was just before is
+    /// kept in a commit first, so nothing is lost; [`Undone`] says how to get it back.
+    ///
+    /// After a task that finished, every change of the task is in its commits, so a
+    /// change since then is the user's and undo refuses rather than revert it. After a
+    /// cancelled or failed task, uncommitted changes are the agent's unfinished work.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for git or untracked tasks, a task still working, a task
+    /// without a shadow, a finished task's folder changed since, or a folder grown past
+    /// the size guard (the copy kept first would hash it, #105); git failures.
+    pub async fn undo(&self, id: &TaskId) -> Result<Undone, Error> {
+        let t = self.inner.store.task(id).await?;
+        match t.workspace {
+            Workspace::Folder => {}
+            Workspace::Git => {
+                return Err(Error::Invalid(format!(
+                    "task {id} worked on its own branch; your files were not changed"
+                )));
+            }
+            Workspace::Plain => {
+                return Err(Error::Invalid(format!(
+                    "task {id} worked in a folder too big to track; there is nothing to undo with"
+                )));
+            }
+        }
+        if !t.status.is_terminal() {
+            return Err(Error::Invalid(format!(
+                "task {id} is {}; cancel it before undoing",
+                t.status
+            )));
+        }
+        let Some(base) = t.base_commit.clone() else {
+            return Err(Error::Invalid(format!("task {id} changed nothing")));
+        };
+        let cfg = &self.inner.engine.cfg;
+        // Opened, never started: a new baseline now would make undo a no-op.
+        let wt = match crate::engine::open_shadow(cfg, id, &t.repo_root)? {
+            Some(Tracked::Shadow(wt)) => wt,
+            Some(Tracked::Untracked { .. }) => {
+                return Err(Error::Invalid(format!(
+                    "task {id} worked in a folder too big to track; there is nothing to undo with"
+                )));
+            }
+            None => {
+                return Err(Error::Invalid(format!(
+                    "OpenChef has no record of {} for task {id}",
+                    t.repo_root.display()
+                )));
+            }
+        };
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let changed = wt.changed().await.map_err(git)?;
+        if t.status == TaskStatus::Done && !changed.is_empty() {
+            return Err(Error::Invalid(format!(
+                "{} changed after task {id} finished ({}); undo would lose that",
+                t.repo_root.display(),
+                changed.join(", ")
+            )));
+        }
+        // The copy kept first must not hash what the size guard keeps out (#105).
+        let outgrown = match wt.outgrown(&self.inner.life).await {
+            Ok(why) => why,
+            Err(openchef_gitws::Error::Cancelled) => return Err(Error::Stopping),
+            Err(e) => return Err(git(e)),
+        };
+        if let Some(why) = outgrown {
+            return Err(Error::Invalid(format!(
+                "{why}; undo first keeps a copy of the folder, so remove the large files you do not need, then undo again"
+            )));
+        }
+        let saved = wt
+            .snapshot(
+                &format!("OpenChef: the folder before undoing task {id}"),
+                // Not under the older single `refs/openchef/before-undo` ref, which a
+                // shadow made before #132 may still hold: git keeps a ref and a
+                // directory of refs of the same name apart.
+                "refs/openchef/undo",
+            )
+            .await
+            .map_err(git)?;
+        wt.restore(&base).await.map_err(git)?;
+        let recover = format!(
+            "git --git-dir \"{}\" --work-tree \"{}\" checkout {saved} -- .",
+            crate::engine::shadow_dir(cfg, id).display(),
+            t.repo_root.display()
+        );
+        Ok(Undone {
+            task: t,
+            saved,
+            recover,
+        })
+    }
+}
