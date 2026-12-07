@@ -697,6 +697,39 @@ fn status_line_shows_chefs_model_and_economy_step() {
     );
 }
 
+/// #319: when the daemon goes away, nothing it showed stays as if live: the request
+/// box closes, no agent runs, Chef shows as stopped, and the notice says how to start
+/// it again. A reconnect reads everything anew.
+#[test]
+fn a_lost_daemon_takes_its_live_state_with_it() {
+    let mut app = with_agents();
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "thinking".into(),
+        agent: Some("opus".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(Msg::Approvals(vec![request(7, "command", "npm test", &[])]));
+    assert!(app.modal.is_some() && !app.agents().is_empty());
+
+    app.update(Msg::Disconnected("the daemon is not running".into()));
+    assert!(app.modal.is_none(), "the box closes");
+    assert!(app.approvals.is_empty() && app.agents().is_empty());
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("◉ Chef stopped") && shown.contains("0 agents"),
+        "{shown}"
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("openchef daemon start")),
+        "{:?}",
+        app.notice
+    );
+    let cmds = app.update(Msg::Connected);
+    assert!(cmds.contains(&Cmd::Chef) && cmds.contains(&Cmd::RefreshApprovals));
+}
+
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
 /// (no longer Chef's), it does.
 #[test]

@@ -103,9 +103,13 @@ fn fitting(keys: &str, room: usize) -> String {
 }
 
 /// ` claude-opus·medium idle`, with ` · saving quota: <step>` down the economy ladder
-/// (D-063), ` off`, or ` —` before the daemon answered (D-046). The model is what
+/// (D-063), ` off`, ` stopped` without a daemon (#319), or ` —` before the daemon
+/// answered (D-046). The model is what
 /// `openchef chef` shows; the agent's name stands in when the model is unknown.
 fn chef(app: &App) -> String {
+    if matches!(app.link, crate::app::Link::Down(_)) {
+        return " stopped".to_owned();
+    }
     let Some(c) = &app.chef else {
         return " —".to_owned();
     };
