@@ -198,6 +198,37 @@ async fn create_worktree_is_idempotent() {
     );
 }
 
+/// #347: caches and build output the repository does not track stay out of a step's
+/// commit; a folder of that name with tracked files is the project's own.
+#[tokio::test]
+async fn changed_leaves_out_untracked_caches() {
+    let mut f = new_repo().await;
+    let root = f.repo.root.clone();
+    write(&root.join("dist").join("app.js"), "tracked\n");
+    must(&f.git, &root, &["add", "dist"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "dist"]).await;
+    let (wt, _base) = new_worktree(&mut f).await;
+    for junk in [
+        "__pycache__/cart.cpython-314.pyc",
+        "pkg/__pycache__/b.pyc",
+        ".DS_Store",
+        "target/debug/x",
+        "node_modules/a/index.js",
+    ] {
+        write(&wt.path.join(junk), "x");
+    }
+    write(&wt.path.join("dist").join("new.js"), "mine\n");
+    write(&wt.path.join("dist").join("app.js"), "changed\n");
+    write(&wt.path.join("cart.py"), "code\n");
+    write(&wt.path.join("builder").join("x.txt"), "not build/\n");
+    let mut changed = wt.changed().await.unwrap();
+    changed.sort();
+    assert_eq!(
+        changed,
+        ["builder/x.txt", "cart.py", "dist/app.js", "dist/new.js"]
+    );
+}
+
 #[tokio::test]
 async fn commit_step() {
     let mut f = new_repo().await;

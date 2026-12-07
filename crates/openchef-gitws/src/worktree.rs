@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::git::{Git, Repo, linked_git_dirs};
-use crate::{CONTROL_DIR, Error};
+use crate::{CONTROL_DIR, DEFAULT_EXCLUDES, Error};
 
 /// One task's (or team step's) linked worktree.
 #[derive(Debug, Clone)]
@@ -193,8 +193,9 @@ impl Worktree {
     }
 
     /// Paths with uncommitted changes (modified, added, deleted, untracked; renames as
-    /// both sides), excluding ignored files and [`CONTROL_DIR`]. In a shadow-tracked
-    /// folder a `.gitignore` counts even when it ignores itself (#105).
+    /// both sides), excluding ignored files, [`CONTROL_DIR`] and untracked caches and
+    /// build output (D-074). In a shadow-tracked folder a `.gitignore` counts even when
+    /// it ignores itself (#105).
     ///
     /// # Errors
     ///
@@ -216,11 +217,51 @@ impl Worktree {
             )
             .await?;
         let control = format!("{CONTROL_DIR}/");
-        Ok(out
+        let entries: Vec<(bool, String)> = out
             .split(|b| *b == 0)
             .filter(|e| e.len() >= 4)
-            .map(|e| String::from_utf8_lossy(&e[3..]).into_owned())
-            .filter(|p| p != CONTROL_DIR && !p.starts_with(&control))
+            .map(|e| {
+                (
+                    e.starts_with(b"??"),
+                    String::from_utf8_lossy(&e[3..]).into_owned(),
+                )
+            })
+            .filter(|(_, p)| p != CONTROL_DIR && !p.starts_with(&control))
+            .collect();
+        let skipped = self.untracked_output(&entries).await?;
+        Ok(entries
+            .into_iter()
+            .filter(|(untracked, p)| !(*untracked && skipped.iter().any(|s| p.starts_with(s))))
+            .map(|(_, p)| p)
+            .collect())
+    }
+
+    /// The folders of untracked `entries` that [`DEFAULT_EXCLUDES`] names (caches,
+    /// dependencies, build output) and the repository tracks nothing in, plus those
+    /// files themselves (`.DS_Store`): a step commit leaves them out (#347). A folder
+    /// with tracked files is the project's own, so new files there still commit.
+    async fn untracked_output(&self, entries: &[(bool, String)]) -> Result<Vec<String>, Error> {
+        let mut candidates: Vec<String> = entries
+            .iter()
+            .filter(|(untracked, _)| *untracked)
+            .filter_map(|(_, p)| excluded_prefix(p))
+            .collect();
+        candidates.sort();
+        candidates.dedup();
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend(candidates.iter().map(String::as_str));
+        let tracked = self.git.run(&self.path, None, &args).await?;
+        let tracked: Vec<String> = tracked
+            .split(|b| *b == 0)
+            .filter(|e| !e.is_empty())
+            .map(|e| String::from_utf8_lossy(e).into_owned())
+            .collect();
+        Ok(candidates
+            .into_iter()
+            .filter(|c| !tracked.iter().any(|t| t.starts_with(c.as_str())))
             .collect())
     }
 
@@ -352,3 +393,22 @@ impl Worktree {
 
 /// Heads a shadow's diff when the step changed ignore rules (#105).
 pub(crate) const IGNORE_NOTE: &str = "note: this change edits .gitignore; files the new rules hide are not shown here, and OpenChef neither reviews nor undoes them\n\n";
+
+/// The leading part of `path` up to the first component [`DEFAULT_EXCLUDES`] names,
+/// with its trailing `/` for a folder: `a/__pycache__/x.pyc` gives `a/__pycache__/`.
+fn excluded_prefix(path: &str) -> Option<String> {
+    let mut end = 0;
+    for part in path.split('/') {
+        end += part.len();
+        let is_dir = end < path.len();
+        let named = DEFAULT_EXCLUDES.iter().any(|x| match x.strip_suffix('/') {
+            Some(dir) => is_dir && part == dir,
+            None => part == *x,
+        });
+        if named {
+            return Some(path[..end + usize::from(is_dir)].to_owned());
+        }
+        end += 1;
+    }
+    None
+}

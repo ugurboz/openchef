@@ -1896,3 +1896,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   (`Bash(Remove-Item:*)`); PowerShell aliases of other cmdlets (`rm`, `del`, `ri`) are
   not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
   is unchanged.
+
+## D-074 — Step commits leave out untracked caches and build output
+*2026-12-07 · #347 · extends D-049*
+
+- **Context:** in a git repository without a `.gitignore`, a verify run's
+  `__pycache__/*.pyc` (or `target/`, `node_modules/`) went into the step commit and,
+  through `/merge`, into the user's branch. Folder tasks already skip
+  `DEFAULT_EXCLUDES`; git tasks did not.
+- **Options:** (a) the step commit leaves out untracked paths under
+  `DEFAULT_EXCLUDES`; (b) a worktree-local exclude file (git reads `info/exclude` only
+  from the common directory, so it would change the user's repository); (c) keep as
+  is.
+- **Decision:** (a), narrowed. `Worktree::changed` (what a step commit stages) drops an
+  untracked path when one of its components is named in `DEFAULT_EXCLUDES` and the
+  repository tracks nothing under that folder at HEAD. A folder of that name with
+  tracked files (a project's own `build/` or `dist/`) is source: new files there still
+  commit. Tracked files always commit.
+- **Consequences:** the files stay in the worktree, uncommitted. A step that only
+  produced such files commits nothing (an empty step commit, as before).
