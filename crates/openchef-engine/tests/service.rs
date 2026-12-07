@@ -1235,6 +1235,56 @@ async fn pipeline_repairs_once_then_needs_attention() {
     stop(&s).await;
 }
 
+/// An event tap that holds the engine run on the first event of a status until the test
+/// lets it go: the store already has the status, the run has not ended yet.
+struct HoldAt {
+    status: &'static str,
+    reached: tokio::sync::mpsc::UnboundedSender<()>,
+    release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Sink for HoldAt {
+    fn publish(&self, event: Event) {
+        if event.kind != EventKind::TaskStatus || event.status.as_deref() != Some(self.status) {
+            return;
+        }
+        let Some(release) = self.release.lock().unwrap().take() else {
+            return;
+        };
+        let _told = self.reached.send(()); // a test that stopped listening fails anyway
+        // Blocks one worker thread; the test runs on the other. A timeout only lets go.
+        let _released = release.recv_timeout(WAIT);
+    }
+}
+
+/// A retry that lands while the run that parked a pipeline is still ending plans again
+/// (#269): the ending run drives the task on, as it does for a running task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_retried_while_its_run_ends_plans_again() {
+    let e = env().await;
+    let (reached_tx, mut reached) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let hold = HoldAt {
+        status: "needs_attention",
+        reached: reached_tx,
+        release: std::sync::Mutex::new(Some(release_rx)),
+    };
+    let s = e.service_deps(|d| d.tap = Some(Arc::new(hold)));
+    e.claude
+        .push([Turn::completed("prose"), Turn::completed("prose again")]);
+    let t = s.pipeline(e.run("hopeless"), false).await.unwrap();
+    tokio::time::timeout(WAIT, reached.recv())
+        .await
+        .expect("the pipeline was never parked");
+    e.claude
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let again = s.retry(&t.id).await.unwrap();
+    assert_eq!(again.status, TaskStatus::Planning);
+    release.send(()).unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    stop(&s).await;
+}
+
 /// A planner out of quota hands planning to the next pool, like a step does; the task
 /// waits for quota only when no pool is left.
 #[tokio::test(flavor = "multi_thread")]

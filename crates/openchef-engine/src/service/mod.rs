@@ -1422,10 +1422,11 @@ impl Inner {
                     ev.message = Some(format!("automatic approval failed: {e}"));
                     inner.events.publish(ev);
                 }
-            } else if t.status == TaskStatus::Running && ok && !stopped {
-                // A retry landed while this run was still cleaning up: its drive was a
-                // no-op, so run again. A failed run is not restarted here, or a
-                // persistent error would spin; the next start recovers it.
+            } else if t.status.is_active() && ok && !stopped {
+                // A retry or approval landed while this run was still cleaning up: its
+                // drive was a no-op, so run again. A pipeline without a plan is retried
+                // to planning, not running (#269). A failed run is not restarted here,
+                // or a persistent error would spin; the next start recovers it.
                 inner.drive(&id);
             }
         }));
