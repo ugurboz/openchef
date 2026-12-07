@@ -764,6 +764,77 @@ fn read_only_commands_still_ask_or_deny_by_path_and_rule() {
     }
 }
 
+/// What Codex runs on Windows (#308): every command wrapped in `powershell.exe -Command`.
+const POWERSHELL: &str = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
+
+#[test]
+fn powershell_reads_never_ask() {
+    // D-072: the script is split like `sh -c`, and the read-only cmdlets read.
+    for mode in [
+        PermissionMode::Manual,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Plan,
+    ] {
+        let e = evaluator(policy(mode, &[], &[], &[]));
+        for script in [
+            // Seen from Codex on Windows (#308).
+            "-Command 'Get-Content cart.py,test_cart.py'",
+            "-Command \"rg --files --hidden -g '!.git/**'\"",
+            "-Command 'if (Test-Path -LiteralPath AGENTS.md) { Get-Content -LiteralPath AGENTS.md }'",
+            "-NoProfile -Command 'get-childitem -Force | select -First 50'",
+            "-c \"Select-String -Path cart.py -Pattern 'def add' -Context 2\"",
+            "-Command 'Get-Location; git status && Get-Content -Raw README.md'",
+        ] {
+            let c = format!("{POWERSHELL} {script}");
+            let v = e.evaluate(&bash(&c));
+            assert_eq!(v.decision, Decision::Allow, "{mode} {c:?}: {}", v.reason);
+        }
+    }
+}
+
+#[test]
+fn powershell_scripts_that_do_more_still_ask() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &["Read(./.env)"]));
+    for (script, want) in [
+        // Anything that writes, runs a program or expands at run time asks.
+        ("-Command 'Remove-Item -Recurse src'", Decision::Ask),
+        (
+            "-Command 'Get-Content a.txt; Set-Content b.txt x'",
+            Decision::Ask,
+        ),
+        ("-Command 'Get-Content a.txt > b.txt'", Decision::Ask),
+        ("-Command '(Get-Content a.txt).Length'", Decision::Ask),
+        ("-Command 'Get-Content $env:USERPROFILE/x'", Decision::Ask),
+        ("-Command 'Get-Content env:OPENAI_API_KEY'", Decision::Ask),
+        ("-Command 'Get-Content *.py'", Decision::Ask),
+        ("-Command '& rg foo'", Decision::Ask),
+        (
+            "-Command 'Get-ChildItem | ForEach-Object { Remove-Item $_ }'",
+            Decision::Ask,
+        ),
+        ("-Command 'Get-Content -Path:a.txt'", Decision::Ask),
+        (
+            "-Command 'Get-Content \u{2018}a.txt\u{2019}'",
+            Decision::Ask,
+        ),
+        (
+            "-Command 'powershell -Command Get-Content a.txt'",
+            Decision::Ask,
+        ),
+        ("-EncodedCommand ZQBjAGgAbwA=", Decision::Ask),
+        ("-File run.ps1", Decision::Ask),
+        // Outside the workspace a read still asks, and denied paths stay refused.
+        ("-Command 'Get-Content ../outside.txt'", Decision::Ask),
+        ("-Command 'Get-Content .env'", Decision::Deny),
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+    let v = e.evaluate(&bash("cmd.exe /c type a.txt"));
+    assert_eq!(v.decision, Decision::Ask, "cmd: {}", v.reason);
+}
+
 #[test]
 fn bare_bash_rule_allows_every_command() {
     // D-056: a bare `Bash` allow rule allows any command, run-time ones too, as in

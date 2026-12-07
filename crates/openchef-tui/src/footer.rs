@@ -182,10 +182,14 @@ pub fn happening(ev: &openchef_engine::Event) -> Option<String> {
     let what = match ev.kind {
         EventKind::StepIntegrated => format!("{step} integrated ({status})"),
         EventKind::Stagnated => format!("{step} stagnated: {msg}"),
-        EventKind::ApprovalRequested => {
-            format!(" {} asks: {msg}", ev.agent.as_deref().unwrap_or("an agent"))
+        EventKind::ApprovalRequested => format!(
+            " {} asks: {}",
+            ev.agent.as_deref().unwrap_or("an agent"),
+            crate::transcript::asked(ev, msg)
+        ),
+        EventKind::ApprovalDecided => {
+            format!(" decided: {}", crate::transcript::decided(ev, msg))
         }
-        EventKind::ApprovalDecided => format!(" decided: {msg}"),
         EventKind::TaskStatus => match status {
             "waiting_quota" => format!(" waiting for quota: {msg}"),
             "done" => " done".to_owned(),

@@ -423,8 +423,7 @@ the `balanced` profile; see the effort profiles below.
 | `critical` | frontier | high | 1 frontier reviewer, other provider (a second reviewer is opt-in: `reviewers = 2`) | same warning; highlighted in plan approval and in the report |
 
 If no allowed agent is available (all exhausted), the step waits (`waiting_quota`); it is
-**never silently downgraded** to a lower tier. The user can allow a downgrade per task
-(`--allow-downgrade`).
+**never downgraded** to a lower tier.
 
 **Effort.** One normalized scale — `low | medium | high | max` — mapped by each adapter
 to its CLI: Claude `--effort` (`low…max`), Codex the reasoning-effort values the model
