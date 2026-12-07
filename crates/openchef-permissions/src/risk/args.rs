@@ -234,7 +234,7 @@ fn words(kind: Words, level: Level, out: &mut Parsed) -> Result<(), String> {
             out.reads.extend(words);
         }
         Words::Search => {
-            let pattern_given = any(&["e", "f", "regexp", "file", "files", "type-list"]);
+            let pattern_given = any(&["e", "f", "regexp", "file", "files", "type-list", "pattern"]);
             let skip = usize::from(!pattern_given);
             out.reads.extend(words.into_iter().skip(skip));
         }
