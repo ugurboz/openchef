@@ -358,6 +358,36 @@ async fn cancel_stops_the_run() {
     stop(&s).await;
 }
 
+/// #288: once a done task's branch is in the user's checkout, the report says so and
+/// no longer suggests `openchef merge`.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_tells_a_merged_task() {
+    use openchef_engine::service::Merge;
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let before = s.report(&t.id).await.unwrap();
+    assert!(
+        matches!(&before.merge, Some(Merge::Branch { command, .. }) if command.contains("openchef merge")),
+        "{:?}",
+        before.merge
+    );
+    s.merge(&t.id).await.unwrap();
+    let after = s.report(&t.id).await.unwrap();
+    let Some(Merge::Merged { branch, into }) = &after.merge else {
+        panic!("not reported as merged: {:?}", after.merge);
+    };
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(Some(branch), done.branch.as_ref());
+    assert_ne!(into.as_str(), "HEAD", "the user is on a branch");
+    let text = after.lines().join("\n");
+    assert!(text.contains("merged: branch"), "{text}");
+    assert!(!text.contains("openchef merge"), "{text}");
+    stop(&s).await;
+}
+
 /// Records the status events a tap receives.
 #[derive(Default)]
 struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);

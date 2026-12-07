@@ -343,4 +343,41 @@ impl Repo {
             .line(&self.root, &["rev-parse", "--verify", "HEAD^{commit}"])
             .await
     }
+
+    /// The branch the user's checkout is on, if any (`None` on a detached HEAD).
+    pub async fn current_branch(&self) -> Option<String> {
+        self.git
+            .line(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await
+            .ok()
+    }
+
+    /// Whether `rev` is already in the user's checkout (an ancestor of `HEAD`): a
+    /// task's branch after it was merged. `false` when `rev` does not exist.
+    ///
+    /// # Errors
+    ///
+    /// When git cannot read `HEAD`.
+    pub async fn contains(&self, rev: &str) -> Result<bool, Error> {
+        let commit = format!("{rev}^{{commit}}");
+        if self
+            .git
+            .line(&self.root, &["rev-parse", "--verify", "--quiet", &commit])
+            .await
+            .is_err()
+        {
+            return Ok(false);
+        }
+        self.head().await?;
+        // Exit 1 means "not an ancestor"; both revisions were checked above.
+        Ok(self
+            .git
+            .run(
+                &self.root,
+                None,
+                &["merge-base", "--is-ancestor", rev, "HEAD"],
+            )
+            .await
+            .is_ok())
+    }
 }
