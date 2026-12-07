@@ -164,6 +164,8 @@ pub enum Cmd {
     Chef,
     /// List the pending requests.
     RefreshApprovals,
+    /// Show this folder's requests: what Chef allows there waits for the user (D-068).
+    WatchApprovals(String),
     /// Settle a request.
     Decide(DecideParams),
     /// Read a pipeline's plan.
@@ -595,6 +597,7 @@ impl App {
             Cmd::RefreshApprovals,
             Cmd::Quota,
             Cmd::Chef,
+            Cmd::WatchApprovals(self.cwd.clone()),
         ];
         if let Some(o) = &self.opened {
             self.watching.insert(o.id.clone());
