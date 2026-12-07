@@ -1,0 +1,784 @@
+//! Chef's actor: the one task that owns Chef's session, turns triggers into digests
+//! and turns, and moves Chef between agents (D-046, R7.C1b).
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+
+/// Whether Chef needs to see `ev` itself (the rest only updates activity).
+pub(super) fn triggers(ev: &Event) -> bool {
+    match ev.kind {
+        EventKind::AttemptStarted
+        | EventKind::AttemptEnded
+        | EventKind::StepStarted
+        | EventKind::StepFinished
+        | EventKind::Stagnated
+        // Requests and decisions: Chef decides its own (D-046) and tells the user
+        // about theirs (#172).
+        | EventKind::ApprovalRequested
+        | EventKind::ApprovalDecided => true,
+        EventKind::Agent => matches!(
+            ev.runtime.as_ref().map(|r| &r.body),
+            Some(EventBody::ToolCall(_))
+        ),
+        EventKind::TaskStatus
+        | EventKind::VerifyStarted
+        | EventKind::VerifyFinished
+        | EventKind::Notice
+        | EventKind::ReviewStarted
+        | EventKind::ReviewFinished
+        | EventKind::CouncilStarted
+        | EventKind::CouncilFinished
+        | EventKind::ArbitrationStarted
+        | EventKind::ArbitrationFinished
+        | EventKind::StepIntegrated
+        | EventKind::AuditStarted
+        | EventKind::AuditFinished
+        | EventKind::ChefAction
+        | EventKind::DeferredResumed
+        | EventKind::DeferredFinished => false,
+    }
+}
+
+/// Whether the user stopped a request Chef allowed (D-068).
+pub(super) fn overruled(a: &openchef_core::Approval) -> bool {
+    a.chef
+        && a.decided_by == Some(openchef_core::DecidedBy::User)
+        && a.answer
+            .as_deref()
+            .is_some_and(|t| t.starts_with(openchef_engine::service::OVERRULED))
+}
+
+pub(super) struct Actor {
+    pub(super) kitchen: Arc<dyn Kitchen>,
+    pub(super) runtimes: Runtimes,
+    pub(super) settings: Settings,
+    pub(super) activity: Activity,
+    pub(super) ready: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) session: Option<Box<dyn DynSession>>,
+    pub(super) agent: Option<Agent>,
+    pub(super) busy: bool,
+    pub(super) pending: BTreeSet<String>,
+    /// What the user said since Chef's last turn, oldest first; handled before anything
+    /// else (R7.O1).
+    pub(super) said: Vec<crate::chat::Said>,
+    /// The messages of the turn under way: back in `said` if the turn fails, so a
+    /// message is never lost to a failed session.
+    pub(super) in_flight: Vec<crate::chat::Said>,
+    /// The calls Chef's tools carried out since its last turn that answered, by key, with
+    /// what each did: a retried turn hears them and does not run them again (#206).
+    pub(super) acted: BTreeMap<String, String>,
+    /// Chef must leave its agent before the next turn, and why (D-062).
+    pub(super) leave: Option<String>,
+    /// The successor's session to open for the next turn.
+    pub(super) successor_open: Option<Opening>,
+    /// No agent can be Chef until then; messages wait (D-062).
+    pub(super) wait_until: Option<Instant>,
+    /// The conversations told that Chef waits, so each hears it once per wait.
+    pub(super) told_waiting: bool,
+    /// Failed turns in a row; each doubles the pause before the next (D-062).
+    pub(super) failures: u32,
+    /// Chef works away from its home agent (a successor or a ladder step); the
+    /// conversations hear when it is back (D-063).
+    pub(super) away: bool,
+    /// The conversations the user spoke in lately, newest last: where Chef's own lines
+    /// (who took over, when it continues) go.
+    pub(super) talked: Vec<i64>,
+    /// The state summary a rotated session starts from.
+    pub(super) summary: Option<String>,
+    pub(super) tools: BTreeMap<String, VecDeque<String>>,
+    /// Running attempts: their task, where they belong (`task step N`) and their agent.
+    pub(super) attempts: BTreeMap<i64, (String, String, String)>,
+    /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
+    /// agent waits for one is not stalled (#206).
+    pub(super) deciding: BTreeMap<i64, (String, String, time::OffsetDateTime)>,
+    /// Attempts already reported as stalled; cleared when they speak again.
+    pub(super) stalled: BTreeSet<i64>,
+    /// The user's open requests, told in the conversation (#172).
+    pub(super) user_waits: waits::UserWaits,
+    /// What Chef should know at its next turn, which they do not start: requests the
+    /// user overruled (D-068).
+    pub(super) notes: Vec<String>,
+    pub(super) last_turn: Option<Instant>,
+    /// When Chef last checked whether to move to another agent.
+    pub(super) rechecked: Option<Instant>,
+    /// Stops the turn under way (the daemon stopping).
+    pub(super) stop: CancellationToken,
+    pub(super) status: Status,
+}
+
+impl Actor {
+    pub(super) async fn run(mut self, mut rx: mpsc::Receiver<Command>) {
+        let (done_tx, mut done_rx) = mpsc::channel::<Done>(1);
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                cmd = rx.recv() => match cmd {
+                    Some(Command::Event(ev)) => self.event(&ev),
+                    Some(Command::Said(said)) => {
+                        self.heard_in(said.conversation);
+                        self.said.push(said);
+                    }
+                    Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
+                    Some(Command::Settings(reply)) => {
+                        // The caller may have gone; nothing changed.
+                        let _sent = reply.send(self.settings);
+                    }
+                    Some(Command::Configure(settings, reply)) => {
+                        // `recheck` is no `[chef]` key; the actor keeps its own.
+                        let recheck = self.settings.recheck;
+                        self.settings = Settings { recheck, ..settings };
+                        // The caller may have gone; the values are held either way.
+                        let _held = reply.send(());
+                    }
+                    Some(Command::Nominate(agent, reason)) => {
+                        self.status.successor = Some((agent, reason));
+                    }
+                    Some(Command::Ran(key, reply)) => {
+                        drop(reply.send(self.acted.get(&key).cloned()));
+                    }
+                    Some(Command::Acted(key, done, reply)) => {
+                        // Only a turn's calls can be repeated by its retry.
+                        if self.busy {
+                            self.acted.insert(key, done);
+                        }
+                        // The caller may have gone; the call is recorded either way.
+                        let _held = reply.send(());
+                    }
+                    Some(Command::Stop(reply)) => {
+                        self.stop.cancel();
+                        if self.busy
+                            && let Ok(Some(done)) = tokio::time::timeout(STOP_WAIT, done_rx.recv()).await
+                        {
+                            self.finished(done);
+                        }
+                        self.close().await;
+                        // Stop's caller may have gone; the actor ends either way.
+                        let _replied = reply.send(());
+                        return;
+                    }
+                    None => {
+                        self.close().await;
+                        return;
+                    }
+                },
+                Some(done) = done_rx.recv() => self.finished(done),
+                _ = tick.tick() => self.tick(),
+            }
+            if !self.busy
+                && self.wait_until.is_none_or(|t| Instant::now() >= t)
+                && (!self.said.is_empty() || !self.pending.is_empty())
+            {
+                self.begin(done_tx.clone());
+            }
+        }
+    }
+
+    pub(super) async fn close(&mut self) {
+        if let Some(s) = self.session.take() {
+            // Chef keeps no work in its session; a failed close leaves nothing behind.
+            let _closed = s.close().await;
+        }
+    }
+
+    pub(super) fn event(&mut self, ev: &Event) {
+        let place = format!(
+            "task {} step {}",
+            ev.task,
+            ev.step.map_or_else(|| "?".to_owned(), |s| s.to_string())
+        );
+        match ev.kind {
+            EventKind::AttemptStarted => {
+                if let Some(a) = ev.attempt {
+                    let agent = ev.agent.clone().unwrap_or_default();
+                    self.attempts.insert(a, (ev.task.to_string(), place, agent));
+                }
+            }
+            EventKind::AttemptEnded => {
+                if let Some(a) = ev.attempt {
+                    self.attempts.remove(&a);
+                    self.stalled.remove(&a);
+                }
+            }
+            EventKind::StepStarted | EventKind::StepFinished => {
+                let what = if ev.kind == EventKind::StepStarted {
+                    "started"
+                } else {
+                    "finished"
+                };
+                self.want(format!("{place} {what}"));
+            }
+            EventKind::Stagnated => {
+                let why = ev.message.clone().unwrap_or_default();
+                self.want(
+                    format!("breaker: {place} stagnated {why}")
+                        .trim()
+                        .to_owned(),
+                );
+            }
+            EventKind::Agent => {
+                if let Some(EventBody::ToolCall(call)) = ev.runtime.as_ref().map(|r| &r.body) {
+                    let recent = self.tools.entry(ev.task.to_string()).or_default();
+                    recent.push_back(one_line(&call.signature));
+                    while recent.len() > RECENT_TOOLS {
+                        recent.pop_front();
+                    }
+                }
+            }
+            EventKind::ApprovalRequested => {
+                if let Some(a) = ev.approval.as_ref() {
+                    self.user_waits.requested(a, Instant::now());
+                    let waits = (a.task_id.to_string(), a.agent.clone(), a.expires_at);
+                    self.deciding.insert(a.id, waits);
+                }
+                if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
+                    self.want(format!(
+                        "request {} waits for your decision: task {} {} {}",
+                        a.id,
+                        ev.task,
+                        a.kind,
+                        one_line(&a.summary)
+                    ));
+                }
+            }
+            EventKind::ApprovalDecided => {
+                if let Some(a) = ev.approval.as_ref() {
+                    self.user_waits.decided(a.id);
+                    self.deciding.remove(&a.id);
+                    if overruled(a) {
+                        self.notes.push(format!(
+                            "the user overruled your allow of request {}: task {} {}",
+                            a.id,
+                            ev.task,
+                            one_line(&a.summary)
+                        ));
+                    }
+                }
+            }
+            EventKind::TaskStatus
+            | EventKind::VerifyStarted
+            | EventKind::VerifyFinished
+            | EventKind::Notice
+            | EventKind::ReviewStarted
+            | EventKind::ReviewFinished
+            | EventKind::CouncilStarted
+            | EventKind::CouncilFinished
+            | EventKind::ArbitrationStarted
+            | EventKind::ArbitrationFinished
+            | EventKind::StepIntegrated
+            | EventKind::AuditStarted
+            | EventKind::AuditFinished
+            | EventKind::ChefAction
+            | EventKind::DeferredResumed
+            | EventKind::DeferredFinished => {}
+        }
+    }
+
+    pub(super) fn want(&mut self, why: String) {
+        self.pending.insert(why);
+    }
+
+    /// Stalls and the heartbeat; nothing while no attempt runs.
+    pub(super) fn tick(&mut self) {
+        for line in self
+            .user_waits
+            .due(Instant::now(), time::OffsetDateTime::now_utc())
+        {
+            self.tell(&line);
+        }
+        if self.attempts.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let heard = self.activity.snapshot();
+        // An attempt the tap forgot ended, even if its event did not reach the queue.
+        self.attempts.retain(|a, _| heard.contains_key(a));
+        self.stalled.retain(|a| heard.contains_key(a));
+        if self.attempts.is_empty() {
+            return;
+        }
+        // An expired request settles by itself, even if its event was lost.
+        let wall = time::OffsetDateTime::now_utc();
+        self.deciding.retain(|_, (_, _, until)| *until > wall);
+        let mut stalls = Vec::new();
+        for (a, (task, place, agent)) in &self.attempts {
+            let silent = heard.get(a).map_or(Duration::ZERO, |t| now - *t);
+            let waiting = self
+                .deciding
+                .values()
+                .any(|(t, g, _)| t == task && g == agent);
+            if silent >= self.settings.stall_after && !waiting {
+                if !self.stalled.contains(a) {
+                    stalls.push((
+                        *a,
+                        format!("stall: {place}, attempt {a}, silent {}s", silent.as_secs()),
+                    ));
+                }
+            } else {
+                self.stalled.remove(a);
+            }
+        }
+        for (a, why) in stalls {
+            self.stalled.insert(a);
+            self.pending.insert(why);
+        }
+        if !self.pending.is_empty() || !self.said.is_empty() || self.busy {
+            return;
+        }
+        let due = self
+            .economy()
+            .heartbeat(self.settings.heartbeat)
+            .is_some_and(|every| self.last_turn.is_none_or(|t| now - t >= every));
+        if due {
+            self.pending.insert("heartbeat".into());
+        }
+    }
+
+    /// The economy ladder's step for Chef's pool now (R7.C1b).
+    pub(super) fn economy(&mut self) -> Economy {
+        let step = self.agent.as_ref().map_or(Economy::Normal, |a| {
+            let (health, free) = self.kitchen.room(&a.pool);
+            Economy::of(health, free, self.settings.reserve)
+        });
+        self.status.economy = step;
+        step
+    }
+
+    /// Starts a turn on the pending triggers, opening a session first when there is
+    /// none (the first turn, or after a rotation or a failure).
+    pub(super) fn begin(&mut self, done: mpsc::Sender<Done>) {
+        // The pool of the session Chef may leave now, which its summary uses.
+        let before = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |a| a.pool.clone());
+        if let Some(why) = self.leaving()
+            && !self.take_over(&why)
+        {
+            return;
+        }
+        let said = std::mem::take(&mut self.said);
+        let why: Vec<String> = said
+            .iter()
+            .map(|m| format!("user message in conversation {}", m.conversation))
+            .chain(std::mem::take(&mut self.pending))
+            .chain(std::mem::take(&mut self.notes))
+            .collect();
+        self.last_turn = Some(Instant::now());
+        let session = match (self.successor_open.take(), self.session.take()) {
+            (Some(open), Some(old)) => Session::Move(old, before, open),
+            (Some(open), None) => Session::New(open),
+            (None, Some(s)) => match self.move_to() {
+                Some((agent, open)) => {
+                    self.switch(agent);
+                    Session::Move(s, before, open)
+                }
+                None => Session::Open(s),
+            },
+            (None, None) => match self.kitchen.agent().and_then(|a| self.opener(a)) {
+                Ok((agent, open)) => {
+                    self.switch(agent);
+                    Session::New(open)
+                }
+                Err(e) => {
+                    // Nothing was told: the messages wait for an agent.
+                    self.said = said;
+                    self.wait(&e, None);
+                    return;
+                }
+            },
+        };
+        self.busy = true;
+        self.in_flight.clone_from(&said);
+        self.status.state = "thinking".into();
+        self.status.why.clone_from(&why);
+        let tools: Recent = self
+            .tools
+            .iter()
+            .map(|(t, calls)| (t.clone(), calls.iter().cloned().collect()))
+            .collect();
+        // This digest still shows them; tasks with nothing running are dropped after.
+        let attempts = &self.attempts;
+        self.tools
+            .retain(|t, _| attempts.values().any(|(task, _, _)| task == t));
+        self.stop = CancellationToken::new();
+        let stop = self.stop.clone();
+        let summary = self.summary.take();
+        let fallback = self.status.note.clone();
+        let ran = already_ran(&self.acted);
+        let kitchen = Arc::clone(&self.kitchen);
+        let pool = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |a| a.pool.clone());
+        drop(tokio::spawn(async move {
+            let out = match session.ready(fallback, &stop, &*kitchen).await {
+                Err((e, moved)) => Done {
+                    session: None,
+                    note: Err(e),
+                    // Kept for the next session, which starts from it.
+                    summary: moved.or(summary),
+                },
+                Ok(r) => {
+                    let digest = format!(
+                        "{ran}{}{}",
+                        user_messages(&said),
+                        kitchen.digest(why, tools).await
+                    );
+                    let text = match (r.fresh, r.moved.or(summary)) {
+                        (_, Some(sum)) => format!(
+                            "{SYSTEM}\n\nYour state summary before rotation:\n{sum}\n\n{digest}"
+                        ),
+                        (true, None) => format!("{SYSTEM}\n\n{digest}"),
+                        (false, None) => digest,
+                    };
+                    turn(r.session, &text, &stop, (&*kitchen, &pool)).await
+                }
+            };
+            // The actor outlives its turns; if it stopped, nobody needs the result.
+            let _sent = done.send(out).await;
+        }));
+    }
+
+    /// Why Chef must leave its agent now: its last turn failed, or its pool ran out.
+    pub(super) fn leaving(&mut self) -> Option<String> {
+        if let Some(why) = self.leave.take() {
+            return Some(why);
+        }
+        let pool = self.agent.as_ref()?.pool.clone();
+        let (health, free) = self.kitchen.room(&pool);
+        (health == Health::Exhausted || free <= 0.0).then(|| format!("{pool} ran out of quota"))
+    }
+
+    /// Moves Chef to its successor before this turn (D-062): the nominated agent when it
+    /// qualifies, else the one with the most quota. The conversations hear who took
+    /// over. With nobody left, Chef waits for the first reset and says when.
+    pub(super) fn take_over(&mut self, why: &str) -> bool {
+        let leaving = self
+            .agent
+            .as_ref()
+            .map_or_else(String::new, |a| a.pool.clone());
+        let preferred = self.status.successor.as_ref().map(|(a, _)| a.clone());
+        let next = self
+            .kitchen
+            .successor(&leaving, preferred.as_deref())
+            .and_then(|a| self.opener(a).map_err(|e| (e, None)));
+        match next {
+            Ok((agent, open)) => {
+                let line = format!(
+                    "{} ({}) took over as Chef: {why}.",
+                    agent.name,
+                    agent.model.as_deref().unwrap_or(&agent.runtime)
+                );
+                if let Some(from) = &self.agent {
+                    self.kitchen
+                        .moved(ChefMoveKind::Successor, from, &agent, why);
+                }
+                if self.summary.is_none() {
+                    self.summary = self.status.note.clone();
+                }
+                self.successor_open = Some(open);
+                self.switch(agent);
+                self.status.successor = None;
+                self.away = true;
+                self.tell(&line);
+                true
+            }
+            Err((reason, at)) => {
+                // Nobody else qualifies: a failed session is opened again on the same
+                // agent while its pool has quota; only an empty pool makes Chef wait.
+                let own = self.agent.as_ref().map(|a| self.kitchen.room(&a.pool));
+                if own.is_some_and(|(h, free)| h != Health::Exhausted && free > 0.0) {
+                    return true;
+                }
+                self.wait(&reason, at);
+                false
+            }
+        }
+    }
+
+    /// No agent can be Chef now: messages wait until `at` (or a recheck), and the
+    /// conversations hear it once.
+    pub(super) fn wait(&mut self, reason: &str, at: Option<time::OffsetDateTime>) {
+        self.status.state = format!("waiting: {reason}");
+        self.set_ready(false);
+        let now = time::OffsetDateTime::now_utc();
+        let delay = at
+            .and_then(|t| std::time::Duration::try_from(t - now).ok())
+            .unwrap_or(RECHECK);
+        self.wait_until = Some(Instant::now() + delay);
+        if !self.told_waiting {
+            self.told_waiting = true;
+            let when = at.map_or_else(
+                || "as soon as an agent has quota again".to_owned(),
+                |t| {
+                    format!(
+                        "at {} UTC",
+                        t.time().to_string().chars().take(5).collect::<String>()
+                    )
+                },
+            );
+            self.tell(&format!(
+                "No agent has quota to be Chef right now. I continue {when} and answer then."
+            ));
+        }
+    }
+
+    /// Chef's own line in every conversation spoken in lately.
+    pub(super) fn tell(&self, text: &str) {
+        for c in &self.talked {
+            self.kitchen.announce(*c, text.to_owned());
+        }
+    }
+
+    /// Remembers that the user spoke in `conversation`.
+    pub(super) fn heard_in(&mut self, conversation: i64) {
+        self.talked.retain(|c| *c != conversation);
+        self.talked.push(conversation);
+        if self.talked.len() > TALKED {
+            self.talked.remove(0);
+        }
+    }
+
+    /// The agent Chef should move to before this turn, checked at most every
+    /// `recheck`: the router's pick for Chef now when it differs from the session's
+    /// agent and its pool is above the reserve (R7.C1b). After a quota switch this is
+    /// how Chef returns home once the home pool has reset.
+    pub(super) fn move_to(&mut self) -> Option<(Agent, Opening)> {
+        let now = Instant::now();
+        if self
+            .rechecked
+            .is_some_and(|t| now - t < self.settings.recheck)
+        {
+            return None;
+        }
+        self.rechecked = Some(now);
+        let home = self.kitchen.agent().ok()?;
+        let agent = self.desired(&home);
+        if self.agent.as_ref() == Some(&agent) {
+            return None;
+        }
+        let same_pool = self.agent.as_ref().is_some_and(|a| a.pool == agent.pool);
+        let (_, free) = self.kitchen.room(&agent.pool);
+        if !same_pool && free <= self.settings.reserve {
+            return None;
+        }
+        let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
+        if agent == home && self.away {
+            self.away = false;
+            self.tell(&format!("{} is back as Chef.", agent.name));
+            if let Some(from) = &self.agent {
+                self.kitchen
+                    .moved(ChefMoveKind::BackHome, from, &agent, &why);
+            }
+        } else if agent != home {
+            self.away = true;
+            if let Some(from) = &self.agent {
+                self.kitchen
+                    .moved(ChefMoveKind::LadderStep, from, &agent, &why);
+            }
+        }
+        self.opener(agent).ok()
+    }
+
+    /// Chef's agent on the economy ladder's current step (D-063): `home` itself, one
+    /// effort level lower at the reserve, the next cheaper model of the pool below half
+    /// of it (or the lower effort when there is none).
+    pub(super) fn desired(&mut self, home: &Agent) -> Agent {
+        let lowered = Agent {
+            effort: home.effort.map(openchef_core::Effort::lowered),
+            ..home.clone()
+        };
+        let (health, free) = self.kitchen.room(&home.pool);
+        match Economy::of(health, free, self.settings.reserve) {
+            Economy::Normal | Economy::SlowHeartbeat | Economy::TriggersOnly => home.clone(),
+            Economy::LowerEffort => lowered,
+            Economy::CheaperModel => self.kitchen.cheaper(home).unwrap_or(lowered),
+        }
+    }
+
+    /// Chef works on `agent` from this turn on; the router keeps its pool's reserve.
+    pub(super) fn switch(&mut self, agent: Agent) {
+        self.kitchen.chef_pool(Some(agent.pool.clone()));
+        self.agent = Some(agent);
+        self.status.agent.clone_from(&self.agent);
+    }
+
+    /// The future that opens a session for `agent`.
+    pub(super) fn opener(&self, agent: Agent) -> Result<(Agent, Opening), String> {
+        let spec = self.kitchen.spec(&agent)?;
+        let runtime = self
+            .runtimes
+            .get(&agent.runtime)
+            .cloned()
+            .ok_or_else(|| format!("runtime {} is not available", agent.runtime))?;
+        let open: Opening =
+            Box::pin(async move { runtime.open(spec).await.map_err(|e| e.to_string()) });
+        Ok((agent, open))
+    }
+
+    /// Whether requests may go to Chef; when not, those waiting for it go to the user.
+    pub(super) fn set_ready(&self, ready: bool) {
+        self.ready
+            .store(ready, std::sync::atomic::Ordering::Relaxed);
+        if !ready {
+            self.kitchen.release();
+        }
+    }
+
+    pub(super) fn finished(&mut self, done: Done) {
+        self.busy = false;
+        // A session that answered can take requests; one that failed opening cannot.
+        self.set_ready(done.note.is_ok() || done.session.is_some());
+        self.session = done.session;
+        self.status.turns += 1;
+        let delivered = std::mem::take(&mut self.in_flight);
+        match done.note {
+            Ok(note) => {
+                self.status.note = Some(note);
+                self.wait_until = None;
+                self.told_waiting = false;
+                self.failures = 0;
+                self.acted.clear();
+            }
+            Err(e) => {
+                self.status.note = Some(format!("turn failed: {e}"));
+                // A session failing at once must not spin: 2 s, 4 s, … up to a minute.
+                self.failures = self.failures.saturating_add(1);
+                let pause = FIRST_RETRY.saturating_mul(1 << self.failures.min(5).saturating_sub(1));
+                self.wait_until = Some(Instant::now() + pause.min(RECHECK));
+                self.leave = Some(format!("its session failed ({})", one_line(&e)));
+                // Older first, then what arrived meanwhile: Chef may answer twice
+                // rather than never.
+                self.said.splice(0..0, delivered);
+            }
+        }
+        if let Some(s) = done.summary {
+            self.status.rotations += 1;
+            self.summary = Some(s);
+        }
+        self.status.state = idle();
+    }
+}
+
+/// Sends `text` and waits for the answer; rotates when the context is mostly used.
+pub(super) async fn turn(
+    mut session: Box<dyn DynSession>,
+    text: &str,
+    stop: &CancellationToken,
+    meter: Meter<'_>,
+) -> Done {
+    let answer = ask(&mut session, text, stop, meter).await;
+    let (note, used) = match answer {
+        Ok(a) => a,
+        Err(e) => {
+            // A broken session is replaced on the next trigger.
+            let _closed = session.close().await;
+            return Done {
+                session: None,
+                note: Err(e),
+                summary: None,
+            };
+        }
+    };
+    if used < ROTATE_AT {
+        return Done {
+            session: Some(session),
+            note: Ok(note),
+            summary: None,
+        };
+    }
+    let summary = ask(
+        &mut session,
+        "Your context is nearly full. Write the state summary your successor needs: \
+         open concerns per task, decisions made and why. At most 20 lines.",
+        stop,
+        meter,
+    )
+    .await
+    .map_or_else(|_| note.clone(), |(s, _)| s);
+    // The summary carries everything on; the old session is not needed.
+    let _closed = session.close().await;
+    Done {
+        session: None,
+        note: Ok(note),
+        summary: Some(summary),
+    }
+}
+
+/// Where a session's own use is recorded: the kitchen and the session's pool (#206).
+pub(super) type Meter<'a> = (&'a dyn Kitchen, &'a str);
+
+/// One turn: the final text and the context it used. `stop` cancels it; what the
+/// session reports for quota goes to `meter`.
+pub(super) async fn ask(
+    session: &mut Box<dyn DynSession>,
+    text: &str,
+    stop: &CancellationToken,
+    (kitchen, pool): Meter<'_>,
+) -> Result<(String, u64), String> {
+    let cancel = stop.child_token();
+    let mut rx = session
+        .turn(TurnInput::text(text), cancel.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    let deadline = tokio::time::sleep(TURN_LIMIT);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            ev = rx.recv() => match ev.map(|e| { kitchen.metered(pool, &e); e.body }) {
+                Some(EventBody::TurnCompleted(r)) => {
+                    // The turn's usage adds up every model call; the last call's
+                    // prompt is the context, where the CLI reports it.
+                    let used = r.context_tokens.unwrap_or(
+                        r.usage.input_tokens + r.usage.cache_read_tokens + r.usage.cache_write_tokens,
+                    );
+                    return Ok((r.final_text.trim().to_owned(), used));
+                }
+                Some(EventBody::TurnFailed(f)) => return Err(f.message),
+                Some(_) => {}
+                None => return Err("the session ended mid-turn".into()),
+            },
+            () = &mut deadline => {
+                cancel.cancel();
+                return Err(format!("no answer in {}s", TURN_LIMIT.as_secs()));
+            }
+            () = cancel.cancelled() => return Err("Chef was stopped".into()),
+        }
+    }
+}
+
+/// The prefix of Chef's own tools as agents' CLIs name them.
+pub(super) const CHEF_TOOLS: &str = "mcp__openchef__";
+
+/// Chef's CLI asks before each tool: Chef's own tools run (the daemon checks each
+/// call); nothing else does — Chef works from digests, not the file system.
+pub(super) struct NoTools;
+
+impl openchef_runtime::Approver for NoTools {
+    fn approve(
+        &self,
+        req: openchef_runtime::ApprovalRequest,
+        _: CancellationToken,
+    ) -> BoxFuture<'static, Result<openchef_runtime::Decision, openchef_runtime::ApproverError>>
+    {
+        let own = req.tool.starts_with(CHEF_TOOLS);
+        Box::pin(async move {
+            Ok(if own {
+                openchef_runtime::Decision::allow()
+            } else {
+                openchef_runtime::Decision::deny(
+                    "Chef works from the digest; use your OpenChef tools",
+                )
+            })
+        })
+    }
+
+    fn answer(
+        &self,
+        _: openchef_runtime::Question,
+        _: CancellationToken,
+    ) -> BoxFuture<'static, Result<String, openchef_runtime::ApproverError>> {
+        Box::pin(async { Ok(String::new()) })
+    }
+}
