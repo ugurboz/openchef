@@ -1860,3 +1860,37 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** running tasks keep going and keep their slots; new limits apply to
   the next routing decision. The quota monitor's probes and budgets stay restart-only
   until a user needs them live.
+
+## D-072 — PowerShell scripts are split like `sh -c`; other Windows shell calls run at run time
+*2026-12-07 · #308 · extends D-031, D-056*
+
+- **Context:** Codex on Windows runs every command as `powershell.exe -Command '<script>'`.
+  The splitter unwrapped `sh -c` only and compared program names after `/`, so every
+  Codex command was one unknown program: each read asked, the planner (plan mode) could
+  not read the repository, nothing was routine for Chef, and unattended work deferred
+  at the first command. "Don't ask again" offered a rule for the interpreter itself,
+  which would allow every later script.
+- **Options:** (a) split the script and map the read-only cmdlets to D-056's list;
+  (b) treat the wrapper as opaque (fail closed, nothing improves); (c) make Codex use a
+  POSIX shell on Windows.
+- **Decision:** (a) with (b) as the fallback. `powershell`/`pwsh` (any folder, `\` or
+  `/`, with or without `.exe`, any case) with `-Command` and only `-NoProfile`,
+  `-NoLogo`, `-NonInteractive` or `-ExecutionPolicy` before it: a script of plain
+  commands with literal words (single and double quotes, `,` arrays), joined by `;`,
+  `|`, `&&`, `||`, new lines and `if (…) {…} elseif … else {…}`, is split into its
+  commands, which go through the same checks as any other command. Anything else (a
+  variable, subexpression, script block, redirection, the call operator, `--%`, a
+  language keyword, typographic quotes or dashes, a script file, an encoded command,
+  `cmd /c`, a shell inside the script) makes the whole call a command known only at run
+  time: it asks, is critical for Chef, and gets no "don't ask again" rule. Cmdlets get
+  their canonical name and lower-case parameters; a cmdlet word with a wildcard or a
+  provider path (`env:`, `HKLM:`) is run-time too. Read-only cmdlets, with argument
+  tables like D-044's: `Get-Content`, `Get-ChildItem`, `Select-String`, `Test-Path`,
+  `Resolve-Path`, `Get-Location`, `Write-Output`, `Select-Object`, `Measure-Object`,
+  `Sort-Object`; the aliases `gc`, `type`, `gci`, `dir`, `sls`, `rvpa`, `gl`, `select`
+  and `measure` map to them. `cat`, `ls`, `echo` and `pwd` keep their unix tables,
+  because pwsh on unix runs the programs of those names.
+- **Consequences:** a deny rule names the cmdlet as the splitter spells it
+  (`Bash(Remove-Item:*)`); PowerShell aliases of other cmdlets (`rm`, `del`, `ri`) are
+  not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
+  is unchanged.
