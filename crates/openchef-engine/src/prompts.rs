@@ -166,7 +166,8 @@ pub(crate) fn integration_prompt(
     patch: Option<&str>,
 ) -> String {
     let mut b = format!(
-        "Other steps of this task were integrated while you worked, and your finished change for this step no          longer fits on top of them. The workspace has been reset to the integrated work, commit {}.",
+        "Other steps of this task were integrated while you worked, and your finished change for this step no \
+         longer fits on top of them. The workspace has been reset to the integrated work, commit {}.",
         short(tip)
     );
     match why {
@@ -196,7 +197,8 @@ Output of {}:
     if let Some(p) = patch {
         let _w = write!(
             b,
-            " Your earlier change is saved in {p}; read it and redo the step on the current code, keeping the              other steps' work."
+            " Your earlier change is saved in {p}; read it and redo the step on the current code, keeping the \
+             other steps' work."
         );
     }
     b.push_str("\n\n");

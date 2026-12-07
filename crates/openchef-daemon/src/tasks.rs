@@ -256,7 +256,7 @@ fn plan_result(
 }
 
 /// An optional vocabulary value; empty is none, anything unknown is refused.
-fn parse_opt<T>(v: Option<&str>) -> Result<Option<T>, RpcError>
+pub(crate) fn parse_opt<T>(v: Option<&str>) -> Result<Option<T>, RpcError>
 where
     T: std::str::FromStr,
     T::Err: std::fmt::Display,

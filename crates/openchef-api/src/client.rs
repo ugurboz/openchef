@@ -208,7 +208,13 @@ mod tests {
     use uds_windows::UnixListener;
 
     /// A daemon that answers the handshake and never answers anything else.
-    fn silent_daemon(listener: UnixListener) -> std::thread::JoinHandle<()> {
+    /// A daemon that answers `initialize` and nothing else. It ends when the client
+    /// closes or `done` fires (#299: on Windows a client's close may not reach it, and
+    /// the test must not wait on that).
+    fn silent_daemon(
+        listener: UnixListener,
+        done: CancellationToken,
+    ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let handler: Handler = Arc::new(|method, _, _| {
@@ -238,7 +244,11 @@ mod tests {
                     },
                 )
                 .unwrap();
-                connection.peer.closed().cancelled().await;
+                let closed = connection.peer.closed();
+                tokio::select! {
+                    () = closed.cancelled() => {}
+                    () = done.cancelled() => {}
+                }
             });
         })
     }
@@ -249,7 +259,8 @@ mod tests {
     async fn a_call_returns_when_its_cancel_token_fires() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("d.sock");
-        let daemon = silent_daemon(UnixListener::bind(&socket).unwrap());
+        let done = CancellationToken::new();
+        let daemon = silent_daemon(UnixListener::bind(&socket).unwrap(), done.clone());
         let mut client = Client::dial_without_token(&socket, "test").await.unwrap();
         let stop = CancellationToken::new();
         client.cancel_calls_with(stop.clone());
@@ -269,6 +280,16 @@ mod tests {
             matches!(got, Err(Error::Rpc(linerpc::Error::Cancelled { .. }))),
             "{got:?}"
         );
-        daemon.join().unwrap();
+        // Joined off the runtime: a blocking join here would stall the very runtime
+        // the client's tasks run on (#299).
+        done.cancel();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || daemon.join()),
+        )
+        .await
+        .expect("the daemon thread ends")
+        .unwrap()
+        .unwrap();
     }
 }
