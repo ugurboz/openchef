@@ -130,7 +130,7 @@ impl Worktree {
     /// Stages every change ([`Worktree::changed`]) and commits it with `message`, even
     /// when nothing changed; hooks do not run. Returns the new commit.
     async fn commit_all(&self, message: &str) -> Result<String, Error> {
-        let paths = self.changed().await?;
+        let paths = self.changed_for_commit().await?;
         if !paths.is_empty() {
             let mut spec = paths.join("\0").into_bytes();
             spec.push(0);

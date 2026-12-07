@@ -65,7 +65,12 @@ impl Kitchen for DaemonKitchen {
         })
     }
 
-    fn digest(&self, why: Vec<String>, tools: Recent) -> BoxFuture<'static, String> {
+    fn digest(
+        &self,
+        why: Vec<String>,
+        tools: Recent,
+        ended: Vec<String>,
+    ) -> BoxFuture<'static, String> {
         let service = self.service.get().cloned();
         let quota = self.quota.clone();
         let router = Arc::clone(&self.router);
@@ -78,10 +83,23 @@ impl Kitchen for DaemonKitchen {
                     active: true,
                     limit: Some(20),
                 };
-                for t in s.list(filter).await.unwrap_or_default() {
-                    if let Ok(d) = s.get(&t.id).await {
-                        let calls = tools.get(t.id.as_str()).cloned().unwrap_or_default();
-                        tasks.push(task_view(&d, &calls, None, now));
+                let mut ids: Vec<openchef_core::TaskId> = s
+                    .list(filter)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t| t.id)
+                    .collect();
+                for e in ended.iter().filter_map(|e| e.parse().ok()) {
+                    if !ids.contains(&e) {
+                        ids.push(e);
+                    }
+                }
+                for id in ids {
+                    if let Ok(d) = s.get(&id).await {
+                        let calls = tools.get(id.as_str()).cloned().unwrap_or_default();
+                        let merged = s.merged_into(&d.task).await;
+                        tasks.push(task_view(&d, &calls, merged.as_deref(), now));
                     }
                 }
                 let open = openchef_store::ApprovalFilter {
