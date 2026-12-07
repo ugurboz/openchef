@@ -1854,13 +1854,37 @@ fn the_settings_screen_edits_and_saves_config() {
     assert!(c.auto_start);
     assert_eq!(c.merge, "ask");
     assert_eq!(c.reserve_percent, 49, "the reserve stops below half");
+    // #148, D-071: the save is reloaded at once; only what needs it says restart.
+    let saved = c.clone();
+    let after = |app: &mut App, reload| {
+        app.update(Msg::ConfigSaved {
+            config: saved.clone(),
+            reload,
+        });
+        app.notice.clone().unwrap_or_default()
+    };
+    let live = openchef_api::ReloadWire {
+        live: vec!["chef.merge".into()],
+        restart: Vec::new(),
+    };
+    let notice = after(&mut app, Ok(live));
     assert!(
-        app.notice
-            .as_deref()
-            .unwrap()
-            .contains("openchef daemon stop"),
-        "{:?}",
-        app.notice
+        notice.contains("applied") && !notice.contains("daemon stop"),
+        "{notice}"
+    );
+    let partly = openchef_api::ReloadWire {
+        live: vec!["chef.merge".into()],
+        restart: vec!["pools.claude.max_concurrent".into()],
+    };
+    let notice = after(&mut app, Ok(partly));
+    assert!(
+        notice.contains("pools.claude.max_concurrent") && notice.contains("openchef daemon stop"),
+        "{notice}"
+    );
+    let notice = after(&mut app, Err("config.toml: bad value".into()));
+    assert!(
+        notice.contains("not applied") && notice.contains("bad value"),
+        "{notice}"
     );
     assert!(matches!(
         app.update(key(KeyCode::Char('s'))).as_slice(),
