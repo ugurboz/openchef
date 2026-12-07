@@ -176,9 +176,10 @@ fn deferred_id(ev: &openchef_engine::Event) -> String {
 }
 
 /// A notable event as one line for the event line and `ctrl+e`: integration, failover,
-/// stagnation, quota waits, requests, task endings. Agent output is not notable.
+/// stagnation, quota waits, requests, task endings. Agent output is not notable. The
+/// time is shown at `offset`, the user's local one (#316).
 #[must_use]
-pub fn happening(ev: &openchef_engine::Event) -> Option<String> {
+pub fn happening(ev: &openchef_engine::Event, offset: time::UtcOffset) -> Option<String> {
     use openchef_engine::EventKind;
     let msg = ev.message.as_deref().unwrap_or("");
     let status = ev.status.as_deref().unwrap_or("");
@@ -186,10 +187,15 @@ pub fn happening(ev: &openchef_engine::Event) -> Option<String> {
     let what = match ev.kind {
         EventKind::StepIntegrated => format!("{step} integrated ({status})"),
         EventKind::Stagnated => format!("{step} stagnated: {msg}"),
-        EventKind::ApprovalRequested => {
-            format!(" {} asks: {msg}", ev.agent.as_deref().unwrap_or("an agent"))
+        // Approval events carry the request itself, not a message (#316).
+        EventKind::ApprovalRequested => format!(
+            " {} asks: {}",
+            ev.agent.as_deref().unwrap_or("an agent"),
+            crate::transcript::asked(ev, msg)
+        ),
+        EventKind::ApprovalDecided => {
+            format!(" decided: {}", crate::transcript::decided(ev, msg))
         }
-        EventKind::ApprovalDecided => format!(" decided: {msg}"),
         EventKind::TaskStatus => match status {
             "waiting_quota" => format!(" waiting for quota: {msg}"),
             "done" => " done".to_owned(),
@@ -225,6 +231,7 @@ pub fn happening(ev: &openchef_engine::Event) -> Option<String> {
     };
     let at = ev
         .at
+        .to_offset(offset)
         .format(time::macros::format_description!("[hour]:[minute]"))
         .unwrap_or_default();
     Some(crate::transcript::first_line(
