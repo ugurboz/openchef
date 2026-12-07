@@ -78,10 +78,6 @@ const KNOWN: &[(&str, &str)] = &[
         "env -S 'rm x'",
         "Rust correct: env -S splits its string into the command it runs",
     ),
-    (
-        "env FOO=1 timeout 5 nice -n 3 go test",
-        "D-075: `env NAME=value` can change what runs, as `NAME=value cmd` does (D-021)",
-    ),
 ];
 
 #[test]
