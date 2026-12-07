@@ -1558,7 +1558,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   (`WT_SESSION`) and VS Code, and the console set elsewhere on Windows. Windows pastes
   become one `Msg::Paste`; unix asks for bracketed paste. A console writes a paste
   line by line (a pasted LF arrives as `ctrl+enter`), so a burst of characters ending a
-  line waits 30 ms for the rest before it is judged. A paste is one line in the
+  line waits 30 ms for the rest before it is judged. It also writes a key that needs
+  `Shift` or `AltGr` as a piece of its own, so on Windows a burst takes every key that
+  follows within 10 ms (#315). A paste is one line in the
   input or a question's answer and never submits or picks a choice. Keys pass one
   normaliser (releases dropped, Alt codes kept, `AltGr` characters typed). On Windows
   every `ctrl+alt` character is typed, letters too: conhost pastes a Turkish `i` as

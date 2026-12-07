@@ -154,6 +154,13 @@ pub const PASTE_TAIL: Duration = Duration::from_millis(100);
 /// its own), so a short first line would otherwise look typed and submit.
 pub const PASTE_GAP: Duration = Duration::from_millis(30);
 
+/// How long the reader on Windows waits for the next key of a burst. A console writes
+/// a key that needs `Shift` or `AltGr` (an upper-case letter, a Turkish Q `i`) as a
+/// piece of its own, a moment after the keys before it, so a paste would otherwise
+/// split into bursts of a few keys, each judged typed, and a line break alone would
+/// submit (#315). A person types slower than this.
+pub const KEY_GAP: Duration = Duration::from_millis(10);
+
 /// Whether a burst may be the first piece of a paste: characters and then a line
 /// break, which a person cannot type in one read. The reader then waits
 /// [`PASTE_GAP`] for the rest before the burst is judged.
