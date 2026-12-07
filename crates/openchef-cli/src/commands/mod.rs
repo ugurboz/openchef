@@ -52,6 +52,8 @@ fn tui_start(
         home: Some(paths.home.clone()),
         sandbox,
         continue_last: false,
+        // Before the TUI's runtime starts threads.
+        local_offset: time::UtcOffset::current_local_offset().ok(),
     })
 }
 

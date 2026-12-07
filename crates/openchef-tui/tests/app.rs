@@ -603,15 +603,6 @@ fn approval_events_name_the_request() {
         EventKind::ApprovalDecided,
     );
     decided.approval = Some(settled);
-    // #342: the event line and `ctrl+e` name the request too.
-    assert_eq!(
-        openchef_tui::footer::happening(&asked).as_deref(),
-        Some("00:00 aaaaaaaaa1 sonnet asks: Bash chmod +x greet.sh")
-    );
-    assert_eq!(
-        openchef_tui::footer::happening(&decided).as_deref(),
-        Some("00:00 aaaaaaaaa1 decided: allowed by user: chmod +x greet.sh")
-    );
     let mut t = openchef_tui::transcript::Transcript::default();
     t.push(&asked);
     t.push(&decided);
@@ -622,6 +613,17 @@ fn approval_events_name_the_request() {
             "  ? sonnet asks: Bash chmod +x greet.sh",
             "  · decided: allowed by user: chmod +x greet.sh"
         ]
+    );
+    // #342, #316: the event line and `ctrl+e` name the request too, at the user's
+    // local time.
+    let utc3 = time::UtcOffset::from_hms(3, 0, 0).unwrap();
+    assert_eq!(
+        openchef_tui::footer::happening(&asked, utc3).as_deref(),
+        Some(format!("03:00 {A} sonnet asks: Bash chmod +x greet.sh").as_str())
+    );
+    assert_eq!(
+        openchef_tui::footer::happening(&decided, utc3).as_deref(),
+        Some(format!("03:00 {A} decided: allowed by user: chmod +x greet.sh").as_str())
     );
 }
 

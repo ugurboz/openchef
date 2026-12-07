@@ -451,6 +451,8 @@ pub struct App {
     pub chat: crate::chat::Chat,
     /// The time now, set by the runtime before each update; countdowns use it.
     pub now: Option<time::OffsetDateTime>,
+    /// The user's UTC offset, read at start; event times are shown in it (#316).
+    pub local_offset: time::UtcOffset,
     /// Ticks since start: the quota refresh period and the stage tree's pulse.
     pub ticks: u64,
     /// The pools' quota, for the right column.
@@ -538,6 +540,7 @@ impl Default for App {
             board: false,
             chat: crate::chat::Chat::default(),
             now: None,
+            local_offset: time::UtcOffset::UTC,
             ticks: 0,
             quota: None,
             chef: None,
@@ -854,7 +857,7 @@ impl App {
     }
 
     fn event(&mut self, ev: &Event) -> Vec<Cmd> {
-        if let Some(line) = crate::footer::happening(ev) {
+        if let Some(line) = crate::footer::happening(ev, self.local_offset) {
             self.happenings.push(line);
             let over = self.happenings.len().saturating_sub(HAPPENINGS);
             self.happenings.drain(..over);
