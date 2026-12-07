@@ -388,6 +388,51 @@ async fn report_tells_a_merged_task() {
     stop(&s).await;
 }
 
+/// #312: the plan events name who edited and approved the plan, and
+/// `Service::merged_into` tells Chef a done task the user merged.
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_events_name_the_actor_and_a_merge_is_known() {
+    use openchef_engine::plan::Plan;
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([
+        Turn::completed(plan_answer(&[("a", "true")])),
+        Turn::editing("done", write_file),
+    ]);
+    let t = s.pipeline(e.run("edit me"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let p = Plan::from_steps("Edited", &s.get(&t.id).await.unwrap().steps);
+    s.edit_plan(&t.id, &p).await.unwrap();
+    s.edit_plan_by_chef(&t.id, &p).await.unwrap();
+    let notes: Vec<String> = events_of(&s, &t.id, EventKind::Notice)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.message)
+        .collect();
+    assert!(
+        notes.contains(&"plan edited by the user: 1 steps".to_owned())
+            && notes.contains(&"plan edited by Chef: 1 steps".to_owned()),
+        "{notes:?}"
+    );
+    s.approve(&t.id).await.unwrap();
+    let statuses: Vec<String> = events_of(&s, &t.id, EventKind::TaskStatus)
+        .await
+        .into_iter()
+        .filter_map(|ev| ev.message)
+        .collect();
+    assert!(
+        statuses.contains(&"plan approved by the user".to_owned()),
+        "{statuses:?}"
+    );
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(s.merged_into(&done).await, None, "not merged yet");
+    s.merge(&t.id).await.unwrap();
+    let into = s.merged_into(&done).await;
+    assert!(into.as_deref().is_some_and(|b| b != "HEAD"), "{into:?}");
+    stop(&s).await;
+}
+
 /// Records the status events a tap receives.
 #[derive(Default)]
 struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);
