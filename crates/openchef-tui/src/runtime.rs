@@ -564,7 +564,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Err(e) => failed(&e),
         },
         Cmd::SetConfig(c) => match client.set_config(&c).await {
-            Ok(c) => Msg::Config(Box::new(c)),
+            Ok(config) => Msg::ConfigSaved {
+                config: Box::new(config),
+                reload: client.reload_config().await.map_err(|e| e.to_string()),
+            },
             Err(e) => failed(&e),
         },
         Cmd::SandboxCheck => match client.sandbox_check().await {

@@ -1,10 +1,10 @@
 //! `/settings` (R7.O6): the office's values in `config.toml` (every pool's session
 //! limit and how Chef works), changed with ←→ and saved into the file in place. The
-//! daemon reads the file when it starts, so a saved value applies after
-//! `openchef daemon stop`.
+//! daemon then reloads the file (#148, D-071); a value it cannot change live applies
+//! after `openchef daemon stop`, and the notice names it.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use openchef_api::ConfigWire;
+use openchef_api::{ConfigWire, ReloadWire};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -128,6 +128,25 @@ impl App {
         Vec::new()
     }
 
+    /// The save landed in `config.toml`; the notice says what the reload applied.
+    pub(crate) fn config_saved(
+        &mut self,
+        c: ConfigWire,
+        reload: Result<ReloadWire, String>,
+    ) -> Vec<Cmd> {
+        self.notice = Some(match reload {
+            Ok(r) if r.restart.is_empty() => "settings: saved and applied".into(),
+            Ok(r) => format!(
+                "settings: saved · {} apply after openchef daemon stop",
+                r.restart.join(", ")
+            ),
+            Err(e) => format!(
+                "settings: saved to config.toml, not applied ({e}) · apply after openchef daemon stop"
+            ),
+        });
+        self.got_config(c)
+    }
+
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "crossterm's KeyCode: keys without a binding do nothing"
@@ -153,9 +172,7 @@ impl App {
             KeyCode::Enter if here == Row::Sandbox => return self.open_sandbox(),
             // `s` too: some terminals keep ctrl+s for themselves (R6.6).
             KeyCode::Enter | KeyCode::Char('s') => {
-                self.notice = Some(
-                    "settings: saved to config.toml · apply after openchef daemon stop".into(),
-                );
+                self.notice = Some("settings: saving…".into());
                 let cmd = Cmd::SetConfig(c.clone());
                 self.modal = Some(Modal::Settings {
                     values: Some(c),
@@ -223,10 +240,6 @@ pub fn lines(c: Option<&ConfigWire>, row: usize) -> Vec<Line<'static>> {
     out.push(Line::raw(""));
     out.push(Line::styled(
         "   ↑↓ row · ←→ change · enter save · esc close",
-        dim(),
-    ));
-    out.push(Line::styled(
-        "   saved values apply after: openchef daemon stop",
         dim(),
     ));
     out

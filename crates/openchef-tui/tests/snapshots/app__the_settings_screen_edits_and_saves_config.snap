@@ -17,8 +17,8 @@ expression: "screen(&app, 100, 24)"
 │    New tasks run in                                               normal mode — change with /sand│
 │                                                                                                  │
 │    ↑↓ row · ←→ change · enter save · esc close                                                   │
-│    saved values apply after: openchef daemon stop                                                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                │
                                                                 │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
