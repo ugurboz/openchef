@@ -358,6 +358,21 @@ async fn cancel_stops_the_run() {
     stop(&s).await;
 }
 
+/// Live test 2026-12-07: a step without a verify command is not called "verified" in
+/// the report: nothing checked it.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_does_not_call_an_unchecked_step_verified() {
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let text = s.report(&t.id).await.unwrap().lines().join("\n");
+    assert!(text.contains("done, nothing checked it"), "{text}");
+    assert!(!text.contains("— verified"), "{text}");
+    stop(&s).await;
+}
+
 /// #288: once a done task's branch is in the user's checkout, the report says so and
 /// no longer suggests `openchef merge`.
 #[tokio::test(flavor = "multi_thread")]

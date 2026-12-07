@@ -41,6 +41,12 @@ impl App {
             dir: self.cwd.clone(),
             conversation: self.chat.id,
             text,
+            choices: openchef_api::ChatChoices {
+                agent: self.options.agent.clone(),
+                mode: self.options.mode.clone(),
+                importance: self.options.importance.clone(),
+                permission_mode: self.options.permissions.clone(),
+            },
         }]
     }
 
