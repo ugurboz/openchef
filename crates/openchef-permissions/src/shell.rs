@@ -4,7 +4,8 @@
 //!
 //! Every simple command of a line is reported; words that expand at run time make a
 //! command dynamic; opaque runners (eval, xargs, sudo …) are dynamic; wrappers (env,
-//! timeout, nice …) are unwrapped; `sh -c` strings are split recursively; redirection
+//! timeout, nice …) are unwrapped; `sh -c` strings are split recursively, and so are
+//! plain `powershell -Command` scripts (D-072); redirection
 //! targets are file writes and reads. Anything not modelled fails closed: the line is
 //! unparsable, which the evaluator turns into "ask".
 
@@ -18,6 +19,10 @@ use brush_parser::word::{WordPiece, WordPieceWithSource};
 use brush_parser::{Parser, ParserOptions};
 
 use crate::Error;
+
+mod powershell;
+
+use powershell::WinShell;
 
 /// One simple command of a command line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -401,6 +406,9 @@ impl Walker {
     }
 
     fn unwrap(&self, mut s: Simple) -> Result<Vec<Simple>, Error> {
+        if let Some(shell) = powershell::windows_shell(&s.args[0]) {
+            return self.windows_shell(shell, s);
+        }
         let name = s.args[0].rsplit('/').next().unwrap_or("").to_owned();
         if is_opaque(&name) {
             s.dynamic = true;
@@ -474,6 +482,35 @@ impl Walker {
             c.reads.extend(s.reads.iter().cloned());
         }
         Ok(inner)
+    }
+
+    /// `powershell -Command '<script>'` is split like `sh -c` when the script is plain
+    /// commands (D-072); any other use of a Windows shell is only known at run time, so
+    /// no "don't ask again" rule names the interpreter.
+    fn windows_shell(&self, shell: WinShell, mut s: Simple) -> Result<Vec<Simple>, Error> {
+        let inner = match shell {
+            WinShell::PowerShell if !s.dynamic => {
+                powershell::command_script(&s.args[1..]).and_then(|t| powershell::split(&t))
+            }
+            WinShell::PowerShell | WinShell::Cmd => None,
+        };
+        let Some(inner) = inner else {
+            s.dynamic = true;
+            return Ok(vec![s]);
+        };
+        let mut out = Vec::new();
+        for mut c in inner {
+            c.writes.extend(s.writes.iter().cloned());
+            c.reads.extend(s.reads.iter().cloned());
+            if powershell::windows_shell(&c.args[0]).is_some() {
+                // A shell inside a shell: not followed, so the nesting stays bounded.
+                c.dynamic = true;
+                out.push(c);
+            } else {
+                out.extend(self.unwrap(c)?);
+            }
+        }
+        Ok(out)
     }
 
     /// Records a redirection target as a write or read (Go `redirects`).

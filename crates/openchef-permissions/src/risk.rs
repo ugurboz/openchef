@@ -441,7 +441,30 @@ impl Access {
 /// Programs that only read and print once their arguments parse: no option they accept
 /// writes a file or runs another program (D-056).
 const READ_ONLY: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "printf", "find", "sed", "git",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "rg",
+    "pwd",
+    "echo",
+    "printf",
+    "find",
+    "sed",
+    "git",
+    // PowerShell (D-072), by the canonical names the splitter gives them.
+    "Get-Content",
+    "Get-ChildItem",
+    "Select-String",
+    "Test-Path",
+    "Resolve-Path",
+    "Get-Location",
+    "Write-Output",
+    "Select-Object",
+    "Measure-Object",
+    "Sort-Object",
 ];
 
 /// The files a simple command reads when all it does is read and print (D-056), as in
@@ -771,6 +794,37 @@ mod tests {
             "find src -type f -name '*.rs' -newer Cargo.toml -print",
         ] {
             assert_eq!(bash(&c, cmd), Risk::Routine, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn powershell_reads_are_routine() {
+        // D-072: Codex on Windows runs every command through `powershell.exe -Command`.
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let ps = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
+        for cmd in [
+            format!("{ps} -Command 'Get-Content src/main.rs,README.md'"),
+            format!(
+                "{ps} -NoProfile -Command 'Get-ChildItem -Recurse src | Select-Object -First 20'"
+            ),
+            format!(
+                "{ps} -Command 'if (Test-Path -LiteralPath AGENTS.md) {{ Get-Content -LiteralPath AGENTS.md }}'"
+            ),
+            "pwsh -c 'rg foo src; cargo test'".to_owned(),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Routine, "{cmd}");
+        }
+        for cmd in [
+            format!("{ps} -Command 'Remove-Item -Recurse src'"),
+            format!("{ps} -Command 'Get-Content $env:USERPROFILE/.ssh/id_rsa'"),
+            format!("{ps} -Command 'Get-Content env:OPENAI_API_KEY'"),
+            format!("{ps} -Command 'Get-Content src/*.rs'"),
+            format!("{ps} -Command 'Get-Content a.txt > b.txt'"),
+            format!("{ps} -EncodedCommand ZQBjAGgAbwA="),
+            "cmd.exe /c type src\\main.rs".to_owned(),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
         }
     }
 
