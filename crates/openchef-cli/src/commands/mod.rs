@@ -28,9 +28,9 @@ fn tui_start(
     paths: &openchef_config::Paths,
     dir: Option<&std::path::Path>,
 ) -> anyhow::Result<openchef_tui::Start> {
-    let (tui, sandbox) = openchef_config::Config::load(&paths.config).map_or_else(
-        |_| (openchef_config::Tui::default(), false),
-        |c| (c.tui, c.sandbox.default),
+    let (tui, sandbox, agents) = openchef_config::Config::load(&paths.config).map_or_else(
+        |_| (openchef_config::Tui::default(), false, Vec::new()),
+        |c| (c.tui, c.sandbox.default, c.agents.into_keys().collect()),
     );
     let dir = dir
         .map(|d| {
@@ -52,6 +52,7 @@ fn tui_start(
         home: Some(paths.home.clone()),
         sandbox,
         continue_last: false,
+        agents,
         // Before the TUI's runtime starts threads.
         local_offset: time::UtcOffset::current_local_offset().ok(),
     })

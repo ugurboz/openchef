@@ -243,6 +243,14 @@ impl App {
                     params: self.params(prompt),
                 }];
             }
+            Command::Agent(Some(a))
+                if !self.agent_names.is_empty() && !self.agent_names.contains(&a) =>
+            {
+                self.notice = Some(format!(
+                    "/agent must be auto or one of: {}",
+                    self.agent_names.join(", ")
+                ));
+            }
             Command::Agent(a) => {
                 self.notice = Some(set("agent", a.as_deref().or(Some("routed"))));
                 self.options.agent = a;
