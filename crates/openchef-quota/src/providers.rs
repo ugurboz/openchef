@@ -28,8 +28,6 @@ const CLAUDE_BETA: &str = "oauth-2025-04-20";
 pub const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 
 const FIVE_HOURS: Duration = Duration::from_hours(5);
-const SIX_HOURS: Duration = Duration::from_hours(6);
-const SIX_DAYS: Duration = Duration::from_hours(6 * 24);
 const SEVEN_DAYS: Duration = Duration::from_hours(7 * 24);
 
 /// A bearer token. Its `Debug` hides the value so it cannot end up in a log line.
@@ -257,11 +255,9 @@ fn chatgpt_window(name: &str, w: &ChatgptWindow) -> Result<Window, Error> {
         .filter(|&s| s > 0)
         .map(Duration::from_secs);
     // Name by length where known: the 5 h window is "five_hour" however it is listed.
-    let name = match duration {
-        Some(d) if d <= SIX_HOURS => "five_hour".to_owned(),
-        Some(d) if d >= SIX_DAYS => "weekly".to_owned(),
-        Some(_) | None => canonical(name),
-    };
+    let name = duration
+        .and_then(crate::state::name_by_length)
+        .map_or_else(|| canonical(name), str::to_owned);
     Ok(Window {
         name,
         utilization: clamp(used / 100.0),
