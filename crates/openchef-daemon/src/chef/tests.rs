@@ -901,6 +901,36 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         serde_json::json!([]),
         "its command checked it"
     );
+    // Live test 2026-12-08: a deferred request shows on its own task only.
+    let away = |task: &openchef_core::TaskId| openchef_core::Approval {
+        id: 9,
+        task_id: task.clone(),
+        agent: "opus".into(),
+        kind: openchef_core::ApprovalKind::Command,
+        status: openchef_core::ApprovalStatus::Deferred,
+        tool: Some("Bash".into()),
+        summary: "Bash: curl -sS https://example.com".into(),
+        options: Vec::new(),
+        answer: None,
+        decided_by: None,
+        chef: false,
+        resumed: false,
+        created_at: now,
+        expires_at: now,
+        decided_at: Some(now),
+        held_until: None,
+    };
+    let mut view = super::task_view(&d, &[], None, now);
+    super::add_deferred(
+        &mut view,
+        &[away(&openchef_core::TaskId::generate().unwrap())],
+    );
+    assert!(view.get("deferred_requests").is_none(), "{view}");
+    super::add_deferred(&mut view, &[away(&d.task.id)]);
+    assert_eq!(
+        view["deferred_requests"],
+        serde_json::json!(["9 command: Bash: curl -sS https://example.com"])
+    );
 }
 
 /// A service over a fake agent whose turns hang, so a task stays running.

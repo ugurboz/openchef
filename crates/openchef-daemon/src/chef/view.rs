@@ -58,6 +58,22 @@ pub(crate) fn task_view(
     })
 }
 
+/// Adds a task's requests deferred while the user was away (D-044) to its view: Chef
+/// must not report them as done (live test 2026-12-08).
+pub(crate) fn add_deferred(view: &mut serde_json::Value, deferred: &[openchef_core::Approval]) {
+    let Some(id) = view["task"].as_str() else {
+        return;
+    };
+    let items: Vec<String> = deferred
+        .iter()
+        .filter(|a| a.task_id.as_str() == id)
+        .map(|a| one_line(&format!("{} {}: {}", a.id, a.kind, a.summary)))
+        .collect();
+    if !items.is_empty() {
+        view["deferred_requests"] = serde_json::json!(items);
+    }
+}
+
 /// Who let a pipeline's plan run (#312): `user` in the plan box or `openchef plan
 /// approve`, `chef` through `approve_plan`, `auto` by `--yes` or `[chef] auto_start`.
 /// `None` for a run, or a plan still being made or awaiting approval.
