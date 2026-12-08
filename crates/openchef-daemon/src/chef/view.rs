@@ -28,6 +28,17 @@ pub(crate) fn task_view(
         .filter(|f| f.status == "open")
         .map(|f| one_line(&format!("[{}] {}", f.severity, f.finding)))
         .collect();
+    // Same rule as the report (#358): done, but no command ever checked it.
+    let unchecked: Vec<u32> = d
+        .steps
+        .iter()
+        .filter(|s| {
+            s.status == openchef_core::StepStatus::Verified
+                && s.verify.is_none()
+                && t.verify.is_none()
+        })
+        .map(|s| s.index)
+        .collect();
     serde_json::json!({
         "task": t.id.to_string(),
         "started_by": if started_by_chef(&d.chef) { "chef" } else { "user" },
@@ -40,10 +51,27 @@ pub(crate) fn task_view(
         "running": running,
         "last_tools": tools,
         "open_findings": open,
+        "unchecked_steps": unchecked,
         "debate_turns": format!("{}/{}", d.debate_turns.0, d.debate_turns.1),
         "plan_approved_by": plan_approved_by(d),
         "merged_into": merged_into,
     })
+}
+
+/// Adds a task's requests deferred while the user was away (D-044) to its view: Chef
+/// must not report them as done (live test 2026-12-08).
+pub(crate) fn add_deferred(view: &mut serde_json::Value, deferred: &[openchef_core::Approval]) {
+    let Some(id) = view["task"].as_str() else {
+        return;
+    };
+    let items: Vec<String> = deferred
+        .iter()
+        .filter(|a| a.task_id.as_str() == id)
+        .map(|a| one_line(&format!("{} {}: {}", a.id, a.kind, a.summary)))
+        .collect();
+    if !items.is_empty() {
+        view["deferred_requests"] = serde_json::json!(items);
+    }
 }
 
 /// Who let a pipeline's plan run (#312): `user` in the plan box or `openchef plan

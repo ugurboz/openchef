@@ -541,6 +541,16 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
         .collect();
     let merged = s.merged_into(&d.task).await;
     let mut view = task_view(&d, &[], merged.as_deref(), time::OffsetDateTime::now_utc());
+    let away = openchef_store::ApprovalFilter {
+        task: Some(id.clone()),
+        deferred: true,
+        limit: Some(20),
+        ..openchef_store::ApprovalFilter::default()
+    };
+    add_deferred(
+        &mut view,
+        &s.approvals(away).await.map_err(|e| e.to_string())?,
+    );
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));

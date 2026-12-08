@@ -102,6 +102,15 @@ impl Kitchen for DaemonKitchen {
                         tasks.push(task_view(&d, &calls, merged.as_deref(), now));
                     }
                 }
+                let away = openchef_store::ApprovalFilter {
+                    deferred: true,
+                    limit: Some(20),
+                    ..openchef_store::ApprovalFilter::default()
+                };
+                let deferred = s.approvals(away).await.unwrap_or_default();
+                for v in &mut tasks {
+                    add_deferred(v, &deferred);
+                }
                 let open = openchef_store::ApprovalFilter {
                     pending: true,
                     limit: Some(20),
