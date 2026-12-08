@@ -554,7 +554,11 @@ fn help_popup() {
     let mut app = connected();
     app.update(key(KeyCode::Char('/')));
     typed(&mut app, "help");
-    insta::assert_snapshot!(screen(&app, 100, 24));
+    let shown = screen(&app, 100, 24);
+    // Enter talks to Chef since the office (#363); it no longer starts a pipeline.
+    assert!(shown.contains("Type to talk to Chef"), "{shown}");
+    assert!(!shown.contains("start a pipeline"), "{shown}");
+    insta::assert_snapshot!(shown);
 }
 
 /// `/help` on a 24-row terminal has more lines than fit: the arrows and page keys
