@@ -72,6 +72,9 @@ fn session_deps(dir: &Path, queue: LateQueue) -> SessionDeps {
         classes: openchef_permissions::Classes::default(),
         tokens: crate::auth::Tokens::from_secret([7; 32]),
         chef_ready: Arc::default(),
+        away: std::sync::Arc::new(crate::away::Away::in_memory(
+            crate::away::AwayState::default(),
+        )),
     }
 }
 

@@ -999,6 +999,7 @@ async fn task_status_shows_what_the_agent_said() {
         agents: vec!["opus".into()],
         chat: None,
         config_file: None,
+        away: None,
     };
     let out = hands
         .act(
@@ -1118,6 +1119,7 @@ impl Desk {
             agents: vec!["opus".into(), "gpt".into()],
             chat: Some(crate::chat::Chat::new(s.clone())),
             config_file: None,
+            away: None,
         };
         Self {
             dir,
