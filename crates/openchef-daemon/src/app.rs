@@ -504,7 +504,7 @@ impl SessionDeps {
                 unattended: self.away(t, role)?,
                 switch: Some(crate::approver::AwaySwitch {
                     away: Arc::clone(&self.away),
-                    classes: self.classifier(t)?,
+                    classes: self.away_classifier(t)?,
                 }),
                 chef: Some(ChefRoute {
                     classes: self.classifier(t)?,
@@ -538,7 +538,17 @@ impl SessionDeps {
         if !t.unattended || !crate::approver::after_plan(role) {
             return Ok(None);
         }
-        self.classifier(t).map(Some)
+        self.away_classifier(t).map(Some)
+    }
+
+    /// The classes requests are settled with while nobody watches: in the OS sandbox,
+    /// a path outside the workspace is the sandbox's to refuse (D-081).
+    fn away_classifier(&self, t: &Task) -> Result<Arc<openchef_permissions::Classifier>, String> {
+        let classes = self.classifier(t)?;
+        if t.backend != Backend::Sandbox {
+            return Ok(classes);
+        }
+        Ok(Arc::new(Arc::unwrap_or_clone(classes).bounded()))
     }
 
     /// The task's risk classes over its worktree (D-044).

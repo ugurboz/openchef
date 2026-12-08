@@ -2047,3 +2047,23 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   of doing so; Chef may not reassign a user's task without asking unless away and the
   agent is out of quota. The TUI shows AWAY and gets `/away`.
 - **Consequences:** `--unattended` keeps working for one task; the switch covers all.
+
+## D-081 — While away, the sandbox bounds files outside the workspace; pushes stay OpenChef's
+*2026-12-08 · maintainer decision*
+
+- **Context:** D-079 agreed three away rules: `git push` is Chef's call, sending data
+  out is deferred, and with the sandbox on a file request outside the workspace needs
+  no deferral. D-066 had kept one path for both: such a command was critical and
+  deferred, in the sandbox too.
+- **Decision:** a task in the OS sandbox is classified with its paths outside the
+  workspace allowed (`Classifier::bounded`), for unattended tasks and while the away
+  switch is on; the sandbox refuses what the task may not touch. On the host such a
+  command stays critical and deferred (the soft wall). User critical rules, deny rules,
+  OpenChef's protected files and every non-file request keep their class. Sending data
+  out (curl, mail, `gh` posts) was critical already and stays deferred. No agent path
+  for `git push` is added: the git invariant refuses it to every agent, away or not;
+  pushing is OpenChef's own step, so it is Chef's to start.
+- **Consequences:** fewer deferred items for sandboxed work, the case D-066 said to
+  revisit. File tools (`Edit`, `Read`) outside the workspace are still refused by
+  `invariant: workspace` before any class is asked.
+
