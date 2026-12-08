@@ -2067,3 +2067,19 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   revisit. File tools (`Edit`, `Read`) outside the workspace are still refused by
   `invariant: workspace` before any class is asked.
 
+## D-080 — Work starts by asking Chef: no `/run`; `run` and `pipeline` hidden until removed
+*2026-12-08 · maintainer decision*
+
+- **Context:** the user talks only to Chef (R7.O4), which starts runs and pipelines with
+  `start_task`. The TUI still had `/run`, and `openchef run` and `openchef pipeline`
+  were the shell's way in, so there were two ways to start work and they did not agree
+  on choices or folders. The away switch (D-079) now covers `--unattended`.
+- **Decision:** the TUI's `/run` is removed. `openchef run` and `openchef pipeline` stay
+  as hidden commands, out of `--help`, the READMEs and the guide, because the end-to-end
+  tests and scripts start tasks with them; the API keeps `task/run` and `task/pipeline`
+  undocumented. **All of them are removed before the stable release**, once the tests
+  start tasks another way. Chef's prompt says: a request the user wants done directly,
+  without a plan, is a run.
+- **Consequences:** the walk-through in the user guide still shows `openchef pipeline`
+  output until it is recorded again from the TUI (#384).
+

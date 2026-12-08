@@ -77,21 +77,22 @@ D-036):
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 
-## Unattended mode
+## Away
 
-`--unattended` lets a pipeline finish while you are away (D-044). After you approve
-the plan, nothing waits for a person. Each request falls in one class:
+While you are away (D-044, D-079: tell Chef, `/away`, or `openchef away on`), nothing
+waits for a person once a plan is approved. Each request falls in one class:
 
 | What an agent does | Decision |
 |---|---|
 | Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
 | Network, package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
+| A command naming a file outside the workspace | **Deferred** on the host; **allowed** in the sandbox, which refuses what the task may not touch (D-081) |
 | File edits outside the workspace; `git push` and other history changes | **Refused**: the invariants, away or not |
 | Asks you a question | Answered at once with "assume the most reasonable option and say which" |
 
 When you come back, `openchef report <task>` lists what was allowed, deferred and
 assumed. `openchef deferred approve <id>` lets the agent that asked do the deferred
-part then (D-052). The [user guide](user-guide.md#unattended-mode-let-a-pipeline-finish-while-you-are-away)
+part then (D-052). The [user guide](user-guide.md#away-let-the-work-finish-while-you-are-gone)
 has the details and the `[unattended]` settings.
 
 **`i_take_full_responsibility`** (D-055): a hidden setting in `[unattended]` that stops
@@ -125,8 +126,8 @@ the office Chef also reads your conversations. A worker agent can therefore try 
 steer Chef with text (prompt injection). This is bounded:
 
 - **What reaches Chef:** routine and medium requests on the host, and any request of a
-  `--sandbox` task. A *critical* request on the host goes to you, not to Chef; in
-  `--unattended` it is deferred (D-046).
+  sandboxed task. A *critical* request on the host goes to you, not to Chef; while you
+  are away it is deferred (D-046).
 - **Order of authority:** invariants and deny rules, then `allow` rules, then the risk
   class, then Chef, then you. Chef can never allow what an invariant or a deny rule
   refuses.

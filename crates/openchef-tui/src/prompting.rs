@@ -2,7 +2,7 @@
 //! daemon call or a change of options.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use openchef_api::{QuotaResult, RunParams};
+use openchef_api::QuotaResult;
 
 use crate::app::{App, Cmd, Focus, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
@@ -120,18 +120,6 @@ impl App {
         cmds
     }
 
-    fn params(&self, prompt: String) -> RunParams {
-        RunParams {
-            prompt,
-            dir: self.cwd.clone(),
-            agent: self.options.agent.clone(),
-            permission_mode: self.options.permissions.clone(),
-            importance: self.options.importance.clone(),
-            sandbox: self.sandbox,
-            ..RunParams::default()
-        }
-    }
-
     /// The opened task, or a notice that one is needed.
     fn target(&mut self, verb: &str) -> Option<String> {
         let id = self.opened.as_ref().map(|o| o.id.clone());
@@ -143,9 +131,7 @@ impl App {
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
         // A new conversation belongs to a folder: the one the request names, if any.
-        let finds = if let Command::Run(text) = &c {
-            Some(text)
-        } else if let Command::Say(text) = &c
+        let finds = if let Command::Say(text) = &c
             && self.chat.id.is_none()
         {
             Some(text)
@@ -237,12 +223,6 @@ impl App {
                 }
             }
             Command::Say(text) => return self.say(text),
-            Command::Run(prompt) => {
-                return vec![Cmd::Start {
-                    pipeline: false,
-                    params: self.params(prompt),
-                }];
-            }
             Command::Agent(Some(a))
                 if !self.agent_names.is_empty() && !self.agent_names.contains(&a) =>
             {

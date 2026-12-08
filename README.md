@@ -67,8 +67,8 @@ the reset and carries on.
 - **Your files stay yours.** In a git project every task works in its own worktree and
   branch. In any other folder OpenChef keeps every change in a private shadow repository,
   so `openchef undo` puts things back.
-- **Walk away.** With `--unattended`, rules approve routine requests, critical ones wait
-  for you, and a report tells you what happened while you were gone.
+- **Walk away.** Tell Chef you are leaving (or `/away`): rules approve routine requests,
+  critical ones wait for you, and a report tells you what happened while you were gone.
 
 ## What works today
 
@@ -82,7 +82,7 @@ the reset and carries on.
 | Review | plan council, cross-provider review and fix rounds, arbitration, circuit breakers |
 | Permissions | Claude Code's modes and rule syntax, `acceptEdits` by default; read-only commands never ask, "don't ask again" is remembered per project, Chef settles routine requests and the rest come to you |
 | Unattended | risk classes, deferred requests (`openchef deferred`), keep-awake, `openchef report` |
-| Sandbox | `--sandbox`: the OS confines agents and checks (Seatbelt on macOS, Landlock on Linux) |
+| Sandbox | `/sandbox`: the OS confines agents and checks (Seatbelt on macOS, Landlock on Linux) |
 | Folders | any folder, not only git repositories; `openchef undo` |
 | Projects | remembers where you worked and finds a project by name from anywhere |
 | Interfaces | a terminal UI (`openchef`) and a scriptable CLI, both clients of a local daemon |
@@ -118,11 +118,9 @@ Chef is doing.
 From the shell:
 
 ```sh
-openchef pipeline "add rate limiting to the login endpoint"   # plan, approve, implement
-openchef run --verify "cargo test" "fix the flaky retry test"  # one step, no plan
 openchef status                     # tasks and their steps
 openchef merge <task>               # bring a finished task into your branch
-openchef pipeline --unattended --sandbox "migrate the config loader"   # overnight
+openchef away on                    # you leave: routine requests pass, new tasks sandboxed
 openchef deferred                   # what waited for you while you were away
 openchef report <task>              # what a task did
 openchef projects myapp             # find a project by name
@@ -210,10 +208,10 @@ not.
 
 ## Safety notes
 
-- OpenChef runs the agent CLIs on your machine with your logins. Without `--sandbox` they
+- OpenChef runs the agent CLIs on your machine with your logins. Outside sandbox mode they
   can do what you can; the permission mode and your rules decide what they may do without
   asking.
-- `--sandbox` confines files, not the network: an agent can still send data out. The v0.2
+- Sandbox mode confines files, not the network: an agent can still send data out. The v0.2
   Docker backend and later network allowlists address this.
 - Quota probes read the CLIs' stored logins and call undocumented usage endpoints to show
   how much is left. They are on by default and can be turned off with
@@ -228,8 +226,8 @@ would, within the permission mode and your rules. In **sandbox mode** the agents
 every verification command run in OpenChef's OS sandbox: they write only in the task's
 worktree and cannot read your private files, and Chef decides their requests within
 those bounds. Switch with `/sandbox` in the TUI, which explains the difference and asks
-before it changes anything; it applies to new tasks only. From the shell, `--sandbox`
-and `--no-sandbox` override the mode for one task. `openchef doctor` says whether this
+before it changes anything; it applies to new tasks only. While you are away new tasks
+start in the sandbox unless you say otherwise. `openchef doctor` says whether this
 machine supports the sandbox.
 
 ## Documentation

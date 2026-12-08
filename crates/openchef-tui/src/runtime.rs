@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
     ApprovalListParams, Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
-    PipelineParams, QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
+    QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
 };
 use openchef_engine::Event;
 use openchef_runtime::BoxFuture;
@@ -265,7 +265,6 @@ const fn repeated(cmd: &Cmd) -> bool {
         Cmd::RefreshTasks | Cmd::RefreshApprovals | Cmd::Get(_) | Cmd::Quota | Cmd::Chef => true,
         Cmd::Watch(_)
         | Cmd::Unwatch(_)
-        | Cmd::Start { .. }
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
         | Cmd::Merge(_)
@@ -464,22 +463,6 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(()) => Msg::Tick,
             Err(e) => failed(&e),
         },
-        Cmd::Start { pipeline, params } => {
-            let started = if pipeline {
-                client
-                    .pipeline(&PipelineParams {
-                        run: params,
-                        yes: false,
-                    })
-                    .await
-            } else {
-                client.run(&params).await
-            };
-            match started {
-                Ok(t) => Msg::Started(Box::new(t)),
-                Err(e) => failed(&e),
-            }
-        }
         Cmd::Cancel(id) => match client.cancel(&id).await {
             Ok(t) => Msg::Acted(format!("task {} cancelled", t.id)),
             Err(e) => failed(&e),

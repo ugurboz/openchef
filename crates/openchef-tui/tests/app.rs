@@ -363,10 +363,10 @@ fn agent_must_be_configured() {
     assert_eq!(app.options.agent, None);
 }
 
-/// R7.O4: plain text goes to Chef in the TUI's directory; `/run` starts a task with
-/// the options set by slash commands, and the started task opens.
+/// R7.O4: plain text goes to Chef in the TUI's directory, with the options set by
+/// slash commands (D-080: there is no `/run`; Chef starts the work).
 #[test]
-fn a_request_goes_to_chef_and_run_takes_the_options() {
+fn a_request_goes_to_chef_with_the_options() {
     let mut app = connected();
     app.cwd = "/work/repo".into();
     app.update(key(KeyCode::Char('/')));
@@ -389,47 +389,7 @@ fn a_request_goes_to_chef_and_run_takes_the_options() {
         }],
         "Chef gets the choices set so far (#147)"
     );
-    let cmds = typed(&mut app, "/run add rate limiting");
-    let [
-        Cmd::Start {
-            pipeline: false,
-            params,
-        },
-    ] = cmds.as_slice()
-    else {
-        panic!("{cmds:?}");
-    };
-    assert_eq!(
-        (
-            params.prompt.as_str(),
-            params.dir.as_str(),
-            params.importance.as_deref()
-        ),
-        ("add rate limiting", "/work/repo", Some("high"))
-    );
     assert_eq!(app.options_summary(), "team · high");
-    let started = task(
-        "ccccccccc3",
-        "planning",
-        "2026-11-30T12:00:00Z",
-        "add rate limiting",
-    );
-    assert_eq!(
-        app.update(Msg::Started(Box::new(started))),
-        [
-            Cmd::Watch("ccccccccc3".into()),
-            Cmd::Get("ccccccccc3".into()),
-            Cmd::RefreshTasks
-        ]
-    );
-    assert_eq!(app.focus, Focus::Input, "opened, and the input still types");
-    assert_eq!(app.opened.as_ref().unwrap().id, "ccccccccc3");
-    assert!(
-        app.notice
-            .as_deref()
-            .unwrap()
-            .starts_with("started pipeline")
-    );
 }
 
 #[test]
@@ -442,17 +402,6 @@ fn slash_commands_act_on_the_opened_task_and_report_mistakes() {
     app.update(key(KeyCode::Enter));
     app.update(key(KeyCode::Char('/')));
     assert_eq!(typed(&mut app, "retry"), [Cmd::Retry(A.into())]);
-    app.update(key(KeyCode::Char('/')));
-    assert_eq!(
-        typed(&mut app, "run fix it"),
-        vec![Cmd::Start {
-            pipeline: false,
-            params: openchef_api::RunParams {
-                prompt: "fix it".into(),
-                ..openchef_api::RunParams::default()
-            }
-        }]
-    );
     app.update(key(KeyCode::Char('/')));
     typed(&mut app, "mode solo");
     assert!(app.notice.as_deref().unwrap().contains("isolated, team"));
@@ -1588,17 +1537,12 @@ fn shift_tab_and_ctrl_t_choose_the_modes_of_new_tasks() {
             .contains("running tasks keep theirs")
     );
     app.update(back_tab);
-    let cmds = typed(&mut app, "/run add a refund rule");
-    let [
-        Cmd::Start {
-            pipeline: false,
-            params,
-        },
-    ] = cmds.as_slice()
-    else {
+    let cmds = typed(&mut app, "add a refund rule");
+    let [Cmd::ChatSend { choices, .. }] = cmds.as_slice() else {
         panic!("{cmds:?}");
     };
-    assert_eq!(params.permission_mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(choices.permission_mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(choices.mode.as_deref(), Some("team"));
 }
 
 #[test]
@@ -2387,8 +2331,11 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     app.update(key(KeyCode::Char('/')));
     // Tall enough that the whole command list fits; only the width matters here.
     let s = screen(&app, 80, 40);
-    let run = s.lines().find(|l| l.contains("/run")).unwrap();
-    assert!(run.ends_with('…') && run.chars().count() <= 80, "{run:?}");
+    let long = s.lines().find(|l| l.contains("/agent")).unwrap();
+    assert!(
+        long.ends_with('…') && long.chars().count() <= 80,
+        "{long:?}"
+    );
     let help = s.lines().find(|l| l.contains("/help")).unwrap();
     assert!(
         help.ends_with("this list"),
@@ -2409,8 +2356,8 @@ fn sandbox_ok() -> Msg {
 }
 
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
-/// mode, `1` saves the switch; once saved the status line says so and new tasks carry
-/// it.
+/// mode, `1` saves the switch (the daemon starts new tasks by it); once saved the
+/// status line says so.
 #[test]
 fn the_sandbox_switch_asks_first() {
     let mut app = connected();
@@ -2446,11 +2393,6 @@ fn the_sandbox_switch_asks_first() {
     );
     let tail = screen(&app, 120, 24);
     assert!(tail.contains("▣ sandbox"), "{tail}");
-    let cmds = typed(&mut app, "/run add a test");
-    let [Cmd::Start { params, .. }] = cmds.as_slice() else {
-        panic!("{cmds:?}");
-    };
-    assert!(params.sandbox, "a new task carries the mode");
 }
 
 /// D-067: with a task running in this folder the box says it keeps its mode; where the

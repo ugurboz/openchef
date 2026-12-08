@@ -67,12 +67,19 @@ pub(crate) enum Command {
     /// repository, then verifies it with --verify and commits the result on branch
     /// openchef/<task>. Output streams live; Ctrl-C detaches without cancelling (use
     /// `openchef cancel`).
+    ///
+    /// Hidden (D-080): people ask Chef; scripts and tests still start tasks here until
+    /// the stable release removes it.
+    #[command(hide = true)]
     Run(RunArgs),
     /// Plan a goal, approve the plan, then implement it step by step.
     ///
     /// A planner agent reads the repository (read-only) and proposes up to seven steps.
     /// The task then waits for you: read the plan with `openchef plan <task>`, approve,
     /// edit or reject it. With --yes a valid plan runs at once.
+    ///
+    /// Hidden (D-080), as `run`.
+    #[command(hide = true)]
     Pipeline(PipelineArgs),
     /// Show a pipeline's plan, or approve, edit or reject it.
     Plan(PlanArgs),

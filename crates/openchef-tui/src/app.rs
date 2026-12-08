@@ -4,9 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crossterm::event::KeyEvent;
-use openchef_api::{
-    DecideParams, PlanResult, QuotaResult, Report, RunParams, TaskDetail, TaskWire,
-};
+use openchef_api::{DecideParams, PlanResult, QuotaResult, Report, TaskDetail, TaskWire};
 use openchef_config::Layout;
 use openchef_core::Approval;
 use openchef_engine::{Event, EventKind};
@@ -104,8 +102,6 @@ pub enum Msg {
         /// The projects' folders.
         dirs: Vec<String>,
     },
-    /// A task was started from the input line.
-    Started(Box<TaskWire>),
     /// A task action finished; what to tell the user.
     Acted(String),
     /// The pools' quota, for `/quota`.
@@ -151,13 +147,6 @@ pub enum Cmd {
     Watch(String),
     /// Stop watching a task.
     Unwatch(String),
-    /// Start a pipeline (`pipeline`) or a single-step run.
-    Start {
-        /// A pipeline rather than a run.
-        pipeline: bool,
-        /// The request.
-        params: RunParams,
-    },
     /// Cancel a task.
     Cancel(String),
     /// Retry a task.
@@ -724,13 +713,6 @@ impl App {
                 Vec::new()
             }
             Msg::Projects { request, dirs } => self.projects_found(request, dirs),
-            Msg::Started(t) => {
-                let mut cmds = self.open_id(&t.id);
-                self.focus = Focus::Input; // keep typing, as Claude Code
-                self.notice = Some(format!("started {} {}", t.kind, t.id));
-                cmds.push(Cmd::RefreshTasks);
-                cmds
-            }
             Msg::Acted(text) => {
                 self.notice = Some(text);
                 self.refresh()
