@@ -30,9 +30,9 @@ use openchef_core::{
 use openchef_gitws::{Repo, Tracked};
 use openchef_store::{Store, TaskChange, TaskFilter};
 pub use report::{
-    Assumptions, AwayQuestion, ChefMoveLine, DeferredItem, DeferredState, EXCERPT, Failover,
-    FinalAnswer, FindingLine, Granted, Merge, QuotaWait, Report, StepLine, Verification,
-    deferred_state, excerpt,
+    ANSWER, Assumptions, AwayQuestion, ChefMoveLine, DeferredItem, DeferredState, EXCERPT,
+    Failover, FinalAnswer, FindingLine, Granted, Merge, QuotaWait, Report, StepAnswer, StepLine,
+    Verification, cut, deferred_state, excerpt,
 };
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;

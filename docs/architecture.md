@@ -1255,6 +1255,8 @@ while it is on: the user, not OpenChef's authors, is responsible for what agents
 
 When an unattended task finishes or stops, OpenChef sends an OS notification and writes
 a report (`openchef report <task>`, also shown in the TUI): steps and their verification,
+what each step's agent said at the end (its last turn's answer, read from the task's event
+log; at most 2,000 characters, control characters removed, an excerpt in the text form),
 failovers and quota waits, approvals OpenChef granted, deferred items, assumptions agents
 made, review findings (including disputed and open ones), and how to merge.
 
