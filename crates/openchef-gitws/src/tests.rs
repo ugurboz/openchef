@@ -832,3 +832,24 @@ async fn worktree_git_is_pinned_and_runs_no_hooks() {
         "the commit did not land on the task's branch"
     );
 }
+
+/// Live test 2026-12-08: a task that only looked still records its step in a commit;
+/// its branch changes no file, so merging brings nothing in and the user's branch stays.
+#[tokio::test]
+async fn a_branch_that_changes_no_file_merges_nothing() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    assert!(!wt.changed_since(&base).await.unwrap());
+    let root = f.repo.root.clone();
+    let before = must(&f.git, &root, &["rev-parse", "HEAD"]).await;
+    assert_eq!(
+        f.repo.merge_into_current(&wt.branch).await.unwrap(),
+        Merged::Nothing
+    );
+    assert_eq!(must(&f.git, &root, &["rev-parse", "HEAD"]).await, before);
+
+    write(&wt.path.join("feature.txt"), "f\n");
+    wt.commit_step(&base, &step(2, "opus", "p")).await.unwrap();
+    assert!(wt.changed_since(&base).await.unwrap());
+}

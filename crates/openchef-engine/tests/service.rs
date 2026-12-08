@@ -447,6 +447,25 @@ async fn report_tells_a_merged_task() {
     stop(&s).await;
 }
 
+/// Live test 2026-12-08: a task that only answered changes no file; its step commit
+/// stays internal, so the report offers no merge and `merge` brings nothing in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_changed_no_file_offers_no_merge() {
+    use openchef_engine::service::{Merge, Merged};
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::completed("There are 3 files.")]);
+    let t = s.run(e.run("How many files are there?")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let report = s.report(&t.id).await.unwrap();
+    assert_eq!(report.merge, Some(Merge::Nothing));
+    let text = report.lines().join("\n");
+    assert!(text.contains("changed no file"), "{text}");
+    assert!(!text.contains("openchef merge"), "{text}");
+    assert_eq!(s.merge(&t.id).await.unwrap().1, Some(Merged::Nothing));
+    stop(&s).await;
+}
+
 /// #312: the plan events name who edited and approved the plan, and
 /// `Service::merged_into` tells Chef a done task the user merged.
 #[tokio::test(flavor = "multi_thread")]
