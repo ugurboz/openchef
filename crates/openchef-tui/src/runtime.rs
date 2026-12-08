@@ -646,6 +646,7 @@ fn merged(m: &MergeResult) -> String {
         "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
         "merge" => format!("merged {branch} ({commit})"),
         "in_place" => format!("task {} worked in its folder; nothing to merge", m.task.id),
+        "nothing" => format!("task {} changed no file; nothing to merge", m.task.id),
         _ => format!(
             "merging {branch} conflicts in {}; nothing was changed",
             m.conflicts.join(", ")

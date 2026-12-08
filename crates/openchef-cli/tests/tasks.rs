@@ -762,14 +762,24 @@ fn deferred_approve_finishes_the_work() {
     );
     let (code, _, err) = e.cli(&["merge", &id]);
     assert_eq!(code, exit::OK, "{err}");
-    let log = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&e.repo)
-        .args(["log", "-1", "--format=%B"])
-        .output()
-        .unwrap();
-    let log = String::from_utf8_lossy(&log.stdout);
-    assert!(log.contains(&format!("Deferred-Approval: {n}")), "{log}");
+    // The deferred turn's commit stays on the task's branch; the user's branch gets
+    // the task's squashed commit (D-078).
+    let log = |rev: &str| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&e.repo)
+            .args(["log", "-1", "--format=%B", rev])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let branch = log(&format!("openchef/{id}"));
+    assert!(
+        branch.contains(&format!("Deferred-Approval: {n}")),
+        "{branch}"
+    );
+    let head = log("HEAD");
+    assert!(head.contains(&format!("OpenChef-Task: {id}")), "{head}");
     assert!(
         e.repo.join("pushed.txt").exists() && !e.repo.join("out.txt").exists(),
         "the deferred turn's work only: the refused turn wrote nothing"

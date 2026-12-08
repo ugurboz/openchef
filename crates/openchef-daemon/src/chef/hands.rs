@@ -53,6 +53,15 @@ pub(super) struct Args {
     pub(super) on: Option<bool>,
     /// `set_away`: new tasks start in the sandbox while away (default `true`).
     pub(super) sandbox: Option<bool>,
+    /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
+    pub(super) commits: Option<Vec<CommitArg>>,
+}
+
+/// One commit of `merge_task` (D-078).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(super) struct CommitArg {
+    pub(super) through_step: u32,
+    pub(super) message: String,
 }
 
 /// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
@@ -384,7 +393,16 @@ impl Hands {
             openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
             openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
         };
-        let (merged_task, merged) = s.merge(&id).await.map_err(|e| e.to_string())?;
+        let parts: Vec<openchef_engine::service::MergePart> = a
+            .commits
+            .iter()
+            .flatten()
+            .map(|c| openchef_engine::service::MergePart {
+                through_step: c.through_step,
+                message: c.message.clone(),
+            })
+            .collect();
+        let (merged_task, merged) = s.merge_as(&id, &parts).await.map_err(|e| e.to_string())?;
         let outcome = match merged {
             None => "nothing to merge: the task changed the folder in place".to_owned(),
             Some(
@@ -392,6 +410,9 @@ impl Hands {
                 | openchef_engine::service::Merged::Merge(commit),
             ) => {
                 format!("merged at {}", commit.chars().take(12).collect::<String>())
+            }
+            Some(openchef_engine::service::Merged::Nothing) => {
+                "nothing to merge: the task changed no file".to_owned()
             }
             Some(openchef_engine::service::Merged::Conflict(files)) => {
                 let fix = s
@@ -631,6 +652,9 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
     );
     let report = s.report(&id).await.map_err(|e| e.to_string())?;
     add_answers(&mut view, &report, openchef_engine::service::ANSWER);
+    if report.merge == Some(openchef_engine::service::Merge::Nothing) {
+        view["changed_nothing"] = serde_json::json!(true);
+    }
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));

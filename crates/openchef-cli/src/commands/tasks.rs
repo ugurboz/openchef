@@ -637,6 +637,7 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
         let text = match m.outcome.as_str() {
             "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
             "merge" => format!("merged {branch} ({commit})"),
+            "nothing" => format!("task {} changed no file; nothing to merge", m.task.id),
             "in_place" => format!(
                 "task {} worked in {} itself; nothing to merge (undo: openchef undo {})",
                 m.task.id, m.task.repo, m.task.id

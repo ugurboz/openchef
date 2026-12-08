@@ -1011,6 +1011,10 @@ async fn task_status_shows_what_the_agent_said() {
     let view: serde_json::Value = serde_json::from_str(&out.text).unwrap();
     assert_eq!(view["status"], "done", "{view}");
     assert_eq!(
+        view["changed_nothing"], true,
+        "a folder task that only looked: {view}"
+    );
+    assert_eq!(
         view["agent_said"],
         serde_json::json!([{
             "step": 1,

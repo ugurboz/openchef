@@ -77,7 +77,8 @@ pub struct RunParams {
 pub struct MergeResult {
     /// The task.
     pub task: TaskWire,
-    /// `fast_forward`, `merge`, `conflict`, or `in_place` for a folder task (D-049),
+    /// `fast_forward`, `merge`, `conflict`, `nothing` for a task that changed no file,
+    /// or `in_place` for a folder task (D-049),
     /// whose work is already in the folder.
     pub outcome: String,
     /// The user's branch's new commit (not on a conflict).

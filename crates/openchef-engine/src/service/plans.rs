@@ -84,7 +84,7 @@ impl Service {
             .branch
             .as_deref()
             .filter(|_| t.status == TaskStatus::Done)?;
-        merged_into(&t.repo_root, branch).await
+        merged_into(t, branch).await
     }
 
     async fn replan(&self, id: &TaskId, p: &Plan, by: &str) -> Result<Vec<Step>, Error> {
