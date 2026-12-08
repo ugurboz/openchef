@@ -78,6 +78,10 @@ const KNOWN: &[(&str, &str)] = &[
         "env -S 'rm x'",
         "Rust correct: env -S splits its string into the command it runs",
     ),
+    (
+        "command -v rm",
+        "D-073: `command -v` looks the name up and runs nothing",
+    ),
 ];
 
 #[test]
