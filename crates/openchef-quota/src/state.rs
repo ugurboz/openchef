@@ -208,6 +208,13 @@ impl State {
     }
 
     fn merge_window(&mut self, w: &Window) {
+        // Stored observations from before #366 carry old names ("weekly" for a 30-day
+        // window); naming by length here makes the replay one window too.
+        let mut w = w.clone();
+        if let Some(name) = w.duration.and_then(name_by_length) {
+            name.clone_into(&mut w.name);
+        }
+        let w = &w;
         let Some(cur) = self.windows.iter_mut().find(|c| c.name == w.name) else {
             self.windows.push(w.clone());
             return;

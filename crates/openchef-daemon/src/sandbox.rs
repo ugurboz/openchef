@@ -81,6 +81,9 @@ impl Sandboxes {
         let cache = private_dir(&sandbox.join("cache").join(repo)).map_err(|e| e.to_string())?;
         let mut writable = vec![worktree.clone(), temp.clone(), cache.clone()];
         let mut readable = Policy::toolchains(&self.home);
+        // The agent's `ask_user` MCP server is this executable (#354); it holds only the
+        // task's ask-only token (D-048).
+        readable.push(self.exe.clone());
         // The worktree's own admin directory (index, HEAD) is writable and the
         // repository's common directory (objects, refs, config) readable. Both come
         // from the user's repository, never from the worktree's `.git` file: the agent
@@ -250,7 +253,7 @@ mod tests {
         let ws = paths.worktrees.join("repo-1").join("t");
         std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("{e}"));
         let s = Sandboxes {
-            exe: "/bin/openchef".into(),
+            exe: dir.path().join("openchef"),
             home: dir.path().to_path_buf(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
@@ -262,6 +265,8 @@ mod tests {
         assert!(temp.is_dir() && policy.writable.contains(&temp));
         let cache = paths.home.join("sandbox").join("cache").join("repo-1");
         assert!(policy.writable.contains(&cache), "per-repository cache");
+        // #354: the agent starts this executable as its `ask_user` MCP server.
+        assert!(policy.readable.contains(&s.exe), "{:?}", policy.readable);
         assert!(env.contains(&("TMPDIR".to_owned(), temp.to_string_lossy().into_owned())));
         assert!(s.session(&t, "claude").is_ok());
         // agy keeps its login in Credential Manager, out of an AppContainer's reach.
