@@ -223,6 +223,9 @@ impl App {
     }
 
     pub(crate) fn modal_key(&mut self, k: KeyEvent) -> Vec<Cmd> {
+        if self.scroll_request(k.code) {
+            return Vec::new();
+        }
         if k.code == KeyCode::Esc {
             // Esc on a permission request is "No", as in Claude Code.
             if let Some(Modal::Approvals { index, answer, .. }) = &self.modal
@@ -267,6 +270,36 @@ impl App {
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
             None => Vec::new(),
         }
+    }
+
+    /// pgup pgdn home end scroll a request taller than the screen (#370); its answers
+    /// stay in view. ↑↓ keep choosing an answer. Whether `code` scrolled.
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: only the page keys scroll"
+    )]
+    fn scroll_request(&mut self, code: KeyCode) -> bool {
+        let Some(Modal::Approvals { index, .. }) = &self.modal else {
+            return false;
+        };
+        let Some(id) = self.approvals.get(*index).map(|a| a.id) else {
+            return false;
+        };
+        let page = self.popup_page();
+        let now = if self.request_scroll.0 == id {
+            self.request_scroll.1
+        } else {
+            0
+        };
+        let to = match code {
+            KeyCode::PageUp => now.saturating_sub(page),
+            KeyCode::PageDown => now.saturating_add(page),
+            KeyCode::Home => 0,
+            KeyCode::End => usize::MAX,
+            _ => return false,
+        };
+        self.request_scroll = (id, to.min(self.request_scroll_max.get()));
+        true
     }
 
     /// Pasted `line` goes into the open question's answer box; other boxes take choices
@@ -613,6 +646,9 @@ fn held_lines(
 /// prompt: what it wants, "Do you want to proceed?", the numbered answers with `❯` on
 /// the highlighted one, and under "No" what the agent will be told. One Chef allowed
 /// and holds counts down from `now` (D-068).
+///
+/// The lines from the third up to the next empty one are what it asks for; a box too
+/// short for all of them scrolls only those (#370).
 #[must_use]
 pub fn request_lines(
     a: &Approval,
