@@ -7,6 +7,9 @@ done · unattended
 
 Steps
   1 Add the limiter — verified; cargo test: passed after 2 runs; commit 1111111
+    opus said:
+      I added the limiter and its tests; cargo test passes.
+      The burst size is a guess (10); change LIMIT_BURST if you need more.
   2 Document it — done, nothing checked it; commit 2222222
 
 Failovers

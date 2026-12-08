@@ -933,6 +933,92 @@ fn task_view_names_the_plan_approver_and_the_merge() {
     );
 }
 
+/// Live test 2026-12-08: Chef reads what each step's agent said, cut to the given
+/// length; steps without an answer are left out, and no answer adds no field.
+#[test]
+fn add_answers_carries_each_steps_final_answer() {
+    use openchef_engine::service::{Report, StepAnswer, StepLine};
+    let step = |index: u32, answer: Option<&str>| StepLine {
+        index,
+        title: format!("s{index}"),
+        status: openchef_core::StepStatus::Verified,
+        verify: None,
+        verification: None,
+        commit: None,
+        answer: answer.map(|t| StepAnswer {
+            agent: "opus".into(),
+            text: t.into(),
+        }),
+    };
+    let mut report: Report = serde_json::from_value(serde_json::json!({
+        "task": "kcgb9d2tv7",
+        "title": "t",
+        "status": "done",
+    }))
+    .unwrap();
+    let mut view = serde_json::json!({ "task": "kcgb9d2tv7" });
+    super::add_answers(&mut view, &report, 10);
+    assert!(view.get("agent_said").is_none(), "{view}");
+    report.steps = vec![step(1, None), step(2, Some("the write did not work"))];
+    super::add_answers(&mut view, &report, 10);
+    assert_eq!(
+        view["agent_said"],
+        serde_json::json!([{ "step": 2, "agent": "opus", "text": "the write…" }])
+    );
+}
+
+/// Live test 2026-12-08: after a task ends, `task_status` shows Chef what the step's
+/// agent said, so Chef can relay the answer the user asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn task_status_shows_what_the_agent_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (s, fake) = service(dir.path()).await;
+    fake.push([Turn::completed(
+        "The write outside the workspace did not work.",
+    )]);
+    let task = s
+        .run(openchef_engine::service::RunRequest {
+            prompt: "try a write outside".into(),
+            dir: folder,
+            ..openchef_engine::service::RunRequest::default()
+        })
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if s.get(&task.id).await.unwrap().task.status == openchef_core::TaskStatus::Done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let hands = super::Hands {
+        chef: rig(settings(60, 60)).chef.clone(),
+        service: Arc::new(std::sync::OnceLock::from(s.clone())),
+        notify: None,
+        agents: vec!["opus".into()],
+        chat: None,
+        config_file: None,
+    };
+    let out = hands
+        .act(
+            "task_status",
+            serde_json::json!({ "task": task.id.as_str() }),
+        )
+        .await;
+    assert!(!out.refused, "{out:?}");
+    let view: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(
+        view["agent_said"],
+        serde_json::json!([{
+            "step": 1,
+            "agent": "opus",
+            "text": "The write outside the workspace did not work."
+        }])
+    );
+}
+
 /// A service over a fake agent whose turns hang, so a task stays running.
 pub(crate) async fn service(
     dir: &std::path::Path,

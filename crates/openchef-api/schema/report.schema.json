@@ -54,7 +54,16 @@
             "runs": { "type": "integer", "minimum": 1 }
           }
         },
-        "commit": { "type": "string", "minLength": 1 }
+        "commit": { "type": "string", "minLength": 1 },
+        "answer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agent", "text"],
+          "properties": {
+            "agent": { "type": "string" },
+            "text": { "type": "string", "minLength": 1, "maxLength": 2000 }
+          }
+        }
       }
     },
     "failover": {

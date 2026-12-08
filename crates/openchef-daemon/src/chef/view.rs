@@ -58,6 +58,31 @@ pub(crate) fn task_view(
     })
 }
 
+/// How much of each step's final answer a digest carries for a task that just ended;
+/// `task_status` carries all of it (the report's limit).
+pub(crate) const DIGEST_ANSWER: usize = 300;
+
+/// Adds what each step's agent said at the end (from the report) to a task's view, at
+/// most `max` characters each: Chef relays answers the user asked for.
+pub(crate) fn add_answers(
+    view: &mut serde_json::Value,
+    report: &openchef_engine::service::Report,
+    max: usize,
+) {
+    let said: Vec<serde_json::Value> = report
+        .steps
+        .iter()
+        .filter_map(|s| {
+            let a = s.answer.as_ref()?;
+            let text = openchef_engine::service::cut(&a.text, max);
+            Some(serde_json::json!({ "step": s.index, "agent": a.agent, "text": text }))
+        })
+        .collect();
+    if !said.is_empty() {
+        view["agent_said"] = serde_json::json!(said);
+    }
+}
+
 /// Adds a task's requests deferred while the user was away (D-044) to its view: Chef
 /// must not report them as done (live test 2026-12-08).
 pub(crate) fn add_deferred(view: &mut serde_json::Value, deferred: &[openchef_core::Approval]) {

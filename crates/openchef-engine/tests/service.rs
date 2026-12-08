@@ -373,6 +373,50 @@ async fn report_does_not_call_an_unchecked_step_verified() {
     stop(&s).await;
 }
 
+/// Live test 2026-12-08: the report keeps what the step's agent said at the end, so
+/// Chef can relay an answer the user asked for. Escapes go (it reaches terminals), and
+/// a long answer is cut to `ANSWER` characters; the text keeps an excerpt.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_keeps_the_agents_final_answer() {
+    use openchef_engine::service::{ANSWER, EXCERPT};
+    let e = env().await;
+    let s = e.service();
+    let said = format!(
+        "\u{1b}[31mThe write outside the workspace did not work.\u{1b}[0m\n\n{}",
+        "x".repeat(ANSWER)
+    );
+    e.claude.push([Turn::editing(said, write_file)]);
+    let t = s
+        .run(e.run("Add out.txt and try a write outside"))
+        .await
+        .unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let report = s.report(&t.id).await.unwrap();
+    let agent = s.get(&t.id).await.unwrap().attempts[0].agent.clone();
+    let answer = report.steps[0].answer.as_ref().expect("an answer");
+    assert_eq!(answer.agent, agent);
+    assert!(
+        answer
+            .text
+            .starts_with("[31mThe write outside the workspace did not work."),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains('\u{1b}'), "escapes dropped");
+    assert_eq!(answer.text.chars().count(), ANSWER);
+    assert!(answer.text.ends_with('…'));
+    let text = report.lines().join("\n");
+    assert!(text.contains(&format!("    {agent} said:")), "{text}");
+    assert!(text.contains("did not work."), "{text}");
+    let shown: usize = text
+        .lines()
+        .filter(|l| l.starts_with("      x"))
+        .map(|l| l.trim().chars().count())
+        .sum();
+    assert!(shown < EXCERPT, "the text keeps an excerpt: {shown}");
+    stop(&s).await;
+}
+
 /// #288: once a done task's branch is in the user's checkout, the report says so and
 /// no longer suggests `openchef merge`.
 #[tokio::test(flavor = "multi_thread")]

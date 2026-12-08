@@ -99,7 +99,14 @@ impl Kitchen for DaemonKitchen {
                     if let Ok(d) = s.get(&id).await {
                         let calls = tools.get(id.as_str()).cloned().unwrap_or_default();
                         let merged = s.merged_into(&d.task).await;
-                        tasks.push(task_view(&d, &calls, merged.as_deref(), now));
+                        let mut view = task_view(&d, &calls, merged.as_deref(), now);
+                        // Only a task that just ended: its answer is news once.
+                        if ended.iter().any(|e| e == id.as_str())
+                            && let Ok(r) = s.report(&id).await
+                        {
+                            add_answers(&mut view, &r, DIGEST_ANSWER);
+                        }
+                        tasks.push(view);
                     }
                 }
                 let away = openchef_store::ApprovalFilter {

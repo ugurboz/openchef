@@ -3,7 +3,7 @@
 
 pub use openchef_engine::service::{
     Assumptions, AwayQuestion, DeferredItem, DeferredState, Failover, FinalAnswer, FindingLine,
-    Granted, Merge, QuotaWait, Report, StepLine, Verification,
+    Granted, Merge, QuotaWait, Report, StepAnswer, StepLine, Verification,
 };
 
 use crate::{Client, Error, TaskParams};

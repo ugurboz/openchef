@@ -551,6 +551,8 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
         &mut view,
         &s.approvals(away).await.map_err(|e| e.to_string())?,
     );
+    let report = s.report(&id).await.map_err(|e| e.to_string())?;
+    add_answers(&mut view, &report, openchef_engine::service::ANSWER);
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));
