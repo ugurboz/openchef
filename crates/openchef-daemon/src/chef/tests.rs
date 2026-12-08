@@ -882,6 +882,25 @@ fn task_view_names_the_plan_approver_and_the_merge() {
     assert_eq!(by(&d), serde_json::Value::Null, "not approved yet");
     let view = super::task_view(&d, &[], Some("main"), now);
     assert_eq!(view["merged_into"], "main");
+    assert_eq!(
+        view["unchecked_steps"],
+        serde_json::json!([]),
+        "still running"
+    );
+    d.steps[0].status = openchef_core::StepStatus::Verified;
+    let view = super::task_view(&d, &[], None, now);
+    assert_eq!(
+        view["unchecked_steps"],
+        serde_json::json!([1]),
+        "done, nothing checked it"
+    );
+    d.steps[0].verify = Some("make test".into());
+    let view = super::task_view(&d, &[], None, now);
+    assert_eq!(
+        view["unchecked_steps"],
+        serde_json::json!([]),
+        "its command checked it"
+    );
 }
 
 /// A service over a fake agent whose turns hang, so a task stays running.
