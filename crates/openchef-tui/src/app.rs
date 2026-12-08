@@ -317,6 +317,14 @@ pub enum Modal {
         /// 0 "Yes, switch", 1 "No, keep".
         choice: usize,
     },
+    /// `/quick` (#383): the often-changed settings; the selected row and the `/model`
+    /// matrix, once read, for the profile.
+    Quick {
+        /// The selected row.
+        row: usize,
+        /// The matrix (`[models] profile`).
+        settings: Option<Box<openchef_api::SettingsWire>>,
+    },
     /// "You are away. Turn it off?" on the first message sent while away (D-079).
     Away {
         /// 0 "Yes", 1 "No".
@@ -1040,6 +1048,10 @@ impl App {
             cmds.push(Cmd::Quota);
             cmds.push(Cmd::Chef);
             cmds.push(Cmd::Away);
+            if matches!(self.modal, Some(Modal::Quick { .. })) {
+                // A change Chef or another window made shows up in the open panel.
+                cmds.extend([Cmd::GetSettings, Cmd::GetConfig]);
+            }
         }
         cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {

@@ -47,6 +47,7 @@ impl App {
         }
         if ctrl && self.modal.is_none() {
             match k.code {
+                KeyCode::Char('s') => return self.open_quick(),
                 KeyCode::Char('t') => {
                     self.toggle_mode();
                     return Vec::new();

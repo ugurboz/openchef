@@ -104,8 +104,19 @@ impl App {
 
     /// The daemon's matrix: shown in the open picker.
     pub(crate) fn got_settings(&mut self, s: SettingsWire) -> Vec<Cmd> {
-        if let Some(Modal::Model { settings, .. }) = self.modal.as_mut() {
-            *settings = Some(Box::new(s));
+        match self.modal.as_mut() {
+            Some(Modal::Model { settings, .. } | Modal::Quick { settings, .. }) => {
+                *settings = Some(Box::new(s));
+            }
+            Some(
+                Modal::Approvals { .. }
+                | Modal::Resume { .. }
+                | Modal::Settings { .. }
+                | Modal::Sandbox { .. }
+                | Modal::Away { .. }
+                | Modal::Plan { .. },
+            )
+            | None => {}
         }
         Vec::new()
     }

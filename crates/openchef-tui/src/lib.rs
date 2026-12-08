@@ -19,6 +19,7 @@ pub mod input;
 pub mod keys;
 pub mod picker;
 mod prompting;
+pub mod quick;
 pub mod report;
 mod runtime;
 pub mod sandbox;

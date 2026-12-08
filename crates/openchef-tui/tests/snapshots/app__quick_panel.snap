@@ -1,0 +1,34 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 120, 30)"
+---
+ ◉ OpenChef                                                                                         ● 1 task · 0 agents
+                                                                                    │ Quota
+                                                                                    │ reading…
+                                                                                    │
+                                                                                    │ Tasks
+                                                                                    │ ● aaaaaaaaa1 add rate limiting
+                                                                                    │ ✓ bbbbbbbbb2 older but finished
+                                          ○                                         │
+         ┌ Quick settings — ←→ change · ↑↓ move · esc close ─────────────────────────────────────────────────┐
+         │ ❯ Away         ‹ off ›          you are here: requests come to you                                │
+         │   Sandbox      ‹ off ›          new tasks run on the host, as your rules allow                    │
+         │   Agent        ‹ auto ›         OpenChef routes each step to the best ready agent                 │
+         │   Permissions  ‹ manual ›       agents ask before edits and commands                              │
+         │   Mode         ‹ isolated ›     one worktree per task, its steps one after another                │
+         │   Importance   ‹ auto ›         the planner picks per step; sensitive files at least high         │
+         │   Profile      ‹ auto ›         starts by plan (economy on entry plans), then follows the quota   │
+         └───────────────────────────────────────────────────────────────────────────────────────────────────┘
+                     › /layout tabs   /quota   /help                                │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+ ◉ Chef — · grid · 0 agents

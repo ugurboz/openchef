@@ -173,6 +173,8 @@ pub enum Command {
     Settings,
     /// `/sandbox`: normal or sandbox mode for new tasks, with a confirmation (D-067).
     Sandbox,
+    /// `/quick`: the often-changed settings in one panel, as `ctrl+s` (#383).
+    Quick,
     /// `/away [off|nosandbox]`: the away switch (D-079); on starts new tasks sandboxed
     /// unless `nosandbox`.
     Away {
@@ -229,6 +231,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/model", "", "model and effort per profile and CLI"),
     ("/settings", "", "session limits and how Chef works"),
     ("/sandbox", "", "switch between normal and sandbox mode"),
+    (
+        "/quick",
+        "",
+        "away, sandbox, agent, permissions, mode, importance, profile (ctrl+s)",
+    ),
     (
         "/away",
         "[off|nosandbox]",
@@ -318,6 +325,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "resume" => Ok(Command::Resume),
         "settings" => Ok(Command::Settings),
         "sandbox" => Ok(Command::Sandbox),
+        "quick" => Ok(Command::Quick),
         "away" => match arg {
             "" => Ok(Command::Away {
                 on: true,
