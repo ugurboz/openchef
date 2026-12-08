@@ -45,8 +45,10 @@ impl Inner {
             events: &events,
             chef_moves: &chef_moves,
         });
-        if let Some(report::Merge::Branch { branch, .. }) = &r.merge
-            && let Some(into) = merged_into(&task.repo_root, branch).await
+        if r.merge.is_some() && self.changed_nothing(&task).await {
+            r.merge = Some(report::Merge::Nothing);
+        } else if let Some(report::Merge::Branch { branch, .. }) = &r.merge
+            && let Some(into) = merged_into(&task, branch).await
         {
             r.merge = Some(report::Merge::Merged {
                 branch: branch.clone(),
@@ -54,6 +56,32 @@ impl Inner {
             });
         }
         Ok(r)
+    }
+
+    /// Whether a task surely changed no file: a step commit is made even for a step
+    /// that only looked, so there is nothing to merge or undo. `false` when unsure.
+    async fn changed_nothing(&self, t: &Task) -> bool {
+        let Some(base) = t.base_commit.as_deref() else {
+            return false;
+        };
+        match (t.workspace, t.branch.as_deref()) {
+            (Workspace::Git, Some(branch)) => match Repo::open(&t.repo_root).await {
+                Ok(repo) => repo
+                    .changed_files(base, branch)
+                    .await
+                    .is_ok_and(|f| f.is_empty()),
+                Err(_) => false,
+            },
+            (Workspace::Folder, _) => {
+                match crate::engine::open_shadow(&self.engine.cfg, &t.id, &t.repo_root) {
+                    Ok(Some(Tracked::Shadow(wt))) => {
+                        wt.changed_since(base).await.is_ok_and(|changed| !changed)
+                    }
+                    Ok(Some(Tracked::Untracked { .. }) | None) | Err(_) => false,
+                }
+            }
+            (Workspace::Git | Workspace::Plain, _) => false,
+        }
     }
 
     /// Tells the user an unattended task reached a final state (§21.4): done, failed
@@ -416,9 +444,13 @@ pub(super) fn leftovers_killed(
 /// The branch `branch` was merged into (#288), asking git, so a merge by Chef, by
 /// `openchef merge` or by hand all count. `None` when it is not merged or the repository
 /// cannot be read: the report then shows how to merge.
-pub(super) async fn merged_into(repo_root: &Path, branch: &str) -> Option<String> {
-    let repo = Repo::open(repo_root).await.ok()?;
-    if !repo.contains(branch).await.ok()? {
+pub(super) async fn merged_into(t: &Task, branch: &str) -> Option<String> {
+    let repo = Repo::open(&t.repo_root).await.ok()?;
+    let squashed = async {
+        let base = t.base_commit.as_deref()?;
+        repo.holds_task(base, t.id.as_str()).await.ok()
+    };
+    if !repo.contains(branch).await.ok()? && squashed.await != Some(true) {
         return None;
     }
     Some(

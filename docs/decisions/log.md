@@ -1982,6 +1982,48 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the answer lasts as long as the event log. The assumptions excerpt
   goes through the same `cut`, so its control characters are removed too.
 
+## D-077 — A task that changed no file has nothing to merge or undo
+*2026-12-08 · live test · maintainer*
+
+- **Context:** OpenChef is for any work on the computer, not only code: "how many files
+  are there?", "check whether X works". Such a task changes no file, yet each step still
+  gets a commit (empty when nothing changed), and the report and Chef offered
+  `openchef merge` for it.
+- **Options:** (a) stop making empty step commits; (b) keep them and decide from the
+  diff whether there is anything to bring in.
+- **Decision:** (b). Step commits stay internal: crash replay finds a step by its
+  trailers and the team merge queue (D-041) is derived from them. The report's merge
+  becomes `nothing` when `base..branch` (git) or the shadow's `base..HEAD` (folder)
+  changes no file; `openchef merge` returns `nothing` and leaves the user's branch as
+  it is; Chef's `task_status` carries `changed_nothing` and its instructions say to
+  tell what the task found and never offer merge or undo.
+- **Consequences:** a task that changed a file and changed it back also reads as
+  `nothing`, which is what the user would see in a diff. How the step commits reach
+  the user's branch (Chef's squash) is a separate decision.
+
+## D-078 — The user's branch gets the commits Chef chose, not the step commits
+*2026-12-08 · maintainer*
+
+- **Context:** every verified step is a commit on the task's branch, and `openchef
+  merge` fast-forwarded or merged that branch, so the user's history got one commit per
+  step (empty ones included). The maintainer: there is no need to commit every step;
+  Chef should commit at sensible points.
+- **Options:** (a) drop step commits; (b) keep them as internal checkpoints and squash
+  what reaches the user's branch; (c) squash the task branch itself.
+- **Challenge:** step commits are what crash replay finds by trailer, what the team
+  merge queue (D-041) is derived from, what a failover resets to and what a reviewer
+  diffs. (a) breaks all four. (c) moves a ref a worktree may still have checked out.
+- **Decision:** (b). `merge` builds new commits with `git commit-tree`, each with the
+  tree of the last step commit it holds, on top of the task's base, and brings the last
+  one in (fast-forward, or a merge commit named "Merge OpenChef task <id>: <title>").
+  Default: one commit named after the task, its body listing the steps. Chef's
+  `merge_task` may pass `commits: [{through_step, message}]` (2–3 for a large task);
+  the last commit always holds the rest (an appended audit fix step). Every squashed
+  commit ends with the `OpenChef-Task` trailer, so `merged_into` still knows the task
+  is merged although its branch is not in the user's history.
+- **Consequences:** the task's branch keeps the step commits for `openchef report`,
+  review and recovery. `git log` on the user's branch shows what was done, not how.
+
 ## D-079 — "I am away" is one switch for the whole daemon, read at each request
 *2026-12-08 · maintainer*
 
