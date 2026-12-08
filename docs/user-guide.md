@@ -134,6 +134,7 @@ openchef pipeline --unattended --sandbox --yes "add a cache for the report endpo
 |---|---|
 | Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
 | Network (`curl`, web fetches), package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
+| A command that names a file outside the workspace (`cat ~/notes.txt`, `cp out.txt ~/`) | **Deferred** on your machine; **allowed** in the sandbox, which itself refuses what the task may not touch |
 | File edits outside the workspace; `git push` and other changes to git history | **Refused**: OpenChef's built-in protections, away or not |
 | Asks you a question | Answered at once: you are away, make the most reasonable assumption and say which |
 

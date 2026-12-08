@@ -1183,6 +1183,11 @@ command (§9.2) and resolved paths:
 | **routine** | reads and edits inside the workspace; build, test, lint, format commands; read-only git; file utilities confined to the workspace | **approved by OpenChef** and logged |
 | **critical** | network access (`curl`, `wget`, `ssh`, `git push`), package installs and lockfile changes, writes or deletes outside the workspace, recursive deletes, `sudo`/privilege changes, environment or credential access, anything unparseable | **deferred** |
 
+In the OS sandbox (D-081) a command's path outside the workspace does not make it
+critical: the sandbox refuses what the task may not touch, so waiting for the user adds
+nothing. Deny rules, OpenChef's protected files and everything that is not a file
+(network, installs, `sudo`) are classified as above.
+
 A **deferred** request is denied for now with a message to the agent ("this needs the
 user; it has been deferred — continue with the remaining work and leave a clear TODO"),
 and stored with its full context (step, session, command, reason). On return the user
