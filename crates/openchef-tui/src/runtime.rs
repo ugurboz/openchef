@@ -262,7 +262,12 @@ struct Inbox {
 /// A read that every tick makes again, so a skipped one loses nothing.
 const fn repeated(cmd: &Cmd) -> bool {
     match cmd {
-        Cmd::RefreshTasks | Cmd::RefreshApprovals | Cmd::Get(_) | Cmd::Quota | Cmd::Chef => true,
+        Cmd::RefreshTasks
+        | Cmd::RefreshApprovals
+        | Cmd::Get(_)
+        | Cmd::Quota
+        | Cmd::Chef
+        | Cmd::Away => true,
         Cmd::Watch(_)
         | Cmd::Unwatch(_)
         | Cmd::Start { .. }
@@ -286,6 +291,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SetConfig(_)
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
+        | Cmd::SetAway(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
         | Cmd::FindProject { .. }
@@ -572,6 +578,14 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::SandboxCheck => match client.sandbox_check().await {
             Ok(w) => Msg::SandboxCheck(Box::new(w)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Away => match client.away().await {
+            Ok(w) => Msg::Away(w),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetAway(w) => match client.set_away(w).await {
+            Ok(w) => Msg::AwaySet(w),
             Err(e) => failed(&e),
         },
         Cmd::SetSandbox(on) => match set_sandbox(client, on).await {

@@ -75,6 +75,10 @@ pub enum Msg {
     SandboxCheck(Box<openchef_api::SandboxCheckWire>),
     /// The sandbox mode was saved: on or off (D-067).
     SandboxSet(bool),
+    /// The away switch as read (D-079).
+    Away(openchef_api::AwayWire),
+    /// The away switch as `/away` or the "turn it off?" box set it.
+    AwaySet(openchef_api::AwayWire),
     /// One task's detail, for the header.
     Detail(Box<TaskDetail>),
     /// A watch began: the task's past events.
@@ -231,6 +235,10 @@ pub enum Cmd {
     SandboxCheck,
     /// Save the sandbox mode for new tasks (`[sandbox] default`, D-067).
     SetSandbox(bool),
+    /// Read the away switch (D-079).
+    Away,
+    /// Set the away switch.
+    SetAway(openchef_api::AwayWire),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
@@ -318,6 +326,11 @@ pub enum Modal {
         /// Whether this machine can sandbox.
         check: Option<openchef_api::SandboxCheckWire>,
         /// 0 "Yes, switch", 1 "No, keep".
+        choice: usize,
+    },
+    /// "You are away. Turn it off?" on the first message sent while away (D-079).
+    Away {
+        /// 0 "Yes", 1 "No".
         choice: usize,
     },
     /// A pipeline's plan.
@@ -444,6 +457,10 @@ pub struct App {
     pub zoom: bool,
     /// Sandbox mode: the tasks the TUI starts run in the sandbox (D-067).
     pub sandbox: bool,
+    /// The away switch, once read (D-079).
+    pub away: Option<openchef_api::AwayWire>,
+    /// The "turn it off?" box was shown since away last turned on.
+    pub away_asked: bool,
     /// The agents' board (the grid, tabs or list) replaces the conversation: `enter`
     /// on the strip under it (R7.O4).
     pub board: bool,
@@ -544,6 +561,8 @@ impl Default for App {
             cell: 0,
             zoom: false,
             sandbox: false,
+            away: None,
+            away_asked: false,
             board: false,
             chat: crate::chat::Chat::default(),
             now: None,
@@ -620,6 +639,7 @@ impl App {
             Cmd::RefreshApprovals,
             Cmd::Quota,
             Cmd::Chef,
+            Cmd::Away,
             Cmd::WatchApprovals(self.cwd.clone()),
         ];
         if let Some(o) = &self.opened {
@@ -689,6 +709,8 @@ impl App {
             Msg::ConfigSaved { config, reload } => self.config_saved(*config, reload),
             Msg::SandboxCheck(w) => self.got_sandbox_check(*w),
             Msg::SandboxSet(on) => self.sandbox_saved(on),
+            Msg::Away(w) => self.got_away(w),
+            Msg::AwaySet(w) => self.away_saved(w),
             Msg::StatusLine(out) => self.status_line_done(out),
             Msg::FolderKind { dir, kind } => {
                 // An answer for a folder the user has left since is stale.
@@ -1035,6 +1057,7 @@ impl App {
         if !cmds.is_empty() && self.ticks.is_multiple_of(every) {
             cmds.push(Cmd::Quota);
             cmds.push(Cmd::Chef);
+            cmds.push(Cmd::Away);
         }
         cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {

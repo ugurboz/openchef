@@ -189,6 +189,9 @@ impl App {
             Some(Modal::Sandbox { .. }) => {
                 self.notice = Some(format!("kept {} mode", crate::sandbox::name(self.sandbox)));
             }
+            Some(Modal::Away { .. }) => {
+                self.notice = Some("still away · /away off when you are back".to_owned());
+            }
             Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {}
         }
         self.modal_opened = None;
@@ -268,6 +271,7 @@ impl App {
             Some(Modal::Resume { list, at }) => self.resume_key(k.code, list, at),
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
+            Some(Modal::Away { choice }) => self.away_key(k.code, choice),
             None => Vec::new(),
         }
     }
@@ -333,7 +337,7 @@ impl App {
                     a.kind != ApprovalKind::Question && choices(a).get(*choice) != Some(&Choice::No)
                 })
             }
-            Some(Modal::Plan { .. } | Modal::Sandbox { .. }) => true,
+            Some(Modal::Plan { .. } | Modal::Sandbox { .. } | Modal::Away { .. }) => true,
             Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {
                 false
             }

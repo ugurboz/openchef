@@ -37,6 +37,7 @@ impl App {
     /// What the user typed, said to Chef in the open conversation (a new one first).
     pub(crate) fn say(&mut self, text: String) -> Vec<Cmd> {
         self.chat.sending = true;
+        self.ask_away();
         vec![Cmd::ChatSend {
             dir: self.cwd.clone(),
             conversation: self.chat.id,

@@ -277,6 +277,9 @@ impl App {
             Command::Resume => return self.open_resume(),
             Command::Settings => return self.open_settings(),
             Command::Sandbox => return self.open_sandbox(),
+            Command::Away { on, sandbox } => {
+                return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
+            }
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),
