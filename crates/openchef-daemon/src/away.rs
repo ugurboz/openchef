@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// Whether the user is away, and whether new tasks start in the sandbox meanwhile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -30,6 +30,9 @@ impl Default for AwayState {
 pub(crate) struct Away {
     on: AtomicBool,
     sandbox: AtomicBool,
+    /// When it last changed (unix milliseconds; the daemon's start counts): a user message
+    /// older than this cannot change it again through Chef.
+    changed_at: AtomicI64,
     file: Option<PathBuf>,
 }
 
@@ -54,6 +57,7 @@ impl Away {
         Self {
             on: AtomicBool::new(state.on),
             sandbox: AtomicBool::new(state.sandbox),
+            changed_at: AtomicI64::new(now()),
             file,
         }
     }
@@ -87,8 +91,24 @@ impl Away {
         }
         self.sandbox.store(state.sandbox, Ordering::Release);
         self.on.store(state.on, Ordering::Release);
+        self.changed_at.store(now(), Ordering::Release);
         Ok(state)
     }
+
+    /// When the switch last changed, in unix milliseconds.
+    pub(crate) fn changed_at(&self) -> i64 {
+        self.changed_at.load(Ordering::Acquire)
+    }
+}
+
+fn now() -> i64 {
+    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+        .unwrap_or(i64::MAX)
+}
+
+/// `at` in unix milliseconds, as [`Away::changed_at`] counts.
+pub(crate) fn millis(at: time::OffsetDateTime) -> i64 {
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
 }
 
 /// `away/get` and `away/set` over one switch.

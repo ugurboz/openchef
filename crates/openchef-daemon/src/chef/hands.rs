@@ -49,6 +49,10 @@ pub(super) struct Args {
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
+    /// `set_away`: the user is away (`true`) or back (`false`), D-079.
+    pub(super) on: Option<bool>,
+    /// `set_away`: new tasks start in the sandbox while away (default `true`).
+    pub(super) sandbox: Option<bool>,
     /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
     pub(super) commits: Option<Vec<CommitArg>>,
 }
@@ -195,6 +199,11 @@ impl Hands {
             }
             "edit_plan" => edit_plan(&s, &me, &a).await,
             "add_step" | "remove_step" => change_step(&s, &me, tool, &a).await,
+            "reassign" if !self.user_away() && !chef_started(&s, &task_of(tool, &a)?).await? => {
+                // D-079: the user's task moves to another agent only with their yes;
+                // while they are away Chef may move it (an agent out of quota).
+                Err("this is the user's task: ask them with say before you move it to another agent".to_owned())
+            }
             "message" | "restart" | "reassign" => steer(&s, &me, tool, &a).await,
             "notify_user" => {
                 let text = text_of(tool, "text", a.text.as_deref())?;
@@ -206,6 +215,7 @@ impl Hands {
                 Ok("the user was notified".to_owned())
             }
             "say" => self.say(&s, &me, &a).await,
+            "set_away" => self.set_away(&s, &a).await,
             "start_task" => {
                 let chosen = self
                     .chat
@@ -272,6 +282,59 @@ impl Hands {
 impl Hands {
     /// `approve_plan`: the plan goes ahead with the user's recorded yes, or by itself
     /// with `auto_start`.
+    /// `set_away` (D-079): only the user's own newest message, said after the switch
+    /// last changed, can move it; Chef names that message as consent. Agent output or
+    /// a task event can never turn it on, which would let Chef approve plans.
+    pub(super) async fn set_away(&self, s: &Service, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "set_away";
+        let away = self
+            .away
+            .as_ref()
+            .ok_or("the away switch is unavailable here")?;
+        let on =
+            a.on.ok_or("set_away needs on: true (leaving) or false (back)")?;
+        let id = a
+            .consent
+            .ok_or("set_away needs consent: the id of the user's message that asked for it")?;
+        let m = s.message(id).await.map_err(|e| e.to_string())?;
+        if m.role != openchef_store::Role::User {
+            return Err(format!("message {id} is not the user's"));
+        }
+        if crate::away::millis(m.at) <= away.changed_at() {
+            return Err(format!(
+                "message {id} is older than the switch's last change; only a new message from the user can change it"
+            ));
+        }
+        let (_, recent) = s
+            .conversation(m.conversation, CONSENT_WINDOW)
+            .await
+            .map_err(|e| e.to_string())?;
+        let newest = recent
+            .iter()
+            .filter(|r| r.role == openchef_store::Role::User)
+            .map(|r| r.id)
+            .max();
+        if newest != Some(id) {
+            return Err(format!(
+                "{TOOL}: message {id} is not the user's newest message; act only on what they just said"
+            ));
+        }
+        let state = away.set(crate::away::AwayState {
+            on,
+            sandbox: a.sandbox.unwrap_or(true),
+        })?;
+        Ok(match (state.on, state.sandbox) {
+            (false, _) => "away off: requests go to the user again".to_owned(),
+            (true, true) => "away on, new tasks in the sandbox".to_owned(),
+            (true, false) => "away on, new tasks without the sandbox".to_owned(),
+        })
+    }
+
+    /// Whether the user is away now (D-079).
+    pub(super) fn user_away(&self) -> bool {
+        self.away.as_ref().is_some_and(|a| a.is_on())
+    }
+
     pub(super) async fn approve_plan(
         &self,
         s: &Service,
@@ -286,6 +349,9 @@ impl Hands {
         let auto_start = self.chef.settings().await.is_some_and(|c| c.auto_start);
         let yes = if auto_start {
             "auto_start".to_owned()
+        } else if self.user_away() && !chef_started(s, &id).await? {
+            // D-079: while away Chef lets the user's own tasks go on.
+            "the user is away".to_owned()
         } else {
             consent(s, &id, a.consent).await?
         };
