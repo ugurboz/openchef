@@ -853,3 +853,111 @@ async fn a_branch_that_changes_no_file_merges_nothing() {
     wt.commit_step(&base, &step(2, "opus", "p")).await.unwrap();
     assert!(wt.changed_since(&base).await.unwrap());
 }
+
+/// D-078: the user's branch gets the commits Chef chose, not the step commits. Three
+/// steps (the second changes nothing) become two commits holding steps 1–2 and 3; the
+/// step commits stay on the task's branch, and the squashed task is known by its
+/// trailer.
+#[tokio::test]
+async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
+    use crate::SquashCommit;
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    write(&wt.path.join("a.txt"), "a\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    wt.commit_step(&base, &step(2, "opus", "p")).await.unwrap();
+    write(&wt.path.join("b.txt"), "b\n");
+    let tip = wt.commit_step(&base, &step(3, "opus", "p")).await.unwrap();
+    let root = f.repo.root.clone();
+
+    let steps = f
+        .repo
+        .step_commits(&base, &wt.branch, "k3m9x2q7ab")
+        .await
+        .unwrap();
+    assert_eq!(steps.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(steps[2].1, tip);
+    assert!(!f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+
+    let trailer = "\n\nOpenChef-Task: k3m9x2q7ab\n";
+    let plan = [
+        SquashCommit {
+            through: steps[1].1.clone(),
+            message: format!("Add a{trailer}"),
+        },
+        SquashCommit {
+            through: wt.branch.clone(),
+            message: format!("Add b{trailer}"),
+        },
+    ];
+    let squashed = f.repo.squash(&base, &plan).await.unwrap();
+    assert_eq!(
+        f.repo
+            .merge_squashed(&squashed, "Merge OpenChef task k3m9x2q7ab")
+            .await
+            .unwrap(),
+        Merged::FastForward(squashed.clone())
+    );
+    let log = must(
+        &f.git,
+        &root,
+        &["log", "--format=%s", &format!("{base}..HEAD")],
+    )
+    .await;
+    assert_eq!(log, "Add b\nAdd a");
+    assert_eq!(read(&root.join("b.txt")), "b\n");
+    assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+    assert!(
+        !f.repo.contains(&wt.branch).await.unwrap(),
+        "step commits stay out"
+    );
+
+    // A commit that would change nothing is left out.
+    let same = f
+        .repo
+        .squash(
+            &base,
+            &[SquashCommit {
+                through: base.clone(),
+                message: "nothing".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(same, base);
+}
+
+/// D-078: when the user moved on, the squashed commit comes in through a merge commit
+/// that names the task, not a bare commit id.
+#[tokio::test]
+async fn a_squashed_task_merges_with_a_named_merge_commit() {
+    use crate::SquashCommit;
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    write(&wt.path.join("a.txt"), "a\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    let root = f.repo.root.clone();
+    write(&root.join("user.txt"), "u\n");
+    must(&f.git, &root, &["add", "user.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "user work"]).await;
+    let squashed = f
+        .repo
+        .squash(
+            &base,
+            &[SquashCommit {
+                through: wt.branch.clone(),
+                message: "Add a\n\nOpenChef-Task: k3m9x2q7ab\n".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let merged = f
+        .repo
+        .merge_squashed(&squashed, "Merge OpenChef task k3m9x2q7ab: add a")
+        .await
+        .unwrap();
+    assert!(matches!(merged, Merged::Merge(_)), "{merged:?}");
+    let subject = must(&f.git, &root, &["log", "-1", "--format=%s"]).await;
+    assert_eq!(subject, "Merge OpenChef task k3m9x2q7ab: add a");
+    assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+}

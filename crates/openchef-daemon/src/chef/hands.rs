@@ -46,6 +46,15 @@ pub(super) struct Args {
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
+    /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
+    pub(super) commits: Option<Vec<CommitArg>>,
+}
+
+/// One commit of `merge_task` (D-078).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(super) struct CommitArg {
+    pub(super) through_step: u32,
+    pub(super) message: String,
 }
 
 /// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
@@ -306,7 +315,16 @@ impl Hands {
             openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
             openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
         };
-        let (merged_task, merged) = s.merge(&id).await.map_err(|e| e.to_string())?;
+        let parts: Vec<openchef_engine::service::MergePart> = a
+            .commits
+            .iter()
+            .flatten()
+            .map(|c| openchef_engine::service::MergePart {
+                through_step: c.through_step,
+                message: c.message.clone(),
+            })
+            .collect();
+        let (merged_task, merged) = s.merge_as(&id, &parts).await.map_err(|e| e.to_string())?;
         let outcome = match merged {
             None => "nothing to merge: the task changed the folder in place".to_owned(),
             Some(

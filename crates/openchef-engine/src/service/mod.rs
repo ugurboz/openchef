@@ -43,6 +43,7 @@ use crate::events::{Event, EventKind, Sink};
 use crate::plan::Plan;
 
 /// How `openchef merge` went.
+pub use finish::MergePart;
 pub use openchef_gitws::Merged;
 
 /// Returns a repository's default permission mode (its settings' `defaultMode`).

@@ -88,6 +88,10 @@ $ git log --oneline
 d67d109 init
 ```
 
+Your branch gets clean commits, never one per step: one commit named after the task, or
+for a large task the few commits Chef chose, each saying what it does. A task that only
+looked or answered changes no file and has nothing to merge.
+
 Set `[chef] merge = "ask"` in `config.toml` to have Chef wait for you, then bring the
 branch in yourself with `openchef merge j63sknx5p3`. `openchef report j63sknx5p3` sums
 up what the task did: its steps, verifications, failovers and anything still waiting for
