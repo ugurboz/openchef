@@ -192,7 +192,13 @@ impl App {
             Some(Modal::Away { .. }) => {
                 self.notice = Some("still away · /away off when you are back".to_owned());
             }
-            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {}
+            Some(
+                Modal::Model { .. }
+                | Modal::Resume { .. }
+                | Modal::Settings { .. }
+                | Modal::Quick { .. },
+            )
+            | None => {}
         }
         self.modal_opened = None;
     }
@@ -272,6 +278,7 @@ impl App {
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
             Some(Modal::Away { choice }) => self.away_key(k.code, choice),
+            Some(Modal::Quick { row, settings }) => self.quick_key(k.code, row, settings),
             None => Vec::new(),
         }
     }
@@ -338,9 +345,14 @@ impl App {
                 })
             }
             Some(Modal::Plan { .. } | Modal::Sandbox { .. } | Modal::Away { .. }) => true,
-            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {
-                false
-            }
+            // The panel's space changes a value.
+            Some(
+                Modal::Model { .. }
+                | Modal::Resume { .. }
+                | Modal::Settings { .. }
+                | Modal::Quick { .. },
+            )
+            | None => false,
         }
     }
 

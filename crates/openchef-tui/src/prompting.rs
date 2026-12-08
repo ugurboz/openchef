@@ -257,6 +257,7 @@ impl App {
             Command::Resume => return self.open_resume(),
             Command::Settings => return self.open_settings(),
             Command::Sandbox => return self.open_sandbox(),
+            Command::Quick => return self.open_quick(),
             Command::Away { on, sandbox } => {
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
             }
@@ -316,7 +317,7 @@ fn help_popup() -> Popup {
         String::new(),
         "Keys: ↑↓ history · / commands · tab agents and tasks · esc back".to_owned(),
         "      shift+tab /permissions · ctrl+t /mode · ctrl+l /layout · ctrl+b /side".to_owned(),
-        "      ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
+        "      ctrl+s /quick · ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
         "A terminal may keep a ctrl key (VS Code: terminal.integrated".to_owned(),
         ".sendKeybindingsToShell); its command always works.".to_owned(),
     ]);

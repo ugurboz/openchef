@@ -766,6 +766,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             crate::picker::lines(settings.as_deref(), *row, *column),
         ),
         Modal::Away { choice } => ("away".to_owned(), crate::away::lines(*choice)),
+        Modal::Quick { row, settings } => (
+            "Quick settings — ←→ change · ↑↓ move · esc close".to_owned(),
+            crate::quick::lines(app, *row, settings.as_deref(), inner_width(area)),
+        ),
         Modal::Sandbox { check, choice } => (
             "/sandbox — normal or sandbox mode".to_owned(),
             crate::sandbox::lines(app, check.as_ref(), *choice),

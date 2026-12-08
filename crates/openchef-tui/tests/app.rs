@@ -2450,6 +2450,157 @@ fn sandbox_ok() -> Msg {
     }))
 }
 
+/// The panel's row that starts with `label`, as shown.
+fn quick_row(app: &App, label: &str) -> String {
+    screen(app, 120, 30)
+        .lines()
+        .find(|l| l.contains(&format!(" {label} ")) && l.contains('‹'))
+        .unwrap_or_else(|| panic!("no {label} row:\n{}", screen(app, 120, 30)))
+        .to_owned()
+}
+
+/// #383: `/quick` and ctrl+s open the panel and read the profile, the sandbox mode and
+/// away; ↑↓ move, ←→ change the value at once, and the line on the right explains the
+/// value it now has.
+#[test]
+fn the_quick_panel_changes_each_row_and_explains_it() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    app.agent_names = vec!["opus".into(), "gpt".into()];
+    assert_eq!(
+        app.update(ctrl('s')),
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+    );
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+    assert_eq!(
+        typed(&mut app, "/quick"),
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+    );
+    app.update(Msg::Settings(Box::new(settings())));
+    insta::assert_snapshot!("quick_panel", screen(&app, 120, 30));
+    // On 56×20 every row still shows; only the selected one explains itself in full.
+    let small = screen(&app, 56, 20);
+    for label in [
+        "Away",
+        "Sandbox",
+        "Agent",
+        "Permissions",
+        "Mode",
+        "Importance",
+        "Profile",
+    ] {
+        assert!(small.contains(&format!(" {label} ")), "{label}:\n{small}");
+    }
+    assert!(
+        small.contains("you are here: requests come to you"),
+        "{small}"
+    );
+
+    // Away: the switch, through the daemon.
+    let away_on = AwayWire {
+        on: true,
+        sandbox: true,
+    };
+    assert!(quick_row(&app, "Away").contains("you are here"));
+    assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetAway(away_on)]);
+    app.update(Msg::AwaySet(away_on));
+    assert!(quick_row(&app, "Away").contains("‹ on ›"));
+    assert!(quick_row(&app, "Away").contains("Chef answers routine requests"));
+
+    // Sandbox: normal → sandbox at once.
+    app.update(key(KeyCode::Down));
+    assert!(quick_row(&app, "Sandbox").contains("❯"));
+    assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetSandbox(true)]);
+    app.update(Msg::SandboxSet(true));
+    assert!(quick_row(&app, "Sandbox").contains("new tasks start in the OS sandbox"));
+
+    // Agent: auto, then each agent, both ways.
+    app.update(key(KeyCode::Down));
+    assert!(quick_row(&app, "Agent").contains("routes each step"));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.options.agent.as_deref(), Some("opus"));
+    assert!(quick_row(&app, "Agent").contains("new tasks go to opus"));
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.options.agent, None);
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.options.agent.as_deref(), Some("gpt"), "← wraps");
+
+    // Permissions: shift+tab's cycle.
+    app.update(key(KeyCode::Down));
+    let before = app.permissions().to_owned();
+    app.update(key(KeyCode::Right));
+    assert_ne!(app.permissions(), before);
+    assert!(quick_row(&app, "Permissions").contains(&format!("‹ {} ›", app.permissions())));
+
+    // Mode.
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.mode(), "team");
+    assert!(quick_row(&app, "Mode").contains("side by side"));
+
+    // Importance: a floor, auto first.
+    app.update(key(KeyCode::Down));
+    assert!(quick_row(&app, "Importance").contains("the planner picks per step"));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.options.importance.as_deref(), Some("high"));
+    assert!(quick_row(&app, "Importance").contains("strongest models · high effort"));
+
+    // Profile: written to [models] profile, applied live.
+    app.update(key(KeyCode::Down));
+    let cmds = app.update(key(KeyCode::Right));
+    let [Cmd::SetSettings { settings, persist }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert!(*persist);
+    assert_eq!(settings.profile.as_deref(), Some("minimal"));
+    app.update(key(KeyCode::Right));
+    assert!(quick_row(&app, "Profile").contains("less thinking, more work per quota"));
+    app.update(key(KeyCode::Down));
+    assert!(
+        quick_row(&app, "Profile").contains("❯"),
+        "the last row stays"
+    );
+}
+
+/// #383: turning the sandbox off from the panel keeps the D-067 confirmation, away or
+/// not; a change Chef made while the panel is open shows up with the next reads.
+#[test]
+fn the_quick_panel_confirms_leaving_the_sandbox_and_follows_chef() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    app.sandbox = true;
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: true,
+    }));
+    typed(&mut app, "/quick");
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SandboxCheck]);
+    app.update(sandbox_ok());
+    let shown = screen(&app, 120, 30);
+    assert!(shown.contains("2. No, keep sandbox mode"), "{shown}");
+    app.update(key(KeyCode::Char('2')));
+    assert!(app.sandbox, "No keeps it");
+
+    typed(&mut app, "/quick");
+    // Chef turns away off while the panel is open; the panel reads it on the ticks.
+    let mut reads = Vec::new();
+    for _ in 0..openchef_tui::app::QUOTA_EVERY {
+        reads.extend(app.update(Msg::Tick));
+    }
+    assert!(
+        reads.contains(&Cmd::Away) && reads.contains(&Cmd::GetSettings),
+        "{reads:?}"
+    );
+    app.update(Msg::Away(AwayWire {
+        on: false,
+        sandbox: false,
+    }));
+    assert!(quick_row(&app, "Away").contains("‹ off ›"));
+}
+
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
 /// mode, `1` saves the switch (the daemon starts new tasks by it); once saved the
 /// status line says so.
