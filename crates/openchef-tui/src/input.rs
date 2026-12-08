@@ -173,6 +173,14 @@ pub enum Command {
     Settings,
     /// `/sandbox`: normal or sandbox mode for new tasks, with a confirmation (D-067).
     Sandbox,
+    /// `/away [off|nosandbox]`: the away switch (D-079); on starts new tasks sandboxed
+    /// unless `nosandbox`.
+    Away {
+        /// Away or back.
+        on: bool,
+        /// New tasks start in the sandbox while away.
+        sandbox: bool,
+    },
     /// `/decisions`: Chef's decisions on the opened task (R7.C4).
     Decisions,
     /// `/approvals`: the requests waiting for the user.
@@ -221,6 +229,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/model", "", "model and effort per profile and CLI"),
     ("/settings", "", "session limits and how Chef works"),
     ("/sandbox", "", "switch between normal and sandbox mode"),
+    (
+        "/away",
+        "[off|nosandbox]",
+        "away: Chef answers routine requests, in the sandbox",
+    ),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
@@ -305,6 +318,21 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "resume" => Ok(Command::Resume),
         "settings" => Ok(Command::Settings),
         "sandbox" => Ok(Command::Sandbox),
+        "away" => match arg {
+            "" => Ok(Command::Away {
+                on: true,
+                sandbox: true,
+            }),
+            "nosandbox" => Ok(Command::Away {
+                on: true,
+                sandbox: false,
+            }),
+            "off" => Ok(Command::Away {
+                on: false,
+                sandbox: false,
+            }),
+            _ => Err("/away takes nothing, off or nosandbox".to_owned()),
+        },
         "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),

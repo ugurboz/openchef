@@ -257,6 +257,9 @@ impl App {
             Command::Resume => return self.open_resume(),
             Command::Settings => return self.open_settings(),
             Command::Sandbox => return self.open_sandbox(),
+            Command::Away { on, sandbox } => {
+                return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
+            }
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),
@@ -293,7 +296,6 @@ impl App {
 fn help_popup() -> Popup {
     let mut lines = vec![
         "Type to talk to Chef; it plans the work with you.".to_owned(),
-        "/run starts a single-step task yourself.".to_owned(),
         String::new(),
     ];
     for (name, arg, what) in COMMANDS {

@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod app;
 pub mod approving;
+pub mod away;
 pub mod chat;
 pub mod debate;
 pub mod decisions;

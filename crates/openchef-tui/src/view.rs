@@ -178,8 +178,14 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
         if app.agents().len() == 1 { "" } else { "s" }
     );
     let name = " ◉ OpenChef";
-    let room =
-        usize::from(area.width).saturating_sub(name.chars().count() + right.chars().count() + 6);
+    // D-079: while away, the top bar says so before anything else on its right.
+    let away = if app.away.is_some_and(|w| w.on) {
+        " AWAY "
+    } else {
+        ""
+    };
+    let right_len = right.chars().count() + away.chars().count();
+    let room = usize::from(area.width).saturating_sub(name.chars().count() + right_len + 6);
     let dir = short_dir(&app.cwd);
     let place = if dir.is_empty() {
         String::new()
@@ -187,12 +193,20 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
         format!(" · {}", first_line(&dir, room))
     };
     let pad = usize::from(area.width)
-        .saturating_sub(name.chars().count() + place.chars().count() + right.chars().count() + 2);
+        .saturating_sub(name.chars().count() + place.chars().count() + right_len + 2);
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(name, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
             Span::styled(place, dim()),
             Span::raw(" ".repeat(pad)),
+            Span::styled(
+                away,
+                Style::new()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(if away.is_empty() { "" } else { " " }),
             Span::styled("● ", Style::new().fg(Color::Green)),
             Span::styled(right, dim()),
         ])),
@@ -409,7 +423,7 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
     lines.push(Line::raw(""));
     let examples = [
         "add a refund when a booking is cancelled",
-        "/run fix the flaky login test",
+        "fix the flaky login test",
         "/layout tabs   /quota   /help",
     ];
     let widest = examples
@@ -751,6 +765,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             "/model — model and effort per profile and CLI".to_owned(),
             crate::picker::lines(settings.as_deref(), *row, *column),
         ),
+        Modal::Away { choice } => ("away".to_owned(), crate::away::lines(*choice)),
         Modal::Sandbox { check, choice } => (
             "/sandbox — normal or sandbox mode".to_owned(),
             crate::sandbox::lines(app, check.as_ref(), *choice),

@@ -66,6 +66,7 @@ fn connected() -> App {
             Cmd::RefreshApprovals,
             Cmd::Quota,
             Cmd::Chef,
+            Cmd::Away,
             Cmd::WatchApprovals(String::new())
         ],
         "D-068: the TUI shows its folder's requests"
@@ -191,6 +192,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::RefreshApprovals,
             Cmd::Quota,
             Cmd::Chef,
+            Cmd::Away,
             Cmd::WatchApprovals(String::new()),
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
@@ -507,6 +509,7 @@ fn help_popup() {
     // Enter talks to Chef since the office (#363); it no longer starts a pipeline.
     assert!(shown.contains("Type to talk to Chef"), "{shown}");
     assert!(!shown.contains("start a pipeline"), "{shown}");
+    assert!(!shown.contains("/run"), "D-080: /run is gone\n{shown}");
     insta::assert_snapshot!(shown);
 }
 
@@ -763,6 +766,10 @@ fn a_lost_daemon_takes_its_live_state_with_it() {
     );
     let cmds = app.update(Msg::Connected);
     assert!(cmds.contains(&Cmd::Chef) && cmds.contains(&Cmd::RefreshApprovals));
+    assert!(
+        cmds.contains(&Cmd::Away),
+        "away is read with Chef's state (D-079)"
+    );
 }
 
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
@@ -1093,6 +1100,94 @@ fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
     // ↑↓ still choose an answer, the box does not scroll away from it.
     app.update(key(KeyCode::Down));
     assert!(screen(&app, 100, 24).contains("❯ 2."));
+}
+
+/// `/away`, `/away nosandbox` and `/away off` set the switch; the answer shows in the
+/// status bar and, while on, an AWAY badge in the top bar (D-079, #379).
+#[test]
+fn away_sets_the_switch_and_shows_a_badge() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    let sent = |app: &mut App, line: &str| {
+        let mut cmds = Vec::new();
+        for c in line.chars() {
+            cmds.extend(app.update(key(KeyCode::Char(c))));
+        }
+        cmds.extend(app.update(key(KeyCode::Enter)));
+        cmds
+    };
+    let on = AwayWire {
+        on: true,
+        sandbox: true,
+    };
+    assert!(sent(&mut app, "/away").contains(&Cmd::SetAway(on)));
+    assert!(
+        sent(&mut app, "/away nosandbox").contains(&Cmd::SetAway(AwayWire {
+            on: true,
+            sandbox: false
+        }))
+    );
+    let off = AwayWire {
+        on: false,
+        sandbox: false,
+    };
+    assert!(sent(&mut app, "/away off").contains(&Cmd::SetAway(off)));
+    assert!(!screen(&app, 100, 24).contains("AWAY"));
+
+    app.update(Msg::AwaySet(on));
+    let shown = screen(&app, 100, 24);
+    assert!(shown.lines().next().unwrap().contains(" AWAY "), "{shown}");
+    assert!(
+        shown.contains("Away on: Chef answers routine requests"),
+        "{shown}"
+    );
+    app.update(Msg::Away(off));
+    assert!(!screen(&app, 100, 24).contains("AWAY"));
+
+    sent(&mut app, "/away later");
+    assert!(screen(&app, 100, 24).contains("/away takes nothing, off or nosandbox"));
+}
+
+/// The first message to Chef while away asks whether to turn it off and never turns it
+/// off by itself; "No" keeps it and later messages do not ask again, until away is
+/// turned on anew. "Yes" turns it off (D-079, #379).
+#[test]
+fn a_message_while_away_asks_to_turn_it_off() {
+    use openchef_api::AwayWire;
+    let on = AwayWire {
+        on: true,
+        sandbox: true,
+    };
+    let off = AwayWire {
+        on: false,
+        sandbox: false,
+    };
+    let mut app = connected();
+    app.update(Msg::Away(on));
+    typed(&mut app, "how is it going?");
+    assert!(app.chat.sending, "the message is sent anyway");
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains("You are away. Turn it off?"), "{shown}");
+    assert!(shown.contains("❯ 2. No"), "it starts on No: {shown}");
+    assert!(
+        app.update(key(KeyCode::Char('2'))).is_empty(),
+        "No keeps it"
+    );
+    assert!(app.modal.is_none());
+    assert!(app.away.is_some_and(|w| w.on));
+
+    typed(&mut app, "and now?");
+    assert!(app.modal.is_none(), "asked once");
+
+    app.update(Msg::Away(off));
+    app.update(Msg::Away(on));
+    typed(&mut app, "back");
+    assert!(app.modal.is_some(), "on anew, it asks again");
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::SetAway(off)],
+        "Yes turns it off"
+    );
 }
 
 /// A finished task the user started stays in view with its events, instead of an
