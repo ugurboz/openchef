@@ -1086,6 +1086,45 @@ fn a_long_command_is_wrapped_in_its_box() {
     );
 }
 
+/// A request taller than the terminal keeps its question and answers in view; what it
+/// asks for scrolls with pgup pgdn, and the title says so (#370).
+#[test]
+fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
+    let mut app = connected();
+    let script: Vec<String> = (1..=40).map(|i| format!("print('line {i:02}')")).collect();
+    let summary = format!("python3 - <<'EOF'\n{}\nEOF", script.join("\n"));
+    app.update(Msg::Approvals(vec![request(9, "command", &summary, &[])]));
+    let first = screen(&app, 100, 24);
+    for always in ["Do you want to proceed?", "1. Yes", "2. No"] {
+        assert!(first.contains(always), "{always} shows:\n{first}");
+    }
+    assert!(first.contains("python3 - <<'EOF'"), "{first}");
+    assert!(!first.contains("line 40"), "{first}");
+    assert!(
+        first.contains("pgup pgdn 1–"),
+        "the title says it scrolls:\n{first}"
+    );
+
+    app.update(key(KeyCode::End));
+    let last = screen(&app, 100, 24);
+    assert!(
+        last.contains("line 40") && last.contains("│   EOF "),
+        "{last}"
+    );
+    assert!(last.contains("1. Yes"), "{last}");
+    assert!(last.contains(" of 42 "), "{last}");
+
+    app.update(key(KeyCode::PageUp));
+    app.update(key(KeyCode::PageUp));
+    app.update(key(KeyCode::PageUp));
+    assert_eq!(screen(&app, 100, 24), first, "pgup goes back to the top");
+    app.update(key(KeyCode::PageDown));
+    assert!(screen(&app, 100, 24).contains("line 2"), "pgdn moves on");
+    // ↑↓ still choose an answer, the box does not scroll away from it.
+    app.update(key(KeyCode::Down));
+    assert!(screen(&app, 100, 24).contains("❯ 2."));
+}
+
 /// A finished task the user started stays in view with its events, instead of an
 /// empty "no agent is running" (found in a real terminal).
 #[test]
