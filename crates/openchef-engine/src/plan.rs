@@ -115,8 +115,10 @@ pub fn planner_prompt(goal: &str, verify: Option<&str>) -> String {
          - Prompts are self-contained: name the files, the behaviour and the constraints.\n\
          - `files` lists paths relative to the repository root that the step will change.\n\
          - `verify` is one plain command run by {VERIFY_SHELL} in the repository root that fails \
-           when the step is wrong (tests, a build, a type check, e.g. `python -m unittest`, \
-           `npm test`, `cargo test`), not a script; `null` only when nothing can check it.\n\
+           when the step is wrong (tests, a build, a type check, e.g. `npm test`, \
+           `cargo test`), not a script; `null` only when nothing can check it.\n\
+         - Name in `verify` only programs this machine has: look each one up first \
+           (Python may be `python3` or `python`; use the one found).\n\
          - `importance`: low (cheap to get wrong), normal, high (needs the strongest agents), \
            critical (security, data loss, money).\n\
          - Prefer fewer, smaller steps; never more than {MAX_STEPS}.\n\
@@ -291,6 +293,18 @@ mod tests {
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         assert!(prompt.contains(shell), "{prompt}");
         assert!(prompt.contains("not a script"), "{prompt}");
+    }
+
+    /// #346: the planner wrote `python -m unittest`, the prompt's own example, where only
+    /// `python3` exists; it now looks programs up and is shown no Python spelling.
+    #[test]
+    fn the_planner_names_only_installed_programs() {
+        let prompt = planner_prompt("goal", None);
+        assert!(
+            prompt.contains("only programs this machine has"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("python -m"), "{prompt}");
     }
 
     fn step() -> serde_json::Value {
