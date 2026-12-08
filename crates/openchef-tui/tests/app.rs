@@ -557,6 +557,23 @@ fn help_popup() {
     insta::assert_snapshot!(screen(&app, 100, 24));
 }
 
+/// A letter that closes a box is typed too: `/quota` right after `/help` runs `/quota`
+/// instead of sending `quota` to Chef (#361). esc and the arrows only close it.
+#[test]
+fn a_letter_that_closes_a_box_is_typed() {
+    let mut app = connected();
+    app.update(Msg::Resize(60));
+    typed(&mut app, "/help");
+    app.update(key(KeyCode::Esc));
+    assert!(app.popup.is_none());
+    assert_eq!(app.input.text(), "", "esc closes without typing");
+    typed(&mut app, "/help");
+    assert!(app.popup.is_some());
+    app.update(key(KeyCode::Char('/')));
+    assert!(app.popup.is_none(), "the letter closes the box");
+    assert_eq!(app.input.text(), "/");
+}
+
 /// `/help` on a 24-row terminal has more lines than fit: the arrows and page keys
 /// scroll to its last lines, any other key closes it; on a tall terminal any key does.
 #[test]
@@ -582,7 +599,7 @@ fn a_long_popup_scrolls() {
     assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
     app.update(key(KeyCode::Down));
     assert_eq!(app.popup.as_ref().unwrap().scroll, 1);
-    app.update(key(KeyCode::Char('x')));
+    app.update(key(KeyCode::Esc));
     assert!(app.popup.is_none(), "another key closes it");
 
     app.update(Msg::Resize(60));
