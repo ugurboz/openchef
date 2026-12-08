@@ -315,6 +315,9 @@ impl Hands {
             ) => {
                 format!("merged at {}", commit.chars().take(12).collect::<String>())
             }
+            Some(openchef_engine::service::Merged::Nothing) => {
+                "nothing to merge: the task changed no file".to_owned()
+            }
             Some(openchef_engine::service::Merged::Conflict(files)) => {
                 let fix = s
                     .run(openchef_engine::service::RunRequest {

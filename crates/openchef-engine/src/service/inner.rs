@@ -45,7 +45,9 @@ impl Inner {
             events: &events,
             chef_moves: &chef_moves,
         });
-        if let Some(report::Merge::Branch { branch, .. }) = &r.merge
+        if r.merge.is_some() && self.changed_nothing(&task).await {
+            r.merge = Some(report::Merge::Nothing);
+        } else if let Some(report::Merge::Branch { branch, .. }) = &r.merge
             && let Some(into) = merged_into(&task.repo_root, branch).await
         {
             r.merge = Some(report::Merge::Merged {
@@ -54,6 +56,32 @@ impl Inner {
             });
         }
         Ok(r)
+    }
+
+    /// Whether a task surely changed no file: a step commit is made even for a step
+    /// that only looked, so there is nothing to merge or undo. `false` when unsure.
+    async fn changed_nothing(&self, t: &Task) -> bool {
+        let Some(base) = t.base_commit.as_deref() else {
+            return false;
+        };
+        match (t.workspace, t.branch.as_deref()) {
+            (Workspace::Git, Some(branch)) => match Repo::open(&t.repo_root).await {
+                Ok(repo) => repo
+                    .changed_files(base, branch)
+                    .await
+                    .is_ok_and(|f| f.is_empty()),
+                Err(_) => false,
+            },
+            (Workspace::Folder, _) => {
+                match crate::engine::open_shadow(&self.engine.cfg, &t.id, &t.repo_root) {
+                    Ok(Some(Tracked::Shadow(wt))) => {
+                        wt.changed_since(base).await.is_ok_and(|changed| !changed)
+                    }
+                    Ok(Some(Tracked::Untracked { .. }) | None) | Err(_) => false,
+                }
+            }
+            (Workspace::Git | Workspace::Plain, _) => false,
+        }
     }
 
     /// Tells the user an unattended task reached a final state (§21.4): done, failed

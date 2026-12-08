@@ -100,7 +100,9 @@ with workspace folder works in the user's folder itself: its work is already the
 there is nothing to merge, and `openchef undo <task>` puts the folder back; a git task \
 works on its own branch until it is merged. plan_approved_by says who let a plan run \
 (user, chef, or auto by --yes or auto_start), and merged_into names the branch a done \
-task is already in: never offer to merge it again. unchecked_steps lists finished steps no command \
+task is already in: never offer to merge it again. A done task whose changed_files is \
+empty only looked, checked or answered: tell what it found, and never offer to merge or \
+undo it. unchecked_steps lists finished steps no command \
 checked: never say a check passed for them. deferred_requests were not run: they \
 wait for the user (`openchef deferred`); say so and never report them as done. agent_said \
 is each step's agent's own final answer: when the user asked a task to find, check or \
