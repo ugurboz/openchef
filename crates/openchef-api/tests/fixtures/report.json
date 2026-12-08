@@ -10,7 +10,11 @@
       "status": "verified",
       "verify": "cargo test",
       "verification": { "passed": true, "exitCode": 0, "runs": 2 },
-      "commit": "1111111aaaa"
+      "commit": "1111111aaaa",
+      "answer": {
+        "agent": "opus",
+        "text": "I added the limiter and its tests; cargo test passes.\n\nThe burst size is a guess (10); change LIMIT_BURST if you need more."
+      }
     },
     { "index": 2, "title": "Document it", "status": "verified", "commit": "2222222bbbb" }
   ],

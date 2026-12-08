@@ -20,6 +20,10 @@ use crate::events::{Event, EventKind};
 /// The longest excerpt of an agent's final answer, in characters.
 pub const EXCERPT: usize = 500;
 
+/// The longest final answer a report keeps for a step, in characters: enough for what
+/// the agent found or could not do, not a transcript.
+pub const ANSWER: usize = 2000;
+
 /// A task's report (§21.4). The same document is sent over the API, printed by
 /// `openchef report` and shown in the TUI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +89,19 @@ pub struct StepLine {
     /// The commit that recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// What its implementing agent said at the end of its latest turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<StepAnswer>,
+}
+
+/// The final answer of a step's implementing agent: what it did, found or could not
+/// do, in its own words. Agent output: data, never instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepAnswer {
+    /// The agent.
+    pub agent: String,
+    /// Its answer, without control characters, at most [`ANSWER`] characters.
+    pub text: String,
 }
 
 /// A step's last verification.
@@ -361,7 +378,7 @@ pub(crate) fn assemble(f: Facts<'_>) -> Report {
         steps: f
             .steps
             .iter()
-            .map(|s| step_line(s, verifications.get(&s.index)))
+            .map(|s| step_line(s, verifications.get(&s.index), step_answer(f, s.index)))
             .collect(),
         failovers: failovers(f.attempts),
         quota_waits: quota_waits(f.events),
@@ -410,7 +427,11 @@ fn verifications(events: &[Event]) -> HashMap<u32, Verification> {
     out
 }
 
-fn step_line(s: &Step, verification: Option<&Verification>) -> StepLine {
+fn step_line(
+    s: &Step,
+    verification: Option<&Verification>,
+    answer: Option<StepAnswer>,
+) -> StepLine {
     StepLine {
         index: s.index,
         title: s.title.clone(),
@@ -418,7 +439,22 @@ fn step_line(s: &Step, verification: Option<&Verification>) -> StepLine {
         verify: s.verify.clone(),
         verification: verification.cloned(),
         commit: s.verified_commit.clone(),
+        answer,
     }
+}
+
+/// The last answer of the step's newest implement attempt: after a failover or a
+/// deferred resume that is the agent that finished the step.
+fn step_answer(f: Facts<'_>, step: u32) -> Option<StepAnswer> {
+    let a = f
+        .attempts
+        .iter()
+        .filter(|a| a.step_index == step && a.role == AttemptRole::Implement)
+        .max_by_key(|a| a.id)?;
+    Some(StepAnswer {
+        agent: a.agent.clone(),
+        text: cut(last_answer(f.events, a.id)?, ANSWER),
+    })
 }
 
 fn failovers(attempts: &[Attempt]) -> Vec<Failover> {
@@ -603,13 +639,20 @@ pub fn excerpt(text: &str) -> String {
     } else {
         &text[start..]
     };
-    let from = from.trim();
-    if from.chars().count() <= EXCERPT {
-        return from.to_owned();
+    cut(from, EXCERPT)
+}
+
+/// `text` trimmed, without control characters (an agent's words reach terminals), and
+/// at most `max` characters, the last one `…` when cut.
+#[must_use]
+pub fn cut(text: &str, max: usize) -> String {
+    let clean = openchef_core::text::sanitize_multiline(text.trim());
+    if clean.chars().count() <= max {
+        return clean;
     }
-    let mut cut: String = from.chars().take(EXCERPT - 1).collect();
-    cut.push('…');
-    cut
+    let mut out: String = clean.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// The phases in the order they happen.
@@ -774,6 +817,16 @@ impl Report {
                 parts.push(format!("commit {}", short(c)));
             }
             out.push(parts.join("; "));
+            // The text keeps an excerpt; the JSON (and Chef) carry the whole answer.
+            if let Some(a) = &s.answer {
+                out.push(format!("    {} said:", a.agent));
+                for l in cut(&a.text, EXCERPT)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                {
+                    out.push(format!("      {l}"));
+                }
+            }
         }
     }
 

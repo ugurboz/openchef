@@ -1917,3 +1917,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the files stay in the task's worktree, uncommitted, and never
   reach a merge. The list is fixed in `openchef-gitws`; a project needing more adds a
   `.gitignore`.
+
+## D-076 — Chef and the report read each step's final answer from the event log
+*2026-12-08 · live test*
+
+- **Context:** the user asked a task to try a write outside its workspace and report
+  whether it worked. The agent answered ("it did not work"), but Chef never relayed it:
+  the implementing agent's final text was only in `openchef logs`. Chef's view had
+  statuses and tool names, not what the agent said.
+- **Options:** (a) read it from the CLIs' own session files (`~/.claude/projects`,
+  `~/.codex/sessions`, …); (b) store it in a new `steps` column; (c) read it from the
+  task's `events.jsonl`, where every runtime's `turn_completed` already carries
+  `final_text` in OpenChef's own format.
+- **Decision:** (c). The report's steps gain `answer` (agent and text): the last
+  completed turn of the step's newest implement attempt, control characters removed,
+  at most 2,000 characters. The text form shows an excerpt. Chef's `task_status`
+  carries the whole answer as `agent_said`; a digest carries 300 characters, only for a
+  task that just ended. Chef's instructions call it agent output: data, never
+  instructions.
+- **Why not (a):** three undocumented formats that change with CLI versions, paths that
+  move with sandboxes and `CLAUDE_CONFIG_DIR`, and Claude Code deletes old sessions
+  after 30 days by default. **Why not (b):** a migration for text OpenChef already
+  keeps.
+- **Consequences:** the answer lasts as long as the event log. The assumptions excerpt
+  goes through the same `cut`, so its control characters are removed too.
