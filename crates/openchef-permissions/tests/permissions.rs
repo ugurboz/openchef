@@ -972,6 +972,40 @@ fn other_spellings_of_a_denied_command_are_denied() {
     }
 }
 
+/// #345 (D-075): a variable that cannot pick the code to run keeps a command static, so
+/// a rule can allow Codex's test runs; any other variable still asks.
+#[test]
+fn harmless_variables_keep_a_command_static() {
+    let e = evaluator(policy(
+        PermissionMode::Manual,
+        &["Bash(python3:*)"],
+        &[],
+        &[],
+    ));
+    for (c, want) in [
+        (
+            "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest",
+            Decision::Allow,
+        ),
+        (
+            "/bin/bash -lc 'PYTHONDONTWRITEBYTECODE=1 python3 -m unittest'",
+            Decision::Allow,
+        ),
+        ("NO_COLOR=1 CI=true python3 -m unittest", Decision::Allow),
+        ("PYTHONPATH=evil python3 -m unittest", Decision::Ask),
+        ("PATH=/tmp/x:/usr/bin python3 t.py", Decision::Ask),
+        (
+            "NO_COLOR=1 LD_PRELOAD=/tmp/x.so python3 t.py",
+            Decision::Ask,
+        ),
+        ("env PATH=/tmp/x python3 t.py", Decision::Ask),
+        ("env LD_PRELOAD=/tmp/x.so ls", Decision::Ask),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+}
+
 /// #343 (D-073): `command -v X` only looks X up, so it is read-only and no rule for X
 /// is offered; `command X` still runs X and is checked as X.
 #[test]
