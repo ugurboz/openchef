@@ -451,6 +451,8 @@ const READ_ONLY: &[&str] = &[
     "pwd",
     "echo",
     "printf",
+    // `command -v`/`-V` only: every other `command` line is unwrapped (D-073).
+    "command",
     "find",
     "sed",
     "git",
@@ -498,8 +500,8 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "git" => return git(rest),
         "find" => return find(rest),
         "sed" => return sed(rest),
-        // Both only print; a redirect is checked as a write on its own.
-        "echo" | "printf" => return Ok(args::Parsed::default()),
+        // These only print; a redirect is checked as a write on its own.
+        "echo" | "printf" | "command" => return Ok(args::Parsed::default()),
         "rm" if recursive(rest) => return Err("deletes recursively".into()),
         _ => {}
     }
