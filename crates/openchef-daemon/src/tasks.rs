@@ -530,3 +530,63 @@ fn finding_wire(f: &openchef_store::FindingRow) -> FindingWire {
         note: f.note.clone(),
     }
 }
+
+/// Makes `task/run` and `task/pipeline` refuse an agent the configuration does not
+/// name, before a task exists (#344). The router finds out only when the task runs,
+/// and the task then waits for attention. Agents change only with a restart (D-071).
+pub(crate) fn refuse_unknown_agents(methods: &mut HashMap<String, Method>, agents: &[String]) {
+    let agents: Arc<[String]> = agents.into();
+    for name in [METHOD_TASK_RUN, METHOD_TASK_PIPELINE] {
+        let Some(inner) = methods.remove(name) else {
+            continue;
+        };
+        let agents = Arc::clone(&agents);
+        let checked: Method = Arc::new(move |conn, params, cancel| {
+            if let Some(e) = unknown_agent(&params, &agents) {
+                return Box::pin(async move { Err(e) });
+            }
+            inner(conn, params, cancel)
+        });
+        methods.insert(name.into(), checked);
+    }
+}
+
+/// The refusal for a request whose `agent` is not configured, worded like Chef's
+/// `start_task`; an empty or missing `agent` routes, as before.
+fn unknown_agent(params: &Value, agents: &[String]) -> Option<RpcError> {
+    let name = params
+        .get("agent")
+        .and_then(Value::as_str)
+        .filter(|a| !a.is_empty())?;
+    (!agents.iter().any(|a| a == name)).then(|| {
+        rpc_error(
+            CODE_TASK_INVALID,
+            format!(
+                "agent {name:?} is not configured; use one of: {}",
+                agents.join(", ")
+            ),
+        )
+    })
+}
+
+#[cfg(test)]
+mod agent_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use serde_json::json;
+
+    use super::unknown_agent;
+
+    #[test]
+    fn an_unknown_agent_is_refused_before_a_task_exists() {
+        let agents = ["opus".to_owned(), "gpt".to_owned()];
+        let e = unknown_agent(&json!({"prompt": "x", "agent": "nosuch"}), &agents).unwrap();
+        assert_eq!(
+            e.message,
+            r#"agent "nosuch" is not configured; use one of: opus, gpt"#
+        );
+        assert!(unknown_agent(&json!({"prompt": "x", "agent": "gpt"}), &agents).is_none());
+        assert!(unknown_agent(&json!({"prompt": "x", "agent": ""}), &agents).is_none());
+        assert!(unknown_agent(&json!({"prompt": "x"}), &agents).is_none());
+    }
+}

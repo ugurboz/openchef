@@ -444,6 +444,10 @@ impl Walker {
             };
             return self.nested(&script, s);
         }
+        if name == "command" && is_lookup(&s.args[1..]) {
+            // `command -v x` prints how x resolves and runs nothing (#343, D-073).
+            return Ok(vec![s]);
+        }
         if is_wrapper(&name) {
             let (rest, after) = skip_wrapper_options(&name, &s.args[1..]);
             let dynamic = s.dynamic || matches!(after, After::Unknown | After::Environment);
@@ -793,6 +797,22 @@ fn wrapper_option(name: &str, option: &str) -> Option<bool> {
     } else {
         None
     }
+}
+
+/// `command [-p] -v|-V name…`: only looks the names up. Any other option, or none of
+/// `-v`/`-V`, leaves `command` a wrapper.
+fn is_lookup(args: &[String]) -> bool {
+    let mut lookup = false;
+    for a in args {
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty() && *f != "-") else {
+            break;
+        };
+        if !flags.chars().all(|c| matches!(c, 'p' | 'v' | 'V')) {
+            return false;
+        }
+        lookup |= flags.contains(['v', 'V']);
+    }
+    lookup
 }
 
 /// Drops a wrapper's own options (Go `skipWrapperOptions`) and returns the wrapped

@@ -1006,6 +1006,31 @@ fn harmless_variables_keep_a_command_static() {
     }
 }
 
+/// #343 (D-073): `command -v X` only looks X up, so it is read-only and no rule for X
+/// is offered; `command X` still runs X and is checked as X.
+#[test]
+fn command_v_is_a_lookup_and_command_still_wraps() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &["Bash(rm:*)"]));
+    for c in [
+        "command -v python3",
+        "command -V rm",
+        "command -pv git node",
+        "printf '%s\\n' \"ok\"; command -v python3; git status --short",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+    for (c, want) in [
+        ("command rm -rf x", Decision::Deny),
+        ("command -p rm x", Decision::Deny),
+        ("command python3 x.py", Decision::Ask),
+        ("command -v \"$X\"", Decision::Ask),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+}
+
 /// A wrapper option the splitter does not know may take a value or not: the command
 /// is only known at run time, so it asks.
 #[test]
