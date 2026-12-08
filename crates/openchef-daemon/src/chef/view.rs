@@ -187,6 +187,24 @@ pub(super) fn already_ran(acted: &BTreeMap<String, String>) -> String {
 
 /// One line, at most 120 characters, for the digest.
 pub(super) fn one_line(s: &str) -> String {
-    let line = s.lines().next().unwrap_or("");
-    line.chars().take(120).collect()
+    short(s, 120)
+}
+
+/// The first line, at most `max` characters. A cut line ends at a word with `…`, and
+/// so does a text with more lines.
+pub(super) fn short(s: &str, max: usize) -> String {
+    let line = s.lines().next().unwrap_or("").trim_end();
+    let more = s.trim_end().lines().nth(1).is_some();
+    if line.chars().count() <= max && !more {
+        return line.to_owned();
+    }
+    let keep = max.saturating_sub(1);
+    let head: String = line.chars().take(keep).collect();
+    // Mid-word only when the next character is not a space.
+    let cut = line.chars().nth(keep).is_some_and(|c| c != ' ');
+    let head = match head.rfind(' ') {
+        Some(i) if cut && i > head.len() / 2 => &head[..i],
+        _ => head.as_str(),
+    };
+    format!("{}…", head.trim_end())
 }

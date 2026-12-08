@@ -56,7 +56,8 @@ impl UserWaits {
                 a.id,
                 a.kind,
                 a.task_id,
-                super::one_line(&a.summary)
+                // The box shows all of it; the line only names it (live test 2026-12-08).
+                super::view::short(&a.summary, 60)
             );
             if !w.told && now.duration_since(w.since) >= TELL_AFTER {
                 w.told = true;
