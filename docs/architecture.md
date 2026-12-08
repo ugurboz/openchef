@@ -822,17 +822,19 @@ preferred over the undocumented ChatGPT endpoint.
 
 Familiar verbs, consistent nouns. Every command supports `--json` for scripting.
 
+Work starts by asking Chef (D-080). `openchef run` and `openchef pipeline` remain as
+hidden commands for scripts and tests, and the API keeps `task/run` and `task/pipeline`
+undocumented. All of them are removed before the stable release.
+
 ```
 openchef                          # open the TUI (like `claude`, `codex`)
-openchef "add rate limiting"      # TUI with this request prefilled as a pipeline
-openchef pipeline "<request>"     # plan → approve → implement → verify → review
-openchef run "<prompt>" --verify "cargo test"   # single step, no plan; streams live
+openchef "add rate limiting"      # TUI with this request prefilled for Chef
 openchef status [task]            # tasks and their steps
 openchef logs <task|session> -f   # follow normalized events
 openchef approve|deny <id> / openchef answer <id> "<text>"
 openchef retry|cancel <task>
 openchef merge <task>             # bring a finished branch into the current branch
-openchef pipeline "<request>" --unattended [--sandbox]   # walk-away run (§21)
+openchef away [on|off] [--no-sandbox]                   # walk away: the switch (§21, D-079)
 openchef deferred [approve|reject <id>]                # critical requests held back
 openchef report <task>                                 # what happened while away
 openchef attach <session>         # (planned, after v0.1) open the session in its native CLI (resume)

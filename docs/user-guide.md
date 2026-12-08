@@ -97,11 +97,14 @@ branch in yourself with `openchef merge j63sknx5p3`. `openchef report j63sknx5p3
 up what the task did: its steps, verifications, failovers and anything still waiting for
 you.
 
-## Unattended mode: let a pipeline finish while you are away
+## Away: let the work finish while you are gone
 
-Start a pipeline, approve its plan, and leave (or leave the machine on overnight).
-OpenChef finishes the task without waiting for you; when you come back, a report says
-what happened and what still needs you (§21).
+Tell Chef you are leaving ("I'm off for the night", "ben gidiyorum"), type `/away` in
+the TUI, or run `openchef away on`. Chef approves the plans of the tasks you gave it and
+starts nothing new on its own; OpenChef finishes the work without waiting for you, and
+when you come back a report says what happened and what still needs you (§21). The
+first message you send afterwards asks whether to turn away off; it never turns off by
+itself, since you may only be glancing.
 
 ### Set up once
 
@@ -110,23 +113,14 @@ what happened and what still needs you (§21).
 sandbox works on this machine and what can still put it to sleep (a closed lid on
 battery, the sleep button).
 
-### Start
+### The sandbox while away
 
-```sh
-openchef pipeline --unattended --sandbox --yes "add a cache for the report endpoint"
-```
-
-- `--unattended`: after the plan is approved nothing waits for you.
-- `--sandbox`: the agents and every verification command run confined by the
-  operating system (Seatbelt on macOS, Landlock on Linux, an AppContainer on Windows):
-  they can write only in the task's worktree and cannot read your private files
-  (`~/.ssh`, `~/.aws`, browser profiles, other repositories). The network stays open.
-  Without `--sandbox`, OpenChef prints a one-line hint and runs the task anyway; with
-  `--permission-mode bypassPermissions` it refuses, since nothing else would bound it.
-- `--yes`: the plan runs as soon as it is valid. Without it, approve the plan with
-  `openchef plan approve <task>` before you leave; the planner may still ask you
-  questions until then.
-- Add `--mode team` to run independent steps side by side.
+While away, new tasks start in the OS sandbox (Seatbelt on macOS, Landlock on Linux, an
+AppContainer on Windows): the agents and every verification command can write only in
+the task's worktree and cannot read your private files (`~/.ssh`, `~/.aws`, browser
+profiles, other repositories). The network stays open. Say "no sandbox" to Chef, use
+`/away nosandbox`, or run `openchef away on --no-sandbox` to keep new tasks on the host.
+Tasks that were already running keep how they started.
 
 ### What OpenChef decides while you are away
 
