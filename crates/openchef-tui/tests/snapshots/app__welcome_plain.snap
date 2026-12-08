@@ -16,7 +16,7 @@ expression: "screen(&app, 120, 24)"
          What should we build? Tell Chef below; it plans the work with you.         │
                                                                                     │
                      › add a refund when a booking is cancelled                     │
-                     › /run fix the flaky login test                                │
+                     › fix the flaky login test                                     │
                      › /layout tabs   /quota   /help                                │
                                                                                     │
                                                                                     │

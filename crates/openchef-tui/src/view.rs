@@ -423,7 +423,7 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
     lines.push(Line::raw(""));
     let examples = [
         "add a refund when a booking is cancelled",
-        "/run fix the flaky login test",
+        "fix the flaky login test",
         "/layout tabs   /quota   /help",
     ];
     let widest = examples

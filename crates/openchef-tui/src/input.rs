@@ -133,8 +133,6 @@ impl Line {
 pub enum Command {
     /// Say something to Chef (plain text, R7.O4).
     Say(String),
-    /// `/run <prompt>`: a single-step task.
-    Run(String),
     /// `/agent <name>` pins an agent; `/agent auto` routes again.
     Agent(Option<String>),
     /// `/mode isolated|team`.
@@ -197,7 +195,6 @@ pub enum Command {
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("/run", "<prompt>", "start a single-step task (no plan)"),
     ("/new", "", "a new conversation with Chef"),
     ("/resume", "", "an earlier conversation of this folder"),
     (
@@ -310,7 +307,6 @@ pub fn parse(line: &str) -> Result<Command, String> {
         }
     };
     match name {
-        "run" => need("a prompt").map(|()| Command::Run(arg.to_owned())),
         "agent" => need("an agent name or auto")
             .map(|()| Command::Agent((arg != "auto").then(|| arg.to_owned()))),
         "mode" => one_of(arg, &MODES, "/mode").map(Command::Mode),
@@ -422,7 +418,6 @@ mod tests {
             parse(" add rate limiting "),
             Ok(Command::Say("add rate limiting".into()))
         );
-        assert_eq!(parse("/run fix it"), Ok(Command::Run("fix it".into())));
         assert_eq!(parse("/agent auto"), Ok(Command::Agent(None)));
         assert_eq!(
             parse("/agent opus"),
@@ -434,7 +429,10 @@ mod tests {
             Ok(Command::Permissions("acceptEdits".into()))
         );
         assert!(parse("/mode solo").unwrap_err().contains("isolated, team"));
-        assert!(parse("/run").unwrap_err().contains("needs a prompt"));
+        assert!(
+            parse("/run x").unwrap_err().contains("/help"),
+            "D-080: no /run"
+        );
         assert!(parse("/nope").unwrap_err().contains("/help"));
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert_eq!(parse("/report"), Ok(Command::Report));

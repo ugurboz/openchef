@@ -13,7 +13,7 @@ expression: "screen(&app, 100, 20)"
 What should we build? Tel│ ❯ 1. Let it run (1s)                           │
                          │   2. Stop                                      │
            › add a refund└────────────────────────────────────────────────┘
-           › /run fix the flaky login test                      │
+           › fix the flaky login test                           │
            › /layout tabs   /quota   /help                      │
                                                                 │
 

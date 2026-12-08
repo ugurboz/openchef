@@ -362,7 +362,7 @@ pub(crate) fn status(out: &mut dyn Write, paths: &Paths, args: &StatusArgs) -> a
 fn list_text(tasks: &[TaskWire], all: bool, now: OffsetDateTime) -> String {
     if tasks.is_empty() {
         return if all {
-            "no tasks yet (start one with: openchef run \"<prompt>\")\n".to_owned()
+            "no tasks yet (run openchef and tell Chef what you want)\n".to_owned()
         } else {
             "no active tasks (openchef status --all shows finished ones)\n".to_owned()
         };

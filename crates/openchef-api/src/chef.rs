@@ -97,6 +97,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
     let reason = reason();
     let mut tools = vec![
         tool(
+            "set_away",
+            "Turn the user's away switch on (they are leaving) or off (they are back), only when their newest message says so; consent is that message's id. sandbox false when they said not to sandbox. Say what changed.",
+            json!({ "on": { "type": "boolean" }, "sandbox": { "type": "boolean" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["on", "consent", "reason"],
+        ),
+        tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
             json!({ "request": { "type": "integer" }, "reason": reason }),
