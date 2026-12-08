@@ -151,6 +151,24 @@ fn a_30_day_window_is_monthly_from_both_sources() {
     assert_ne!(o.windows[0].name, "weekly", "14 days is not a week: {o:?}");
 }
 
+/// Live test 2026-12-08: observations stored before #366 named one 30-day window
+/// `weekly` and `window_43200m`; replayed next to a new `monthly` they showed three.
+#[test]
+fn stored_old_names_merge_into_one_window_by_length() {
+    let mut tr = Tracker::new();
+    let reset = T0 + 15 * 24 * HOUR;
+    let month = Some(Duration::from_hours(720));
+    for (name, u) in [("weekly", 0.07), ("window_43200m", 0.07), ("monthly", 0.08)] {
+        let mut w = window(name, u, Some(reset));
+        w.duration = month;
+        tr.observe(&obs(T0, Source::Probe, vec![w]));
+    }
+    let s = tr.state("claude-max", T0).unwrap();
+    assert_eq!(s.windows.len(), 1, "{s:?}");
+    assert_eq!(s.windows[0].name, "monthly");
+    assert_eq!(s.windows[0].utilization, 0.08);
+}
+
 #[test]
 fn health() {
     let at = |u: f64, age: Duration| {
