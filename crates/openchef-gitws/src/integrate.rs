@@ -34,6 +34,8 @@ pub enum Merged {
     Merge(String),
     /// It conflicted and was aborted: nothing changed. The conflicting files.
     Conflict(Vec<String>),
+    /// The branch changes no file: nothing was merged (a task that only looked).
+    Nothing,
 }
 
 /// The unmerged paths of a stopped rebase or merge in `dir`.
@@ -114,8 +116,10 @@ impl Repo {
     }
 
     /// Brings `branch` into the user's current branch (`openchef merge`): a
-    /// fast-forward when possible, else a merge commit; a conflict is aborted. The one
-    /// operation that writes the user's working tree (§8.2).
+    /// fast-forward when possible, else a merge commit; a conflict is aborted. A
+    /// branch that changes no file since it left the current branch merges nothing:
+    /// its commits only record steps. The one operation that writes the user's
+    /// working tree (§8.2).
     ///
     /// # Errors
     ///
@@ -126,6 +130,15 @@ impl Repo {
             .line(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
             .await
             .map_err(|_| Error::Invalid("HEAD is detached; check out a branch first".into()))?;
+        let since = format!("HEAD...{branch}");
+        if self
+            .git
+            .line(&self.root, &["diff", "--name-only", "--no-renames", &since])
+            .await?
+            .is_empty()
+        {
+            return Ok(Merged::Nothing);
+        }
         let dirty = self
             .git
             .line(

@@ -304,6 +304,9 @@ pub enum Merge {
         /// The branch it is in; `HEAD` on a detached checkout.
         into: String,
     },
+    /// The task changed no file (it looked, checked or answered): nothing to merge
+    /// or undo.
+    Nothing,
     /// A folder task (D-049): the work is in the folder already.
     InPlace {
         /// The folder.
@@ -1010,6 +1013,7 @@ impl Report {
             Merge::Merged { branch, into } => {
                 out.push(format!("  merged: branch {branch} is in {into}"));
             }
+            Merge::Nothing => out.push("  the task changed no file; nothing to merge".to_owned()),
             Merge::InPlace { folder, undo } => {
                 out.push(format!("  the work is already in {folder}"));
                 if let Some(u) = undo {

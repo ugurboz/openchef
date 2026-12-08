@@ -181,6 +181,21 @@ impl Worktree {
         self.in_place
     }
 
+    /// Whether any file differs between `base` and `HEAD`: step commits are made even
+    /// for a step that changed nothing, so the commit count does not say.
+    ///
+    /// # Errors
+    ///
+    /// Git failures, an unknown `base`.
+    pub async fn changed_since(&self, base: &str) -> Result<bool, Error> {
+        let range = format!("{base}..HEAD");
+        Ok(!self
+            .git
+            .line(&self.path, &["diff", "--name-only", "--no-renames", &range])
+            .await?
+            .is_empty())
+    }
+
     /// The worktree's current commit.
     ///
     /// # Errors

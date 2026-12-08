@@ -1981,3 +1981,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   keeps.
 - **Consequences:** the answer lasts as long as the event log. The assumptions excerpt
   goes through the same `cut`, so its control characters are removed too.
+
+## D-077 — A task that changed no file has nothing to merge or undo
+*2026-12-08 · live test · maintainer*
+
+- **Context:** OpenChef is for any work on the computer, not only code: "how many files
+  are there?", "check whether X works". Such a task changes no file, yet each step still
+  gets a commit (empty when nothing changed), and the report and Chef offered
+  `openchef merge` for it.
+- **Options:** (a) stop making empty step commits; (b) keep them and decide from the
+  diff whether there is anything to bring in.
+- **Decision:** (b). Step commits stay internal: crash replay finds a step by its
+  trailers and the team merge queue (D-041) is derived from them. The report's merge
+  becomes `nothing` when `base..branch` (git) or the shadow's `base..HEAD` (folder)
+  changes no file; `openchef merge` returns `nothing` and leaves the user's branch as
+  it is; Chef's `task_status` carries `changed_nothing` and its instructions say to
+  tell what the task found and never offer merge or undo.
+- **Consequences:** a task that changed a file and changed it back also reads as
+  `nothing`, which is what the user would see in a diff. How the step commits reach
+  the user's branch (Chef's squash) is a separate decision.

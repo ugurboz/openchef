@@ -393,6 +393,7 @@ impl Handlers {
             Some(Merged::FastForward(c)) => ("fast_forward", Some(c), Vec::new()),
             Some(Merged::Merge(c)) => ("merge", Some(c), Vec::new()),
             Some(Merged::Conflict(files)) => ("conflict", None, files),
+            Some(Merged::Nothing) => ("nothing", None, Vec::new()),
             None => ("in_place", None, Vec::new()),
         };
         encode(&MergeResult {

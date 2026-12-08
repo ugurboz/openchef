@@ -315,6 +315,9 @@ impl Hands {
             ) => {
                 format!("merged at {}", commit.chars().take(12).collect::<String>())
             }
+            Some(openchef_engine::service::Merged::Nothing) => {
+                "nothing to merge: the task changed no file".to_owned()
+            }
             Some(openchef_engine::service::Merged::Conflict(files)) => {
                 let fix = s
                     .run(openchef_engine::service::RunRequest {
@@ -553,6 +556,9 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
     );
     let report = s.report(&id).await.map_err(|e| e.to_string())?;
     add_answers(&mut view, &report, openchef_engine::service::ANSWER);
+    if report.merge == Some(openchef_engine::service::Merge::Nothing) {
+        view["changed_nothing"] = serde_json::json!(true);
+    }
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));
