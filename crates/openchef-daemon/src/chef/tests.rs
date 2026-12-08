@@ -2068,7 +2068,9 @@ async fn a_failed_turn_does_not_run_its_tools_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_task_tools_are_checked() {
     use serde_json::json;
-    let d = Desk::open().await;
+    let mut d = Desk::open().await;
+    // D-079: Chef moves the user's task to another agent only while the user is away.
+    d.hands.away = Some(away_on());
     let task = d.task.id.to_string();
     let bad_plan = d
         .hands
@@ -2173,7 +2175,9 @@ async fn chef_task_tools_are_checked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn reassign_takes_an_agent_or_a_runtime() {
     use serde_json::json;
-    let d = Desk::open().await;
+    let mut d = Desk::open().await;
+    // D-079: Chef moves the user's task to another agent only while the user is away.
+    d.hands.away = Some(away_on());
     let task = d.task.id.to_string();
     let attempt = d.running_attempt().await;
     let refusals = [
@@ -2396,4 +2400,86 @@ effort = \"high\"",
     assert!(later.live.is_empty(), "{later:?}");
     assert_eq!(later.restart, ["agents.opus.effort"]);
     r.chef.stop().await;
+}
+
+/// D-079: Chef asks before moving the user's own task to another agent; once the user
+/// is away it may (an agent out of quota would leave the task idle all night).
+#[tokio::test(flavor = "multi_thread")]
+async fn reassign_of_the_users_task_needs_them_unless_away() {
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let task = d.task.id.to_string();
+    let attempt = d.running_attempt().await;
+    let args = json!({"task": task, "attempt": attempt, "agent": "opus", "reason": "stuck"});
+    let asked = d.hands.act("reassign", args.clone()).await;
+    assert!(
+        asked.refused && asked.text.contains("the user's task"),
+        "{asked:?}"
+    );
+    d.hands.away = Some(away_on());
+    let moved = d.hands.act("reassign", args).await;
+    assert!(!moved.refused, "{moved:?}");
+}
+
+/// D-079: only the user's own newest message, said after the switch last changed,
+/// moves the away switch; while away Chef approves the user's plans without a yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_away_takes_only_the_users_newest_message() {
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let away = Arc::new(crate::away::Away::in_memory(
+        crate::away::AwayState::default(),
+    ));
+    d.hands.away = Some(Arc::clone(&away));
+    let folder = d.s.get(&d.task.id).await.unwrap().task.repo_root.clone();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (conv, leaving) = d.s.user_said(&folder, None, "ben gidiyorum").await.unwrap();
+    let chef_line = d.s.chef_said(conv.id, "ok", Vec::new()).await.unwrap();
+    let set = |consent: i64, on: bool| json!({"on": on, "consent": consent, "reason": "the user said so"});
+
+    let not_user = d.hands.act("set_away", set(chef_line.id, true)).await;
+    assert!(
+        not_user.refused && not_user.text.contains("not the user's"),
+        "{not_user:?}"
+    );
+    let on = d.hands.act("set_away", set(leaving.id, true)).await;
+    assert!(!on.refused && away.is_on(), "{on:?}");
+    assert!(away.state().sandbox, "the sandbox by default");
+
+    // The user turned it off elsewhere; the old message cannot turn it on again.
+    away.set(crate::away::AwayState::default()).unwrap();
+    let again = d.hands.act("set_away", set(leaving.id, true)).await;
+    assert!(again.refused && !away.is_on(), "{again:?}");
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (_, older) =
+        d.s.user_said(&folder, Some(conv.id), "gidiyorum, sanallaştırma açma")
+            .await
+            .unwrap();
+    let (_, newest) = d.s.user_said(&folder, Some(conv.id), "hadi").await.unwrap();
+    let stale = d.hands.act("set_away", set(older.id, true)).await;
+    assert!(stale.refused && stale.text.contains("newest"), "{stale:?}");
+    let no_box = d
+        .hands
+        .act(
+            "set_away",
+            json!({"on": true, "sandbox": false, "consent": newest.id, "reason": "no sandbox"}),
+        )
+        .await;
+    assert!(!no_box.refused, "{no_box:?}");
+    assert_eq!(
+        away.state(),
+        crate::away::AwayState {
+            on: true,
+            sandbox: false
+        }
+    );
+}
+
+/// An away switch that is on, with the sandbox (D-079).
+fn away_on() -> Arc<crate::away::Away> {
+    Arc::new(crate::away::Away::in_memory(crate::away::AwayState {
+        on: true,
+        sandbox: true,
+    }))
 }
