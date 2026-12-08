@@ -312,7 +312,8 @@ impl App {
 
 fn help_popup() -> Popup {
     let mut lines = vec![
-        "Type a request and press Enter to start a pipeline.".to_owned(),
+        "Type to talk to Chef; it plans the work with you.".to_owned(),
+        "/run starts a single-step task yourself.".to_owned(),
         String::new(),
     ];
     for (name, arg, what) in COMMANDS {
