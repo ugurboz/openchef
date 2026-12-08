@@ -1981,3 +1981,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   keeps.
 - **Consequences:** the answer lasts as long as the event log. The assumptions excerpt
   goes through the same `cut`, so its control characters are removed too.
+
+## D-079 — "I am away" is one switch for the whole daemon, read at each request
+*2026-12-08 · maintainer*
+
+- **Context:** unattended work was a per-task flag (`--unattended`) set once at
+  creation. People do not think "this task is unattended"; they think "I am leaving
+  now", usually after the work has started.
+- **Decision:** one away switch, kept in `away.json` in the OpenChef home (a restart
+  keeps it; an unreadable file means off). Every session's approver reads it at each
+  request, so it reaches tasks already running: routine requests are settled as in
+  D-044, critical ones deferred, questions answered "the user is away". While it is
+  on, Chef's new tasks start in the OS sandbox where the machine has one, unless the
+  user said not to (`sandbox: false`). `away/get`, `away/set`, `openchef away
+  [on|off] [--no-sandbox]`.
+- **Agreed with the maintainer, in follow-up changes:** Chef turns it on or off when
+  the user says so in the conversation, only in a turn the user's own message started
+  (agent output must never grant Chef more authority); while away Chef approves the
+  plans of tasks the user gave and starts nothing on its own; `git push` is Chef's call,
+  sending data out (curl uploads, mail, posts) is deferred; with the sandbox on, file
+  requests outside the workspace need no deferral (the OS refuses them), without it
+  they are deferred; the first message after returning offers to turn it off instead
+  of doing so; Chef may not reassign a user's task without asking unless away and the
+  agent is out of quota. The TUI shows AWAY and gets `/away`.
+- **Consequences:** `--unattended` keeps working for one task; the switch covers all.

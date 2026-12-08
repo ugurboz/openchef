@@ -8,6 +8,7 @@ mod approvals;
 mod approver;
 pub mod auth;
 mod awake;
+mod away;
 mod chat;
 mod chef;
 mod env;

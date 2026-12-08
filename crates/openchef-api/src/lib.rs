@@ -4,6 +4,7 @@
 //! internal in v1: documented, not promised stable.
 
 mod approvals;
+mod away;
 mod chat;
 mod chef;
 mod client;
@@ -20,6 +21,7 @@ pub mod transport;
 use std::path::PathBuf;
 
 pub use approvals::*;
+pub use away::*;
 pub use chat::*;
 pub use chef::*;
 pub use client::Client;

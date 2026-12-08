@@ -23,6 +23,9 @@ pub(crate) struct Hands {
     /// user's `/sandbox` switch applies to Chef's next task without a restart. `None`
     /// is normal mode.
     pub(crate) config_file: Option<std::path::PathBuf>,
+    /// The user's away switch (D-079): while it is on with its sandbox, Chef's new
+    /// tasks start in the sandbox where this machine has one.
+    pub(crate) away: Option<Arc<crate::away::Away>>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -86,6 +89,15 @@ impl Hands {
     /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
     /// the file does not load (the daemon reports its problems itself).
     pub(super) async fn sandbox_mode(&self) -> bool {
+        if self.away.as_ref().is_some_and(|a| {
+            let s = a.state();
+            s.on && s.sandbox
+        }) && tokio::task::spawn_blocking(openchef_sandbox::check)
+            .await
+            .is_ok_and(|c| c.is_ok())
+        {
+            return true;
+        }
         let Some(path) = self.config_file.clone() else {
             return false;
         };

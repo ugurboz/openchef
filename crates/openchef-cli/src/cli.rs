@@ -144,6 +144,13 @@ pub(crate) enum Command {
     /// Shows Chef's state, agent and last note. Chef is never off (D-062): when its
     /// agent cannot go on, a successor takes over or Chef says when it continues.
     Chef(ChefArgs),
+    /// Tell OpenChef you are away, or back (D-079).
+    ///
+    /// While you are away no task waits for you: Chef settles routine requests,
+    /// critical ones (sending data out, mail, …) wait in `openchef deferred`, and
+    /// questions are answered "the user is away". It reaches tasks already running.
+    /// New tasks start in the OS sandbox unless --no-sandbox. Without on/off, shows it.
+    Away(AwayArgs),
     /// Say something to Chef and print its answer.
     ///
     /// Continues the current folder's latest conversation (a new one if it has none),
@@ -485,6 +492,18 @@ pub(crate) struct ChatArgs {
     #[arg(required = true, num_args = 1..)]
     pub(crate) text: Vec<String>,
     /// Print Chef's answer as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct AwayArgs {
+    /// on: you are leaving; off: you are back.
+    pub(crate) state: Option<OnOff>,
+    /// While away, start new tasks without the OS sandbox.
+    #[arg(long)]
+    pub(crate) no_sandbox: bool,
+    /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }
