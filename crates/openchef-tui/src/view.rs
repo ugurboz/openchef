@@ -658,9 +658,9 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
     out
 }
 
-/// The focused box: a waiting request, or a plan awaiting approval.
 /// A waiting request's box: its title and lines, wrapped, never cut: the user must see
-/// all of what they allow. Every row of the chosen option stays highlighted.
+/// all of what they allow. Every row of the chosen option stays highlighted. Taller
+/// than `area`, what it asks for scrolls (pgup pgdn) while its heading and answers stay.
 fn request_box(
     app: &App,
     index: usize,
@@ -670,7 +670,7 @@ fn request_box(
 ) -> Option<(String, Vec<Line<'static>>)> {
     let a = app.approvals.get(index)?;
     let lines = crate::approving::request_lines(a, choice, answer, app.now);
-    let title = if app.approvals.len() > 1 {
+    let mut title = if app.approvals.len() > 1 {
         format!(
             "request {} of {} · tab next",
             index + 1,
@@ -680,22 +680,54 @@ fn request_box(
         format!("request {}", a.id)
     };
     let width = inner_width(area);
-    let styled = lines
+    let rows = |part: &[String]| -> Vec<Line<'static>> {
+        part.iter()
+            .flat_map(|l| {
+                let chosen = l.starts_with('❯');
+                wrapped(std::slice::from_ref(l), width)
+                    .into_iter()
+                    .map(move |row| {
+                        if chosen {
+                            Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+                        } else {
+                            Line::raw(row)
+                        }
+                    })
+            })
+            .collect()
+    };
+    let start = lines.len().min(2);
+    let end = lines[start..]
         .iter()
-        .flat_map(|l| {
-            let chosen = l.starts_with('❯');
-            wrapped(std::slice::from_ref(l), width)
-                .into_iter()
-                .map(move |row| {
-                    if chosen {
-                        Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
-                    } else {
-                        Line::raw(row)
-                    }
-                })
-        })
-        .collect();
-    Some((title, styled))
+        .position(String::is_empty)
+        .map_or(lines.len(), |i| start + i);
+    let (head, body, tail) = (
+        rows(&lines[..start]),
+        rows(&lines[start..end]),
+        rows(&lines[end..]),
+    );
+    let room = usize::from(area.height)
+        .saturating_sub(2 + head.len() + tail.len())
+        .max(1);
+    let last = body.len().saturating_sub(room);
+    app.request_scroll_max.set(last);
+    let scroll = if app.request_scroll.0 == a.id {
+        app.request_scroll.1.min(last)
+    } else {
+        0
+    };
+    if last > 0 {
+        title = format!(
+            "{title} · pgup pgdn {}–{} of {}",
+            scroll + 1,
+            scroll + room,
+            body.len()
+        );
+    }
+    let mut shown = head;
+    shown.extend(body.into_iter().skip(scroll).take(room));
+    shown.extend(tail);
+    Some((title, shown))
 }
 
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {

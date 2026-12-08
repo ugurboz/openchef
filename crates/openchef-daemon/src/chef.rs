@@ -111,7 +111,9 @@ user is away: approve the plans of their tasks with approve_plan (no consent nee
 start no task they did not ask for, and when they are back tell them in a few lines what \
 finished, what waits in `openchef deferred` and what needs them. Offer only what your tools or a task can \
 do. You cannot change permissions, rules or budgets. Answer a digest without user messages in at most three short \
-lines: what you see and what you did. Be brief.";
+lines: what you see and what you did. Be brief. Write plain text: the conversation \
+shows it as is, so no markdown (no **bold**, no headings, no code fences); a plain dash \
+starts a list item.";
 
 /// What Chef needs from the daemon. The daemon implements it over the service, the
 /// router and quota; tests implement it with fixed answers.

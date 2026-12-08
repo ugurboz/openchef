@@ -465,6 +465,11 @@ pub struct App {
     pub quota_popup: bool,
     /// `/chef` waits for Chef's state to show it.
     pub chef_popup: bool,
+    /// The shown request's id and how far its box is scrolled (pgup pgdn, #370).
+    pub request_scroll: (i64, usize),
+    /// The furthest that box scrolls, as last drawn: the key handler does not know the
+    /// width the request wraps at.
+    pub request_scroll_max: std::cell::Cell<usize>,
     /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
     pub default_permissions: String,
     /// The custom status line command (`[tui.statusline] command`).
@@ -549,6 +554,8 @@ impl Default for App {
             chef: None,
             quota_popup: false,
             chef_popup: false,
+            request_scroll: (0, 0),
+            request_scroll_max: std::cell::Cell::new(0),
             default_permissions: "manual".to_owned(),
             statusline: None,
             status_extra: Vec::new(),
