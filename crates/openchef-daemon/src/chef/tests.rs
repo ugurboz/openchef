@@ -2399,3 +2399,21 @@ effort = \"high\"",
     assert_eq!(later.restart, ["agents.opus.effort"]);
     r.chef.stop().await;
 }
+
+/// Live test 2026-12-08: a long line ends at a word with `…`, never mid-word; more lines
+/// are marked too, and a short single line stays as it is.
+#[test]
+fn short_cuts_at_a_word_and_marks_the_cut() {
+    assert_eq!(super::view::short("pytest -q", 60), "pytest -q");
+    assert_eq!(super::view::short("ls\npwd", 60), "ls…");
+    assert_eq!(
+        super::view::short("python3 -m unittest discover tests", 20),
+        "python3 -m unittest…"
+    );
+    let cut = super::view::short(&"word ".repeat(40), 120);
+    assert!(
+        cut.ends_with("word…") && cut.chars().count() <= 120,
+        "{cut}"
+    );
+    assert_eq!(super::view::short("abcdefghij", 5), "abcd…");
+}
