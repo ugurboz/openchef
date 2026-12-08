@@ -17,6 +17,23 @@ impl Service {
     /// [`Error::Invalid`] unless the task is done, on a detached HEAD or a tree with
     /// tracked changes, or when git fails.
     pub async fn merge(&self, id: &TaskId) -> Result<(Task, Option<Merged>), Error> {
+        self.merge_as(id, &[]).await
+    }
+
+    /// [`Service::merge`] as the commits Chef chose (D-078): each [`MergePart`] becomes
+    /// one commit holding the steps up to its `through_step`; the last one also holds
+    /// the rest. No parts: one commit named after the task, listing its steps. The
+    /// step commits stay on the task's branch; the user's branch gets only these.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::merge`]; [`Error::Invalid`] for parts out of order, an empty
+    /// message, or a step number the branch has no commit up to.
+    pub async fn merge_as(
+        &self,
+        id: &TaskId,
+        parts: &[MergePart],
+    ) -> Result<(Task, Option<Merged>), Error> {
         let t = self.inner.store.task(id).await?;
         if t.status != TaskStatus::Done {
             return Err(Error::Invalid(format!(
@@ -33,10 +50,19 @@ impl Service {
         let repo = Repo::open(&t.repo_root)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))?;
-        let merged = repo
-            .merge_into_current(&branch)
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let Some(base) = t.base_commit.clone() else {
+            return Err(Error::Invalid(format!("task {id} has no base commit")));
+        };
+        let steps = self.inner.store.steps(id).await?;
+        let commits = repo
+            .step_commits(&base, &branch, id.as_str())
             .await
-            .map_err(|e| Error::Invalid(e.to_string()))?;
+            .map_err(git)?;
+        let plan = squash_plan(&t, &steps, &commits, &branch, parts)?;
+        let tip = repo.squash(&base, &plan).await.map_err(git)?;
+        let message = format!("Merge OpenChef task {id}: {}", super::title(&t.prompt));
+        let merged = repo.merge_squashed(&tip, &message).await.map_err(git)?;
         Ok((t, Some(merged)))
     }
 
@@ -136,4 +162,81 @@ impl Service {
             recover,
         })
     }
+}
+
+/// One commit Chef asks for when it merges a task (D-078).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergePart {
+    /// The last step it holds, from 1.
+    pub through_step: u32,
+    /// Its message: a subject line, then an optional body.
+    pub message: String,
+}
+
+/// The commits a merge makes from `parts`, each ending with the task's trailer so a
+/// squashed task is still known as merged (#288).
+fn squash_plan(
+    t: &Task,
+    steps: &[Step],
+    commits: &[(u32, String)],
+    branch: &str,
+    parts: &[MergePart],
+) -> Result<Vec<openchef_gitws::SquashCommit>, Error> {
+    let trailer = |message: &str| {
+        format!(
+            "{}\n\n{}: {}\n",
+            message.trim(),
+            openchef_gitws::TRAILER_TASK,
+            t.id
+        )
+    };
+    if parts.is_empty() {
+        let mut message = super::title(&t.prompt);
+        if steps.len() > 1 {
+            message.push('\n');
+            for s in steps {
+                message.push_str("\n- ");
+                message.push_str(s.title.lines().next().unwrap_or("").trim());
+            }
+        }
+        return Ok(vec![openchef_gitws::SquashCommit {
+            through: branch.to_owned(),
+            message: trailer(&message),
+        }]);
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    let mut after = 0;
+    for (i, p) in parts.iter().enumerate() {
+        if p.through_step <= after {
+            return Err(Error::Invalid(format!(
+                "merge parts must go up in step order; {} after {after}",
+                p.through_step
+            )));
+        }
+        if p.message.trim().is_empty() {
+            return Err(Error::Invalid(format!(
+                "merge part {} has no message",
+                i + 1
+            )));
+        }
+        after = p.through_step;
+        let through = if i + 1 == parts.len() {
+            // The last commit holds everything, an appended audit fix step included.
+            branch.to_owned()
+        } else {
+            commits
+                .iter()
+                .rev()
+                .find(|(s, _)| *s <= p.through_step)
+                .map(|(_, sha)| sha.clone())
+                .ok_or_else(|| {
+                    Error::Invalid(format!("no step up to {} has a commit", p.through_step))
+                })?
+        };
+        out.push(openchef_gitws::SquashCommit {
+            through,
+            message: trailer(&p.message),
+        });
+    }
+    Ok(out)
 }

@@ -616,7 +616,9 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 - **`isolated`** — one git worktree per task on branch `openchef/<task-id>`, created from
   the user's current `HEAD`. All steps run sequentially in it. When the task is done the
   branch is left for the user, exactly like a pull request branch. `openchef merge <task>`
-  fast-forwards or merges it into the user's branch on request.
+  brings it into the user's branch on request as clean commits (D-078): one commit named
+  after the task, or the 2–3 commits Chef chose for a large task. The step commits stay
+  on the task's branch; they are OpenChef's checkpoints, not the user's history.
 - **`team`** — the task gets an integration branch `openchef/<task-id>`. Independent steps
   (steps whose `files` scopes do not overlap) run in parallel, each in its own worker
   worktree on `openchef/<task-id>-step-N` (D-041). A merge queue integrates finished steps one at

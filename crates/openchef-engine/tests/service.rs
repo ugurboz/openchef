@@ -511,6 +511,75 @@ async fn plan_events_name_the_actor_and_a_merge_is_known() {
     stop(&s).await;
 }
 
+fn write_other(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("other.txt"), "other\n").map_err(|e| e.to_string())
+}
+
+/// D-078: the user's branch gets the commits Chef chose, each holding its steps, with
+/// the task's trailer; the step commits stay on the task's branch, and the task still
+/// reads as merged. Parts out of order are refused before anything is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_brings_the_commits_chef_chose() {
+    use openchef_engine::service::{Merge, MergePart, Merged};
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([
+        Turn::completed(plan_answer(&[("first", "true"), ("second", "true")])),
+        Turn::editing("done", write_file),
+        Turn::editing("done", write_other),
+    ]);
+    let t = s.pipeline(e.run("build it"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let part = |through_step, message: &str| MergePart {
+        through_step,
+        message: message.into(),
+    };
+    let wrong = s
+        .merge_as(&t.id, &[part(2, "b"), part(1, "a")])
+        .await
+        .unwrap_err();
+    assert!(wrong.to_string().contains("step order"), "{wrong}");
+    let (_, merged) = s
+        .merge_as(
+            &t.id,
+            &[
+                part(1, "Add out.txt"),
+                part(2, "Add other.txt\n\nWhy: test"),
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(merged, Some(Merged::FastForward(_))), "{merged:?}");
+    let done = s.get(&t.id).await.unwrap().task;
+    let base = done.base_commit.clone().unwrap();
+    let range = format!("{base}..HEAD");
+    let log = std::process::Command::new("git")
+        .args([
+            "log",
+            "--format=%s|%(trailers:key=OpenChef-Task,valueonly)",
+            &range,
+        ])
+        .current_dir(&e.repo)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    let id = t.id.to_string();
+    let lines: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        [format!("Add other.txt|{id}"), format!("Add out.txt|{id}")],
+        "{log}"
+    );
+    assert!(matches!(
+        s.report(&t.id).await.unwrap().merge,
+        Some(Merge::Merged { .. })
+    ));
+    assert!(s.merged_into(&done).await.is_some());
+    stop(&s).await;
+}
+
 /// Records the status events a tap receives.
 #[derive(Default)]
 struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);

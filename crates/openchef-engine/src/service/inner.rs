@@ -48,7 +48,7 @@ impl Inner {
         if r.merge.is_some() && self.changed_nothing(&task).await {
             r.merge = Some(report::Merge::Nothing);
         } else if let Some(report::Merge::Branch { branch, .. }) = &r.merge
-            && let Some(into) = merged_into(&task.repo_root, branch).await
+            && let Some(into) = merged_into(&task, branch).await
         {
             r.merge = Some(report::Merge::Merged {
                 branch: branch.clone(),
@@ -444,9 +444,13 @@ pub(super) fn leftovers_killed(
 /// The branch `branch` was merged into (#288), asking git, so a merge by Chef, by
 /// `openchef merge` or by hand all count. `None` when it is not merged or the repository
 /// cannot be read: the report then shows how to merge.
-pub(super) async fn merged_into(repo_root: &Path, branch: &str) -> Option<String> {
-    let repo = Repo::open(repo_root).await.ok()?;
-    if !repo.contains(branch).await.ok()? {
+pub(super) async fn merged_into(t: &Task, branch: &str) -> Option<String> {
+    let repo = Repo::open(&t.repo_root).await.ok()?;
+    let squashed = async {
+        let base = t.base_commit.as_deref()?;
+        repo.holds_task(base, t.id.as_str()).await.ok()
+    };
+    if !repo.contains(branch).await.ok()? && squashed.await != Some(true) {
         return None;
     }
     Some(
