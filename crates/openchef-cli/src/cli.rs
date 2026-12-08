@@ -141,8 +141,8 @@ pub(crate) enum Command {
     Projects(ProjectsArgs),
     /// Chef, the agent that supervises the others.
     ///
-    /// Shows Chef's state, agent and last note; `on` and `off` turn it on or off until
-    /// the daemon restarts (`[chef] enabled` in config.toml keeps it).
+    /// Shows Chef's state, agent and last note. Chef is never off (D-062): when its
+    /// agent cannot go on, a successor takes over or Chef says when it continues.
     Chef(ChefArgs),
     /// Say something to Chef and print its answer.
     ///

@@ -1897,6 +1897,25 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
   is unchanged.
 
+## D-073 — `command -v` is a lookup, not a wrapper
+*2026-12-07 · #343 · amends D-021, extends D-056*
+
+- **Context:** D-021 (from Go `skipWrapperOptions`) unwraps `command` and skips `-p`,
+  `-v` and `-V`, so `command -v python3` was checked as running `python3`. Agents probe
+  for interpreters this way (Codex on Linux: `printf …; command -v python3; git status`):
+  the read-only line asked, and "don't ask again" offered `Bash(python3:*)`, a rule
+  that allows *running* any `python3` command although the agent only looked it up.
+- **Options:** (a) `command` with `-v`/`-V` is a lookup: reported as itself and
+  read-only; (b) keep unwrapping and only change the offered rule.
+- **Decision:** (a). `command [-p] -v|-V name…` (the options may be combined, as
+  `-pv`) is one simple command `command -v name…`, read-only under D-056, so it never
+  asks and is routine for Chef. `command name …`, `command -p name …` and an unknown
+  option keep D-021's unwrapping, so `command rm x` still meets `Bash(rm:*)`. A word
+  known only at run time (`command -v "$X"`) still asks.
+- **Consequences:** the Go corpus case `command -v rm` differs on purpose (listed in
+  `tests/shell.rs`). A deny rule on a program no longer matches a lookup of its name;
+  the lookup runs nothing.
+
 ## D-074 — A step commit leaves out new build output
 *2026-12-07 · #347*
 
@@ -1917,6 +1936,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the files stay in the task's worktree, uncommitted, and never
   reach a merge. The list is fixed in `openchef-gitws`; a project needing more adds a
   `.gitignore`.
+
+## D-075 — Variables that cannot pick the code to run keep a command static
+*2026-12-07 · #345 · amends D-021*
+
+- **Context:** D-021 makes any `NAME=value cmd` dynamic. Codex on Linux runs its tests
+  as `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest`, so with `Bash(python3:*)` allowed
+  that line still asked every time, had no "don't ask again for this project" option and
+  was deferred in unattended runs. Meanwhile `env PATH=/tmp/x python3 t.py` was *not*
+  dynamic: the `env` wrapper dropped its `NAME=value` words, so `Bash(python3:*)`
+  allowed a `python3` picked from another folder.
+- **Options:** (a) a short list of variables that cannot choose the program or the code
+  it loads is static, everything else stays dynamic, and `env NAME=value` follows the
+  same rule; (b) keep D-021 and only close the `env` gap.
+- **Decision:** (a). The list: `PYTHONDONTWRITEBYTECODE`, `PYTHONUNBUFFERED`,
+  `NO_COLOR`, `FORCE_COLOR`, `CI`, `TERM`, `LANG`, `LC_ALL`, `TZ`. A command with only
+  these before it (or after `env`) is checked as itself. Any other name (`PATH`,
+  `LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`, `GIT_*` …), before the command or after
+  `env`, makes it known only at run time; `env NAME=value -S '…'` asks as a whole.
+- **Consequences:** the Go corpus case `env FOO=1 timeout 5 nice -n 3 go test` is now
+  dynamic (listed in `tests/shell.rs`). Adding a name to the list needs the same test:
+  it must not select a program, a library, a module path or startup code.
 
 ## D-076 — Chef and the report read each step's final answer from the event log
 *2026-12-08 · live test*

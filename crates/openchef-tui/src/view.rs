@@ -636,16 +636,24 @@ fn inner_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(4).max(1)
 }
 
-/// `lines` broken into pieces of at most `width` characters.
+/// `lines` broken into pieces of at most `width` characters, after the last space
+/// that fits (a word wider than a row is cut). No character is dropped: a box shows
+/// exactly what the user allows.
 fn wrapped(lines: &[String], width: usize) -> Vec<String> {
+    let width = width.max(1);
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
         let chars: Vec<char> = line.chars().collect();
-        if chars.is_empty() {
-            out.push(String::new());
-            continue;
+        let mut rest = chars.as_slice();
+        while rest.len() > width {
+            let cut = rest[..width]
+                .iter()
+                .rposition(|c| *c == ' ')
+                .map_or(width, |i| i + 1);
+            out.push(rest[..cut].iter().collect());
+            rest = &rest[cut..];
         }
-        out.extend(chars.chunks(width).map(|c| c.iter().collect::<String>()));
+        out.push(rest.iter().collect());
     }
     out
 }
@@ -1171,7 +1179,7 @@ mod tests {
 
     use ratatui::text::{Line, Span};
 
-    use super::{fit, short_dir_in, wrap_line};
+    use super::{fit, short_dir_in, wrap_line, wrapped};
 
     fn text(l: &Line<'_>) -> String {
         l.spans.iter().map(|s| s.content.as_ref()).collect()
@@ -1183,6 +1191,26 @@ mod tests {
         let line = Line::from(vec![Span::raw(" ◉ Chef opus"), Span::raw(" · 1 agent")]);
         assert_eq!(text(&fit(line.clone(), 14)), " ◉ Chef opus …");
         assert_eq!(text(&fit(line.clone(), 22)), " ◉ Chef opus · 1 agent");
+    }
+
+    /// #146 round 4: a request box wraps between words and loses no character, so
+    /// the user sees exactly what they allow; a word wider than the box is cut.
+    #[test]
+    fn a_box_wraps_between_words_and_keeps_every_character() {
+        let line = "  2. Yes, and don't ask again for curl commands in this project".to_owned();
+        let rows = wrapped(std::slice::from_ref(&line), 52);
+        assert_eq!(
+            rows,
+            [
+                "  2. Yes, and don't ask again for curl commands in ",
+                "this project"
+            ]
+        );
+        assert_eq!(rows.concat(), line);
+        let cmd = "echo \"a   b\"".to_owned();
+        assert_eq!(wrapped(std::slice::from_ref(&cmd), 8).concat(), cmd);
+        assert_eq!(wrapped(&["x".repeat(12)], 5), ["xxxxx", "xxxxx", "xx"]);
+        assert_eq!(wrapped(&[String::new()], 5), [""]);
     }
 
     /// #317: a long line wraps between words, and its next rows are indented under it.
