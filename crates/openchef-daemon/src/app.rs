@@ -113,6 +113,8 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
+    let agents: Vec<String> = cfg.agents.keys().cloned().collect();
+    crate::tasks::refuse_unknown_agents(&mut methods, &agents);
     methods.extend(approval_methods(&service, &paths, Arc::clone(&router)));
     let reserve_of = Arc::clone(&router);
     methods.extend(quota_methods(
@@ -124,7 +126,7 @@ async fn services(
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
-        agents: cfg.agents.keys().cloned().collect(),
+        agents,
         config_file: Some(paths.config.clone()),
     };
     methods.extend(crate::chef::chef_methods(chef.clone(), hands));

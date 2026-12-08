@@ -1897,6 +1897,25 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
   is unchanged.
 
+## D-073 — `command -v` is a lookup, not a wrapper
+*2026-12-07 · #343 · amends D-021, extends D-056*
+
+- **Context:** D-021 (from Go `skipWrapperOptions`) unwraps `command` and skips `-p`,
+  `-v` and `-V`, so `command -v python3` was checked as running `python3`. Agents probe
+  for interpreters this way (Codex on Linux: `printf …; command -v python3; git status`):
+  the read-only line asked, and "don't ask again" offered `Bash(python3:*)`, a rule
+  that allows *running* any `python3` command although the agent only looked it up.
+- **Options:** (a) `command` with `-v`/`-V` is a lookup: reported as itself and
+  read-only; (b) keep unwrapping and only change the offered rule.
+- **Decision:** (a). `command [-p] -v|-V name…` (the options may be combined, as
+  `-pv`) is one simple command `command -v name…`, read-only under D-056, so it never
+  asks and is routine for Chef. `command name …`, `command -p name …` and an unknown
+  option keep D-021's unwrapping, so `command rm x` still meets `Bash(rm:*)`. A word
+  known only at run time (`command -v "$X"`) still asks.
+- **Consequences:** the Go corpus case `command -v rm` differs on purpose (listed in
+  `tests/shell.rs`). A deny rule on a program no longer matches a lookup of its name;
+  the lookup runs nothing.
+
 ## D-074 — A step commit leaves out new build output
 *2026-12-07 · #347*
 
