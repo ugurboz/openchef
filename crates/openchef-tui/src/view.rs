@@ -932,7 +932,11 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
             Paragraph::new(Line::styled(
                 format!(
                     " {}",
-                    first_line(n, usize::from(area.width).saturating_sub(2))
+                    // An error's reasons follow on lines of their own: keep them.
+                    first_line(
+                        &n.lines().map(str::trim).collect::<Vec<_>>().join(" "),
+                        usize::from(area.width).saturating_sub(2)
+                    )
                 ),
                 Style::new().fg(Color::Yellow),
             )),
