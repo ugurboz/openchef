@@ -392,6 +392,7 @@ async fn an_empty_pool_hands_chef_to_its_successor() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     r.chef.said(said("hello")).await;
     r.until("first turn", |s| s.turns == 1).await;
@@ -428,6 +429,7 @@ async fn failing_turns_back_off() {
             folder: "/p".into(),
             text: "hi".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
@@ -451,6 +453,7 @@ async fn the_ladder_lowers_effort_then_model_and_comes_back() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     let agent_after = async |text: &str, turns: u32| {
         r.chef.said(say(text)).await;
@@ -507,6 +510,7 @@ async fn with_no_agent_left_chef_waits_and_says_so() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     r.chef.said(said("hello")).await;
     r.until("first turn", |s| s.turns == 1).await;
@@ -542,6 +546,7 @@ async fn a_failed_turn_keeps_the_users_message() {
             folder: "/p/app".into(),
             text: "fix the login".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     r.until("answered after the failure", |s| {
@@ -587,6 +592,7 @@ async fn chefs_own_turns_reach_quota_tracking() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     r.chef.said(said("hi")).await;
     r.until("first turn", |s| s.turns == 1).await;
@@ -624,6 +630,7 @@ async fn a_user_message_starts_a_turn_and_comes_first() {
             folder: "/p/app".into(),
             text: "add a dark mode".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     r.until("the message handled", |s| {
@@ -634,7 +641,9 @@ async fn a_user_message_starts_a_turn_and_comes_first() {
     let turn = sent.iter().find(|t| t.contains("add a dark mode")).unwrap();
     let (before, _) = turn.split_once("DIGEST").unwrap();
     assert!(
-        before.contains("--- conversation 3 (/p/app)\nadd a dark mode"),
+        before.contains(
+            "--- conversation 3 (/p/app)\n[this conversation has no name yet: pass name with your say]\nadd a dark mode"
+        ),
         "the message comes before the digest: {turn}"
     );
     let whys = r.whys.lock().unwrap().clone();
@@ -1956,6 +1965,72 @@ async fn chef_starts_tasks_in_the_users_mode() {
 }
 
 /// R7.O2: `say` speaks in a conversation and links the task it is about;
+/// #422: Chef is told a new conversation has no name and names it with `say`; the
+/// message that names it carries the name to watchers, a later message's prompt has no
+/// reminder, and a bad name is refused without recording the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_names_a_conversation() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let dir = d.dir.path().join("cart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (conv, said) = send_choosing(
+        &d,
+        json!({"dir": dir.display().to_string(), "text": "add a discount"}),
+    )
+    .await;
+    assert!(super::user_messages(&[said]).contains("no name yet"));
+
+    let chat = d.hands.chat.as_ref().unwrap();
+    let named = chat
+        .chef_said(conv, "On it.", Vec::new(), Some("  Cart discount codes "))
+        .await
+        .unwrap();
+    assert_eq!(named.name.as_deref(), Some("Cart discount codes"));
+    let plain = chat
+        .chef_said(conv, "Done.", Vec::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(plain.name, None, "only the naming message carries it");
+
+    let by_tool = d
+        .hands
+        .act(
+            "say",
+            json!({"conversation": conv, "text": "Shipping too.", "name": "Cart discounts and shipping"}),
+        )
+        .await;
+    assert!(!by_tool.refused, "{by_tool:?}");
+    let (row, messages) = d.s.conversation(conv, 10).await.unwrap();
+    assert_eq!(row.name.as_deref(), Some("Cart discounts and shipping"));
+    let count = messages.len();
+
+    for bad in ["", "two\nlines", &"x".repeat(61)] {
+        let r = d
+            .hands
+            .act(
+                "say",
+                json!({"conversation": conv, "text": "hi", "name": bad}),
+            )
+            .await;
+        assert!(r.refused, "{bad:?}");
+    }
+    assert_eq!(
+        d.s.conversation(conv, 10).await.unwrap().1.len(),
+        count,
+        "a refused name records no message"
+    );
+
+    let (_, said) = send_choosing(
+        &d,
+        json!({"dir": dir.display().to_string(), "conversation": conv, "text": "thanks"}),
+    )
+    .await;
+    assert_eq!(said.name.as_deref(), Some("Cart discounts and shipping"));
+    assert!(!super::user_messages(&[said]).contains("no name yet"));
+    d.close().await;
+}
+
 /// `start_task` starts work in the conversation's project; `task_status` reads a
 /// task back; bad calls are refused with the reason.
 #[tokio::test(flavor = "multi_thread")]
@@ -2111,6 +2186,7 @@ async fn a_failed_turn_does_not_run_its_tools_again() {
             folder: other.display().to_string(),
             text: "tidy up".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     let start = |reason: &str| json!({"conversation": conv.id, "prompt": "tidy up", "kind": "run", "reason": reason});
