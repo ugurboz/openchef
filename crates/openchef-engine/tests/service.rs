@@ -146,7 +146,7 @@ impl Env {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor =
-            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _| {
+            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _, _| {
                 Ok(SessionSpec {
                     dir: PathBuf::new(),
                     model: None,
@@ -1812,6 +1812,56 @@ async fn planner_verification_is_checked_before_it_runs() {
         2,
         "a command the user approved on screen was checked"
     );
+    stop(&s).await;
+}
+
+/// #398: an implementer of a plan the user approved on screen gets its step's
+/// verification command, so it may run exactly that without asking; the planner and
+/// reviewers get none, nor does any session of a plan Chef approved.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_user_approved_plans_implementer_gets_its_check() {
+    use openchef_core::AttemptRole;
+    let e = env().await;
+    let seen = Arc::new(std::sync::Mutex::new(
+        Vec::<(AttemptRole, Option<String>)>::new(),
+    ));
+    let s = e.service_deps(|d| {
+        let (inner, seen) = (Arc::clone(&d.engine.spec_for), Arc::clone(&seen));
+        d.engine.spec_for = Arc::new(
+            move |t: &Task,
+                  a: &Agent,
+                  role: AttemptRole,
+                  granted: Option<&openchef_store::Resume>,
+                  approved: Option<&str>| {
+                seen.lock()
+                    .unwrap()
+                    .push((role, approved.map(str::to_owned)));
+                inner(t, a, role, granted, approved)
+            },
+        );
+    });
+    let by_user = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    s.approve(&by_user).await.unwrap();
+    e.wait_status(&by_user, TaskStatus::Done).await;
+    let got = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(
+        got.iter()
+            .any(|(r, c)| *r == AttemptRole::Implement && c.as_deref() == Some("git --version")),
+        "{got:?}"
+    );
+    assert!(
+        got.iter()
+            .all(|(r, c)| *r == AttemptRole::Implement || c.is_none()),
+        "{got:?}"
+    );
+
+    let by_chef = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    s.approve_by_chef(&by_chef).await.unwrap();
+    e.wait_status(&by_chef, TaskStatus::Done).await;
+    let got = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(got.iter().all(|(_, c)| c.is_none()), "{got:?}");
     stop(&s).await;
 }
 
@@ -3960,7 +4010,8 @@ impl Env {
                 move |t: &Task,
                       a: &Agent,
                       _: openchef_core::AttemptRole,
-                      granted: Option<&openchef_store::Resume>| {
+                      granted: Option<&openchef_store::Resume>,
+                      _: Option<&str>| {
                     let granted = granted.map(|g| g.approval.summary.clone());
                     grants.lock().unwrap().push(granted.clone());
                     Ok(SessionSpec {
