@@ -228,8 +228,8 @@ fn office_tools() -> Vec<serde_json::Value> {
     vec![
         tool(
             "say",
-            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it.",
-            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" } }),
+            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it. `name` names the conversation, as a chat title: 2-6 words in the user's language, given in your first answer and again only when the work clearly changes.",
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" }, "name": { "type": "string" } }),
             &["conversation", "text"],
         ),
         tool(
