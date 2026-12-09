@@ -296,7 +296,7 @@ impl App {
         let Some(id) = self.approvals.get(*index).map(|a| a.id) else {
             return false;
         };
-        let page = self.popup_page();
+        let page = self.request_page.get().max(1);
         let now = if self.request_scroll.0 == id {
             self.request_scroll.1
         } else {
