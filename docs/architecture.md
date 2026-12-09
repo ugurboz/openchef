@@ -409,8 +409,9 @@ the strongest GPT, Gemini Pro-class), `standard`, or `fast` (Haiku, Flash, free 
   OpenChef then raises it to at least `high` for steps whose `files` match the
   configured sensitive patterns (defaults: authentication, crypto, payments, database
   migrations, CI/CD and infrastructure config, dependency manifests).
-- *User:* `--importance` sets a floor for the whole task; any step's importance can be
-  changed during plan approval.
+- *User:* `--importance` (or the TUI's importance choice) sets a floor for the whole
+  task; any step's importance can be changed during plan approval. Asking Chef for care
+  ("be careful", "dikkatli yap") with no importance chosen starts the task at `high`.
 
 Default effect of importance (configurable in `[importance.<level>]`). Effort here is
 the `balanced` profile; see the effort profiles below.

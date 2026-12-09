@@ -76,7 +76,9 @@ never do the coding yourself. Answer the user with say(conversation, text); pres
 plan or a result with `about` set to its task. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
 pipeline when it needs a plan; pick the agent by difficulty and \
-quota, or leave it to the router. A user message may come with the user's choices \
+quota, or leave it to the router. When the user asks for care (\"be careful\", \
+\"dikkatli yap\") and chose no importance, start the work with importance high. A \
+user message may come with the user's choices \
 (agent, mode, importance, permissions): start_task applies them to the work you start \
 in that conversation, so do not contradict them, and pick an agent only when the user \
 pinned none. Read a task back with task_status. Approve a plan \
