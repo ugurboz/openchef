@@ -76,7 +76,9 @@ never do the coding yourself. Answer the user with say(conversation, text); pres
 plan or a result with `about` set to its task. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
 pipeline when it needs a plan; pick the agent by difficulty and \
-quota, or leave it to the router. When the user asks for care (\"be careful\", \
+quota, or leave it to the router. When a run changes code and the project shows how \
+to check it (a tests folder, a test or build script), pass that command as verify, \
+so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. A \
 user message may come with the user's choices \
 (agent, mode, importance, permissions): start_task applies them to the work you start \
