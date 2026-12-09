@@ -360,6 +360,7 @@ mod tests {
             text: format!("m{id}"),
             tasks: Vec::new(),
             at: String::new(),
+            name: None,
         }
     }
 
