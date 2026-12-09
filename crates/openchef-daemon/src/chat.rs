@@ -142,6 +142,16 @@ impl Chat {
         }
     }
 
+    /// Takes the stored `choices` of `conversation` unless the user chose since.
+    fn remember(&self, conversation: i64, choices: &ChatChoices) {
+        let Ok(choices) = Choices::from_wire(choices.clone()) else {
+            return; // a stored value from an older vocabulary: the next message sets it
+        };
+        if choices != Choices::default() {
+            let _ = self.chosen().entry(conversation).or_insert(choices);
+        }
+    }
+
     fn chosen(&self) -> MutexGuard<'_, HashMap<i64, Choices>> {
         self.choices.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -235,10 +245,17 @@ impl Hub {
     async fn send(&self, params: Value) -> Result<Value, RpcError> {
         let p: ChatSendParams = decode_required(params.clone())?;
         // Checked before anything is recorded: a bad choice leaves no message behind.
-        let choices = Choices::from_wire(decode(params)?)?;
-        let (conv, msg) = self
+        let wire: ChatChoices = decode(params)?;
+        let choices = Choices::from_wire(wire.clone())?;
+        let (mut conv, msg) = self
             .service
             .user_said(Path::new(&p.dir), p.conversation, &p.text)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        // A struct of optional strings always serializes.
+        conv.choices = serde_json::to_string(&wire).unwrap_or_else(|_| "{}".to_owned());
+        self.service
+            .conversation_chose(conv.id, &conv.choices)
             .await
             .map_err(|e| rpc_err(&e))?;
         let message = message_wire(&msg);
@@ -275,8 +292,11 @@ impl Hub {
             .conversation(p.id, p.limit.unwrap_or(DEFAULT_MESSAGES))
             .await
             .map_err(|e| rpc_err(&e))?;
+        let conversation = conversation_wire(&conv);
+        // After a daemon restart Chef's copy is empty: the stored choices fill it.
+        self.chat.remember(conv.id, &conversation.choices);
         Ok(ChatWire {
-            conversation: conversation_wire(&conv),
+            conversation,
             messages: messages.iter().map(message_wire).collect(),
         })
     }
@@ -387,6 +407,8 @@ fn conversation_wire(c: &ConversationRow) -> ConversationWire {
         title: c.title.clone(),
         created_at: rfc3339(c.created_at),
         updated_at: rfc3339(c.updated_at),
+        // A broken stored value only loses the choices, which the next message sets.
+        choices: serde_json::from_str(&c.choices).unwrap_or_default(),
     }
 }
 
