@@ -301,6 +301,30 @@ impl QuotaRouter {
         Ok(())
     }
 
+    /// Each runtime Chef may run on, in configured order, with its pool's quota, so the
+    /// quick panel can mark one out of quota (#383). A runtime that cannot be Chef now
+    /// says when it is back.
+    pub(crate) fn chef_runtimes(&self) -> Vec<openchef_api::ChefRuntimeWire> {
+        let mut out: Vec<openchef_api::ChefRuntimeWire> = Vec::new();
+        for a in &self.agents {
+            if out.iter().any(|c| c.runtime == a.runtime) {
+                continue;
+            }
+            let pick = self.chef_among(Some(&a.runtime));
+            let pool = pick.as_ref().map_or_else(|_| a.pool.clone(), |p| p.pool.clone());
+            let (health, free) = self.room(&pool);
+            out.push(openchef_api::ChefRuntimeWire {
+                runtime: a.runtime.clone(),
+                pool,
+                health: health.as_str().to_owned(),
+                used: (health != Health::Unknown).then(|| crate::settings::percent_u8(1.0 - free)),
+                ready: pick.is_ok(),
+                back_at: pick.err().and_then(|e| e.resume_at),
+            });
+        }
+        out
+    }
+
     /// [`Self::chef`] among the agents of `runtime`, or all of them.
     fn chef_among(&self, runtime: Option<&str>) -> Result<Agent, NoAgent> {
         let models = self.models();
@@ -1594,6 +1618,39 @@ mod tests {
         r.set_chef_runtime(None).unwrap();
         assert_eq!(r.chef_runtime(), None);
         assert!(r.set_chef_runtime(Some("gemini".into())).is_err());
+    }
+
+    /// #383: each runtime Chef may run on, with its pool's health and the share used; a
+    /// runtime whose pool is exhausted is not ready and says when it is back.
+    #[test]
+    fn chef_runtimes_mark_a_pool_out_of_quota() {
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.90, H4);
+        q.set("chatgpt", 1.0, H4);
+        let r = QuotaRouter::new(
+            &config(Strategy::Ordered),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        );
+        let all = r.chef_runtimes();
+        let of = |name: &str| {
+            all.iter()
+                .find(|c| c.runtime == name)
+                .unwrap_or_else(|| panic!("{name} missing from {all:?}"))
+        };
+        let claude = of("claude");
+        assert_eq!(claude.pool, "claude-max");
+        assert_eq!(claude.health, "red");
+        assert_eq!(claude.used, Some(90));
+        assert!(claude.ready);
+        assert_eq!(claude.back_at, None);
+        let codex = of("codex");
+        assert_eq!(codex.health, "exhausted");
+        assert!(!codex.ready);
+        assert_eq!(codex.back_at, Some(NOW + H4));
+        let runtimes: Vec<&str> = all.iter().map(|c| c.runtime.as_str()).collect();
+        let mut unique = runtimes.clone();
+        unique.dedup();
+        assert_eq!(runtimes, unique, "one entry per runtime");
     }
 
     /// R7.C1b: with Chef's pool at the reserve, a worker step goes to another pool (or

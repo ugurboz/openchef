@@ -43,6 +43,34 @@ pub struct ChefWire {
     /// chooses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<String>,
+    /// Each runtime Chef may run on, with its pool's quota, so the quick panel can mark
+    /// one that cannot work now (`chef/status` and `chef/set` only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtimes: Vec<ChefRuntimeWire>,
+}
+
+/// A runtime Chef may run on and how much of its pool is left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChefRuntimeWire {
+    /// `claude`, `codex`, `agy`.
+    pub runtime: String,
+    /// The pool it would work on.
+    pub pool: String,
+    /// The pool's health: `green`, `yellow`, `red`, `exhausted` or `unknown`.
+    pub health: String,
+    /// The share of the tightest window used, 0–100; absent while nothing is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<u8>,
+    /// Whether it can be Chef now.
+    pub ready: bool,
+    /// When it can be Chef again, while it cannot and the reset is known.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub back_at: Option<time::OffsetDateTime>,
 }
 
 impl Client {
