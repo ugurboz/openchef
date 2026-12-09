@@ -68,13 +68,16 @@ impl Default for Limits {
 /// itself. A deferred turn's session also gets the request the user approved (R7.2):
 /// the approver allows exactly that request without asking, and decides every other
 /// one as usual. It comes as the queued [`openchef_store::Resume`], which keeps the
-/// request as recorded, input included (#130).
+/// request as recorded, input included (#130). An implementer of a plan the user
+/// approved on screen also gets its step's verification command (#398): the user saw it
+/// in the plan box, so the agent may run exactly that without asking.
 pub type SpecFor = Arc<
     dyn Fn(
             &Task,
             &Agent,
             openchef_core::AttemptRole,
             Option<&openchef_store::Resume>,
+            Option<&str>,
         ) -> Result<SessionSpec, String>
         + Send
         + Sync,
