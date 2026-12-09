@@ -392,6 +392,7 @@ async fn an_empty_pool_hands_chef_to_its_successor() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     r.chef.said(said("hello")).await;
     r.until("first turn", |s| s.turns == 1).await;
@@ -428,6 +429,7 @@ async fn failing_turns_back_off() {
             folder: "/p".into(),
             text: "hi".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
@@ -451,6 +453,7 @@ async fn the_ladder_lowers_effort_then_model_and_comes_back() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     let agent_after = async |text: &str, turns: u32| {
         r.chef.said(say(text)).await;
@@ -507,6 +510,7 @@ async fn with_no_agent_left_chef_waits_and_says_so() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     r.chef.said(said("hello")).await;
     r.until("first turn", |s| s.turns == 1).await;
@@ -542,6 +546,7 @@ async fn a_failed_turn_keeps_the_users_message() {
             folder: "/p/app".into(),
             text: "fix the login".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     r.until("answered after the failure", |s| {
@@ -587,6 +592,7 @@ async fn chefs_own_turns_reach_quota_tracking() {
         folder: "/p".into(),
         text: text.into(),
         choices: crate::chat::Choices::default(),
+        name: None,
     };
     r.chef.said(said("hi")).await;
     r.until("first turn", |s| s.turns == 1).await;
@@ -624,6 +630,7 @@ async fn a_user_message_starts_a_turn_and_comes_first() {
             folder: "/p/app".into(),
             text: "add a dark mode".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     r.until("the message handled", |s| {
@@ -634,7 +641,9 @@ async fn a_user_message_starts_a_turn_and_comes_first() {
     let turn = sent.iter().find(|t| t.contains("add a dark mode")).unwrap();
     let (before, _) = turn.split_once("DIGEST").unwrap();
     assert!(
-        before.contains("--- conversation 3 (/p/app)\nadd a dark mode"),
+        before.contains(
+            "--- conversation 3 (/p/app)\n[this conversation has no name yet: pass name with your say]\nadd a dark mode"
+        ),
         "the message comes before the digest: {turn}"
     );
     let whys = r.whys.lock().unwrap().clone();
@@ -793,6 +802,44 @@ async fn chef_returns_home_with_its_summary() {
     r.chef.stop().await;
 }
 
+/// `chef/set`: the user's choice takes effect at Chef's next turn, without waiting
+/// for the next periodic check of where Chef should work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recheck_moves_chef_at_its_next_turn() {
+    let r = rig(Settings {
+        recheck: Duration::from_secs(3600),
+        ..settings(60, 60)
+    });
+    r.fake.push([
+        Turn::completed("first"),
+        Turn::completed("second"),
+        Turn::completed("third"),
+        Turn::completed("SUMMARY: nothing waits"),
+        Turn::completed("on codex now"),
+    ]);
+    for (turns, kind) in [(1, EventKind::StepStarted), (2, EventKind::StepFinished)] {
+        r.publish(kind, None);
+        r.until("on chef", |s| s.turns == turns && s.state == "idle")
+            .await;
+    }
+
+    *r.agent.lock().unwrap() = chef_agent("gpt", "chatgpt");
+    r.publish(EventKind::StepStarted, None);
+    let s = r
+        .until("third", |s| s.turns == 3 && s.state == "idle")
+        .await;
+    assert_eq!(s.agent.unwrap().name, "chef", "no check before the hour");
+
+    r.chef.recheck().await;
+    r.publish(EventKind::StepFinished, None);
+    let s = r
+        .until("moved", |s| s.turns == 4 && s.state == "idle")
+        .await;
+    assert_eq!(s.agent.unwrap().name, "gpt");
+    assert_eq!(s.note.as_deref(), Some("on codex now"));
+    r.chef.stop().await;
+}
+
 /// A digest names its triggers and each task's step, time and last tools; never raw
 /// output.
 #[test]
@@ -882,6 +929,146 @@ fn task_view_names_the_plan_approver_and_the_merge() {
     assert_eq!(by(&d), serde_json::Value::Null, "not approved yet");
     let view = super::task_view(&d, &[], Some("main"), now);
     assert_eq!(view["merged_into"], "main");
+    assert_eq!(
+        view["unchecked_steps"],
+        serde_json::json!([]),
+        "still running"
+    );
+    d.steps[0].status = openchef_core::StepStatus::Verified;
+    let view = super::task_view(&d, &[], None, now);
+    assert_eq!(
+        view["unchecked_steps"],
+        serde_json::json!([1]),
+        "done, nothing checked it"
+    );
+    d.steps[0].verify = Some("make test".into());
+    let view = super::task_view(&d, &[], None, now);
+    assert_eq!(
+        view["unchecked_steps"],
+        serde_json::json!([]),
+        "its command checked it"
+    );
+    // Live test 2026-12-08: a deferred request shows on its own task only.
+    let away = |task: &openchef_core::TaskId| openchef_core::Approval {
+        id: 9,
+        task_id: task.clone(),
+        agent: "opus".into(),
+        kind: openchef_core::ApprovalKind::Command,
+        status: openchef_core::ApprovalStatus::Deferred,
+        tool: Some("Bash".into()),
+        summary: "Bash: curl -sS https://example.com".into(),
+        options: Vec::new(),
+        answer: None,
+        decided_by: None,
+        chef: false,
+        resumed: false,
+        created_at: now,
+        expires_at: now,
+        decided_at: Some(now),
+        held_until: None,
+    };
+    let mut view = super::task_view(&d, &[], None, now);
+    super::add_deferred(
+        &mut view,
+        &[away(&openchef_core::TaskId::generate().unwrap())],
+    );
+    assert!(view.get("deferred_requests").is_none(), "{view}");
+    super::add_deferred(&mut view, &[away(&d.task.id)]);
+    assert_eq!(
+        view["deferred_requests"],
+        serde_json::json!(["9 command: Bash: curl -sS https://example.com"])
+    );
+}
+
+/// Live test 2026-12-08: Chef reads what each step's agent said, cut to the given
+/// length; steps without an answer are left out, and no answer adds no field.
+#[test]
+fn add_answers_carries_each_steps_final_answer() {
+    use openchef_engine::service::{Report, StepAnswer, StepLine};
+    let step = |index: u32, answer: Option<&str>| StepLine {
+        index,
+        title: format!("s{index}"),
+        status: openchef_core::StepStatus::Verified,
+        verify: None,
+        verification: None,
+        commit: None,
+        answer: answer.map(|t| StepAnswer {
+            agent: "opus".into(),
+            text: t.into(),
+        }),
+    };
+    let mut report: Report = serde_json::from_value(serde_json::json!({
+        "task": "kcgb9d2tv7",
+        "title": "t",
+        "status": "done",
+    }))
+    .unwrap();
+    let mut view = serde_json::json!({ "task": "kcgb9d2tv7" });
+    super::add_answers(&mut view, &report, 10);
+    assert!(view.get("agent_said").is_none(), "{view}");
+    report.steps = vec![step(1, None), step(2, Some("the write did not work"))];
+    super::add_answers(&mut view, &report, 10);
+    assert_eq!(
+        view["agent_said"],
+        serde_json::json!([{ "step": 2, "agent": "opus", "text": "the write…" }])
+    );
+}
+
+/// Live test 2026-12-08: after a task ends, `task_status` shows Chef what the step's
+/// agent said, so Chef can relay the answer the user asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn task_status_shows_what_the_agent_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (s, fake) = service(dir.path()).await;
+    fake.push([Turn::completed(
+        "The write outside the workspace did not work.",
+    )]);
+    let task = s
+        .run(openchef_engine::service::RunRequest {
+            prompt: "try a write outside".into(),
+            dir: folder,
+            ..openchef_engine::service::RunRequest::default()
+        })
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if s.get(&task.id).await.unwrap().task.status == openchef_core::TaskStatus::Done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let hands = super::Hands {
+        chef: rig(settings(60, 60)).chef.clone(),
+        service: Arc::new(std::sync::OnceLock::from(s.clone())),
+        notify: None,
+        agents: vec!["opus".into()],
+        chat: None,
+        config_file: None,
+        away: None,
+    };
+    let out = hands
+        .act(
+            "task_status",
+            serde_json::json!({ "task": task.id.as_str() }),
+        )
+        .await;
+    assert!(!out.refused, "{out:?}");
+    let view: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(
+        view["changed_nothing"], true,
+        "a folder task that only looked: {view}"
+    );
+    assert_eq!(
+        view["agent_said"],
+        serde_json::json!([{
+            "step": 1,
+            "agent": "opus",
+            "text": "The write outside the workspace did not work."
+        }])
+    );
 }
 
 /// A service over a fake agent whose turns hang, so a task stays running.
@@ -908,7 +1095,7 @@ pub(crate) async fn service(
         cooldown: None,
     });
     let spec_dir = dir.to_path_buf();
-    let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _, _| {
+    let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _, _, _| {
         Ok(SessionSpec {
             dir: spec_dir.clone(),
             model: None,
@@ -979,6 +1166,7 @@ impl Desk {
             agents: vec!["opus".into(), "gpt".into()],
             chat: Some(crate::chat::Chat::new(s.clone())),
             config_file: None,
+            away: None,
         };
         Self {
             dir,
@@ -1645,6 +1833,42 @@ async fn chef_starts_work_with_the_users_choices() {
     assert!(!planned.refused, "{planned:?}");
     let t = d.s.get(&started_id(&planned.text)).await.unwrap().task;
     assert_eq!(t.mode, Mode::Team, "a pipeline takes the workspace mode");
+
+    d.close().await;
+}
+
+/// #400: Chef passes the project's test command with `start_task`; a run checks its
+/// one step with it, and without one the step has no check.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_gives_a_run_the_command_that_checks_it() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    // One folder per case: two tasks never share a plain folder.
+    for (folder, verify, want) in [
+        (
+            "a",
+            Some(" python3 -m unittest "),
+            Some("python3 -m unittest"),
+        ),
+        ("b", None, None),
+    ] {
+        let dir = d.dir.path().join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (conv, _) = send_choosing(
+            &d,
+            json!({"dir": dir.display().to_string(), "text": "fix the total"}),
+        )
+        .await;
+        let mut args = json!({"conversation": conv, "prompt": "fix the total",
+                              "kind": "run", "reason": "small"});
+        if let Some(v) = verify {
+            args["verify"] = json!(v);
+        }
+        let started = d.hands.act("start_task", args).await;
+        assert!(!started.refused, "{started:?}");
+        let detail = d.s.get(&started_id(&started.text)).await.unwrap();
+        assert_eq!(detail.steps[0].verify.as_deref(), want);
+    }
     d.close().await;
 }
 
@@ -1741,6 +1965,72 @@ async fn chef_starts_tasks_in_the_users_mode() {
 }
 
 /// R7.O2: `say` speaks in a conversation and links the task it is about;
+/// #422: Chef is told a new conversation has no name and names it with `say`; the
+/// message that names it carries the name to watchers, a later message's prompt has no
+/// reminder, and a bad name is refused without recording the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_names_a_conversation() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let dir = d.dir.path().join("cart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (conv, said) = send_choosing(
+        &d,
+        json!({"dir": dir.display().to_string(), "text": "add a discount"}),
+    )
+    .await;
+    assert!(super::user_messages(&[said]).contains("no name yet"));
+
+    let chat = d.hands.chat.as_ref().unwrap();
+    let named = chat
+        .chef_said(conv, "On it.", Vec::new(), Some("  Cart discount codes "))
+        .await
+        .unwrap();
+    assert_eq!(named.name.as_deref(), Some("Cart discount codes"));
+    let plain = chat
+        .chef_said(conv, "Done.", Vec::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(plain.name, None, "only the naming message carries it");
+
+    let by_tool = d
+        .hands
+        .act(
+            "say",
+            json!({"conversation": conv, "text": "Shipping too.", "name": "Cart discounts and shipping"}),
+        )
+        .await;
+    assert!(!by_tool.refused, "{by_tool:?}");
+    let (row, messages) = d.s.conversation(conv, 10).await.unwrap();
+    assert_eq!(row.name.as_deref(), Some("Cart discounts and shipping"));
+    let count = messages.len();
+
+    for bad in ["", "two\nlines", &"x".repeat(61)] {
+        let r = d
+            .hands
+            .act(
+                "say",
+                json!({"conversation": conv, "text": "hi", "name": bad}),
+            )
+            .await;
+        assert!(r.refused, "{bad:?}");
+    }
+    assert_eq!(
+        d.s.conversation(conv, 10).await.unwrap().1.len(),
+        count,
+        "a refused name records no message"
+    );
+
+    let (_, said) = send_choosing(
+        &d,
+        json!({"dir": dir.display().to_string(), "conversation": conv, "text": "thanks"}),
+    )
+    .await;
+    assert_eq!(said.name.as_deref(), Some("Cart discounts and shipping"));
+    assert!(!super::user_messages(&[said]).contains("no name yet"));
+    d.close().await;
+}
+
 /// `start_task` starts work in the conversation's project; `task_status` reads a
 /// task back; bad calls are refused with the reason.
 #[tokio::test(flavor = "multi_thread")]
@@ -1896,6 +2186,7 @@ async fn a_failed_turn_does_not_run_its_tools_again() {
             folder: other.display().to_string(),
             text: "tidy up".into(),
             choices: crate::chat::Choices::default(),
+            name: None,
         })
         .await;
     let start = |reason: &str| json!({"conversation": conv.id, "prompt": "tidy up", "kind": "run", "reason": reason});
@@ -1931,7 +2222,9 @@ async fn a_failed_turn_does_not_run_its_tools_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_task_tools_are_checked() {
     use serde_json::json;
-    let d = Desk::open().await;
+    let mut d = Desk::open().await;
+    // D-079: Chef moves the user's task to another agent only while the user is away.
+    d.hands.away = Some(away_on());
     let task = d.task.id.to_string();
     let bad_plan = d
         .hands
@@ -2036,7 +2329,9 @@ async fn chef_task_tools_are_checked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn reassign_takes_an_agent_or_a_runtime() {
     use serde_json::json;
-    let d = Desk::open().await;
+    let mut d = Desk::open().await;
+    // D-079: Chef moves the user's task to another agent only while the user is away.
+    d.hands.away = Some(away_on());
     let task = d.task.id.to_string();
     let attempt = d.running_attempt().await;
     let refusals = [
@@ -2259,4 +2554,104 @@ effort = \"high\"",
     assert!(later.live.is_empty(), "{later:?}");
     assert_eq!(later.restart, ["agents.opus.effort"]);
     r.chef.stop().await;
+}
+
+/// Live test 2026-12-08: a long line ends at a word with `…`, never mid-word; more lines
+/// are marked too, and a short single line stays as it is.
+#[test]
+fn short_cuts_at_a_word_and_marks_the_cut() {
+    assert_eq!(super::view::short("pytest -q", 60), "pytest -q");
+    assert_eq!(super::view::short("ls\npwd", 60), "ls…");
+    assert_eq!(
+        super::view::short("python3 -m unittest discover tests", 20),
+        "python3 -m unittest…"
+    );
+    let cut = super::view::short(&"word ".repeat(40), 120);
+    assert!(
+        cut.ends_with("word…") && cut.chars().count() <= 120,
+        "{cut}"
+    );
+    assert_eq!(super::view::short("abcdefghij", 5), "abcd…");
+}
+
+/// D-079: Chef asks before moving the user's own task to another agent; once the user
+/// is away it may (an agent out of quota would leave the task idle all night).
+#[tokio::test(flavor = "multi_thread")]
+async fn reassign_of_the_users_task_needs_them_unless_away() {
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let task = d.task.id.to_string();
+    let attempt = d.running_attempt().await;
+    let args = json!({"task": task, "attempt": attempt, "agent": "opus", "reason": "stuck"});
+    let asked = d.hands.act("reassign", args.clone()).await;
+    assert!(
+        asked.refused && asked.text.contains("the user's task"),
+        "{asked:?}"
+    );
+    d.hands.away = Some(away_on());
+    let moved = d.hands.act("reassign", args).await;
+    assert!(!moved.refused, "{moved:?}");
+}
+
+/// D-079: only the user's own newest message, said after the switch last changed,
+/// moves the away switch; while away Chef approves the user's plans without a yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_away_takes_only_the_users_newest_message() {
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let away = Arc::new(crate::away::Away::in_memory(
+        crate::away::AwayState::default(),
+    ));
+    d.hands.away = Some(Arc::clone(&away));
+    let folder = d.s.get(&d.task.id).await.unwrap().task.repo_root.clone();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (conv, leaving) = d.s.user_said(&folder, None, "ben gidiyorum").await.unwrap();
+    let chef_line = d.s.chef_said(conv.id, "ok", Vec::new()).await.unwrap();
+    let set = |consent: i64, on: bool| json!({"on": on, "consent": consent, "reason": "the user said so"});
+
+    let not_user = d.hands.act("set_away", set(chef_line.id, true)).await;
+    assert!(
+        not_user.refused && not_user.text.contains("not the user's"),
+        "{not_user:?}"
+    );
+    let on = d.hands.act("set_away", set(leaving.id, true)).await;
+    assert!(!on.refused && away.is_on(), "{on:?}");
+    assert!(away.state().sandbox, "the sandbox by default");
+
+    // The user turned it off elsewhere; the old message cannot turn it on again.
+    away.set(crate::away::AwayState::default()).unwrap();
+    let again = d.hands.act("set_away", set(leaving.id, true)).await;
+    assert!(again.refused && !away.is_on(), "{again:?}");
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (_, older) =
+        d.s.user_said(&folder, Some(conv.id), "gidiyorum, sanallaştırma açma")
+            .await
+            .unwrap();
+    let (_, newest) = d.s.user_said(&folder, Some(conv.id), "hadi").await.unwrap();
+    let stale = d.hands.act("set_away", set(older.id, true)).await;
+    assert!(stale.refused && stale.text.contains("newest"), "{stale:?}");
+    let no_box = d
+        .hands
+        .act(
+            "set_away",
+            json!({"on": true, "sandbox": false, "consent": newest.id, "reason": "no sandbox"}),
+        )
+        .await;
+    assert!(!no_box.refused, "{no_box:?}");
+    assert_eq!(
+        away.state(),
+        crate::away::AwayState {
+            on: true,
+            sandbox: false
+        }
+    );
+}
+
+/// An away switch that is on, with the sandbox (D-079).
+fn away_on() -> Arc<crate::away::Away> {
+    Arc::new(crate::away::Away::in_memory(crate::away::AwayState {
+        on: true,
+        sandbox: true,
+    }))
 }

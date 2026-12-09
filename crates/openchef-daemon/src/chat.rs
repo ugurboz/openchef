@@ -43,6 +43,8 @@ pub struct Said {
     pub text: String,
     /// The user's choices it came with.
     pub choices: Choices,
+    /// The conversation's name (#422); `None` until Chef names it.
+    pub name: Option<String>,
 }
 
 /// The user's choices for the work Chef starts in a conversation (#147, D-070), as
@@ -142,6 +144,16 @@ impl Chat {
         }
     }
 
+    /// Takes the stored `choices` of `conversation` unless the user chose since.
+    fn remember(&self, conversation: i64, choices: &ChatChoices) {
+        let Ok(choices) = Choices::from_wire(choices.clone()) else {
+            return; // a stored value from an older vocabulary: the next message sets it
+        };
+        if choices != Choices::default() {
+            let _ = self.chosen().entry(conversation).or_insert(choices);
+        }
+    }
+
     fn chosen(&self) -> MutexGuard<'_, HashMap<i64, Choices>> {
         self.choices.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -156,9 +168,18 @@ impl Chat {
         conversation: i64,
         text: &str,
         tasks: Vec<String>,
+        name: Option<&str>,
     ) -> Result<MessageWire, openchef_engine::service::Error> {
+        // Named before the message, so a refused name records nothing.
+        let name = match name {
+            Some(n) => Some(self.service.name_conversation(conversation, n).await?),
+            None => None,
+        };
         let msg = self.service.chef_said(conversation, text, tasks).await?;
-        let message = message_wire(&msg);
+        let message = MessageWire {
+            name,
+            ..message_wire(&msg)
+        };
         self.publish(&message);
         Ok(message)
     }
@@ -235,10 +256,17 @@ impl Hub {
     async fn send(&self, params: Value) -> Result<Value, RpcError> {
         let p: ChatSendParams = decode_required(params.clone())?;
         // Checked before anything is recorded: a bad choice leaves no message behind.
-        let choices = Choices::from_wire(decode(params)?)?;
-        let (conv, msg) = self
+        let wire: ChatChoices = decode(params)?;
+        let choices = Choices::from_wire(wire.clone())?;
+        let (mut conv, msg) = self
             .service
             .user_said(Path::new(&p.dir), p.conversation, &p.text)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        // A struct of optional strings always serializes.
+        conv.choices = serde_json::to_string(&wire).unwrap_or_else(|_| "{}".to_owned());
+        self.service
+            .conversation_chose(conv.id, &conv.choices)
             .await
             .map_err(|e| rpc_err(&e))?;
         let message = message_wire(&msg);
@@ -249,6 +277,7 @@ impl Hub {
             folder: conv.folder.display().to_string(),
             text: msg.text.clone(),
             choices,
+            name: conv.name.clone(),
         })
         .await;
         encode(&ChatSent {
@@ -275,8 +304,11 @@ impl Hub {
             .conversation(p.id, p.limit.unwrap_or(DEFAULT_MESSAGES))
             .await
             .map_err(|e| rpc_err(&e))?;
+        let conversation = conversation_wire(&conv);
+        // After a daemon restart Chef's copy is empty: the stored choices fill it.
+        self.chat.remember(conv.id, &conversation.choices);
         Ok(ChatWire {
-            conversation: conversation_wire(&conv),
+            conversation,
             messages: messages.iter().map(message_wire).collect(),
         })
     }
@@ -385,8 +417,16 @@ fn conversation_wire(c: &ConversationRow) -> ConversationWire {
         id: c.id,
         folder: c.folder.display().to_string(),
         title: c.title.clone(),
+        // The project's own name: a repository's top folder, or the folder (#422).
+        project: c
+            .folder
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        name: c.name.clone(),
         created_at: rfc3339(c.created_at),
         updated_at: rfc3339(c.updated_at),
+        // A broken stored value only loses the choices, which the next message sets.
+        choices: serde_json::from_str(&c.choices).unwrap_or_default(),
     }
 }
 
@@ -398,6 +438,7 @@ fn message_wire(m: &MessageRow) -> MessageWire {
         text: m.text.clone(),
         tasks: m.tasks.clone(),
         at: rfc3339(m.at),
+        name: None,
     }
 }
 
@@ -415,6 +456,25 @@ pub(crate) mod tests {
 
     use super::{Chat, Hub};
     use crate::Conn;
+
+    /// #422: the wire names the project by its folder and carries Chef's name.
+    #[test]
+    fn a_conversation_names_its_project() {
+        let at = time::OffsetDateTime::UNIX_EPOCH;
+        let row = openchef_store::ConversationRow {
+            id: 1,
+            folder: std::path::PathBuf::from("/work/ocw-repo"),
+            title: "add a discount code".into(),
+            created_at: at,
+            updated_at: at,
+            choices: "{}".into(),
+            name: Some("Cart discount codes".into()),
+        };
+        let w = super::conversation_wire(&row);
+        assert_eq!(w.project, "ocw-repo");
+        assert_eq!(w.name.as_deref(), Some("Cart discount codes"));
+        assert_eq!(w.title, "add a discount code");
+    }
 
     /// Captures the lines the daemon sends to the client.
     struct Capture(mpsc::UnboundedSender<Value>);
@@ -451,6 +511,7 @@ pub(crate) mod tests {
             text: format!("line {id}"),
             tasks: Vec::new(),
             at: String::new(),
+            name: None,
         }
     }
 

@@ -6,98 +6,177 @@ How to use OpenChef day to day. The design behind each feature is in
 
 ## A first task, from request to merged result
 
-One real run, start to finish, on a tiny Python repository (`cart.py` with a
-`subtotal()` function). It was recorded with only Claude configured, so the planner ran
-on `haiku` and the step on `opus`; with more providers the same flow adds a review by a
-different provider. The output below is trimmed but not edited.
+Two real requests, start to finish, on a tiny Python repository (`cart.py` with a
+`subtotal()` function and one test). They were recorded in the TUI on 2026-12-09 with
+Claude Code, Codex and Antigravity configured; Chef ran on `opus`. The output below is
+trimmed but not edited.
 
-### 1. Ask for the change
+### 1. Ask Chef
 
-From inside the repository:
-
-```sh
-openchef pipeline "add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused"
-```
-
-A planner agent reads the repository (it cannot change anything) and proposes a plan.
-The task then waits for you:
+Run `openchef` inside the repository and tell Chef what you want:
 
 ```text
-task j63sknx5p3 on branch openchef/j63sknx5p3
-◆ planning
-  agent haiku
-  ● Glob  **/*
-  ● Read  …/cart.py
-⏸ plan ready: Add SAVE10 discount code to the cart (1 step)
-  1. Add discount code validation and 10% SAVE10 discount to cart.py  [high]
-     verify: python3 -m unittest discover -s tests -t .
-     files: cart.py, tests/test_cart.py
-approve: openchef plan approve j63sknx5p3   edit: openchef plan edit j63sknx5p3   reject: openchef plan reject j63sknx5p3
+add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused
+```
+
+Chef decides how to run it. A small, clear change like this one becomes a single-step
+task; a larger one, or one you ask to see first, gets a plan (step 2). Chef says what it
+started:
+
+```text
+chef › I started this as a single-step task (eh1zc7rfar). It will add the SAVE10 code, which
+       takes 10% off the subtotal, refuse any unknown code with an error, and add tests for
+       both cases plus a cart with no code. I'll tell you when it's done.
+       ↳ task eh1zc7rfar
+```
+
+The step runs in its own git worktree on the task's branch, so your checkout is not
+touched. When the agent wants to do something your rules do not allow yet, a box asks
+you, the same way Claude Code does:
+
+```text
+┌ request 1 ───────────────────────────────────────────────────────────┐
+│ Bash command · opus · task eh1zc7rfar                                │
+│                                                                      │
+│   python3 -m unittest -v                                             │
+│                                                                      │
+│ Do you want to proceed?                                              │
+│ ❯ 1. Yes                                                             │
+│   2. Yes, and don't ask again for python3 commands in this project   │
+│   3. No, and tell opus what to do differently (esc)                  │
+│   4. Yes, and never ask again (any project)                          │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+When the work is done, Chef tells you what changed and how sure it is:
+
+```text
+chef › The discount code is done and merged into your branch as commit 061a42f8c3a3.
+       - cart.py has a new total(items, code=None) function. SAVE10 takes 10% off the
+       subtotal, and an unknown code raises ValueError("Unknown discount code: ..."). With no
+       code, the total is the subtotal.
+       - tests/test_cart.py has 3 new tests: no code, SAVE10 (8.0 becomes 7.2) and an unknown
+       code.
+       The agent reports that all 4 tests pass, but OpenChef did not run a check on this
+       step, so that result is only the agent's word.
+```
+
+The last line matters: a single-step task with no `verify` command is only as good as
+the agent's report. Steps from a plan always carry one (step 2).
+
+### 2. Ask for a plan first
+
+Say so when you want to see the plan before any work starts:
+
+```text
+add shipping: orders with a subtotal of 50 or more ship free, smaller ones pay 4.99.
+Plan it first and show me the plan before any work starts.
+```
+
+A planner agent reads the repository (it cannot change anything) and proposes the
+steps; an agent of another provider critiques the plan before you see it (the plan
+council). Chef states the assumptions it made, so you can correct them:
+
+```text
+chef › I started planning the shipping change as task 7yerregphb. No work will start until
+       you've seen the plan and agreed to it.
+       I've assumed the 50 threshold uses the subtotal before any discount code, and that the
+       4.99 shipping is added after the discount. Tell me if you want it the other way.
+```
+
+The plan then opens in a box: `1` approves, `2` rejects, `3` opens it in your editor,
+`esc` keeps it for later (`/approvals` brings it back).
+
+```text
+┌ plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later ──────────────┐
+│ Add shipping to the cart (cart.py): orders with a subtotal of 50 or mor…   │
+│                                                                            │
+│ 1. Add shipping charge to total() with tests  [high]                       │
+│    files   cart.py, tests/test_cart.py                                     │
+│    verify  python3 -m unittest discover -s tests -t . -v                   │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 Each step names the files it may change and the command that proves it. The planner
 marked this step `high` because it handles money, so only a frontier-tier agent may take
 it; OpenChef never quietly gives it to a weaker one.
 
-### 2. Read and approve the plan
-
-`openchef plan j63sknx5p3` shows the plan again; `--json` adds each step's full prompt.
-Change it in your editor with `openchef plan edit j63sknx5p3`, or approve it:
-
-```sh
-openchef plan approve j63sknx5p3
-```
-
-In the TUI the plan opens in a box instead: `1` approves, `2` rejects, `3` edits.
-
 ### 3. The work
 
-The step runs in its own git worktree on the task's branch, so your checkout is not
-touched. Follow it with `openchef logs j63sknx5p3 -f`, or open the task in the TUI:
+Open the task in the TUI (`tab`, then `enter`) or follow it with
+`openchef logs 7yerregphb -f`:
 
 ```text
-▸ Step 1: Add discount code validation and 10% SAVE10 discount to cart.py
+◆ planning
+◉ chef start_task: for conversation 1: User asked for a plan to review before any work starts.
   agent opus
   ● Read  …/cart.py
+  ● Read  …/tests/test_cart.py
+  ◇ plan critique by gpt (round 1)
+  ◇ plan council: no blockers or majors
+⏸ plan ready: Add shipping to cart total (1 step)
+◆ running (plan approved by the user)
+▸ Step 1: Add shipping charge to total() with tests
+  agent opus
   ● Write  …/cart.py
   ● Write  …/tests/test_cart.py
-  ● Bash  python3 -m unittest discover -s tests -t . 2>&1; echo "exit=$?"
-  ▶ verify  python3 -m unittest discover -s tests -t .
-  ✓ verification passed in 63ms
-  ✓ step 1 done (17574b58b8d4)
+  ● Bash  python3 -m unittest discover -s tests -t . -v
+  ? #2 opus Bash: python3 -m unittest discover -s tests -t . -v
+  · #2 allowed
+  ▶ verify  python3 -m unittest discover -s tests -t . -v
+  ✓ verification passed in 54ms
+  ◇ review by gpt (round 1)
+  ◇ review: no blockers or majors
+  ✓ step 1 done (452028e3b5d2)
 ◆ reviewing
-  ✓ verification passed in 70ms
+  ▶ verify  python3 -m unittest discover -s tests -t . -v
+  ✓ verification passed in 57ms
+◇ integration audit by gpt
+◇ integration audit: no blockers (0 reported for the report)
 ✔ done
 ```
 
 OpenChef runs the step's `verify` command itself after the agent says it is done; a step
-counts as done only when it passes. Then the branch is checked as a whole.
+counts as done only when it passes. An agent of a different provider reviews the step,
+and the branch is checked and audited as a whole at the end.
 
 ### 4. The result
 
 With the default `[chef] merge = "auto"`, Chef merges finished, verified work into your
-branch by itself and says so in the task's events:
+branch by itself, then tells you:
 
 ```text
-◉ chef merge_task: Step 1 verified and task done; merging the SAVE10 discount work as requested.; merge = auto; merged at 17574b58b8d4
+chef › Shipping is done and merged into your branch as commit c692b4d2b7bf. OpenChef ran the
+       step's check and it passed, and GPT's review and audit found no problems.
+       - Changed behaviour: total() now always includes shipping, so a cart below 50 with no
+       code now totals the subtotal plus 4.99.
 ```
 
 ```console
 $ git log --oneline
-17574b5 Add discount code validation and 10% SAVE10 discount to cart.py
-d67d109 init
+c692b4d Add shipping to the cart (cart.py): orders with a subtotal of 50 or mor…
+061a42f Add discount code support to the cart: code SAVE10 takes 10% off the su…
+193392a cart with subtotal
 ```
 
+Your branch gets clean commits, never one per step: one commit named after the task, or
+for a large task the few commits Chef chose, each saying what it does. A task that only
+looked or answered changes no file and has nothing to merge; Chef passes on what it found
+(ask it to run `git log --oneline -3` and it quotes the lines).
+
 Set `[chef] merge = "ask"` in `config.toml` to have Chef wait for you, then bring the
-branch in yourself with `openchef merge j63sknx5p3`. `openchef report j63sknx5p3` sums
+branch in yourself with `openchef merge 7yerregphb`. `openchef report 7yerregphb` sums
 up what the task did: its steps, verifications, failovers and anything still waiting for
 you.
 
-## Unattended mode: let a pipeline finish while you are away
+## Away: let the work finish while you are gone
 
-Start a pipeline, approve its plan, and leave (or leave the machine on overnight).
-OpenChef finishes the task without waiting for you; when you come back, a report says
-what happened and what still needs you (§21).
+Tell Chef you are leaving ("I'm off for the night", "ben gidiyorum"), type `/away` in
+the TUI, or run `openchef away on`. Chef approves the plans of the tasks you gave it and
+starts nothing new on its own; OpenChef finishes the work without waiting for you, and
+when you come back a report says what happened and what still needs you (§21). The
+first message you send afterwards asks whether to turn away off; it never turns off by
+itself, since you may only be glancing.
 
 ### Set up once
 
@@ -106,23 +185,14 @@ what happened and what still needs you (§21).
 sandbox works on this machine and what can still put it to sleep (a closed lid on
 battery, the sleep button).
 
-### Start
+### The sandbox while away
 
-```sh
-openchef pipeline --unattended --sandbox --yes "add a cache for the report endpoint"
-```
-
-- `--unattended`: after the plan is approved nothing waits for you.
-- `--sandbox`: the agents and every verification command run confined by the
-  operating system (Seatbelt on macOS, Landlock on Linux, an AppContainer on Windows):
-  they can write only in the task's worktree and cannot read your private files
-  (`~/.ssh`, `~/.aws`, browser profiles, other repositories). The network stays open.
-  Without `--sandbox`, OpenChef prints a one-line hint and runs the task anyway; with
-  `--permission-mode bypassPermissions` it refuses, since nothing else would bound it.
-- `--yes`: the plan runs as soon as it is valid. Without it, approve the plan with
-  `openchef plan approve <task>` before you leave; the planner may still ask you
-  questions until then.
-- Add `--mode team` to run independent steps side by side.
+While away, new tasks start in the OS sandbox (Seatbelt on macOS, Landlock on Linux, an
+AppContainer on Windows): the agents and every verification command can write only in
+the task's worktree and cannot read your private files (`~/.ssh`, `~/.aws`, browser
+profiles, other repositories). The network stays open. Say "no sandbox" to Chef, use
+`/away nosandbox`, or run `openchef away on --no-sandbox` to keep new tasks on the host.
+Tasks that were already running keep how they started.
 
 ### What OpenChef decides while you are away
 
@@ -130,6 +200,7 @@ openchef pipeline --unattended --sandbox --yes "add a cache for the report endpo
 |---|---|
 | Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
 | Network (`curl`, web fetches), package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
+| A command that names a file outside the workspace (`cat ~/notes.txt`, `cp out.txt ~/`) | **Deferred** on your machine; **allowed** in the sandbox, which itself refuses what the task may not touch |
 | File edits outside the workspace; `git push` and other changes to git history | **Refused**: OpenChef's built-in protections, away or not |
 | Asks you a question | Answered at once: you are away, make the most reasonable assumption and say which |
 

@@ -1,12 +1,10 @@
-//! Pipelines and their plans (§7.5, D-037): `task/pipeline` and `plan/*`.
+//! Pipelines' plans (§7.5, D-037): `plan/*`.
 
 use openchef_engine::plan::Plan;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, RunParams, TaskParams, TaskWire};
+use crate::{Client, Error, TaskParams, TaskWire};
 
-/// Starts a pipeline task: plan, approve, implement.
-pub const METHOD_TASK_PIPELINE: &str = "task/pipeline";
 /// A pipeline's plan.
 pub const METHOD_PLAN_GET: &str = "plan/get";
 /// Approves a plan.
@@ -15,17 +13,6 @@ pub const METHOD_PLAN_APPROVE: &str = "plan/approve";
 pub const METHOD_PLAN_REJECT: &str = "plan/reject";
 /// Replaces a plan before approval.
 pub const METHOD_PLAN_EDIT: &str = "plan/edit";
-
-/// `task/pipeline`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PipelineParams {
-    /// The goal and options, as for `task/run`.
-    #[serde(flatten)]
-    pub run: RunParams,
-    /// Run a valid plan without waiting for approval.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub yes: bool,
-}
 
 /// `plan/reject`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,15 +46,6 @@ pub struct PlanResult {
 }
 
 impl Client {
-    /// Starts a pipeline task.
-    ///
-    /// # Errors
-    ///
-    /// When the call fails; a refusal carries [`crate::CODE_TASK_INVALID`].
-    pub async fn pipeline(&self, p: &PipelineParams) -> Result<TaskWire, Error> {
-        self.call(METHOD_TASK_PIPELINE, p).await
-    }
-
     /// A pipeline's plan.
     ///
     /// # Errors

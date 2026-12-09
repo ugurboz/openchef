@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
     ApprovalListParams, Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
-    PipelineParams, QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
+    QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
 };
 use openchef_engine::Event;
 use openchef_runtime::BoxFuture;
@@ -262,10 +262,14 @@ struct Inbox {
 /// A read that every tick makes again, so a skipped one loses nothing.
 const fn repeated(cmd: &Cmd) -> bool {
     match cmd {
-        Cmd::RefreshTasks | Cmd::RefreshApprovals | Cmd::Get(_) | Cmd::Quota | Cmd::Chef => true,
+        Cmd::RefreshTasks
+        | Cmd::RefreshApprovals
+        | Cmd::Get(_)
+        | Cmd::Quota
+        | Cmd::Chef
+        | Cmd::Away => true,
         Cmd::Watch(_)
         | Cmd::Unwatch(_)
-        | Cmd::Start { .. }
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
         | Cmd::Merge(_)
@@ -286,6 +290,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SetConfig(_)
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
+        | Cmd::SetAway(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
         | Cmd::FindProject { .. }
@@ -464,22 +469,6 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(()) => Msg::Tick,
             Err(e) => failed(&e),
         },
-        Cmd::Start { pipeline, params } => {
-            let started = if pipeline {
-                client
-                    .pipeline(&PipelineParams {
-                        run: params,
-                        yes: false,
-                    })
-                    .await
-            } else {
-                client.run(&params).await
-            };
-            match started {
-                Ok(t) => Msg::Started(Box::new(t)),
-                Err(e) => failed(&e),
-            }
-        }
         Cmd::Cancel(id) => match client.cancel(&id).await {
             Ok(t) => Msg::Acted(format!("task {} cancelled", t.id)),
             Err(e) => failed(&e),
@@ -574,6 +563,14 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(w) => Msg::SandboxCheck(Box::new(w)),
             Err(e) => failed(&e),
         },
+        Cmd::Away => match client.away().await {
+            Ok(w) => Msg::Away(w),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetAway(w) => match client.set_away(w).await {
+            Ok(w) => Msg::AwaySet(w),
+            Err(e) => failed(&e),
+        },
         Cmd::SetSandbox(on) => match set_sandbox(client, on).await {
             Ok(saved) => Msg::SandboxSet(saved),
             Err(e) => failed(&e),
@@ -646,6 +643,7 @@ fn merged(m: &MergeResult) -> String {
         "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
         "merge" => format!("merged {branch} ({commit})"),
         "in_place" => format!("task {} worked in its folder; nothing to merge", m.task.id),
+        "nothing" => format!("task {} changed no file; nothing to merge", m.task.id),
         _ => format!(
             "merging {branch} conflicts in {}; nothing was changed",
             m.conflicts.join(", ")

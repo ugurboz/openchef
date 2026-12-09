@@ -30,7 +30,13 @@ impl App {
         }
         if self.popup.is_some() {
             self.popup_key(k.code);
-            return Vec::new();
+            // A letter that closes the box is also typed, so `/quota` after `/chef` runs (#361).
+            let typed = matches!(k.code, KeyCode::Char(_))
+                && !ctrl
+                && !k.modifiers.contains(KeyModifiers::ALT);
+            if self.popup.is_some() || !typed {
+                return Vec::new();
+            }
         }
         if self.offer.is_some() {
             return self.offer_key(k.code);
@@ -41,6 +47,7 @@ impl App {
         }
         if ctrl && self.modal.is_none() {
             match k.code {
+                KeyCode::Char('s') => return self.open_quick(),
                 KeyCode::Char('t') => {
                     self.toggle_mode();
                     return Vec::new();

@@ -147,7 +147,7 @@ that should split, stray or empty files, stale task cards and docs that no longe
 the code, and a consolidated decision log. Output: one issue per finding, fixed before
 v1.0.0.
 
-Prepared early on branch `infra/dist-site` (D-076), merged at launch: cargo-dist with the
+Prepared early on branch `infra/dist-site` (D-083), merged at launch: cargo-dist with the
 Homebrew tap, musl fallback, attestations, SBOM, pinned actions and the CI gate before
 release builds; the Starlight site in `site/` with the generated CLI reference;
 SECURITY.md and issue forms. Remaining for R8: winget/Scoop and code signing, examples,

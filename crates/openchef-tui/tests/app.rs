@@ -66,6 +66,7 @@ fn connected() -> App {
             Cmd::RefreshApprovals,
             Cmd::Quota,
             Cmd::Chef,
+            Cmd::Away,
             Cmd::WatchApprovals(String::new())
         ],
         "D-068: the TUI shows its folder's requests"
@@ -191,6 +192,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::RefreshApprovals,
             Cmd::Quota,
             Cmd::Chef,
+            Cmd::Away,
             Cmd::WatchApprovals(String::new()),
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
@@ -363,10 +365,10 @@ fn agent_must_be_configured() {
     assert_eq!(app.options.agent, None);
 }
 
-/// R7.O4: plain text goes to Chef in the TUI's directory; `/run` starts a task with
-/// the options set by slash commands, and the started task opens.
+/// R7.O4: plain text goes to Chef in the TUI's directory, with the options set by
+/// slash commands (D-080: there is no `/run`; Chef starts the work).
 #[test]
-fn a_request_goes_to_chef_and_run_takes_the_options() {
+fn a_request_goes_to_chef_with_the_options() {
     let mut app = connected();
     app.cwd = "/work/repo".into();
     app.update(key(KeyCode::Char('/')));
@@ -389,47 +391,7 @@ fn a_request_goes_to_chef_and_run_takes_the_options() {
         }],
         "Chef gets the choices set so far (#147)"
     );
-    let cmds = typed(&mut app, "/run add rate limiting");
-    let [
-        Cmd::Start {
-            pipeline: false,
-            params,
-        },
-    ] = cmds.as_slice()
-    else {
-        panic!("{cmds:?}");
-    };
-    assert_eq!(
-        (
-            params.prompt.as_str(),
-            params.dir.as_str(),
-            params.importance.as_deref()
-        ),
-        ("add rate limiting", "/work/repo", Some("high"))
-    );
     assert_eq!(app.options_summary(), "team · high");
-    let started = task(
-        "ccccccccc3",
-        "planning",
-        "2026-11-30T12:00:00Z",
-        "add rate limiting",
-    );
-    assert_eq!(
-        app.update(Msg::Started(Box::new(started))),
-        [
-            Cmd::Watch("ccccccccc3".into()),
-            Cmd::Get("ccccccccc3".into()),
-            Cmd::RefreshTasks
-        ]
-    );
-    assert_eq!(app.focus, Focus::Input, "opened, and the input still types");
-    assert_eq!(app.opened.as_ref().unwrap().id, "ccccccccc3");
-    assert!(
-        app.notice
-            .as_deref()
-            .unwrap()
-            .starts_with("started pipeline")
-    );
 }
 
 #[test]
@@ -442,17 +404,6 @@ fn slash_commands_act_on_the_opened_task_and_report_mistakes() {
     app.update(key(KeyCode::Enter));
     app.update(key(KeyCode::Char('/')));
     assert_eq!(typed(&mut app, "retry"), [Cmd::Retry(A.into())]);
-    app.update(key(KeyCode::Char('/')));
-    assert_eq!(
-        typed(&mut app, "run fix it"),
-        vec![Cmd::Start {
-            pipeline: false,
-            params: openchef_api::RunParams {
-                prompt: "fix it".into(),
-                ..openchef_api::RunParams::default()
-            }
-        }]
-    );
     app.update(key(KeyCode::Char('/')));
     typed(&mut app, "mode solo");
     assert!(app.notice.as_deref().unwrap().contains("isolated, team"));
@@ -554,7 +505,29 @@ fn help_popup() {
     let mut app = connected();
     app.update(key(KeyCode::Char('/')));
     typed(&mut app, "help");
-    insta::assert_snapshot!(screen(&app, 100, 24));
+    let shown = screen(&app, 100, 24);
+    // Enter talks to Chef since the office (#363); it no longer starts a pipeline.
+    assert!(shown.contains("Type to talk to Chef"), "{shown}");
+    assert!(!shown.contains("start a pipeline"), "{shown}");
+    assert!(!shown.contains("/run"), "D-080: /run is gone\n{shown}");
+    insta::assert_snapshot!(shown);
+}
+
+/// A letter that closes a box is typed too: `/quota` right after `/help` runs `/quota`
+/// instead of sending `quota` to Chef (#361). esc and the arrows only close it.
+#[test]
+fn a_letter_that_closes_a_box_is_typed() {
+    let mut app = connected();
+    app.update(Msg::Resize(60));
+    typed(&mut app, "/help");
+    app.update(key(KeyCode::Esc));
+    assert!(app.popup.is_none());
+    assert_eq!(app.input.text(), "", "esc closes without typing");
+    typed(&mut app, "/help");
+    assert!(app.popup.is_some());
+    app.update(key(KeyCode::Char('/')));
+    assert!(app.popup.is_none(), "the letter closes the box");
+    assert_eq!(app.input.text(), "/");
 }
 
 /// `/help` on a 24-row terminal has more lines than fit: the arrows and page keys
@@ -582,7 +555,7 @@ fn a_long_popup_scrolls() {
     assert!(screen(&app, 100, 24).contains(&format!(" 1–15 of {lines} ")));
     app.update(key(KeyCode::Down));
     assert_eq!(app.popup.as_ref().unwrap().scroll, 1);
-    app.update(key(KeyCode::Char('x')));
+    app.update(key(KeyCode::Esc));
     assert!(app.popup.is_none(), "another key closes it");
 
     app.update(Msg::Resize(60));
@@ -793,6 +766,10 @@ fn a_lost_daemon_takes_its_live_state_with_it() {
     );
     let cmds = app.update(Msg::Connected);
     assert!(cmds.contains(&Cmd::Chef) && cmds.contains(&Cmd::RefreshApprovals));
+    assert!(
+        cmds.contains(&Cmd::Away),
+        "away is read with Chef's state (D-079)"
+    );
 }
 
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
@@ -1083,6 +1060,133 @@ fn a_long_command_is_wrapped_in_its_box() {
     assert!(
         shown.contains(tail),
         "the end of the command shows:\n{shown}"
+    );
+}
+
+/// A request taller than the terminal keeps its question and answers in view; what it
+/// asks for scrolls with pgup pgdn, and the title says so (#370).
+#[test]
+fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
+    let mut app = connected();
+    let script: Vec<String> = (1..=40).map(|i| format!("print('line {i:02}')")).collect();
+    let summary = format!("python3 - <<'EOF'\n{}\nEOF", script.join("\n"));
+    app.update(Msg::Approvals(vec![request(9, "command", &summary, &[])]));
+    let first = screen(&app, 100, 24);
+    for always in ["Do you want to proceed?", "1. Yes", "2. No"] {
+        assert!(first.contains(always), "{always} shows:\n{first}");
+    }
+    assert!(first.contains("python3 - <<'EOF'"), "{first}");
+    assert!(!first.contains("line 40"), "{first}");
+    assert!(
+        first.contains("pgup pgdn 1–"),
+        "the title says it scrolls:\n{first}"
+    );
+
+    app.update(key(KeyCode::End));
+    let last = screen(&app, 100, 24);
+    assert!(
+        last.contains("line 40") && last.contains("│   EOF "),
+        "{last}"
+    );
+    assert!(last.contains("1. Yes"), "{last}");
+    assert!(last.contains(" of 42 "), "{last}");
+
+    app.update(key(KeyCode::PageUp));
+    app.update(key(KeyCode::PageUp));
+    app.update(key(KeyCode::PageUp));
+    assert_eq!(screen(&app, 100, 24), first, "pgup goes back to the top");
+    app.update(key(KeyCode::PageDown));
+    assert!(screen(&app, 100, 24).contains("line 2"), "pgdn moves on");
+    // ↑↓ still choose an answer, the box does not scroll away from it.
+    app.update(key(KeyCode::Down));
+    assert!(screen(&app, 100, 24).contains("❯ 2."));
+}
+
+/// `/away`, `/away nosandbox` and `/away off` set the switch; the answer shows in the
+/// status bar and, while on, an AWAY badge in the top bar (D-079, #379).
+#[test]
+fn away_sets_the_switch_and_shows_a_badge() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    let sent = |app: &mut App, line: &str| {
+        let mut cmds = Vec::new();
+        for c in line.chars() {
+            cmds.extend(app.update(key(KeyCode::Char(c))));
+        }
+        cmds.extend(app.update(key(KeyCode::Enter)));
+        cmds
+    };
+    let on = AwayWire {
+        on: true,
+        sandbox: true,
+    };
+    assert!(sent(&mut app, "/away").contains(&Cmd::SetAway(on)));
+    assert!(
+        sent(&mut app, "/away nosandbox").contains(&Cmd::SetAway(AwayWire {
+            on: true,
+            sandbox: false
+        }))
+    );
+    let off = AwayWire {
+        on: false,
+        sandbox: false,
+    };
+    assert!(sent(&mut app, "/away off").contains(&Cmd::SetAway(off)));
+    assert!(!screen(&app, 100, 24).contains("AWAY"));
+
+    app.update(Msg::AwaySet(on));
+    let shown = screen(&app, 100, 24);
+    assert!(shown.lines().next().unwrap().contains(" AWAY "), "{shown}");
+    assert!(
+        shown.contains("Away on: Chef answers routine requests"),
+        "{shown}"
+    );
+    app.update(Msg::Away(off));
+    assert!(!screen(&app, 100, 24).contains("AWAY"));
+
+    sent(&mut app, "/away later");
+    assert!(screen(&app, 100, 24).contains("/away takes nothing, off or nosandbox"));
+}
+
+/// The first message to Chef while away asks whether to turn it off and never turns it
+/// off by itself; "No" keeps it and later messages do not ask again, until away is
+/// turned on anew. "Yes" turns it off (D-079, #379).
+#[test]
+fn a_message_while_away_asks_to_turn_it_off() {
+    use openchef_api::AwayWire;
+    let on = AwayWire {
+        on: true,
+        sandbox: true,
+    };
+    let off = AwayWire {
+        on: false,
+        sandbox: false,
+    };
+    let mut app = connected();
+    app.update(Msg::Away(on));
+    typed(&mut app, "how is it going?");
+    assert!(app.chat.sending, "the message is sent anyway");
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains("You are away. Turn it off?"), "{shown}");
+    assert!(shown.contains("❯ 2. No"), "it starts on No: {shown}");
+    assert!(
+        app.update(key(KeyCode::Char('2'))).is_empty(),
+        "No keeps it"
+    );
+    assert!(app.modal.is_none());
+    assert!(app.away.is_some_and(|w| w.on));
+
+    typed(&mut app, "and now?");
+    assert!(app.modal.is_none(), "asked once");
+
+    app.update(Msg::Away(off));
+    app.update(Msg::Away(on));
+    typed(&mut app, "back");
+    assert!(app.modal.is_some(), "on anew, it asks again");
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::SetAway(off)],
+        "Yes turns it off"
     );
 }
 
@@ -1528,17 +1632,12 @@ fn shift_tab_and_ctrl_t_choose_the_modes_of_new_tasks() {
             .contains("running tasks keep theirs")
     );
     app.update(back_tab);
-    let cmds = typed(&mut app, "/run add a refund rule");
-    let [
-        Cmd::Start {
-            pipeline: false,
-            params,
-        },
-    ] = cmds.as_slice()
-    else {
+    let cmds = typed(&mut app, "add a refund rule");
+    let [Cmd::ChatSend { choices, .. }] = cmds.as_slice() else {
         panic!("{cmds:?}");
     };
-    assert_eq!(params.permission_mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(choices.permission_mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(choices.mode.as_deref(), Some("team"));
 }
 
 #[test]
@@ -2327,8 +2426,11 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     app.update(key(KeyCode::Char('/')));
     // Tall enough that the whole command list fits; only the width matters here.
     let s = screen(&app, 80, 40);
-    let run = s.lines().find(|l| l.contains("/run")).unwrap();
-    assert!(run.ends_with('…') && run.chars().count() <= 80, "{run:?}");
+    let long = s.lines().find(|l| l.contains("/agent")).unwrap();
+    assert!(
+        long.ends_with('…') && long.chars().count() <= 80,
+        "{long:?}"
+    );
     let help = s.lines().find(|l| l.contains("/help")).unwrap();
     assert!(
         help.ends_with("this list"),
@@ -2348,9 +2450,160 @@ fn sandbox_ok() -> Msg {
     }))
 }
 
+/// The panel's row that starts with `label`, as shown.
+fn quick_row(app: &App, label: &str) -> String {
+    screen(app, 120, 30)
+        .lines()
+        .find(|l| l.contains(&format!(" {label} ")) && l.contains('‹'))
+        .unwrap_or_else(|| panic!("no {label} row:\n{}", screen(app, 120, 30)))
+        .to_owned()
+}
+
+/// #383: `/quick` and ctrl+s open the panel and read the profile, the sandbox mode and
+/// away; ↑↓ move, ←→ change the value at once, and the line on the right explains the
+/// value it now has.
+#[test]
+fn the_quick_panel_changes_each_row_and_explains_it() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    app.agent_names = vec!["opus".into(), "gpt".into()];
+    assert_eq!(
+        app.update(ctrl('s')),
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+    );
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+    assert_eq!(
+        typed(&mut app, "/quick"),
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+    );
+    app.update(Msg::Settings(Box::new(settings())));
+    insta::assert_snapshot!("quick_panel", screen(&app, 120, 30));
+    // On 56×20 every row still shows; only the selected one explains itself in full.
+    let small = screen(&app, 56, 20);
+    for label in [
+        "Away",
+        "Sandbox",
+        "Agent",
+        "Permissions",
+        "Mode",
+        "Importance",
+        "Profile",
+    ] {
+        assert!(small.contains(&format!(" {label} ")), "{label}:\n{small}");
+    }
+    assert!(
+        small.contains("you are here: requests come to you"),
+        "{small}"
+    );
+
+    // Away: the switch, through the daemon.
+    let away_on = AwayWire {
+        on: true,
+        sandbox: true,
+    };
+    assert!(quick_row(&app, "Away").contains("you are here"));
+    assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetAway(away_on)]);
+    app.update(Msg::AwaySet(away_on));
+    assert!(quick_row(&app, "Away").contains("‹ on ›"));
+    assert!(quick_row(&app, "Away").contains("Chef answers routine requests"));
+
+    // Sandbox: normal → sandbox at once.
+    app.update(key(KeyCode::Down));
+    assert!(quick_row(&app, "Sandbox").contains("❯"));
+    assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetSandbox(true)]);
+    app.update(Msg::SandboxSet(true));
+    assert!(quick_row(&app, "Sandbox").contains("new tasks start in the OS sandbox"));
+
+    // Agent: auto, then each agent, both ways.
+    app.update(key(KeyCode::Down));
+    assert!(quick_row(&app, "Agent").contains("routes each step"));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.options.agent.as_deref(), Some("opus"));
+    assert!(quick_row(&app, "Agent").contains("new tasks go to opus"));
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.options.agent, None);
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.options.agent.as_deref(), Some("gpt"), "← wraps");
+
+    // Permissions: shift+tab's cycle.
+    app.update(key(KeyCode::Down));
+    let before = app.permissions().to_owned();
+    app.update(key(KeyCode::Right));
+    assert_ne!(app.permissions(), before);
+    assert!(quick_row(&app, "Permissions").contains(&format!("‹ {} ›", app.permissions())));
+
+    // Mode.
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.mode(), "team");
+    assert!(quick_row(&app, "Mode").contains("side by side"));
+
+    // Importance: a floor, auto first.
+    app.update(key(KeyCode::Down));
+    assert!(quick_row(&app, "Importance").contains("the planner picks per step"));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.options.importance.as_deref(), Some("high"));
+    assert!(quick_row(&app, "Importance").contains("strongest models · high effort"));
+
+    // Profile: written to [models] profile, applied live.
+    app.update(key(KeyCode::Down));
+    let cmds = app.update(key(KeyCode::Right));
+    let [Cmd::SetSettings { settings, persist }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert!(*persist);
+    assert_eq!(settings.profile.as_deref(), Some("minimal"));
+    app.update(key(KeyCode::Right));
+    assert!(quick_row(&app, "Profile").contains("less thinking, more work per quota"));
+    app.update(key(KeyCode::Down));
+    assert!(
+        quick_row(&app, "Profile").contains("❯"),
+        "the last row stays"
+    );
+}
+
+/// #383: turning the sandbox off from the panel keeps the D-067 confirmation, away or
+/// not; a change Chef made while the panel is open shows up with the next reads.
+#[test]
+fn the_quick_panel_confirms_leaving_the_sandbox_and_follows_chef() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    app.sandbox = true;
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: true,
+    }));
+    typed(&mut app, "/quick");
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SandboxCheck]);
+    app.update(sandbox_ok());
+    let shown = screen(&app, 120, 30);
+    assert!(shown.contains("2. No, keep sandbox mode"), "{shown}");
+    app.update(key(KeyCode::Char('2')));
+    assert!(app.sandbox, "No keeps it");
+
+    typed(&mut app, "/quick");
+    // Chef turns away off while the panel is open; the panel reads it on the ticks.
+    let mut reads = Vec::new();
+    for _ in 0..openchef_tui::app::QUOTA_EVERY {
+        reads.extend(app.update(Msg::Tick));
+    }
+    assert!(
+        reads.contains(&Cmd::Away) && reads.contains(&Cmd::GetSettings),
+        "{reads:?}"
+    );
+    app.update(Msg::Away(AwayWire {
+        on: false,
+        sandbox: false,
+    }));
+    assert!(quick_row(&app, "Away").contains("‹ off ›"));
+}
+
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
-/// mode, `1` saves the switch; once saved the status line says so and new tasks carry
-/// it.
+/// mode, `1` saves the switch (the daemon starts new tasks by it); once saved the
+/// status line says so.
 #[test]
 fn the_sandbox_switch_asks_first() {
     let mut app = connected();
@@ -2386,11 +2639,6 @@ fn the_sandbox_switch_asks_first() {
     );
     let tail = screen(&app, 120, 24);
     assert!(tail.contains("▣ sandbox"), "{tail}");
-    let cmds = typed(&mut app, "/run add a test");
-    let [Cmd::Start { params, .. }] = cmds.as_slice() else {
-        panic!("{cmds:?}");
-    };
-    assert!(params.sandbox, "a new task carries the mode");
 }
 
 /// D-067: with a task running in this folder the box says it keeps its mode; where the
@@ -2679,6 +2927,50 @@ fn new_resume_and_continue() {
         }),
         [Cmd::ChatWatch(4)]
     );
+}
+
+/// `--continue` and `/resume` bring back the choices kept with the conversation
+/// (`/mode team` was lost on `-c`); a reconnect keeps what the user chose since.
+#[test]
+fn a_reopened_conversation_brings_back_its_choices() {
+    let mut app = App {
+        cwd: "/work/repo".into(),
+        ..App::default()
+    };
+    app.chat.continue_last = true;
+    app.update(Msg::Connected);
+    app.update(Msg::Conversations {
+        list: vec![conversation(4, "add a dark mode")],
+        resume: false,
+    });
+    let mut kept = conversation(4, "add a dark mode");
+    kept.choices.mode = Some("team".into());
+    kept.choices.importance = Some("high".into());
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: kept.clone(),
+        messages: vec![said(1, 4, "user", "hi")],
+    })));
+    assert_eq!(app.options.mode.as_deref(), Some("team"));
+    assert_eq!(app.options.importance.as_deref(), Some("high"));
+
+    // A reconnect's history does not undo a choice made since.
+    app.options.mode = Some("isolated".into());
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: kept,
+        messages: Vec::new(),
+    })));
+    assert_eq!(app.options.mode.as_deref(), Some("isolated"));
+
+    // A conversation that kept none leaves this session's choices.
+    app.update(Msg::Conversations {
+        list: vec![conversation(2, "fix the flaky login test")],
+        resume: false,
+    });
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: conversation(2, "fix the flaky login test"),
+        messages: Vec::new(),
+    })));
+    assert_eq!(app.options.mode.as_deref(), Some("isolated"));
 }
 
 /// A transcript keeps the newest `MAX_LINES` lines, so a long-running task does not grow

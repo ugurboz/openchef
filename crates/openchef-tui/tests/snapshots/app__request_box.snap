@@ -13,7 +13,7 @@ expression: "screen(&app, 100, 20)"
 What should we build? Tell Che│   1. sqlite                         │
                               │   2. postgres                       │
            › add a refund when│ › m                                 │
-           › /run fix the flak└─────────────────────────────────────┘
+           › fix the flaky log└─────────────────────────────────────┘
            › /layout tabs   /quota   /help                      │
                                                                 │
 

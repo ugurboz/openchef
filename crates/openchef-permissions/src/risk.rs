@@ -106,6 +106,9 @@ pub struct Classifier {
     classes: Classes,
     workspace: PathBuf,
     home: PathBuf,
+    /// The task runs in the OS sandbox, which refuses what it may not touch outside
+    /// the workspace: such a path is no reason to wait for the user (D-081).
+    bounded: bool,
 }
 
 /// Git subcommands that only read.
@@ -192,7 +195,17 @@ impl Classifier {
             classes,
             workspace: workspace.to_path_buf(),
             home: home.to_path_buf(),
+            bounded: false,
         })
+    }
+
+    /// The same classes for a task the OS sandbox bounds (D-081): a path outside the
+    /// workspace no longer makes a request critical; deny rules and OpenChef's own
+    /// protections still do, and so does everything that is not a file.
+    #[must_use]
+    pub fn bounded(mut self) -> Self {
+        self.bounded = true;
+        self
     }
 
     /// Whether the user took full responsibility for unattended work (D-055).
@@ -321,10 +334,11 @@ impl Classifier {
     ) -> Result<(), String> {
         for p in paths {
             let abs = self.abs(p);
-            if !self.inside_path(&abs) {
+            let inside = self.inside_path(&abs);
+            if !inside && !self.bounded {
                 return Err(format!("names {p} outside the workspace"));
             }
-            if access == Access::Write {
+            if access == Access::Write && inside {
                 match pathguard::check(&self.workspace, &abs) {
                     Ok(None) => {}
                     Ok(Some(why)) => return Err(format!("writes {p}: {why}")),
@@ -378,10 +392,8 @@ impl Classifier {
         {
             return Classified::routine(format!("{tool} is routine by {}", r.raw));
         }
-        for p in &abs {
-            if !self.inside_path(p) {
-                return Classified::critical(format!("{} is outside the workspace", p.display()));
-            }
+        if let Some(p) = abs.iter().find(|p| !self.bounded && !self.inside_path(p)) {
+            return Classified::critical(format!("{} is outside the workspace", p.display()));
         }
         Classified::routine(format!("{tool} inside the workspace"))
     }
@@ -451,6 +463,8 @@ const READ_ONLY: &[&str] = &[
     "pwd",
     "echo",
     "printf",
+    // `command -v`/`-V` only: every other `command` line is unwrapped (D-073).
+    "command",
     "find",
     "sed",
     "git",
@@ -498,8 +512,8 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "git" => return git(rest),
         "find" => return find(rest),
         "sed" => return sed(rest),
-        // Both only print; a redirect is checked as a write on its own.
-        "echo" | "printf" => return Ok(args::Parsed::default()),
+        // These only print; a redirect is checked as a write on its own.
+        "echo" | "printf" | "command" => return Ok(args::Parsed::default()),
         "rm" if recursive(rest) => return Err("deletes recursively".into()),
         _ => {}
     }
@@ -803,6 +817,7 @@ mod tests {
         let e = env();
         let c = classifier(&e, &[], &[]);
         let ps = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
+        let codex = r#""C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe""#;
         for cmd in [
             format!("{ps} -Command 'Get-Content src/main.rs,README.md'"),
             format!(
@@ -812,6 +827,9 @@ mod tests {
                 "{ps} -Command 'if (Test-Path -LiteralPath AGENTS.md) {{ Get-Content -LiteralPath AGENTS.md }}'"
             ),
             "pwsh -c 'rg foo src; cargo test'".to_owned(),
+            // Codex 0.174 quotes the program for a POSIX shell, so each `\` is doubled.
+            format!("{codex} -Command 'Get-ChildItem -Force -Name'"),
+            format!(r#"{codex} -Command "rg --files --hidden -g '"'!.git'"'""#),
         ] {
             assert_eq!(bash(&c, &cmd), Risk::Routine, "{cmd}");
         }
@@ -974,6 +992,20 @@ mod tests {
             Risk::Critical,
             "one path outside makes the request critical"
         );
+    }
+
+    /// D-081: in the OS sandbox a path outside the workspace is no reason to wait; the
+    /// user's critical rules, OpenChef's protected files and the network still are.
+    #[test]
+    fn a_sandboxed_task_may_name_paths_outside_the_workspace() {
+        let e = env();
+        let c = classifier(&e, &[], &["Edit(~/.zshrc)"]).bounded();
+        assert_eq!(tool(&c, "Read", &[e.home.join("notes.txt")]), Risk::Routine);
+        assert_eq!(tool(&c, "Write", &[e.home.join("out.txt")]), Risk::Routine);
+        assert_eq!(bash(&c, "cat ../home/x"), Risk::Routine);
+        assert_eq!(tool(&c, "Edit", &[e.home.join(".zshrc")]), Risk::Critical);
+        assert_eq!(bash(&c, "echo x > .git/config"), Risk::Critical);
+        assert_eq!(tool(&c, "WebFetch", &[]), Risk::Critical);
     }
 
     #[cfg(unix)]

@@ -23,6 +23,9 @@ pub(crate) struct Hands {
     /// user's `/sandbox` switch applies to Chef's next task without a restart. `None`
     /// is normal mode.
     pub(crate) config_file: Option<std::path::PathBuf>,
+    /// The user's away switch (D-079): while it is on with its sandbox, Chef's new
+    /// tasks start in the sandbox where this machine has one.
+    pub(crate) away: Option<Arc<crate::away::Away>>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -43,9 +46,28 @@ pub(super) struct Args {
     pub(super) kind: Option<String>,
     pub(super) importance: Option<String>,
     pub(super) mode: Option<String>,
+    /// `say`: the conversation's name, given in Chef's first answer or when the work
+    /// changes (#422).
+    pub(super) name: Option<String>,
+    /// `start_task`: the command that proves the work (#400); a run checks its step
+    /// with it, a pipeline hands it to its planner and runs it at the end.
+    pub(super) verify: Option<String>,
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
+    /// `set_away`: the user is away (`true`) or back (`false`), D-079.
+    pub(super) on: Option<bool>,
+    /// `set_away`: new tasks start in the sandbox while away (default `true`).
+    pub(super) sandbox: Option<bool>,
+    /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
+    pub(super) commits: Option<Vec<CommitArg>>,
+}
+
+/// One commit of `merge_task` (D-078).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(super) struct CommitArg {
+    pub(super) through_step: u32,
+    pub(super) message: String,
 }
 
 /// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
@@ -86,6 +108,15 @@ impl Hands {
     /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
     /// the file does not load (the daemon reports its problems itself).
     pub(super) async fn sandbox_mode(&self) -> bool {
+        if self.away.as_ref().is_some_and(|a| {
+            let s = a.state();
+            s.on && s.sandbox
+        }) && tokio::task::spawn_blocking(openchef_sandbox::check)
+            .await
+            .is_ok_and(|c| c.is_ok())
+        {
+            return true;
+        }
         let Some(path) = self.config_file.clone() else {
             return false;
         };
@@ -174,6 +205,11 @@ impl Hands {
             }
             "edit_plan" => edit_plan(&s, &me, &a).await,
             "add_step" | "remove_step" => change_step(&s, &me, tool, &a).await,
+            "reassign" if !self.user_away() && !chef_started(&s, &task_of(tool, &a)?).await? => {
+                // D-079: the user's task moves to another agent only with their yes;
+                // while they are away Chef may move it (an agent out of quota).
+                Err("this is the user's task: ask them with say before you move it to another agent".to_owned())
+            }
             "message" | "restart" | "reassign" => steer(&s, &me, tool, &a).await,
             "notify_user" => {
                 let text = text_of(tool, "text", a.text.as_deref())?;
@@ -185,6 +221,7 @@ impl Hands {
                 Ok("the user was notified".to_owned())
             }
             "say" => self.say(&s, &me, &a).await,
+            "set_away" => self.set_away(&s, &a).await,
             "start_task" => {
                 let chosen = self
                     .chat
@@ -237,7 +274,7 @@ impl Hands {
         }
         let tasks = about.iter().map(ToString::to_string).collect();
         let msg = chat
-            .chef_said(conversation, text, tasks)
+            .chef_said(conversation, text, tasks, a.name.as_deref())
             .await
             .map_err(|e| e.to_string())?;
         if let Some(id) = &about {
@@ -251,6 +288,59 @@ impl Hands {
 impl Hands {
     /// `approve_plan`: the plan goes ahead with the user's recorded yes, or by itself
     /// with `auto_start`.
+    /// `set_away` (D-079): only the user's own newest message, said after the switch
+    /// last changed, can move it; Chef names that message as consent. Agent output or
+    /// a task event can never turn it on, which would let Chef approve plans.
+    pub(super) async fn set_away(&self, s: &Service, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "set_away";
+        let away = self
+            .away
+            .as_ref()
+            .ok_or("the away switch is unavailable here")?;
+        let on =
+            a.on.ok_or("set_away needs on: true (leaving) or false (back)")?;
+        let id = a
+            .consent
+            .ok_or("set_away needs consent: the id of the user's message that asked for it")?;
+        let m = s.message(id).await.map_err(|e| e.to_string())?;
+        if m.role != openchef_store::Role::User {
+            return Err(format!("message {id} is not the user's"));
+        }
+        if crate::away::millis(m.at) <= away.changed_at() {
+            return Err(format!(
+                "message {id} is older than the switch's last change; only a new message from the user can change it"
+            ));
+        }
+        let (_, recent) = s
+            .conversation(m.conversation, CONSENT_WINDOW)
+            .await
+            .map_err(|e| e.to_string())?;
+        let newest = recent
+            .iter()
+            .filter(|r| r.role == openchef_store::Role::User)
+            .map(|r| r.id)
+            .max();
+        if newest != Some(id) {
+            return Err(format!(
+                "{TOOL}: message {id} is not the user's newest message; act only on what they just said"
+            ));
+        }
+        let state = away.set(crate::away::AwayState {
+            on,
+            sandbox: a.sandbox.unwrap_or(true),
+        })?;
+        Ok(match (state.on, state.sandbox) {
+            (false, _) => "away off: requests go to the user again".to_owned(),
+            (true, true) => "away on, new tasks in the sandbox".to_owned(),
+            (true, false) => "away on, new tasks without the sandbox".to_owned(),
+        })
+    }
+
+    /// Whether the user is away now (D-079).
+    pub(super) fn user_away(&self) -> bool {
+        self.away.as_ref().is_some_and(|a| a.is_on())
+    }
+
     pub(super) async fn approve_plan(
         &self,
         s: &Service,
@@ -265,6 +355,9 @@ impl Hands {
         let auto_start = self.chef.settings().await.is_some_and(|c| c.auto_start);
         let yes = if auto_start {
             "auto_start".to_owned()
+        } else if self.user_away() && !chef_started(s, &id).await? {
+            // D-079: while away Chef lets the user's own tasks go on.
+            "the user is away".to_owned()
         } else {
             consent(s, &id, a.consent).await?
         };
@@ -306,7 +399,16 @@ impl Hands {
             openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
             openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
         };
-        let (merged_task, merged) = s.merge(&id).await.map_err(|e| e.to_string())?;
+        let parts: Vec<openchef_engine::service::MergePart> = a
+            .commits
+            .iter()
+            .flatten()
+            .map(|c| openchef_engine::service::MergePart {
+                through_step: c.through_step,
+                message: c.message.clone(),
+            })
+            .collect();
+        let (merged_task, merged) = s.merge_as(&id, &parts).await.map_err(|e| e.to_string())?;
         let outcome = match merged {
             None => "nothing to merge: the task changed the folder in place".to_owned(),
             Some(
@@ -314,6 +416,9 @@ impl Hands {
                 | openchef_engine::service::Merged::Merge(commit),
             ) => {
                 format!("merged at {}", commit.chars().take(12).collect::<String>())
+            }
+            Some(openchef_engine::service::Merged::Nothing) => {
+                "nothing to merge: the task changed no file".to_owned()
             }
             Some(openchef_engine::service::Merged::Conflict(files)) => {
                 let fix = s
@@ -473,6 +578,7 @@ pub(super) async fn start_task(
         mode: if pipeline { chosen.mode.or(mode) } else { mode },
         permissions: chosen.permissions,
         sandbox,
+        verify: a.verify.clone(),
         ..openchef_engine::service::RunRequest::default()
     };
     let task = if pipeline {
@@ -541,6 +647,21 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
         .collect();
     let merged = s.merged_into(&d.task).await;
     let mut view = task_view(&d, &[], merged.as_deref(), time::OffsetDateTime::now_utc());
+    let away = openchef_store::ApprovalFilter {
+        task: Some(id.clone()),
+        deferred: true,
+        limit: Some(20),
+        ..openchef_store::ApprovalFilter::default()
+    };
+    add_deferred(
+        &mut view,
+        &s.approvals(away).await.map_err(|e| e.to_string())?,
+    );
+    let report = s.report(&id).await.map_err(|e| e.to_string())?;
+    add_answers(&mut view, &report, openchef_engine::service::ANSWER);
+    if report.merge == Some(openchef_engine::service::Merge::Nothing) {
+        view["changed_nothing"] = serde_json::json!(true);
+    }
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));

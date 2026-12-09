@@ -1,7 +1,7 @@
 name: Site
 
 # Builds the documentation site (site/, Astro Starlight) and checks every internal link.
-# Deploying to GitHub Pages is manual (workflow_dispatch) until the launch (D-076); the
+# Deploying to GitHub Pages is manual (workflow_dispatch) until the launch (D-083); the
 # Pages source must be set to "GitHub Actions" in the repository settings first.
 
 on:

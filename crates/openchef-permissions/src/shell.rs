@@ -12,8 +12,9 @@
 use std::io::BufReader;
 
 use brush_parser::ast::{
-    AndOr, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList, ExtendedTestExpr,
-    IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline, SimpleCommand,
+    AndOr, Assignment, AssignmentName, Command, CommandPrefixOrSuffixItem, CompoundCommand,
+    CompoundList, ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline,
+    SimpleCommand,
 };
 use brush_parser::word::{WordPiece, WordPieceWithSource};
 use brush_parser::{Parser, ParserOptions};
@@ -101,6 +102,26 @@ fn is_opaque(name: &str) -> bool {
             | "ssh"
     )
 }
+/// Variables that cannot choose which program runs or what code it loads (D-075), so
+/// setting one before a command keeps it static: `PYTHONDONTWRITEBYTECODE=1 python3 …`.
+/// Every other name (`PATH`, `LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`, `GIT_*` …)
+/// makes the command known only at run time.
+const HARMLESS_VARIABLES: &[&str] = &[
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONUNBUFFERED",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CI",
+    "TERM",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+];
+
+fn is_harmless(a: &Assignment) -> bool {
+    matches!(&a.name, AssignmentName::VariableName(n) if HARMLESS_VARIABLES.contains(&n.as_str()))
+}
+
 fn is_wrapper(name: &str) -> bool {
     matches!(
         name,
@@ -316,9 +337,9 @@ impl Walker {
         }
         // Only assignments before the command name change its environment; brush also
         // parses `NAME=value` arguments (env FOO=1 …, export X=…) as assignments.
-        let assigns = prefix
-            .iter()
-            .any(|i| matches!(i, CommandPrefixOrSuffixItem::AssignmentWord(..)));
+        let assigns = prefix.iter().any(
+            |i| matches!(i, CommandPrefixOrSuffixItem::AssignmentWord(a, _) if !is_harmless(a)),
+        );
         // The words: name, then suffix words and process substitutions in order.
         let mut words: Vec<WordOrProc<'_>> = Vec::new();
         if let Some(name) = &cmd.word_or_name {
@@ -357,9 +378,11 @@ impl Walker {
                         // On Windows the shell may be cmd or PowerShell, where a
                         // backslash is a path separator: the word read that way is
                         // checked as a file too, so `~\.openchef\token` stays private.
+                        // Not the program word: it is run, not read (Codex quotes
+                        // `"C:\\Windows\\…\\powershell.exe"` with every `\` doubled).
                         if let Some(raw) = self
                             .reading(text, false)
-                            .filter(|r| cfg!(windows) && *r != lit)
+                            .filter(|r| cfg!(windows) && !s.args.is_empty() && *r != lit)
                         {
                             s.reads.push(raw);
                         }
@@ -423,9 +446,13 @@ impl Walker {
             };
             return self.nested(&script, s);
         }
+        if name == "command" && is_lookup(&s.args[1..]) {
+            // `command -v x` prints how x resolves and runs nothing (#343, D-073).
+            return Ok(vec![s]);
+        }
         if is_wrapper(&name) {
             let (rest, after) = skip_wrapper_options(&name, &s.args[1..]);
-            let dynamic = s.dynamic || after == After::Unknown;
+            let dynamic = s.dynamic || matches!(after, After::Unknown | After::Environment);
             if let After::Split(script) = after {
                 // `env -S 'rm -rf x' y` splits its string into the command's words.
                 let mut line = script;
@@ -732,6 +759,9 @@ enum After {
     /// An option the wrapper may or may not take a value for: where the command starts
     /// is a guess.
     Unknown,
+    /// `env` sets a variable that can change what the command runs: the words are
+    /// known, the program is not.
+    Environment,
 }
 
 /// The options a wrapper takes, and whether each takes a value.
@@ -771,10 +801,28 @@ fn wrapper_option(name: &str, option: &str) -> Option<bool> {
     }
 }
 
+/// `command [-p] -v|-V name…`: only looks the names up. Any other option, or none of
+/// `-v`/`-V`, leaves `command` a wrapper.
+fn is_lookup(args: &[String]) -> bool {
+    let mut lookup = false;
+    for a in args {
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty() && *f != "-") else {
+            break;
+        };
+        if !flags.chars().all(|c| matches!(c, 'p' | 'v' | 'V')) {
+            return false;
+        }
+        lookup |= flags.contains(['v', 'V']);
+    }
+    lookup
+}
+
 /// Drops a wrapper's own options (Go `skipWrapperOptions`) and returns the wrapped
 /// command's words. An option it does not know makes the result a guess.
 fn skip_wrapper_options(name: &str, args: &[String]) -> (Vec<String>, After) {
     let mut after = After::Command;
+    // `env PATH=… x` changes what x runs, as `PATH=… x` does (D-021, D-075).
+    let mut environment = false;
     let mut words = args.iter().peekable();
     while let Some(a) = words.next_if(|a| a.starts_with('-') || (name == "env" && a.contains('=')))
     {
@@ -782,9 +830,13 @@ fn skip_wrapper_options(name: &str, args: &[String]) -> (Vec<String>, After) {
         if a == "--" {
             break;
         }
-        if !a.starts_with('-') || (name == "env" && a == "-") || (name == "nice" && is_niceness(a))
-        {
-            continue; // `env FOO=1`, `env -` (= -i), `nice -10`
+        if !a.starts_with('-') {
+            let variable = a.split_once('=').map_or(a, |(n, _)| n);
+            environment |= !HARMLESS_VARIABLES.contains(&variable);
+            continue; // `env FOO=1`
+        }
+        if (name == "env" && a == "-") || (name == "nice" && is_niceness(a)) {
+            continue; // `env -` (= -i), `nice -10`
         }
         let (option, attached) = split_option(name, a);
         match wrapper_option(name, option) {
@@ -795,6 +847,10 @@ fn skip_wrapper_options(name: &str, args: &[String]) -> (Vec<String>, After) {
                     .or_else(|| words.next().cloned())
                     .unwrap_or_default();
                 if name == "env" && matches!(option, "-S" | "--split-string") {
+                    if environment {
+                        // Nothing static is left to check: the whole line asks.
+                        return (Vec::new(), After::Environment);
+                    }
                     return (words.cloned().collect(), After::Split(value));
                 }
             }
@@ -803,6 +859,9 @@ fn skip_wrapper_options(name: &str, args: &[String]) -> (Vec<String>, After) {
     let mut rest: Vec<String> = words.cloned().collect();
     if name == "timeout" && !rest.is_empty() {
         rest.remove(0); // the duration
+    }
+    if environment && after == After::Command {
+        after = After::Environment;
     }
     (rest, after)
 }

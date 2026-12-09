@@ -3,12 +3,12 @@ title: Sandbox
 description: Confine agents and verification commands with the operating system's own sandbox.
 ---
 
-```sh
-openchef run "upgrade the http client" --verify "cargo test" --sandbox
-```
+Turn it on for new tasks with `/sandbox on` in the TUI (or the Sandbox row of the quick
+panel, `ctrl+s`). While you are away (`/away`, `openchef away on`, or telling Chef you are
+leaving), new tasks start sandboxed by default.
 
-With `--sandbox`, every agent process of the task and every verification command runs
-confined by the operating system. There is no container, VM or helper to install, and the
+In a sandboxed task, every agent process and every verification command runs confined
+by the operating system. There is no container, VM or helper to install, and the
 worktrees and branches are the same as without it.
 
 ## Policy
@@ -27,7 +27,7 @@ worktrees and branches are the same as without it.
 |---|---|
 | macOS | A Seatbelt profile generated per session. |
 | Linux | Landlock and a seccomp deny list, applied by OpenChef to itself before it runs the command. |
-| Windows | In progress. |
+| Windows | An AppContainer per session. |
 
 The sandbox **fails closed**: if the policy cannot be enforced (for example on a Linux
 kernel without Landlock), the task is refused or the runtime that cannot run confined is

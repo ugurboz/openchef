@@ -67,8 +67,8 @@ yerden devam eder.
 - **Dosyaların senin.** Git projesinde her görev kendi worktree'sinde ve dalında çalışır.
   Başka her klasörde OpenChef her değişikliği gizli bir gölge depoda tutar; `openchef
   undo` her şeyi geri alır.
-- **Bırak ve git.** `--unattended` ile rutin istekleri kurallar onaylar, kritik olanlar
-  seni bekler; döndüğünde neler olduğunu anlatan bir rapor bulursun.
+- **Bırak ve git.** Chef'e gittiğini söyle (ya da `/away`): rutin istekleri kurallar
+  onaylar, kritik olanlar seni bekler; döndüğünde neler olduğunu anlatan bir rapor bulursun.
 
 ## Bugün neler çalışıyor
 
@@ -82,7 +82,7 @@ yerden devam eder.
 | İnceleme | plan konseyi, sağlayıcılar arası inceleme ve düzeltme turları, hakemlik, devre kesiciler |
 | İzinler | Claude Code'un modları ve kural sözdizimi, varsayılan `acceptEdits`; sadece okuyan komutlar hiç sormaz, "bir daha sorma" proje bazında hatırlanır, rutin istekleri Chef karşılar, gerisi sana gelir |
 | Gözetimsiz | risk sınıfları, ertelenen istekler (`openchef deferred`), uyanık tutma, `openchef report` |
-| Sandbox | `--sandbox`: ajanları ve kontrolleri işletim sistemi sınırlar (macOS'ta Seatbelt, Linux'ta Landlock) |
+| Sandbox | `/sandbox`: ajanları ve kontrolleri işletim sistemi sınırlar (macOS'ta Seatbelt, Linux'ta Landlock) |
 | Klasörler | sadece git depoları değil, her klasör; `openchef undo` |
 | Projeler | nerede çalıştığını hatırlar, bir projeyi her yerden adıyla bulur |
 | Arayüzler | terminal arayüzü (`openchef`) ve betiklenebilir CLI; ikisi de yerel bir daemon'un istemcisi |
@@ -119,11 +119,9 @@ planı sana gösterir. `/help` bütün komutları listeler; `shift+tab` izin mod
 Kabuktan:
 
 ```sh
-openchef pipeline "giriş uç noktasına hız sınırı ekle"         # planla, onayla, uygula
-openchef run --verify "cargo test" "kararsız retry testini düzelt"  # tek adım, plan yok
 openchef status                     # görevler ve adımları
 openchef merge <görev>              # biten bir görevi kendi dalına al
-openchef pipeline --unattended --sandbox "config yükleyiciyi taşı"   # gece boyu
+openchef away on                    # gidiyorsun: rutin istekler geçer, yeni görevler sandbox'ta
 openchef deferred                   # sen yokken seni bekleyenler
 openchef report <görev>             # bir görevin yaptıkları
 openchef projects myapp             # bir projeyi adıyla bul
@@ -211,9 +209,9 @@ OpenChef açık geliştiriliyor ve **yardımına çok seviniriz**; Rust bilsen d
 ## Güvenlik notları
 
 - OpenChef ajan CLI'larını senin bilgisayarında, senin girişlerinle çalıştırır.
-  `--sandbox` olmadan senin yapabildiğin her şeyi yapabilirler; neyi sormadan
+  Sandbox modu dışında senin yapabildiğin her şeyi yapabilirler; neyi sormadan
   yapabileceklerine izin modu ve senin kuralların karar verir.
-- `--sandbox` dosyaları sınırlar, ağı değil: bir ajan yine de dışarı veri gönderebilir.
+- Sandbox modu dosyaları sınırlar, ağı değil: bir ajan yine de dışarı veri gönderebilir.
   v0.2'deki Docker desteği ve sonraki ağ izin listeleri bunu çözecek.
 - Kota yoklamaları, ne kadar hakkın kaldığını göstermek için CLI'ların kayıtlı girişlerini
   okur ve belgelenmemiş kullanım uç noktalarını çağırır. Varsayılan olarak açıktır,
@@ -228,8 +226,8 @@ kuralların içinde, bilgisayarında senin çalışacağın gibi çalışır. **
 ajanlar ve her doğrulama komutu OpenChef'in işletim sistemi sandbox'ında çalışır: yalnızca
 görevin worktree'sine yazabilir, özel dosyalarını okuyamazlar; Chef de isteklerine bu
 sınırlar içinde karar verir. TUI'de `/sandbox` ile geçiş yaparsın: farkı anlatır ve bir
-şey değiştirmeden önce sorar; yalnızca yeni görevlere uygulanır. Kabukta `--sandbox` ve
-`--no-sandbox` tek bir görev için modu değiştirir. Bu makinenin sandbox'ı destekleyip
+şey değiştirmeden önce sorar; yalnızca yeni görevlere uygulanır. Sen yokken yeni görevler,
+aksini söylemedikçe sandbox'ta başlar. Bu makinenin sandbox'ı destekleyip
 desteklemediğini `openchef doctor` söyler.
 
 ## Dokümantasyon

@@ -28,6 +28,17 @@ pub(crate) fn task_view(
         .filter(|f| f.status == "open")
         .map(|f| one_line(&format!("[{}] {}", f.severity, f.finding)))
         .collect();
+    // Same rule as the report (#358): done, but no command ever checked it.
+    let unchecked: Vec<u32> = d
+        .steps
+        .iter()
+        .filter(|s| {
+            s.status == openchef_core::StepStatus::Verified
+                && s.verify.is_none()
+                && t.verify.is_none()
+        })
+        .map(|s| s.index)
+        .collect();
     serde_json::json!({
         "task": t.id.to_string(),
         "started_by": if started_by_chef(&d.chef) { "chef" } else { "user" },
@@ -40,10 +51,52 @@ pub(crate) fn task_view(
         "running": running,
         "last_tools": tools,
         "open_findings": open,
+        "unchecked_steps": unchecked,
         "debate_turns": format!("{}/{}", d.debate_turns.0, d.debate_turns.1),
         "plan_approved_by": plan_approved_by(d),
         "merged_into": merged_into,
     })
+}
+
+/// How much of each step's final answer a digest carries for a task that just ended;
+/// `task_status` carries all of it (the report's limit).
+pub(crate) const DIGEST_ANSWER: usize = 300;
+
+/// Adds what each step's agent said at the end (from the report) to a task's view, at
+/// most `max` characters each: Chef relays answers the user asked for.
+pub(crate) fn add_answers(
+    view: &mut serde_json::Value,
+    report: &openchef_engine::service::Report,
+    max: usize,
+) {
+    let said: Vec<serde_json::Value> = report
+        .steps
+        .iter()
+        .filter_map(|s| {
+            let a = s.answer.as_ref()?;
+            let text = openchef_engine::service::cut(&a.text, max);
+            Some(serde_json::json!({ "step": s.index, "agent": a.agent, "text": text }))
+        })
+        .collect();
+    if !said.is_empty() {
+        view["agent_said"] = serde_json::json!(said);
+    }
+}
+
+/// Adds a task's requests deferred while the user was away (D-044) to its view: Chef
+/// must not report them as done (live test 2026-12-08).
+pub(crate) fn add_deferred(view: &mut serde_json::Value, deferred: &[openchef_core::Approval]) {
+    let Some(id) = view["task"].as_str() else {
+        return;
+    };
+    let items: Vec<String> = deferred
+        .iter()
+        .filter(|a| a.task_id.as_str() == id)
+        .map(|a| one_line(&format!("{} {}: {}", a.id, a.kind, a.summary)))
+        .collect();
+    if !items.is_empty() {
+        view["deferred_requests"] = serde_json::json!(items);
+    }
 }
 
 /// Who let a pipeline's plan run (#312): `user` in the plan box or `openchef plan
@@ -102,6 +155,9 @@ pub(super) fn user_messages(said: &[crate::chat::Said]) -> String {
         out.push_str(" (");
         out.push_str(&m.folder);
         out.push_str(")\n");
+        if m.name.is_none() {
+            out.push_str("[this conversation has no name yet: pass name with your say]\n");
+        }
         let chosen = m.choices.summary();
         if !chosen.is_empty() {
             out.push_str("[the user's choices for work started here: ");
@@ -134,6 +190,24 @@ pub(super) fn already_ran(acted: &BTreeMap<String, String>) -> String {
 
 /// One line, at most 120 characters, for the digest.
 pub(super) fn one_line(s: &str) -> String {
-    let line = s.lines().next().unwrap_or("");
-    line.chars().take(120).collect()
+    short(s, 120)
+}
+
+/// The first line, at most `max` characters. A cut line ends at a word with `…`, and
+/// so does a text with more lines.
+pub(super) fn short(s: &str, max: usize) -> String {
+    let line = s.lines().next().unwrap_or("").trim_end();
+    let more = s.trim_end().lines().nth(1).is_some();
+    if line.chars().count() <= max && !more {
+        return line.to_owned();
+    }
+    let keep = max.saturating_sub(1);
+    let head: String = line.chars().take(keep).collect();
+    // Mid-word only when the next character is not a space.
+    let cut = line.chars().nth(keep).is_some_and(|c| c != ' ');
+    let head = match head.rfind(' ') {
+        Some(i) if cut && i > head.len() / 2 => &head[..i],
+        _ => head.as_str(),
+    };
+    format!("{}…", head.trim_end())
 }

@@ -13,7 +13,7 @@ their own machine protocols and turns them into one workflow.
    plan as validated JSON: up to seven steps, each with a prompt, a file scope, a
    verification command, a size and an importance with a reason. For important tasks,
    agents from other providers critique the plan first.
-2. **Approve.** You read the plan and approve, edit or reject it.
+2. **Approve.** You read the plan and approve it, edit it, or tell Chef what to change.
 3. **Implement.** Each step goes to the best available agent, in its own git worktree.
 4. **Verify.** OpenChef runs the step's verification command itself. Agent self-reports
    are never trusted; a failure goes back to the agent as its next turn.
@@ -21,7 +21,9 @@ their own machine protocols and turns them into one workflow.
    Blocking findings go back to the author for a bounded number of fix rounds, each one
    re-verified.
 
-`openchef run` is the short path: one step, no plan, verify and commit.
+You never start these steps yourself: you tell Chef, the lead agent, what you want, and
+Chef starts the work. A small request takes the short path: one step, no plan, verify
+and commit.
 
 ## Rules every step follows
 
@@ -32,8 +34,8 @@ their own machine protocols and turns them into one workflow.
   subscription.
 - **State is durable before it is acted on.** The task store (SQLite) is written before
   every side effect, so a crash at any point is resumable.
-- **Your tree is never modified.** Agents work in worktrees; only `openchef merge` writes
-  your branch.
+- **Your tree is never modified while work runs.** Agents work in worktrees; only a merge
+  writes your branch: Chef's once the work is verified, or yours with `openchef merge`.
 
 ## One binary, one daemon
 

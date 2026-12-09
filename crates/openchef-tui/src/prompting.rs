@@ -2,7 +2,7 @@
 //! daemon call or a change of options.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use openchef_api::{QuotaResult, RunParams};
+use openchef_api::QuotaResult;
 
 use crate::app::{App, Cmd, Focus, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
@@ -120,18 +120,6 @@ impl App {
         cmds
     }
 
-    fn params(&self, prompt: String) -> RunParams {
-        RunParams {
-            prompt,
-            dir: self.cwd.clone(),
-            agent: self.options.agent.clone(),
-            permission_mode: self.options.permissions.clone(),
-            importance: self.options.importance.clone(),
-            sandbox: self.sandbox,
-            ..RunParams::default()
-        }
-    }
-
     /// The opened task, or a notice that one is needed.
     fn target(&mut self, verb: &str) -> Option<String> {
         let id = self.opened.as_ref().map(|o| o.id.clone());
@@ -143,9 +131,7 @@ impl App {
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
         // A new conversation belongs to a folder: the one the request names, if any.
-        let finds = if let Command::Run(text) = &c {
-            Some(text)
-        } else if let Command::Say(text) = &c
+        let finds = if let Command::Say(text) = &c
             && self.chat.id.is_none()
         {
             Some(text)
@@ -237,12 +223,6 @@ impl App {
                 }
             }
             Command::Say(text) => return self.say(text),
-            Command::Run(prompt) => {
-                return vec![Cmd::Start {
-                    pipeline: false,
-                    params: self.params(prompt),
-                }];
-            }
             Command::Agent(Some(a))
                 if !self.agent_names.is_empty() && !self.agent_names.contains(&a) =>
             {
@@ -277,6 +257,10 @@ impl App {
             Command::Resume => return self.open_resume(),
             Command::Settings => return self.open_settings(),
             Command::Sandbox => return self.open_sandbox(),
+            Command::Quick => return self.open_quick(),
+            Command::Away { on, sandbox } => {
+                return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
+            }
             Command::Side => self.side = !self.side,
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),
@@ -312,7 +296,7 @@ impl App {
 
 fn help_popup() -> Popup {
     let mut lines = vec![
-        "Type a request and press Enter to start a pipeline.".to_owned(),
+        "Type to talk to Chef; it plans the work with you.".to_owned(),
         String::new(),
     ];
     for (name, arg, what) in COMMANDS {
@@ -333,7 +317,7 @@ fn help_popup() -> Popup {
         String::new(),
         "Keys: ↑↓ history · / commands · tab agents and tasks · esc back".to_owned(),
         "      shift+tab /permissions · ctrl+t /mode · ctrl+l /layout · ctrl+b /side".to_owned(),
-        "      ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
+        "      ctrl+s /quick · ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
         "A terminal may keep a ctrl key (VS Code: terminal.integrated".to_owned(),
         ".sendKeybindingsToShell); its command always works.".to_owned(),
     ]);

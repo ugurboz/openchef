@@ -61,19 +61,6 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
-    /// Run one step in a new worktree, verify it and commit it.
-    ///
-    /// Runs the prompt as a single step on a routed agent in a worktree of the current
-    /// repository, then verifies it with --verify and commits the result on branch
-    /// openchef/<task>. Output streams live; Ctrl-C detaches without cancelling (use
-    /// `openchef cancel`).
-    Run(RunArgs),
-    /// Plan a goal, approve the plan, then implement it step by step.
-    ///
-    /// A planner agent reads the repository (read-only) and proposes up to seven steps.
-    /// The task then waits for you: read the plan with `openchef plan <task>`, approve,
-    /// edit or reject it. With --yes a valid plan runs at once.
-    Pipeline(PipelineArgs),
     /// Show a pipeline's plan, or approve, edit or reject it.
     Plan(PlanArgs),
     /// List tasks, or show one task's steps and attempts.
@@ -114,7 +101,7 @@ pub(crate) enum Command {
     Approvals(ApprovalsArgs),
     /// List what was deferred while you were away, then approve or reject each.
     ///
-    /// An unattended task (`--unattended`) never waits for you: critical requests
+    /// While you are away (`openchef away on`) no task waits for you: critical requests
     /// (network, installs, paths outside the workspace, …) are refused to the agent and
     /// kept here. `openchef deferred approve <id>` lets the agent that asked finish that
     /// part once its task has stopped: the step is verified again and the work
@@ -141,9 +128,16 @@ pub(crate) enum Command {
     Projects(ProjectsArgs),
     /// Chef, the agent that supervises the others.
     ///
-    /// Shows Chef's state, agent and last note; `on` and `off` turn it on or off until
-    /// the daemon restarts (`[chef] enabled` in config.toml keeps it).
+    /// Shows Chef's state, agent and last note. Chef is never off (D-062): when its
+    /// agent cannot go on, a successor takes over or Chef says when it continues.
     Chef(ChefArgs),
+    /// Tell OpenChef you are away, or back (D-079).
+    ///
+    /// While you are away no task waits for you: Chef settles routine requests,
+    /// critical ones (sending data out, mail, …) wait in `openchef deferred`, and
+    /// questions are answered "the user is away". It reaches tasks already running.
+    /// New tasks start in the OS sandbox unless --no-sandbox. Without on/off, shows it.
+    Away(AwayArgs),
     /// Say something to Chef and print its answer.
     ///
     /// Continues the current folder's latest conversation (a new one if it has none),
@@ -256,67 +250,6 @@ pub(crate) struct JsonFlag {
     /// Print the result as JSON.
     #[arg(long)]
     pub(crate) json: bool,
-}
-
-#[derive(Debug, clap::Args)]
-#[allow(clippy::struct_excessive_bools)] // independent command-line flags
-pub(crate) struct RunArgs {
-    /// What to do.
-    #[arg(required = true, num_args = 1.., value_name = "PROMPT")]
-    pub(crate) prompt: Vec<String>,
-    /// Command that must pass in the workspace, e.g. "cargo test".
-    #[arg(long, value_name = "COMMAND")]
-    pub(crate) verify: Option<String>,
-    /// Pin an agent from config.toml instead of routing.
-    #[arg(long, value_name = "NAME")]
-    pub(crate) agent: Option<String>,
-    /// Permission mode for this task (manual, acceptEdits, plan, auto, dontAsk,
-    /// bypassPermissions).
-    #[arg(long, value_name = "MODE")]
-    pub(crate) permission_mode: Option<String>,
-    /// Run the agents and verification inside OpenChef's OS sandbox: writes only in the
-    /// worktree, no reads of your home directory's private files. Refused where the
-    /// sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode).
-    #[arg(long, conflicts_with = "no_sandbox")]
-    pub(crate) sandbox: bool,
-    /// Run on the host (normal mode) even when `[sandbox] default` is on.
-    #[arg(long)]
-    pub(crate) no_sandbox: bool,
-    /// How much a mistake would hurt: sets debate depth, the reviewer's tier and effort
-    /// (default normal).
-    #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]
-    pub(crate) importance: Option<String>,
-    /// Finish without you: after plan approval routine requests are allowed, critical
-    /// ones deferred for later (`openchef deferred`), questions answered "away".
-    #[arg(long)]
-    pub(crate) unattended: bool,
-    /// Run in the current folder even when the request names a project elsewhere
-    /// (otherwise a terminal asks where to run it).
-    #[arg(long)]
-    pub(crate) here: bool,
-    /// Print only the final result.
-    #[arg(short, long)]
-    pub(crate) quiet: bool,
-    /// Return immediately; follow with `openchef logs <task> -f`.
-    #[arg(long)]
-    pub(crate) detach: bool,
-    /// Print events as JSON lines.
-    #[arg(long)]
-    pub(crate) json: bool,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct PipelineArgs {
-    #[command(flatten)]
-    pub(crate) run: RunArgs,
-    /// Run a valid plan without waiting for approval.
-    #[arg(long)]
-    pub(crate) yes: bool,
-    /// isolated: steps one after another in one worktree (default). team: steps whose
-    /// files do not overlap run side by side, each in its own worktree, and are merged
-    /// one at a time.
-    #[arg(long, value_name = "MODE", value_parser = ["isolated", "team"])]
-    pub(crate) mode: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -485,6 +418,18 @@ pub(crate) struct ChatArgs {
     #[arg(required = true, num_args = 1..)]
     pub(crate) text: Vec<String>,
     /// Print Chef's answer as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct AwayArgs {
+    /// on: you are leaving; off: you are back.
+    pub(crate) state: Option<OnOff>,
+    /// While away, start new tasks without the OS sandbox.
+    #[arg(long)]
+    pub(crate) no_sandbox: bool,
+    /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }

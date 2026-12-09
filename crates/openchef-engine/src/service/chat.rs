@@ -13,6 +13,9 @@ use super::{Error, Service, plain_path};
 /// A conversation's title: the start of its first message, on one line.
 const TITLE_CHARS: usize = 60;
 
+/// The longest name a conversation takes (#422): a few words, as a chat title.
+pub const MAX_NAME: usize = 60;
+
 impl Service {
     /// The project `dir` belongs to, spelled as tasks record it: a repository's root, or
     /// the folder itself outside any repository.
@@ -67,6 +70,40 @@ impl Service {
             .add_message(conv.id, Role::User, text, Vec::new())
             .await?;
         Ok((conv, msg))
+    }
+
+    /// Keeps `choices` (JSON) as the user's latest in `conversation` (D-070).
+    ///
+    /// # Errors
+    ///
+    /// Store failures, an unknown conversation.
+    pub async fn conversation_chose(&self, conversation: i64, choices: &str) -> Result<(), Error> {
+        Ok(self
+            .inner
+            .store
+            .set_conversation_choices(conversation, choices)
+            .await?)
+    }
+
+    /// Names `conversation` as Chef chose (#422): one line of 1 to [`MAX_NAME`]
+    /// characters, trimmed; returns the name kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an empty, multi-line or too long name; an unknown
+    /// conversation; store failures.
+    pub async fn name_conversation(&self, conversation: i64, name: &str) -> Result<String, Error> {
+        let name = name.trim();
+        if name.is_empty() || name.contains('\n') || name.chars().count() > MAX_NAME {
+            return Err(Error::Invalid(format!(
+                "a conversation's name is one line of 1 to {MAX_NAME} characters"
+            )));
+        }
+        self.inner
+            .store
+            .set_conversation_name(conversation, name)
+            .await?;
+        Ok(name.to_owned())
     }
 
     /// Records what Chef said in `conversation`, about `tasks`.

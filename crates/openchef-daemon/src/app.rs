@@ -87,7 +87,7 @@ async fn services(
     };
     // Holds the machine awake while an unattended task is active (§21.1).
     let awake = KeepAwake::start(store_count(store.clone()), system_hold());
-    let (service, router, chef, chat) =
+    let (service, router, chef, chat, away) =
         match build(&cfg, &paths, &version, &store, &quota, tokens, &awake) {
             Ok(s) => s,
             Err(e) => {
@@ -113,6 +113,7 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
+    let agents: Vec<String> = cfg.agents.keys().cloned().collect();
     methods.extend(approval_methods(&service, &paths, Arc::clone(&router)));
     let reserve_of = Arc::clone(&router);
     methods.extend(quota_methods(
@@ -124,10 +125,16 @@ async fn services(
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
-        agents: cfg.agents.keys().cloned().collect(),
+        agents,
         config_file: Some(paths.config.clone()),
+        away: Some(Arc::clone(&away)),
     };
-    methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    methods.extend(crate::chef::chef_methods(
+        chef.clone(),
+        Arc::clone(&router),
+        hands,
+    ));
+    methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::check_methods(|| {
         openchef_sandbox::check()
             .map(|s| format!("{}: {}", s.mechanism, s.detail))
@@ -320,7 +327,9 @@ fn build(
     quota: &Quota,
     tokens: crate::auth::Tokens,
     awake: &KeepAwake,
-) -> Result<(Service, Arc<QuotaRouter>, Chef, crate::chat::Chat), String> {
+) -> Result<Built, String> {
+    // The user's away switch (D-079), one for every session and method.
+    let away = Arc::new(crate::away::Away::load(&paths.home.join("away.json")));
     let runtimes = runtimes(version);
     let chef_runtimes = runtimes.clone();
 
@@ -359,12 +368,9 @@ fn build(
         classes,
         tokens,
         chef_ready: chef.ready(),
+        away: Arc::clone(&away),
     };
-    let spec_for: SpecFor = Arc::new(
-        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&openchef_store::Resume>| {
-            session.spec(t, a, role, granted)
-        },
-    );
+    let spec_for = Arc::new(session).spec_for();
     let mut engine = EngineConfig::new(
         store.clone(),
         runtimes,
@@ -423,8 +429,17 @@ fn build(
     // One stream for the chat methods and Chef's own lines (D-062).
     let chat = crate::chat::Chat::new(service.clone());
     let _first_chat = chat_cell.set(chat.clone());
-    Ok((service, router, chef, chat))
+    Ok((service, router, chef, chat, away))
 }
+
+/// What [`build`] makes: the service and the parts the daemon's methods share.
+type Built = (
+    Service,
+    Arc<QuotaRouter>,
+    Chef,
+    crate::chat::Chat,
+    Arc<crate::away::Away>,
+);
 
 /// What every session spec is built from.
 struct SessionDeps {
@@ -446,9 +461,22 @@ struct SessionDeps {
     tokens: crate::auth::Tokens,
     /// Chef takes routed requests now (D-046).
     chef_ready: Arc<std::sync::atomic::AtomicBool>,
+    /// The user's away switch (D-079), read by every session at each request.
+    away: Arc<crate::away::Away>,
 }
 
 impl SessionDeps {
+    /// The engine's [`SpecFor`]: every session's settings come from these deps.
+    fn spec_for(self: Arc<Self>) -> SpecFor {
+        Arc::new(
+            move |t: &Task,
+                  a: &Agent,
+                  role: AttemptRole,
+                  granted: Option<&openchef_store::Resume>,
+                  approved: Option<&str>| { self.spec(t, a, role, granted, approved) },
+        )
+    }
+
     /// The session settings for an agent working on a task (the engine sets dir,
     /// model, effort, log path and `on_spawn`). The settings files are read again for
     /// every session, so edits apply to the next one; `bypassPermissions` runs only in
@@ -459,6 +487,7 @@ impl SessionDeps {
         a: &Agent,
         role: AttemptRole,
         granted: Option<&openchef_store::Resume>,
+        approved: Option<&str>,
     ) -> Result<SessionSpec, String> {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
@@ -484,6 +513,10 @@ impl SessionDeps {
                 task: t.id.clone(),
                 agent: a.name.clone(),
                 unattended: self.away(t, role)?,
+                switch: Some(crate::approver::AwaySwitch {
+                    away: Arc::clone(&self.away),
+                    classes: self.away_classifier(t)?,
+                }),
                 chef: Some(ChefRoute {
                     classes: self.classifier(t)?,
                     sandboxed: t.backend == Backend::Sandbox,
@@ -491,6 +524,7 @@ impl SessionDeps {
                 }),
                 reload: Some(self.reload(t, role)),
                 granted: granted.and_then(Granted::of),
+                approved_check: approved.map(str::to_owned),
             }),
             ask_user: Some(self.ask_user(t, a)),
             log_path: None,
@@ -516,7 +550,17 @@ impl SessionDeps {
         if !t.unattended || !crate::approver::after_plan(role) {
             return Ok(None);
         }
-        self.classifier(t).map(Some)
+        self.away_classifier(t).map(Some)
+    }
+
+    /// The classes requests are settled with while nobody watches: in the OS sandbox,
+    /// a path outside the workspace is the sandbox's to refuse (D-081).
+    fn away_classifier(&self, t: &Task) -> Result<Arc<openchef_permissions::Classifier>, String> {
+        let classes = self.classifier(t)?;
+        if t.backend != Backend::Sandbox {
+            return Ok(classes);
+        }
+        Ok(Arc::new(Arc::unwrap_or_clone(classes).bounded()))
     }
 
     /// The task's risk classes over its worktree (D-044).
@@ -677,6 +721,9 @@ mod tests {
             classes: openchef_permissions::Classes::default(),
             tokens: crate::auth::Tokens::from_secret([3; 32]),
             chef_ready: std::sync::Arc::default(),
+            away: std::sync::Arc::new(crate::away::Away::in_memory(
+                crate::away::AwayState::default(),
+            )),
         };
         let t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::AcceptEdits);
         let a = openchef_engine::Agent {
@@ -687,7 +734,7 @@ mod tests {
             effort: None,
         };
         let spec = session
-            .spec(&t, &a, openchef_core::AttemptRole::Implement, None)
+            .spec(&t, &a, openchef_core::AttemptRole::Implement, None, None)
             .unwrap_or_else(|e| panic!("{e}"));
         let m = spec
             .ask_user
@@ -753,6 +800,9 @@ mod tests {
             classes: openchef_permissions::Classes::default(),
             tokens: crate::auth::Tokens::from_secret([3; 32]),
             chef_ready: std::sync::Arc::default(),
+            away: std::sync::Arc::new(crate::away::Away::in_memory(
+                crate::away::AwayState::default(),
+            )),
         };
         let mut t = crate::policy::tests::test_task(&ws, openchef_core::PermissionMode::Manual);
         t.unattended = true;
@@ -785,7 +835,7 @@ mod tests {
             (AttemptRole::Audit, true),
         ] {
             let spec = session
-                .spec(&t, &a, role, None)
+                .spec(&t, &a, role, None, None)
                 .unwrap_or_else(|e| panic!("{role}: {e}"));
             let d = spec
                 .approver

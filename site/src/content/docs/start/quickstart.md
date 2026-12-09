@@ -27,41 +27,56 @@ Then check that everything is usable:
 openchef doctor
 ```
 
-## 2. Run one step
+## 2. Tell Chef what you want
 
-Inside a git repository:
+Inside a project folder (a git repository or any folder), start the TUI:
 
 ```sh
-openchef run "add a --verbose flag to the CLI" --verify "cargo test"
+openchef
 ```
 
-OpenChef starts its daemon if it is not running, creates a worktree on a new branch
-`openchef/<task>`, hands the prompt to the best available agent and streams what the agent
-does. When the agent finishes, OpenChef runs `cargo test` in the worktree itself. A
-failure goes back to the same agent session as the next turn; a pass is committed on the
-task branch. Your own working tree is never touched.
+You talk to Chef, the lead agent; it never codes itself. Say what you want:
 
-`Ctrl-C` only detaches the view. The task keeps running in the daemon:
+```text
+add a --verbose flag to the CLI
+```
+
+OpenChef starts its daemon if it is not running. Chef runs a small, clear request as a
+single-step task and passes the project's test command with it; a larger one, or one
+you ask to see first ("plan it first"), gets a plan. The work happens in a worktree on a
+new branch `openchef/<task>`, so your own checkout is not touched while it runs. When the
+agent finishes, OpenChef runs the check itself: a failure goes back to the same agent
+session as its next turn, a pass is committed on the task branch.
+
+Without the TUI, the same works from the shell:
+
+```sh
+openchef chat "add a --verbose flag to the CLI"
+```
+
+Closing the TUI only detaches it. The work keeps running in the daemon:
 
 ```sh
 openchef status            # tasks and their state
 openchef logs <task> -f    # follow the events again
 openchef cancel <task>     # stop it
+openchef -c                # reopen this folder's last conversation with Chef
 ```
 
 ## 3. Plan, approve and review
 
-For anything bigger than one step, use a pipeline:
+Ask for a plan when you want to see the work before it starts, or say "be careful" when
+a mistake would hurt (deeper review, stronger agents):
 
-```sh
-openchef pipeline "add rate limiting to the public API" --verify "cargo test"
+```text
+add rate limiting to the public API; plan it first
 ```
 
-Add `--importance high` when a mistake would hurt (deeper review, stronger agents) and
-`--mode team` to run independent steps in parallel.
-
 A planner agent reads the repository in read-only mode and proposes up to seven steps,
-each with its own files, verification and importance. The task then waits for you:
+each with its own files, verification command and importance; for important work, an
+agent of another provider critiques the plan first. The plan opens in a box in the TUI,
+where you approve it, edit it in your editor, or tell Chef what to change. From the
+shell:
 
 ```sh
 openchef plan <task>            # read the plan
@@ -89,12 +104,17 @@ Unanswered requests are denied after 15 minutes.
 
 ## 5. Take the result
 
-A finished task leaves its commits on `openchef/<task>`, like a pull request branch. Read
-it with git, push it for review, or bring it into your current branch:
+When a task is done and verified, Chef merges it into your branch by itself and tells
+you what changed (`[chef] merge = "auto"`, the default). Your branch gets clean commits,
+never one per step. Set `[chef] merge = "ask"` in `config.toml` to bring the work in
+yourself:
 
 ```sh
 git log --stat main..openchef/<task>
 openchef merge <task>
+openchef report <task>     # steps, checks, reviews, approvals
 ```
 
 `merge` refuses uncommitted changes to tracked files, and aborts cleanly on a conflict.
+In a folder without git, the work lands in the folder itself and `openchef undo <task>`
+puts it back.

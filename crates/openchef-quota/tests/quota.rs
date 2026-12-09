@@ -126,6 +126,49 @@ fn from_signal_canonicalizes_and_clamps() {
     );
 }
 
+/// Live test 2026-12-07: Codex Plus has one 30-day window. The probe named it
+/// `weekly` (anything from six days up) and the stream `window_43200m`, so the pool
+/// showed it twice, once as "7d". Both sources now name a window by its length:
+/// up to 6 h `five_hour`, 6 to 8 days `weekly`, 28 to 31 days `monthly`.
+#[test]
+fn a_30_day_window_is_monthly_from_both_sources() {
+    let month = Duration::from_hours(30 * 24);
+    let signal = QuotaSignal {
+        exhausted: false,
+        windows: vec![QuotaWindow {
+            name: "window_43200m".to_owned(),
+            utilization: 0.07,
+            resets_at: Some(T0 + HOUR),
+            duration: Some(month),
+        }],
+    };
+    assert_eq!(from_signal("p", T0, &signal).windows[0].name, "monthly");
+    let body = r#"{"rate_limit": {"limit_reached": false, "primary_window": {"used_percent": 7, "limit_window_seconds": 2592000, "reset_at": 1795701600}, "secondary_window": null}}"#;
+    let o = parse_chatgpt(body.as_bytes(), T0).unwrap();
+    assert_eq!(o.windows[0].name, "monthly", "{o:?}");
+    let odd = r#"{"rate_limit": {"limit_reached": false, "primary_window": {"used_percent": 7, "limit_window_seconds": 1209600, "reset_at": 1795701600}, "secondary_window": null}}"#;
+    let o = parse_chatgpt(odd.as_bytes(), T0).unwrap();
+    assert_ne!(o.windows[0].name, "weekly", "14 days is not a week: {o:?}");
+}
+
+/// Live test 2026-12-08: observations stored before #366 named one 30-day window
+/// `weekly` and `window_43200m`; replayed next to a new `monthly` they showed three.
+#[test]
+fn stored_old_names_merge_into_one_window_by_length() {
+    let mut tr = Tracker::new();
+    let reset = T0 + 15 * 24 * HOUR;
+    let month = Some(Duration::from_hours(720));
+    for (name, u) in [("weekly", 0.07), ("window_43200m", 0.07), ("monthly", 0.08)] {
+        let mut w = window(name, u, Some(reset));
+        w.duration = month;
+        tr.observe(&obs(T0, Source::Probe, vec![w]));
+    }
+    let s = tr.state("claude-max", T0).unwrap();
+    assert_eq!(s.windows.len(), 1, "{s:?}");
+    assert_eq!(s.windows[0].name, "monthly");
+    assert_eq!(s.windows[0].utilization, 0.08);
+}
+
 #[test]
 fn health() {
     let at = |u: f64, age: Duration| {

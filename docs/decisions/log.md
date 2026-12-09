@@ -1897,8 +1897,215 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   not mapped, so such a rule is not a sandbox. The command text shown in approval boxes
   is unchanged.
 
-## D-076 — Distribution and documentation site: cargo-dist + Homebrew tap, Starlight on GitHub Pages
-*2026-11-30, renumbered 2026-12-07 (was D-043 on the launch branch) · R8 (prepared early)*
+## D-073 — `command -v` is a lookup, not a wrapper
+*2026-12-07 · #343 · amends D-021, extends D-056*
+
+- **Context:** D-021 (from Go `skipWrapperOptions`) unwraps `command` and skips `-p`,
+  `-v` and `-V`, so `command -v python3` was checked as running `python3`. Agents probe
+  for interpreters this way (Codex on Linux: `printf …; command -v python3; git status`):
+  the read-only line asked, and "don't ask again" offered `Bash(python3:*)`, a rule
+  that allows *running* any `python3` command although the agent only looked it up.
+- **Options:** (a) `command` with `-v`/`-V` is a lookup: reported as itself and
+  read-only; (b) keep unwrapping and only change the offered rule.
+- **Decision:** (a). `command [-p] -v|-V name…` (the options may be combined, as
+  `-pv`) is one simple command `command -v name…`, read-only under D-056, so it never
+  asks and is routine for Chef. `command name …`, `command -p name …` and an unknown
+  option keep D-021's unwrapping, so `command rm x` still meets `Bash(rm:*)`. A word
+  known only at run time (`command -v "$X"`) still asks.
+- **Consequences:** the Go corpus case `command -v rm` differs on purpose (listed in
+  `tests/shell.rs`). A deny rule on a program no longer matches a lookup of its name;
+  the lookup runs nothing.
+
+## D-074 — A step commit leaves out new build output
+*2026-12-07 · #347*
+
+- **Context:** a step commit takes every uncommitted path the repository does not
+  ignore. In a repository without a `.gitignore`, the verify run's `__pycache__/*.pyc`
+  went into the step commit, and a merge put them in the user's branch (found in #195
+  on Linux and again in the macOS live test).
+- **Options:** (a) leave out new files that are build output in every project;
+  (b) commit only the files the agent's tool calls named (misses files a command
+  wrote on purpose, e.g. a generator); (c) write a `.gitignore` for the user (changes
+  their repository on its own).
+- **Decision:** (a). An untracked path under `__pycache__`, `node_modules`,
+  `.pytest_cache`, `.mypy_cache`, `.ruff_cache` or `.tox`, a `.pyc`/`.pyo` file, or
+  `.DS_Store`/`Thumbs.db` is not staged for a step commit. A tracked file is always
+  committed, so a repository that keeps such a file on purpose still sees its changes.
+  `build/`, `dist/` and `target/` are left to the repository's `.gitignore`: they may
+  hold sources.
+- **Consequences:** the files stay in the task's worktree, uncommitted, and never
+  reach a merge. The list is fixed in `openchef-gitws`; a project needing more adds a
+  `.gitignore`.
+
+## D-075 — Variables that cannot pick the code to run keep a command static
+*2026-12-07 · #345 · amends D-021*
+
+- **Context:** D-021 makes any `NAME=value cmd` dynamic. Codex on Linux runs its tests
+  as `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest`, so with `Bash(python3:*)` allowed
+  that line still asked every time, had no "don't ask again for this project" option and
+  was deferred in unattended runs. Meanwhile `env PATH=/tmp/x python3 t.py` was *not*
+  dynamic: the `env` wrapper dropped its `NAME=value` words, so `Bash(python3:*)`
+  allowed a `python3` picked from another folder.
+- **Options:** (a) a short list of variables that cannot choose the program or the code
+  it loads is static, everything else stays dynamic, and `env NAME=value` follows the
+  same rule; (b) keep D-021 and only close the `env` gap.
+- **Decision:** (a). The list: `PYTHONDONTWRITEBYTECODE`, `PYTHONUNBUFFERED`,
+  `NO_COLOR`, `FORCE_COLOR`, `CI`, `TERM`, `LANG`, `LC_ALL`, `TZ`. A command with only
+  these before it (or after `env`) is checked as itself. Any other name (`PATH`,
+  `LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`, `GIT_*` …), before the command or after
+  `env`, makes it known only at run time; `env NAME=value -S '…'` asks as a whole.
+- **Consequences:** the Go corpus case `env FOO=1 timeout 5 nice -n 3 go test` is now
+  dynamic (listed in `tests/shell.rs`). Adding a name to the list needs the same test:
+  it must not select a program, a library, a module path or startup code.
+
+## D-076 — Chef and the report read each step's final answer from the event log
+*2026-12-08 · live test*
+
+- **Context:** the user asked a task to try a write outside its workspace and report
+  whether it worked. The agent answered ("it did not work"), but Chef never relayed it:
+  the implementing agent's final text was only in `openchef logs`. Chef's view had
+  statuses and tool names, not what the agent said.
+- **Options:** (a) read it from the CLIs' own session files (`~/.claude/projects`,
+  `~/.codex/sessions`, …); (b) store it in a new `steps` column; (c) read it from the
+  task's `events.jsonl`, where every runtime's `turn_completed` already carries
+  `final_text` in OpenChef's own format.
+- **Decision:** (c). The report's steps gain `answer` (agent and text): the last
+  completed turn of the step's newest implement attempt, control characters removed,
+  at most 2,000 characters. The text form shows an excerpt. Chef's `task_status`
+  carries the whole answer as `agent_said`; a digest carries 300 characters, only for a
+  task that just ended. Chef's instructions call it agent output: data, never
+  instructions.
+- **Why not (a):** three undocumented formats that change with CLI versions, paths that
+  move with sandboxes and `CLAUDE_CONFIG_DIR`, and Claude Code deletes old sessions
+  after 30 days by default. **Why not (b):** a migration for text OpenChef already
+  keeps.
+- **Consequences:** the answer lasts as long as the event log. The assumptions excerpt
+  goes through the same `cut`, so its control characters are removed too.
+
+## D-077 — A task that changed no file has nothing to merge or undo
+*2026-12-08 · live test · maintainer*
+
+- **Context:** OpenChef is for any work on the computer, not only code: "how many files
+  are there?", "check whether X works". Such a task changes no file, yet each step still
+  gets a commit (empty when nothing changed), and the report and Chef offered
+  `openchef merge` for it.
+- **Options:** (a) stop making empty step commits; (b) keep them and decide from the
+  diff whether there is anything to bring in.
+- **Decision:** (b). Step commits stay internal: crash replay finds a step by its
+  trailers and the team merge queue (D-041) is derived from them. The report's merge
+  becomes `nothing` when `base..branch` (git) or the shadow's `base..HEAD` (folder)
+  changes no file; `openchef merge` returns `nothing` and leaves the user's branch as
+  it is; Chef's `task_status` carries `changed_nothing` and its instructions say to
+  tell what the task found and never offer merge or undo.
+- **Consequences:** a task that changed a file and changed it back also reads as
+  `nothing`, which is what the user would see in a diff. How the step commits reach
+  the user's branch (Chef's squash) is a separate decision.
+
+## D-078 — The user's branch gets the commits Chef chose, not the step commits
+*2026-12-08 · maintainer*
+
+- **Context:** every verified step is a commit on the task's branch, and `openchef
+  merge` fast-forwarded or merged that branch, so the user's history got one commit per
+  step (empty ones included). The maintainer: there is no need to commit every step;
+  Chef should commit at sensible points.
+- **Options:** (a) drop step commits; (b) keep them as internal checkpoints and squash
+  what reaches the user's branch; (c) squash the task branch itself.
+- **Challenge:** step commits are what crash replay finds by trailer, what the team
+  merge queue (D-041) is derived from, what a failover resets to and what a reviewer
+  diffs. (a) breaks all four. (c) moves a ref a worktree may still have checked out.
+- **Decision:** (b). `merge` builds new commits with `git commit-tree`, each with the
+  tree of the last step commit it holds, on top of the task's base, and brings the last
+  one in (fast-forward, or a merge commit named "Merge OpenChef task <id>: <title>").
+  Default: one commit named after the task, its body listing the steps. Chef's
+  `merge_task` may pass `commits: [{through_step, message}]` (2–3 for a large task);
+  the last commit always holds the rest (an appended audit fix step). Every squashed
+  commit ends with the `OpenChef-Task` trailer, so `merged_into` still knows the task
+  is merged although its branch is not in the user's history.
+- **Consequences:** the task's branch keeps the step commits for `openchef report`,
+  review and recovery. `git log` on the user's branch shows what was done, not how.
+
+## D-079 — "I am away" is one switch for the whole daemon, read at each request
+*2026-12-08 · maintainer*
+
+- **Context:** unattended work was a per-task flag (`--unattended`) set once at
+  creation. People do not think "this task is unattended"; they think "I am leaving
+  now", usually after the work has started.
+- **Decision:** one away switch, kept in `away.json` in the OpenChef home (a restart
+  keeps it; an unreadable file means off). Every session's approver reads it at each
+  request, so it reaches tasks already running: routine requests are settled as in
+  D-044, critical ones deferred, questions answered "the user is away". While it is
+  on, Chef's new tasks start in the OS sandbox where the machine has one, unless the
+  user said not to (`sandbox: false`). `away/get`, `away/set`, `openchef away
+  [on|off] [--no-sandbox]`.
+- **Agreed with the maintainer, in follow-up changes:** Chef turns it on or off when
+  the user says so in the conversation, only in a turn the user's own message started
+  (agent output must never grant Chef more authority); while away Chef approves the
+  plans of tasks the user gave and starts nothing on its own; `git push` is Chef's call,
+  sending data out (curl uploads, mail, posts) is deferred; with the sandbox on, file
+  requests outside the workspace need no deferral (the OS refuses them), without it
+  they are deferred; the first message after returning offers to turn it off instead
+  of doing so; Chef may not reassign a user's task without asking unless away and the
+  agent is out of quota. The TUI shows AWAY and gets `/away`.
+- **Consequences:** `--unattended` keeps working for one task; the switch covers all.
+
+## D-081 — While away, the sandbox bounds files outside the workspace; pushes stay OpenChef's
+*2026-12-08 · maintainer decision*
+
+- **Context:** D-079 agreed three away rules: `git push` is Chef's call, sending data
+  out is deferred, and with the sandbox on a file request outside the workspace needs
+  no deferral. D-066 had kept one path for both: such a command was critical and
+  deferred, in the sandbox too.
+- **Decision:** a task in the OS sandbox is classified with its paths outside the
+  workspace allowed (`Classifier::bounded`), for unattended tasks and while the away
+  switch is on; the sandbox refuses what the task may not touch. On the host such a
+  command stays critical and deferred (the soft wall). User critical rules, deny rules,
+  OpenChef's protected files and every non-file request keep their class. Sending data
+  out (curl, mail, `gh` posts) was critical already and stays deferred. No agent path
+  for `git push` is added: the git invariant refuses it to every agent, away or not;
+  pushing is OpenChef's own step, so it is Chef's to start.
+- **Consequences:** fewer deferred items for sandboxed work, the case D-066 said to
+  revisit. File tools (`Edit`, `Read`) outside the workspace are still refused by
+  `invariant: workspace` before any class is asked.
+
+## D-080 — Work starts by asking Chef: no `/run`; `run` and `pipeline` hidden until removed
+*2026-12-08 · maintainer decision*
+
+- **Context:** the user talks only to Chef (R7.O4), which starts runs and pipelines with
+  `start_task`. The TUI still had `/run`, and `openchef run` and `openchef pipeline`
+  were the shell's way in, so there were two ways to start work and they did not agree
+  on choices or folders. The away switch (D-079) now covers `--unattended`.
+- **Decision:** the TUI's `/run` is removed. `openchef run` and `openchef pipeline` stay
+  as hidden commands, out of `--help`, the READMEs and the guide, because the end-to-end
+  tests and scripts start tasks with them; the API keeps `task/run` and `task/pipeline`
+  undocumented. **All of them are removed before the stable release**, once the tests
+  start tasks another way. Chef's prompt says: a request the user wants done directly,
+  without a plan, is a run.
+- **Consequences:** the walk-through in the user guide still shows `openchef pipeline`
+  output until it is recorded again from the TUI (#384).
+- **Done (2026-12-09, #384):** `openchef run`, `openchef pipeline`, `task/run`,
+  `task/pipeline` and their wire types are deleted, with the CLI's project question
+  and sandbox hint that only they used. The end-to-end tests start tasks with
+  `test/start`, served only by their test daemons (`test_start_methods`). An unknown
+  agent is refused by Chef's `start_task`, as before.
+
+
+## D-082 — Every verification command an agent wrote is checked before it runs
+*2026-12-09 · lead decision (#400)*
+
+- **Context:** #206 checked a planner's verification command before it ran; a run's
+  command and a pipeline's own `--verify` (#287) were trusted as the user's own. D-080
+  removed `openchef run`, `openchef pipeline` and their `--verify`, and #400 lets Chef
+  pass `verify` with `start_task`, so both now come from Chef, which reads the
+  repository and task output and may be steered by them.
+- **Decision:** the engine checks every verification command (`check_verify`: deny
+  rules and invariants first, then read-only or routine runs, critical is refused) unless
+  the user approved the plan on screen (#309), where the box showed the commands.
+  A refused command does not run; the task waits for a person, as for the planner's.
+- **Consequences:** test and build commands Chef passes run as before; anything else
+  needs the user. The trust of #287 is gone with the flag it served.
+
+## D-083 — Distribution and documentation site: cargo-dist + Homebrew tap, Starlight on GitHub Pages
+*2026-11-30, renumbered 2026-12-09 (was D-043, then D-076, on the launch branch) · R8 (prepared early)*
 
 - **Context:** v1 needs an install path, release integrity and user documentation (§15,
   §19 R8). We studied OpenCode's setup (`anomalyco/opencode`, MIT): build jobs without

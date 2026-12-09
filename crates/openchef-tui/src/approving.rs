@@ -189,7 +189,16 @@ impl App {
             Some(Modal::Sandbox { .. }) => {
                 self.notice = Some(format!("kept {} mode", crate::sandbox::name(self.sandbox)));
             }
-            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {}
+            Some(Modal::Away { .. }) => {
+                self.notice = Some("still away · /away off when you are back".to_owned());
+            }
+            Some(
+                Modal::Model { .. }
+                | Modal::Resume { .. }
+                | Modal::Settings { .. }
+                | Modal::Quick { .. },
+            )
+            | None => {}
         }
         self.modal_opened = None;
     }
@@ -223,6 +232,9 @@ impl App {
     }
 
     pub(crate) fn modal_key(&mut self, k: KeyEvent) -> Vec<Cmd> {
+        if self.scroll_request(k.code) {
+            return Vec::new();
+        }
         if k.code == KeyCode::Esc {
             // Esc on a permission request is "No", as in Claude Code.
             if let Some(Modal::Approvals { index, answer, .. }) = &self.modal
@@ -265,8 +277,40 @@ impl App {
             Some(Modal::Resume { list, at }) => self.resume_key(k.code, list, at),
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
+            Some(Modal::Away { choice }) => self.away_key(k.code, choice),
+            Some(Modal::Quick { row, settings }) => self.quick_key(k.code, row, settings),
             None => Vec::new(),
         }
+    }
+
+    /// pgup pgdn home end scroll a request taller than the screen (#370); its answers
+    /// stay in view. ↑↓ keep choosing an answer. Whether `code` scrolled.
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: only the page keys scroll"
+    )]
+    fn scroll_request(&mut self, code: KeyCode) -> bool {
+        let Some(Modal::Approvals { index, .. }) = &self.modal else {
+            return false;
+        };
+        let Some(id) = self.approvals.get(*index).map(|a| a.id) else {
+            return false;
+        };
+        let page = self.popup_page();
+        let now = if self.request_scroll.0 == id {
+            self.request_scroll.1
+        } else {
+            0
+        };
+        let to = match code {
+            KeyCode::PageUp => now.saturating_sub(page),
+            KeyCode::PageDown => now.saturating_add(page),
+            KeyCode::Home => 0,
+            KeyCode::End => usize::MAX,
+            _ => return false,
+        };
+        self.request_scroll = (id, to.min(self.request_scroll_max.get()));
+        true
     }
 
     /// Pasted `line` goes into the open question's answer box; other boxes take choices
@@ -300,10 +344,15 @@ impl App {
                     a.kind != ApprovalKind::Question && choices(a).get(*choice) != Some(&Choice::No)
                 })
             }
-            Some(Modal::Plan { .. } | Modal::Sandbox { .. }) => true,
-            Some(Modal::Model { .. } | Modal::Resume { .. } | Modal::Settings { .. }) | None => {
-                false
-            }
+            Some(Modal::Plan { .. } | Modal::Sandbox { .. } | Modal::Away { .. }) => true,
+            // The panel's space changes a value.
+            Some(
+                Modal::Model { .. }
+                | Modal::Resume { .. }
+                | Modal::Settings { .. }
+                | Modal::Quick { .. },
+            )
+            | None => false,
         }
     }
 
@@ -613,6 +662,9 @@ fn held_lines(
 /// prompt: what it wants, "Do you want to proceed?", the numbered answers with `❯` on
 /// the highlighted one, and under "No" what the agent will be told. One Chef allowed
 /// and holds counts down from `now` (D-068).
+///
+/// The lines from the third up to the next empty one are what it asks for; a box too
+/// short for all of them scrolls only those (#370).
 #[must_use]
 pub fn request_lines(
     a: &Approval,

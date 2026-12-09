@@ -178,8 +178,14 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
         if app.agents().len() == 1 { "" } else { "s" }
     );
     let name = " ◉ OpenChef";
-    let room =
-        usize::from(area.width).saturating_sub(name.chars().count() + right.chars().count() + 6);
+    // D-079: while away, the top bar says so before anything else on its right.
+    let away = if app.away.is_some_and(|w| w.on) {
+        " AWAY "
+    } else {
+        ""
+    };
+    let right_len = right.chars().count() + away.chars().count();
+    let room = usize::from(area.width).saturating_sub(name.chars().count() + right_len + 6);
     let dir = short_dir(&app.cwd);
     let place = if dir.is_empty() {
         String::new()
@@ -187,12 +193,20 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
         format!(" · {}", first_line(&dir, room))
     };
     let pad = usize::from(area.width)
-        .saturating_sub(name.chars().count() + place.chars().count() + right.chars().count() + 2);
+        .saturating_sub(name.chars().count() + place.chars().count() + right_len + 2);
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(name, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
             Span::styled(place, dim()),
             Span::raw(" ".repeat(pad)),
+            Span::styled(
+                away,
+                Style::new()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(if away.is_empty() { "" } else { " " }),
             Span::styled("● ", Style::new().fg(Color::Green)),
             Span::styled(right, dim()),
         ])),
@@ -409,7 +423,7 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
     lines.push(Line::raw(""));
     let examples = [
         "add a refund when a booking is cancelled",
-        "/run fix the flaky login test",
+        "fix the flaky login test",
         "/layout tabs   /quota   /help",
     ];
     let widest = examples
@@ -636,23 +650,31 @@ fn inner_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(4).max(1)
 }
 
-/// `lines` broken into pieces of at most `width` characters.
+/// `lines` broken into pieces of at most `width` characters, after the last space
+/// that fits (a word wider than a row is cut). No character is dropped: a box shows
+/// exactly what the user allows.
 fn wrapped(lines: &[String], width: usize) -> Vec<String> {
+    let width = width.max(1);
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
         let chars: Vec<char> = line.chars().collect();
-        if chars.is_empty() {
-            out.push(String::new());
-            continue;
+        let mut rest = chars.as_slice();
+        while rest.len() > width {
+            let cut = rest[..width]
+                .iter()
+                .rposition(|c| *c == ' ')
+                .map_or(width, |i| i + 1);
+            out.push(rest[..cut].iter().collect());
+            rest = &rest[cut..];
         }
-        out.extend(chars.chunks(width).map(|c| c.iter().collect::<String>()));
+        out.push(rest.iter().collect());
     }
     out
 }
 
-/// The focused box: a waiting request, or a plan awaiting approval.
 /// A waiting request's box: its title and lines, wrapped, never cut: the user must see
-/// all of what they allow. Every row of the chosen option stays highlighted.
+/// all of what they allow. Every row of the chosen option stays highlighted. Taller
+/// than `area`, what it asks for scrolls (pgup pgdn) while its heading and answers stay.
 fn request_box(
     app: &App,
     index: usize,
@@ -662,7 +684,7 @@ fn request_box(
 ) -> Option<(String, Vec<Line<'static>>)> {
     let a = app.approvals.get(index)?;
     let lines = crate::approving::request_lines(a, choice, answer, app.now);
-    let title = if app.approvals.len() > 1 {
+    let mut title = if app.approvals.len() > 1 {
         format!(
             "request {} of {} · tab next",
             index + 1,
@@ -672,22 +694,54 @@ fn request_box(
         format!("request {}", a.id)
     };
     let width = inner_width(area);
-    let styled = lines
+    let rows = |part: &[String]| -> Vec<Line<'static>> {
+        part.iter()
+            .flat_map(|l| {
+                let chosen = l.starts_with('❯');
+                wrapped(std::slice::from_ref(l), width)
+                    .into_iter()
+                    .map(move |row| {
+                        if chosen {
+                            Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+                        } else {
+                            Line::raw(row)
+                        }
+                    })
+            })
+            .collect()
+    };
+    let start = lines.len().min(2);
+    let end = lines[start..]
         .iter()
-        .flat_map(|l| {
-            let chosen = l.starts_with('❯');
-            wrapped(std::slice::from_ref(l), width)
-                .into_iter()
-                .map(move |row| {
-                    if chosen {
-                        Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
-                    } else {
-                        Line::raw(row)
-                    }
-                })
-        })
-        .collect();
-    Some((title, styled))
+        .position(String::is_empty)
+        .map_or(lines.len(), |i| start + i);
+    let (head, body, tail) = (
+        rows(&lines[..start]),
+        rows(&lines[start..end]),
+        rows(&lines[end..]),
+    );
+    let room = usize::from(area.height)
+        .saturating_sub(2 + head.len() + tail.len())
+        .max(1);
+    let last = body.len().saturating_sub(room);
+    app.request_scroll_max.set(last);
+    let scroll = if app.request_scroll.0 == a.id {
+        app.request_scroll.1.min(last)
+    } else {
+        0
+    };
+    if last > 0 {
+        title = format!(
+            "{title} · pgup pgdn {}–{} of {}",
+            scroll + 1,
+            scroll + room,
+            body.len()
+        );
+    }
+    let mut shown = head;
+    shown.extend(body.into_iter().skip(scroll).take(room));
+    shown.extend(tail);
+    Some((title, shown))
 }
 
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
@@ -711,13 +765,18 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             "/model — model and effort per profile and CLI".to_owned(),
             crate::picker::lines(settings.as_deref(), *row, *column),
         ),
+        Modal::Away { choice } => ("away".to_owned(), crate::away::lines(*choice)),
+        Modal::Quick { row, settings } => (
+            "Quick settings — ←→ change · ↑↓ move · esc close".to_owned(),
+            crate::quick::lines(app, *row, settings.as_deref(), inner_width(area)),
+        ),
         Modal::Sandbox { check, choice } => (
             "/sandbox — normal or sandbox mode".to_owned(),
             crate::sandbox::lines(app, check.as_ref(), *choice),
         ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
-            crate::chat::resume_lines(list, *at),
+            crate::chat::resume_lines(list, *at, app.local_offset),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
@@ -1171,7 +1230,7 @@ mod tests {
 
     use ratatui::text::{Line, Span};
 
-    use super::{fit, short_dir_in, wrap_line};
+    use super::{fit, short_dir_in, wrap_line, wrapped};
 
     fn text(l: &Line<'_>) -> String {
         l.spans.iter().map(|s| s.content.as_ref()).collect()
@@ -1183,6 +1242,26 @@ mod tests {
         let line = Line::from(vec![Span::raw(" ◉ Chef opus"), Span::raw(" · 1 agent")]);
         assert_eq!(text(&fit(line.clone(), 14)), " ◉ Chef opus …");
         assert_eq!(text(&fit(line.clone(), 22)), " ◉ Chef opus · 1 agent");
+    }
+
+    /// #146 round 4: a request box wraps between words and loses no character, so
+    /// the user sees exactly what they allow; a word wider than the box is cut.
+    #[test]
+    fn a_box_wraps_between_words_and_keeps_every_character() {
+        let line = "  2. Yes, and don't ask again for curl commands in this project".to_owned();
+        let rows = wrapped(std::slice::from_ref(&line), 52);
+        assert_eq!(
+            rows,
+            [
+                "  2. Yes, and don't ask again for curl commands in ",
+                "this project"
+            ]
+        );
+        assert_eq!(rows.concat(), line);
+        let cmd = "echo \"a   b\"".to_owned();
+        assert_eq!(wrapped(std::slice::from_ref(&cmd), 8).concat(), cmd);
+        assert_eq!(wrapped(&["x".repeat(12)], 5), ["xxxxx", "xxxxx", "xx"]);
+        assert_eq!(wrapped(&[String::new()], 5), [""]);
     }
 
     /// #317: a long line wraps between words, and its next rows are indented under it.

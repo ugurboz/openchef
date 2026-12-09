@@ -6,6 +6,7 @@
 
 mod approvals;
 mod chat;
+pub use chat::MAX_NAME;
 mod create;
 mod events;
 mod finish;
@@ -30,9 +31,9 @@ use openchef_core::{
 use openchef_gitws::{Repo, Tracked};
 use openchef_store::{Store, TaskChange, TaskFilter};
 pub use report::{
-    Assumptions, AwayQuestion, ChefMoveLine, DeferredItem, DeferredState, EXCERPT, Failover,
-    FinalAnswer, FindingLine, Granted, Merge, QuotaWait, Report, StepLine, Verification,
-    deferred_state, excerpt,
+    ANSWER, Assumptions, AwayQuestion, ChefMoveLine, DeferredItem, DeferredState, EXCERPT,
+    Failover, FinalAnswer, FindingLine, Granted, Merge, QuotaWait, Report, StepAnswer, StepLine,
+    Verification, cut, deferred_state, excerpt,
 };
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -43,6 +44,7 @@ use crate::events::{Event, EventKind, Sink};
 use crate::plan::Plan;
 
 /// How `openchef merge` went.
+pub use finish::MergePart;
 pub use openchef_gitws::Merged;
 
 /// Returns a repository's default permission mode (its settings' `defaultMode`).

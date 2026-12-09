@@ -22,12 +22,11 @@ use std::time::Duration;
 
 use openchef_config::Paths;
 use openchef_core::{
-    ApprovalKind, ApprovalStatus, AttemptRole, DecidedBy, Importance, Mode, StepStatus, Task,
-    TaskId, TaskStatus,
+    ApprovalKind, ApprovalStatus, DecidedBy, Importance, Mode, StepStatus, Task, TaskId, TaskStatus,
 };
 use openchef_engine::service::{DeferredState, Deps, Report, RunRequest, Service};
 use openchef_engine::{
-    Agent, Config as EngineConfig, DynRuntime, Event, EventKind, Ordered, Runtimes, SpecFor,
+    Agent, Config as EngineConfig, DynRuntime, Event, EventKind, Ordered, Runtimes,
 };
 use openchef_fake::{FakeRuntime, Turn};
 use openchef_runtime::{ApprovalRequest, FailureKind, Question, RequestKind, SessionRef};
@@ -191,6 +190,9 @@ fn session_deps(dir: &Path, paths: &Paths, queue: LateQueue, sandboxes: Sandboxe
         classes: openchef_permissions::Classes::default(),
         tokens: crate::auth::Tokens::from_secret([7; 32]),
         chef_ready: Arc::default(),
+        away: std::sync::Arc::new(crate::away::Away::in_memory(
+            crate::away::AwayState::default(),
+        )),
     }
 }
 
@@ -245,11 +247,7 @@ async fn env() -> Env {
         queue.clone(),
         sandboxes.clone(),
     ));
-    let spec_for: SpecFor = Arc::new(
-        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&openchef_store::Resume>| {
-            session.spec(t, a, role, granted)
-        },
-    );
+    let spec_for = Arc::clone(&session).spec_for();
     let (claude, codex) = (
         FakeRuntime::new("claude", []),
         FakeRuntime::new("codex", []),

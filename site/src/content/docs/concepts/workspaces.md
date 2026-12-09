@@ -26,7 +26,7 @@ Choose a mode per task with `--mode`:
   task branch, verify again, fast-forward. A conflict goes back to the step's agent as its
   next turn, with the conflicting files.
 
-Independently of the mode, `--sandbox` confines the agents and verification commands with
+Independently of the mode, the sandbox (`/sandbox on`) confines the agents and verification commands with
 the operating system's sandbox. See [sandbox](../../guides/sandbox/).
 
 ## Taking the result

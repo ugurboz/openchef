@@ -136,3 +136,59 @@ async fn a_task_is_presented_by_chefs_latest_message_about_it() {
     assert!(matches!(s.message(999).await, Err(Error::NotFound(_))));
     s.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_conversation_keeps_the_users_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let c = s
+        .create_conversation(Path::new("/p/a"), "hi")
+        .await
+        .unwrap();
+    assert_eq!(c.choices, "{}");
+    s.set_conversation_choices(c.id, r#"{"mode":"team"}"#)
+        .await
+        .unwrap();
+    assert_eq!(
+        s.conversation(c.id).await.unwrap().choices,
+        r#"{"mode":"team"}"#
+    );
+    assert!(matches!(
+        s.set_conversation_choices(999, "{}").await,
+        Err(Error::NotFound(_))
+    ));
+    s.close().await.unwrap();
+}
+
+/// #422: a conversation starts without a name; Chef names it, and may rename it.
+#[tokio::test]
+async fn a_conversation_takes_the_name_chef_gives_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let c = s
+        .create_conversation(Path::new("/p/a"), "add a discount code to the cart")
+        .await
+        .unwrap();
+    assert_eq!(c.name, None);
+    s.set_conversation_name(c.id, "Cart discount codes")
+        .await
+        .unwrap();
+    s.set_conversation_name(c.id, "Cart discounts and shipping")
+        .await
+        .unwrap();
+    let got = s.conversation(c.id).await.unwrap();
+    assert_eq!(got.name.as_deref(), Some("Cart discounts and shipping"));
+    assert_eq!(
+        got.title, "add a discount code to the cart",
+        "the title stays"
+    );
+    assert_eq!(
+        s.conversations(Path::new("/p/a"), 10).await.unwrap()[0].name,
+        got.name
+    );
+    assert!(matches!(
+        s.set_conversation_name(999, "x").await,
+        Err(Error::NotFound(_))
+    ));
+    s.close().await.unwrap();
+}

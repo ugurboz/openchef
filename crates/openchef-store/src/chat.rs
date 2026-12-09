@@ -62,6 +62,11 @@ pub struct ConversationRow {
     pub created_at: OffsetDateTime,
     /// When its last message was said.
     pub updated_at: OffsetDateTime,
+    /// The user's latest choices there, as JSON (`{}` for none); the daemon owns the
+    /// shape.
+    pub choices: String,
+    /// The name Chef gave it (#422); `None` until then.
+    pub name: Option<String>,
 }
 
 /// One message.
@@ -81,21 +86,33 @@ pub struct MessageRow {
     pub at: OffsetDateTime,
 }
 
-const CONVERSATION_COLUMNS: &str = "id, folder, title, created_at, updated_at";
+const CONVERSATION_COLUMNS: &str = "id, folder, title, created_at, updated_at, choices, name";
 const MESSAGE_COLUMNS: &str = "id, conversation_id, role, text, tasks, at";
 
-fn conversation_row(r: &Row<'_>) -> rusqlite::Result<(i64, String, String, String, String)> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+type RawConversation = (i64, String, String, String, String, String, Option<String>);
+
+fn conversation_row(r: &Row<'_>) -> rusqlite::Result<RawConversation> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
 }
 
-fn conversation_of(raw: (i64, String, String, String, String)) -> Result<ConversationRow, Error> {
-    let (id, folder, title, created, updated) = raw;
+fn conversation_of(raw: RawConversation) -> Result<ConversationRow, Error> {
+    let (id, folder, title, created, updated, choices, name) = raw;
     Ok(ConversationRow {
         id,
         folder: folder.into(),
         title,
         created_at: parse_time("conversations.created_at", &created)?,
         updated_at: parse_time("conversations.updated_at", &updated)?,
+        choices,
+        name,
     })
 }
 
@@ -159,6 +176,8 @@ impl Store {
                 title,
                 created_at: now,
                 updated_at: now,
+                choices: "{}".to_owned(),
+                name: None,
             })
         })
         .await
@@ -204,6 +223,50 @@ impl Store {
             ))?;
             let rows = stmt.query_map(params![folder, limit], conversation_row)?;
             rows.map(|r| conversation_of(r?)).collect()
+        })
+        .await
+    }
+
+    /// Keeps `choices` (JSON) as the user's latest in `conversation`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for an unknown conversation, store failures.
+    pub async fn set_conversation_choices(
+        &self,
+        conversation: i64,
+        choices: &str,
+    ) -> Result<(), Error> {
+        let choices = choices.to_owned();
+        self.write(move |tx| {
+            let changed = tx.execute(
+                "UPDATE conversations SET choices = ?2 WHERE id = ?1",
+                params![conversation, choices],
+            )?;
+            if changed == 0 {
+                return Err(Error::NotFound(format!("conversation {conversation}")));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Names `conversation` (#422), replacing an earlier name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for an unknown conversation, store failures.
+    pub async fn set_conversation_name(&self, conversation: i64, name: &str) -> Result<(), Error> {
+        let name = name.to_owned();
+        self.write(move |tx| {
+            let changed = tx.execute(
+                "UPDATE conversations SET name = ?2 WHERE id = ?1",
+                params![conversation, name],
+            )?;
+            if changed == 0 {
+                return Err(Error::NotFound(format!("conversation {conversation}")));
+            }
+            Ok(())
         })
         .await
     }

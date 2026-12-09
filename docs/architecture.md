@@ -409,8 +409,9 @@ the strongest GPT, Gemini Pro-class), `standard`, or `fast` (Haiku, Flash, free 
   OpenChef then raises it to at least `high` for steps whose `files` match the
   configured sensitive patterns (defaults: authentication, crypto, payments, database
   migrations, CI/CD and infrastructure config, dependency manifests).
-- *User:* `--importance` sets a floor for the whole task; any step's importance can be
-  changed during plan approval.
+- *User:* `--importance` (or the TUI's importance choice) sets a floor for the whole
+  task; any step's importance can be changed during plan approval. Asking Chef for care
+  ("be careful", "dikkatli yap") with no importance chosen starts the task at `high`.
 
 Default effect of importance (configurable in `[importance.<level>]`). Effort here is
 the `balanced` profile; see the effort profiles below.
@@ -616,7 +617,9 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 - **`isolated`** — one git worktree per task on branch `openchef/<task-id>`, created from
   the user's current `HEAD`. All steps run sequentially in it. When the task is done the
   branch is left for the user, exactly like a pull request branch. `openchef merge <task>`
-  fast-forwards or merges it into the user's branch on request.
+  brings it into the user's branch on request as clean commits (D-078): one commit named
+  after the task, or the 2–3 commits Chef chose for a large task. The step commits stay
+  on the task's branch; they are OpenChef's checkpoints, not the user's history.
 - **`team`** — the task gets an integration branch `openchef/<task-id>`. Independent steps
   (steps whose `files` scopes do not overlap) run in parallel, each in its own worker
   worktree on `openchef/<task-id>-step-N` (D-041). A merge queue integrates finished steps one at
@@ -820,17 +823,19 @@ preferred over the undocumented ChatGPT endpoint.
 
 Familiar verbs, consistent nouns. Every command supports `--json` for scripting.
 
+Work starts by asking Chef (D-080): there is no command or API method that starts a
+task by itself. End-to-end tests start tasks with `test/start`, which only their test
+daemons serve.
+
 ```
 openchef                          # open the TUI (like `claude`, `codex`)
-openchef "add rate limiting"      # TUI with this request prefilled as a pipeline
-openchef pipeline "<request>"     # plan → approve → implement → verify → review
-openchef run "<prompt>" --verify "cargo test"   # single step, no plan; streams live
+openchef "add rate limiting"      # TUI with this request prefilled for Chef
 openchef status [task]            # tasks and their steps
 openchef logs <task|session> -f   # follow normalized events
 openchef approve|deny <id> / openchef answer <id> "<text>"
 openchef retry|cancel <task>
 openchef merge <task>             # bring a finished branch into the current branch
-openchef pipeline "<request>" --unattended [--sandbox]   # walk-away run (§21)
+openchef away [on|off] [--no-sandbox]                   # walk away: the switch (§21, D-079)
 openchef deferred [approve|reject <id>]                # critical requests held back
 openchef report <task>                                 # what happened while away
 openchef attach <session>         # (planned, after v0.1) open the session in its native CLI (resume)
@@ -840,14 +845,12 @@ openchef doctor                   # versions, auth, protocol checks, probe healt
 openchef daemon start|stop|status
 ```
 
-**Live by default (D-014).** `run` and `pipeline` without the TUI stay attached to the
-task and stream its normalized events to the terminal as they happen: streamed text,
-each tool call on one line (`● Bash  cargo test`) with a short result summary,
-approval requests, quota warnings, step and verification outcomes. `-q/--quiet` prints
-only the final summary, `--detach` returns immediately (follow later with
-`openchef logs <task> -f`), `--json` emits one event per line. Ctrl-C detaches the view;
-it does not cancel the task (`openchef cancel` does). The renderer is the same one
-`logs -f` uses, so both always show the same thing.
+**Live (D-014).** `openchef logs <task> -f` stays attached to a task and streams its
+normalized events to the terminal as they happen: streamed text, each tool call on one
+line (`● Bash  cargo test`) with a short result summary, approval requests, quota
+warnings, step and verification outcomes; `--json` emits one event per line. It exits
+when the task finishes or waits for the user, non-zero when it did not succeed. Ctrl-C
+detaches the view; it does not cancel the task (`openchef cancel` does).
 
 ### 12.2 TUI (v1, second milestone)
 
@@ -1181,6 +1184,11 @@ command (§9.2) and resolved paths:
 | **routine** | reads and edits inside the workspace; build, test, lint, format commands; read-only git; file utilities confined to the workspace | **approved by OpenChef** and logged |
 | **critical** | network access (`curl`, `wget`, `ssh`, `git push`), package installs and lockfile changes, writes or deletes outside the workspace, recursive deletes, `sudo`/privilege changes, environment or credential access, anything unparseable | **deferred** |
 
+In the OS sandbox (D-081) a command's path outside the workspace does not make it
+critical: the sandbox refuses what the task may not touch, so waiting for the user adds
+nothing. Deny rules, OpenChef's protected files and everything that is not a file
+(network, installs, `sudo`) are classified as above.
+
 A **deferred** request is denied for now with a message to the agent ("this needs the
 user; it has been deferred — continue with the remaining work and leave a clear TODO"),
 and stored with its full context (step, session, command, reason). On return the user
@@ -1255,6 +1263,8 @@ while it is on: the user, not OpenChef's authors, is responsible for what agents
 
 When an unattended task finishes or stops, OpenChef sends an OS notification and writes
 a report (`openchef report <task>`, also shown in the TUI): steps and their verification,
+what each step's agent said at the end (its last turn's answer, read from the task's event
+log; at most 2,000 characters, control characters removed, an excerpt in the text form),
 failovers and quota waits, approvals OpenChef granted, deferred items, assumptions agents
 made, review findings (including disputed and open ones), and how to merge.
 

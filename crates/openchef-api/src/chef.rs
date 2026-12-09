@@ -39,6 +39,10 @@ pub struct ChefWire {
     /// absent while it works normally (R7.C1b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub economy: Option<String>,
+    /// The runtime the user chose for Chef (`chef/set`); absent while the router
+    /// chooses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
 }
 
 impl Client {
@@ -49,6 +53,29 @@ impl Client {
     /// When the call fails.
     pub async fn chef(&self) -> Result<ChefWire, Error> {
         self.call(METHOD_CHEF_STATUS, &serde_json::json!({})).await
+    }
+}
+
+/// Chooses the runtime Chef runs on, from its next turn on, for the daemon's life.
+pub const METHOD_CHEF_SET: &str = "chef/set";
+
+/// `chef/set`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefSetParams {
+    /// The runtime (`claude`, `codex`, `agy`); absent gives the choice back to the
+    /// router. A runtime that cannot work now is skipped until it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+}
+
+impl Client {
+    /// Chooses the runtime Chef runs on; answers Chef's state.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails, or no configured agent runs on the runtime.
+    pub async fn set_chef(&self, p: &ChefSetParams) -> Result<ChefWire, Error> {
+        self.call(METHOD_CHEF_SET, p).await
     }
 }
 
@@ -96,6 +123,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
     let reason = reason();
     let mut tools = vec![
+        tool(
+            "set_away",
+            "Turn the user's away switch on (they are leaving) or off (they are back), only when their newest message says so; consent is that message's id. sandbox false when they said not to sandbox. Say what changed.",
+            json!({ "on": { "type": "boolean" }, "sandbox": { "type": "boolean" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["on", "consent", "reason"],
+        ),
         tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
@@ -195,13 +228,13 @@ fn office_tools() -> Vec<serde_json::Value> {
     vec![
         tool(
             "say",
-            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it.",
-            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" } }),
+            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it. `name` names the conversation, as a chat title: 2-6 words in the user's language, given in your first answer and again only when the work clearly changes.",
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" }, "name": { "type": "string" } }),
             &["conversation", "text"],
         ),
         tool(
             "start_task",
-            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI/model you chose; the router may refuse it. importance: low|normal|high|critical. mode: isolated|team.",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI/model you chose; the router may refuse it. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes.",
             json!({
                 "conversation": { "type": "integer" },
                 "prompt": { "type": "string" },
@@ -209,6 +242,7 @@ fn office_tools() -> Vec<serde_json::Value> {
                 "agent": { "type": "string" },
                 "importance": { "type": "string" },
                 "mode": { "type": "string" },
+                "verify": { "type": "string" },
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
@@ -227,8 +261,23 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "merge_task",
-            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. A conflict starts a task that resolves it.",
-            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
+            json!({
+                "task": { "type": "string" },
+                "consent": { "type": "integer" },
+                "reason": reason,
+                "commits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "through_step": { "type": "integer", "minimum": 1 },
+                            "message": { "type": "string" }
+                        },
+                        "required": ["through_step", "message"]
+                    }
+                }
+            }),
             &["task", "reason"],
         ),
     ]

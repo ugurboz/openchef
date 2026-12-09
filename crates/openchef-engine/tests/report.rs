@@ -137,7 +137,11 @@ impl Env {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor = Arc::new(
-            |_: &Task, _: &Agent, _: AttemptRole, _: Option<&openchef_store::Resume>| {
+            |_: &Task,
+             _: &Agent,
+             _: AttemptRole,
+             _: Option<&openchef_store::Resume>,
+             _: Option<&str>| {
                 Ok(SessionSpec {
                     dir: PathBuf::new(),
                     model: None,

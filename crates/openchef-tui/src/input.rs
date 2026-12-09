@@ -133,8 +133,6 @@ impl Line {
 pub enum Command {
     /// Say something to Chef (plain text, R7.O4).
     Say(String),
-    /// `/run <prompt>`: a single-step task.
-    Run(String),
     /// `/agent <name>` pins an agent; `/agent auto` routes again.
     Agent(Option<String>),
     /// `/mode isolated|team`.
@@ -175,6 +173,16 @@ pub enum Command {
     Settings,
     /// `/sandbox`: normal or sandbox mode for new tasks, with a confirmation (D-067).
     Sandbox,
+    /// `/quick`: the often-changed settings in one panel, as `ctrl+s` (#383).
+    Quick,
+    /// `/away [off|nosandbox]`: the away switch (D-079); on starts new tasks sandboxed
+    /// unless `nosandbox`.
+    Away {
+        /// Away or back.
+        on: bool,
+        /// New tasks start in the sandbox while away.
+        sandbox: bool,
+    },
     /// `/decisions`: Chef's decisions on the opened task (R7.C4).
     Decisions,
     /// `/approvals`: the requests waiting for the user.
@@ -189,7 +197,6 @@ pub enum Command {
 
 /// Every slash command with its argument and what it does, for `/help` and completion.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("/run", "<prompt>", "start a single-step task (no plan)"),
     ("/new", "", "a new conversation with Chef"),
     ("/resume", "", "an earlier conversation of this folder"),
     (
@@ -224,6 +231,16 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/model", "", "model and effort per profile and CLI"),
     ("/settings", "", "session limits and how Chef works"),
     ("/sandbox", "", "switch between normal and sandbox mode"),
+    (
+        "/quick",
+        "",
+        "away, sandbox, agent, permissions, mode, importance, profile (ctrl+s)",
+    ),
+    (
+        "/away",
+        "[off|nosandbox]",
+        "away: Chef answers routine requests, in the sandbox",
+    ),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
@@ -297,7 +314,6 @@ pub fn parse(line: &str) -> Result<Command, String> {
         }
     };
     match name {
-        "run" => need("a prompt").map(|()| Command::Run(arg.to_owned())),
         "agent" => need("an agent name or auto")
             .map(|()| Command::Agent((arg != "auto").then(|| arg.to_owned()))),
         "mode" => one_of(arg, &MODES, "/mode").map(Command::Mode),
@@ -309,6 +325,22 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "resume" => Ok(Command::Resume),
         "settings" => Ok(Command::Settings),
         "sandbox" => Ok(Command::Sandbox),
+        "quick" => Ok(Command::Quick),
+        "away" => match arg {
+            "" => Ok(Command::Away {
+                on: true,
+                sandbox: true,
+            }),
+            "nosandbox" => Ok(Command::Away {
+                on: true,
+                sandbox: false,
+            }),
+            "off" => Ok(Command::Away {
+                on: false,
+                sandbox: false,
+            }),
+            _ => Err("/away takes nothing, off or nosandbox".to_owned()),
+        },
         "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
         "events" => Ok(Command::Events),
@@ -394,7 +426,6 @@ mod tests {
             parse(" add rate limiting "),
             Ok(Command::Say("add rate limiting".into()))
         );
-        assert_eq!(parse("/run fix it"), Ok(Command::Run("fix it".into())));
         assert_eq!(parse("/agent auto"), Ok(Command::Agent(None)));
         assert_eq!(
             parse("/agent opus"),
@@ -406,7 +437,10 @@ mod tests {
             Ok(Command::Permissions("acceptEdits".into()))
         );
         assert!(parse("/mode solo").unwrap_err().contains("isolated, team"));
-        assert!(parse("/run").unwrap_err().contains("needs a prompt"));
+        assert!(
+            parse("/run x").unwrap_err().contains("/help"),
+            "D-080: no /run"
+        );
         assert!(parse("/nope").unwrap_err().contains("/help"));
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert_eq!(parse("/report"), Ok(Command::Report));

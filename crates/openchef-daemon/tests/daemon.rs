@@ -490,7 +490,7 @@ mod socket {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor =
-            Arc::new(|_, _, _, _| Err("no tasks in this test".to_owned()));
+            Arc::new(|_, _, _, _, _| Err("no tasks in this test".to_owned()));
         let engine = Config::new(store, runtimes, router, spec_for, home);
         Service::new(Deps {
             engine,
@@ -650,11 +650,20 @@ mod socket {
             importance: Some("high".into()),
             permission_mode: Some("plan".into()),
         };
-        user.chat_send_choosing(&send, &choices).await.unwrap();
+        let opened = user.chat_send_choosing(&send, &choices).await.unwrap();
         assert_eq!(
             said_rx.recv().await.unwrap().choices.summary(),
             "agent opus, mode team, importance high, permissions plan"
         );
+        // Kept with the conversation, for `--continue` and `/resume`.
+        let got = user
+            .chat_get(&openchef_api::ChatGetParams {
+                id: opened.conversation.id,
+                limit: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(got.conversation.choices, choices);
         choices.permission_mode = Some("yolo".into());
         assert!(user.chat_send_choosing(&send, &choices).await.is_err());
         user.close();

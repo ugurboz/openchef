@@ -9,11 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use openchef_api::{
     CODE_APPROVAL_SETTLED, CODE_INVALID_PARAMS, CODE_TASK_INVALID, EditParams, FindingWire,
     ListParams, METHOD_PLAN_APPROVE, METHOD_PLAN_EDIT, METHOD_PLAN_GET, METHOD_PLAN_REJECT,
-    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_PIPELINE,
-    METHOD_TASK_RETRY, METHOD_TASK_RUN, METHOD_TASK_UNDO, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH,
-    MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, PlanResult, RejectParams,
-    RunParams, TaskDetail, TaskParams, TaskWire, UndoResult, WatchEnded, WatchParams, WatchResult,
-    finished, rpc_error,
+    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_RETRY,
+    METHOD_TASK_UNDO, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH, METHOD_TEST_START, MergeResult,
+    NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PlanResult, RejectParams, StartParams, TaskDetail,
+    TaskParams, TaskWire, UndoResult, WatchEnded, WatchParams, WatchResult, finished, rpc_error,
 };
 use openchef_core::{PermissionMode, TaskId};
 
@@ -47,6 +46,20 @@ struct Handlers {
     watches: Mutex<Watches>,
 }
 
+/// `test/start` over `service`, for end-to-end tests and their helper daemons: users
+/// start work by telling Chef (D-080), so the real daemon does not register it.
+#[must_use]
+pub fn test_start_methods(service: Service) -> HashMap<String, Method> {
+    let h = Arc::new(Handlers {
+        service,
+        watches: Mutex::new(Watches::default()),
+    });
+    HashMap::from([(
+        METHOD_TEST_START.to_owned(),
+        method(&h, |h, _, p| async move { h.start(p).await }),
+    )])
+}
+
 /// The task methods, served by `service`.
 #[must_use]
 pub fn task_methods(service: Service) -> HashMap<String, Method> {
@@ -55,14 +68,6 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
         watches: Mutex::new(Watches::default()),
     });
     let mut methods: HashMap<String, Method> = HashMap::new();
-    methods.insert(
-        METHOD_TASK_RUN.into(),
-        method(&h, |h, _, p| async move { h.run(p).await }),
-    );
-    methods.insert(
-        METHOD_TASK_PIPELINE.into(),
-        method(&h, |h, _, p| async move { h.pipeline(p).await }),
-    );
     methods.insert(
         METHOD_PLAN_GET.into(),
         method(&h, |h, _, p| async move { h.plan(p).await }),
@@ -177,20 +182,16 @@ impl Handlers {
         self.watches.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn run(&self, params: Value) -> Result<Value, RpcError> {
-        let req = request(decode_required(params)?)?;
-        let t = self.service.run(req).await.map_err(|e| rpc_err(&e))?;
-        encode(&TaskWire::from(&t))
-    }
-
-    async fn pipeline(&self, params: Value) -> Result<Value, RpcError> {
-        let p: PipelineParams = decode_required(params)?;
-        let req = request(p.run)?;
-        let t = self
-            .service
-            .pipeline(req, p.yes)
-            .await
-            .map_err(|e| rpc_err(&e))?;
+    async fn start(&self, params: Value) -> Result<Value, RpcError> {
+        let p: StartParams = decode_required(params)?;
+        let (pipeline, yes) = (p.pipeline, p.yes);
+        let req = request(p)?;
+        let t = if pipeline {
+            self.service.pipeline(req, yes).await
+        } else {
+            self.service.run(req).await
+        }
+        .map_err(|e| rpc_err(&e))?;
         encode(&TaskWire::from(&t))
     }
 
@@ -270,7 +271,7 @@ where
 }
 
 /// A run or pipeline request from its parameters.
-fn request(p: RunParams) -> Result<RunRequest, RpcError> {
+fn request(p: StartParams) -> Result<RunRequest, RpcError> {
     let dir = PathBuf::from(&p.dir);
     if !dir.is_absolute() {
         return Err(rpc_error(
@@ -393,6 +394,7 @@ impl Handlers {
             Some(Merged::FastForward(c)) => ("fast_forward", Some(c), Vec::new()),
             Some(Merged::Merge(c)) => ("merge", Some(c), Vec::new()),
             Some(Merged::Conflict(files)) => ("conflict", None, files),
+            Some(Merged::Nothing) => ("nothing", None, Vec::new()),
             None => ("in_place", None, Vec::new()),
         };
         encode(&MergeResult {

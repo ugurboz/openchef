@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use openchef_config::Paths;
 use openchef_core::{PermissionMode, Task};
-use openchef_daemon::{Init, Options, Services, run, service_methods};
+use openchef_daemon::{Init, Options, Services, run, service_methods, test_start_methods};
 use openchef_engine::service::{Deps, Service};
 use openchef_engine::{Agent, Config, DynRuntime, Ordered, Runtimes, SpecFor};
 use openchef_procs::{Process, Spec};
@@ -295,7 +295,7 @@ async fn services(paths: Paths, runtime: ProcRuntime) -> Result<Services, String
         cooldown: None,
     });
     let spec_for: SpecFor =
-        Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _| Ok(spec()));
+        Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _, _| Ok(spec()));
     let cfg = Config::new(store.clone(), runtimes, router, spec_for, &paths.home);
     let service = Service::new(Deps {
         engine: cfg,
@@ -318,8 +318,10 @@ async fn services(paths: Paths, runtime: ProcRuntime) -> Result<Services, String
         );
     }
     let stopping = service.clone();
+    let mut methods = test_start_methods(service.clone());
+    methods.extend(service_methods(service));
     Ok(Services {
-        methods: service_methods(service),
+        methods,
         on_stop: Some(Box::new(move || {
             Box::pin(async move {
                 stopping

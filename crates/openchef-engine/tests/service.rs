@@ -146,7 +146,7 @@ impl Env {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor =
-            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _| {
+            Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _, _| {
                 Ok(SessionSpec {
                     dir: PathBuf::new(),
                     model: None,
@@ -358,6 +358,65 @@ async fn cancel_stops_the_run() {
     stop(&s).await;
 }
 
+/// Live test 2026-12-07: a step without a verify command is not called "verified" in
+/// the report: nothing checked it.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_does_not_call_an_unchecked_step_verified() {
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let text = s.report(&t.id).await.unwrap().lines().join("\n");
+    assert!(text.contains("done, nothing checked it"), "{text}");
+    assert!(!text.contains("— verified"), "{text}");
+    stop(&s).await;
+}
+
+/// Live test 2026-12-08: the report keeps what the step's agent said at the end, so
+/// Chef can relay an answer the user asked for. Escapes go (it reaches terminals), and
+/// a long answer is cut to `ANSWER` characters; the text keeps an excerpt.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_keeps_the_agents_final_answer() {
+    use openchef_engine::service::{ANSWER, EXCERPT};
+    let e = env().await;
+    let s = e.service();
+    let said = format!(
+        "\u{1b}[31mThe write outside the workspace did not work.\u{1b}[0m\n\n{}",
+        "x".repeat(ANSWER)
+    );
+    e.claude.push([Turn::editing(said, write_file)]);
+    let t = s
+        .run(e.run("Add out.txt and try a write outside"))
+        .await
+        .unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let report = s.report(&t.id).await.unwrap();
+    let agent = s.get(&t.id).await.unwrap().attempts[0].agent.clone();
+    let answer = report.steps[0].answer.as_ref().expect("an answer");
+    assert_eq!(answer.agent, agent);
+    assert!(
+        answer
+            .text
+            .starts_with("[31mThe write outside the workspace did not work."),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains('\u{1b}'), "escapes dropped");
+    assert_eq!(answer.text.chars().count(), ANSWER);
+    assert!(answer.text.ends_with('…'));
+    let text = report.lines().join("\n");
+    assert!(text.contains(&format!("    {agent} said:")), "{text}");
+    assert!(text.contains("did not work."), "{text}");
+    let shown: usize = text
+        .lines()
+        .filter(|l| l.starts_with("      x"))
+        .map(|l| l.trim().chars().count())
+        .sum();
+    assert!(shown < EXCERPT, "the text keeps an excerpt: {shown}");
+    stop(&s).await;
+}
+
 /// #288: once a done task's branch is in the user's checkout, the report says so and
 /// no longer suggests `openchef merge`.
 #[tokio::test(flavor = "multi_thread")]
@@ -385,6 +444,25 @@ async fn report_tells_a_merged_task() {
     let text = after.lines().join("\n");
     assert!(text.contains("merged: branch"), "{text}");
     assert!(!text.contains("openchef merge"), "{text}");
+    stop(&s).await;
+}
+
+/// Live test 2026-12-08: a task that only answered changes no file; its step commit
+/// stays internal, so the report offers no merge and `merge` brings nothing in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_changed_no_file_offers_no_merge() {
+    use openchef_engine::service::{Merge, Merged};
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::completed("There are 3 files.")]);
+    let t = s.run(e.run("How many files are there?")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let report = s.report(&t.id).await.unwrap();
+    assert_eq!(report.merge, Some(Merge::Nothing));
+    let text = report.lines().join("\n");
+    assert!(text.contains("changed no file"), "{text}");
+    assert!(!text.contains("openchef merge"), "{text}");
+    assert_eq!(s.merge(&t.id).await.unwrap().1, Some(Merged::Nothing));
     stop(&s).await;
 }
 
@@ -430,6 +508,75 @@ async fn plan_events_name_the_actor_and_a_merge_is_known() {
     s.merge(&t.id).await.unwrap();
     let into = s.merged_into(&done).await;
     assert!(into.as_deref().is_some_and(|b| b != "HEAD"), "{into:?}");
+    stop(&s).await;
+}
+
+fn write_other(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("other.txt"), "other\n").map_err(|e| e.to_string())
+}
+
+/// D-078: the user's branch gets the commits Chef chose, each holding its steps, with
+/// the task's trailer; the step commits stay on the task's branch, and the task still
+/// reads as merged. Parts out of order are refused before anything is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_brings_the_commits_chef_chose() {
+    use openchef_engine::service::{Merge, MergePart, Merged};
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([
+        Turn::completed(plan_answer(&[("first", "true"), ("second", "true")])),
+        Turn::editing("done", write_file),
+        Turn::editing("done", write_other),
+    ]);
+    let t = s.pipeline(e.run("build it"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let part = |through_step, message: &str| MergePart {
+        through_step,
+        message: message.into(),
+    };
+    let wrong = s
+        .merge_as(&t.id, &[part(2, "b"), part(1, "a")])
+        .await
+        .unwrap_err();
+    assert!(wrong.to_string().contains("step order"), "{wrong}");
+    let (_, merged) = s
+        .merge_as(
+            &t.id,
+            &[
+                part(1, "Add out.txt"),
+                part(2, "Add other.txt\n\nWhy: test"),
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(merged, Some(Merged::FastForward(_))), "{merged:?}");
+    let done = s.get(&t.id).await.unwrap().task;
+    let base = done.base_commit.clone().unwrap();
+    let range = format!("{base}..HEAD");
+    let log = std::process::Command::new("git")
+        .args([
+            "log",
+            "--format=%s|%(trailers:key=OpenChef-Task,valueonly)",
+            &range,
+        ])
+        .current_dir(&e.repo)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    let id = t.id.to_string();
+    let lines: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        [format!("Add other.txt|{id}"), format!("Add out.txt|{id}")],
+        "{log}"
+    );
+    assert!(matches!(
+        s.report(&t.id).await.unwrap().merge,
+        Some(Merge::Merged { .. })
+    ));
+    assert!(s.merged_into(&done).await.is_some());
     stop(&s).await;
 }
 
@@ -1610,9 +1757,9 @@ async fn approved_pipeline(e: &Env, s: &Service, importance: &str) -> TaskId {
 
 /// #206: a pipeline's verification command, written by the planner, is checked before
 /// it runs when no person saw it (Chef approved the plan); a refused one does not run
-/// and the task waits for a person. A run's command is the user's own and is not
-/// checked, nor (#309) are the commands of a plan the user approved on screen, nor
-/// (#287) a pipeline's own `--verify`.
+/// and the task waits for a person. So is a run's command, which Chef writes now that
+/// `openchef run` is gone (D-080, #400). The commands of a plan the user approved on
+/// screen are not checked (#309).
 #[tokio::test(flavor = "multi_thread")]
 async fn planner_verification_is_checked_before_it_runs() {
     let e = env().await;
@@ -1645,41 +1792,76 @@ async fn planner_verification_is_checked_before_it_runs() {
         "the refused command ran"
     );
 
-    let mut req = e.run("by hand");
-    req.verify = Some("git --version".into());
+    let mut req = e.run("from Chef");
+    req.verify = Some("git status".into());
     e.claude.push([Turn::editing("done", write_file)]);
     let run = s.run(req).await.unwrap();
-    e.wait_status(&run.id, TaskStatus::Done).await;
-    assert_eq!(
-        checked.lock().unwrap().len(),
-        1,
-        "a run's command was checked"
+    let t = e.wait_status(&run.id, TaskStatus::NeedsAttention).await;
+    assert!(
+        t.reason.unwrap_or_default().contains("git status"),
+        "a run's command is refused like the planner's"
     );
+    assert_eq!(*checked.lock().unwrap(), ["git --version", "git status"]);
 
     let seen = approved_pipeline(&e, &s, "low").await;
     e.claude.push([Turn::editing("done", write_file)]);
     s.approve(&seen).await.unwrap();
     e.wait_status(&seen, TaskStatus::Done).await;
-    let mut own = e.run("with my check");
-    own.verify = Some("git --version".into());
-    e.claude.push([
-        Turn::completed(
-            serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
-                "files": ["out.txt"], "verify": "git --version", "size": "small", "importance": "low",
-                "reason": "r"}]})
-            .to_string(),
-        ),
-        Turn::editing("done", write_file),
-    ]);
-    let mine = s.pipeline(own, false).await.unwrap();
-    e.wait_status(&mine.id, TaskStatus::AwaitingApproval).await;
-    s.approve_by_chef(&mine.id).await.unwrap();
-    e.wait_status(&mine.id, TaskStatus::Done).await;
     assert_eq!(
         checked.lock().unwrap().len(),
-        1,
-        "a command the user approved or wrote was checked"
+        2,
+        "a command the user approved on screen was checked"
     );
+    stop(&s).await;
+}
+
+/// #398: an implementer of a plan the user approved on screen gets its step's
+/// verification command, so it may run exactly that without asking; the planner and
+/// reviewers get none, nor does any session of a plan Chef approved.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_user_approved_plans_implementer_gets_its_check() {
+    use openchef_core::AttemptRole;
+    let e = env().await;
+    let seen = Arc::new(std::sync::Mutex::new(
+        Vec::<(AttemptRole, Option<String>)>::new(),
+    ));
+    let s = e.service_deps(|d| {
+        let (inner, seen) = (Arc::clone(&d.engine.spec_for), Arc::clone(&seen));
+        d.engine.spec_for = Arc::new(
+            move |t: &Task,
+                  a: &Agent,
+                  role: AttemptRole,
+                  granted: Option<&openchef_store::Resume>,
+                  approved: Option<&str>| {
+                seen.lock()
+                    .unwrap()
+                    .push((role, approved.map(str::to_owned)));
+                inner(t, a, role, granted, approved)
+            },
+        );
+    });
+    let by_user = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    s.approve(&by_user).await.unwrap();
+    e.wait_status(&by_user, TaskStatus::Done).await;
+    let got = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(
+        got.iter()
+            .any(|(r, c)| *r == AttemptRole::Implement && c.as_deref() == Some("git --version")),
+        "{got:?}"
+    );
+    assert!(
+        got.iter()
+            .all(|(r, c)| *r == AttemptRole::Implement || c.is_none()),
+        "{got:?}"
+    );
+
+    let by_chef = approved_pipeline(&e, &s, "low").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    s.approve_by_chef(&by_chef).await.unwrap();
+    e.wait_status(&by_chef, TaskStatus::Done).await;
+    let got = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(got.iter().all(|(_, c)| c.is_none()), "{got:?}");
     stop(&s).await;
 }
 
@@ -3828,7 +4010,8 @@ impl Env {
                 move |t: &Task,
                       a: &Agent,
                       _: openchef_core::AttemptRole,
-                      granted: Option<&openchef_store::Resume>| {
+                      granted: Option<&openchef_store::Resume>,
+                      _: Option<&str>| {
                     let granted = granted.map(|g| g.approval.summary.clone());
                     grants.lock().unwrap().push(granted.clone());
                     Ok(SessionSpec {

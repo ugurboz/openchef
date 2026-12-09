@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use openchef_api::{Client, InitializeResult, RunParams, finished};
+use openchef_api::{Client, InitializeResult, METHOD_TEST_START, StartParams, TaskWire, finished};
 use openchef_config::Paths;
 use openchef_core::TaskId;
 use openchef_daemon::{Detached, Lock, start_detached};
@@ -254,12 +254,14 @@ async fn kill_the_daemon_with(stubborn: bool) {
     let c = bounded(&paths, "dial", Client::dial(&paths.socket, "e2e"))
         .await
         .unwrap();
-    let params = RunParams {
+    let params = StartParams {
         prompt: "write done.txt".into(),
         dir: repo.to_string_lossy().into_owned(),
-        ..RunParams::default()
+        ..StartParams::default()
     };
-    let t = bounded(&paths, "task/run", c.run(&params)).await.unwrap();
+    let t: TaskWire = bounded(&paths, "test/start", c.call(METHOD_TEST_START, &params))
+        .await
+        .unwrap();
     let id: TaskId = t.id.parse().unwrap();
     let mut agents = Vec::new();
     wait_until("the agent process", Duration::from_secs(20), async || {

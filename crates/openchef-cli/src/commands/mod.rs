@@ -1,6 +1,7 @@
 //! One module per command.
 
 pub(crate) mod approvals;
+pub(crate) mod away;
 pub(crate) mod chat;
 pub(crate) mod chef;
 pub(crate) mod daemon;
@@ -131,16 +132,6 @@ pub(crate) fn dispatch(
         Some(Command::Doctor { json }) => doctor::run(out, deps, &paths()?, json),
         Some(Command::Init(args)) => init::run(out, deps, &paths()?, &args),
         Some(Command::Daemon { command }) => daemon::run(out, &paths()?, &command),
-        Some(Command::Run(mut args)) => {
-            args.sandbox = tasks::sandbox_mode(&paths()?, &args);
-            tasks::recommend_sandbox(err, &args)?;
-            tasks::run(out, deps, &paths()?, &args)
-        }
-        Some(Command::Pipeline(mut args)) => {
-            args.run.sandbox = tasks::sandbox_mode(&paths()?, &args.run);
-            tasks::recommend_sandbox(err, &args.run)?;
-            tasks::pipeline(out, deps, &paths()?, &args)
-        }
         Some(Command::Plan(args)) => plans::run(out, &paths()?, &args),
         Some(Command::Status(args)) => tasks::status(out, &paths()?, &args),
         Some(Command::Logs(args)) => tasks::logs(out, &paths()?, &args),
@@ -178,6 +169,7 @@ pub(crate) fn dispatch(
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
         Some(Command::Projects(args)) => projects::run(out, &paths()?, &args),
         Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
+        Some(Command::Away(args)) => away::run(out, &paths()?, &args),
         Some(Command::Chat(args)) => chat::run(out, deps, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),

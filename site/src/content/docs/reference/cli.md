@@ -22,8 +22,6 @@ Commands:
   doctor     Check installed agent CLIs, logins and configuration
   init       Detect installed agent CLIs and write the configuration
   daemon     Start, stop or inspect the background daemon
-  run        Run one step in a new worktree, verify it and commit it
-  pipeline   Plan a goal, approve the plan, then implement it step by step
   plan       Show a pipeline's plan, or approve, edit or reject it
   status     List tasks, or show one task's steps and attempts
   logs       Show a task's events; -f follows them live
@@ -40,6 +38,7 @@ Commands:
   quota      Show each pool's quota windows, health and resets
   projects   The projects OpenChef knows, or the ones a text names
   chef       Chef, the agent that supervises the others
+  away       Tell OpenChef you are away, or back (D-079)
   chat       Say something to Chef and print its answer
 
 Options:
@@ -209,126 +208,6 @@ Options:
 
   -h, --help
           Print help
-```
-
-## `openchef run`
-
-```text
-Run one step in a new worktree, verify it and commit it.
-
-Runs the prompt as a single step on a routed agent in a worktree of the current repository, then verifies it with --verify and commits the result on branch openchef/<task>. Output streams live; Ctrl-C detaches without cancelling (use `openchef cancel`).
-
-Usage: openchef run [OPTIONS] <PROMPT>...
-
-Arguments:
-  <PROMPT>...
-          What to do
-
-Options:
-      --home <DIR>
-          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
-
-      --verify <COMMAND>
-          Command that must pass in the workspace, e.g. "cargo test"
-
-      --agent <NAME>
-          Pin an agent from config.toml instead of routing
-
-      --permission-mode <MODE>
-          Permission mode for this task (manual, acceptEdits, plan, auto, dontAsk, bypassPermissions)
-
-      --sandbox
-          Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode)
-
-      --no-sandbox
-          Run on the host (normal mode) even when `[sandbox] default` is on
-
-      --importance <LEVEL>
-          How much a mistake would hurt: sets debate depth, the reviewer's tier and effort (default normal)
-          
-          [possible values: low, normal, high, critical]
-
-      --unattended
-          Finish without you: after plan approval routine requests are allowed, critical ones deferred for later (`openchef deferred`), questions answered "away"
-
-      --here
-          Run in the current folder even when the request names a project elsewhere (otherwise a terminal asks where to run it)
-
-  -q, --quiet
-          Print only the final result
-
-      --detach
-          Return immediately; follow with `openchef logs <task> -f`
-
-      --json
-          Print events as JSON lines
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
-## `openchef pipeline`
-
-```text
-Plan a goal, approve the plan, then implement it step by step.
-
-A planner agent reads the repository (read-only) and proposes up to seven steps. The task then waits for you: read the plan with `openchef plan <task>`, approve, edit or reject it. With --yes a valid plan runs at once.
-
-Usage: openchef pipeline [OPTIONS] <PROMPT>...
-
-Arguments:
-  <PROMPT>...
-          What to do
-
-Options:
-      --home <DIR>
-          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
-
-      --verify <COMMAND>
-          Command that must pass in the workspace, e.g. "cargo test"
-
-      --agent <NAME>
-          Pin an agent from config.toml instead of routing
-
-      --permission-mode <MODE>
-          Permission mode for this task (manual, acceptEdits, plan, auto, dontAsk, bypassPermissions)
-
-      --sandbox
-          Run the agents and verification inside OpenChef's OS sandbox: writes only in the worktree, no reads of your home directory's private files. Refused where the sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode)
-
-      --no-sandbox
-          Run on the host (normal mode) even when `[sandbox] default` is on
-
-      --importance <LEVEL>
-          How much a mistake would hurt: sets debate depth, the reviewer's tier and effort (default normal)
-          
-          [possible values: low, normal, high, critical]
-
-      --unattended
-          Finish without you: after plan approval routine requests are allowed, critical ones deferred for later (`openchef deferred`), questions answered "away"
-
-      --here
-          Run in the current folder even when the request names a project elsewhere (otherwise a terminal asks where to run it)
-
-  -q, --quiet
-          Print only the final result
-
-      --detach
-          Return immediately; follow with `openchef logs <task> -f`
-
-      --json
-          Print events as JSON lines
-
-      --yes
-          Run a valid plan without waiting for approval
-
-      --mode <MODE>
-          isolated: steps one after another in one worktree (default). team: steps whose files do not overlap run side by side, each in its own worktree, and are merged one at a time
-          
-          [possible values: isolated, team]
-
-  -h, --help
-          Print help (see a summary with '-h')
 ```
 
 ## `openchef plan`
@@ -629,7 +508,7 @@ Options:
 ```text
 List what was deferred while you were away, then approve or reject each.
 
-An unattended task (`--unattended`) never waits for you: critical requests (network, installs, paths outside the workspace, …) are refused to the agent and kept here. `openchef deferred approve <id>` lets the agent that asked finish that part once its task has stopped: the step is verified again and the work committed. `openchef deferred reject <id> [reason]` closes one.
+While you are away (`openchef away on`) no task waits for you: critical requests (network, installs, paths outside the workspace, …) are refused to the agent and kept here. `openchef deferred approve <id>` lets the agent that asked finish that part once its task has stopped: the step is verified again and the work committed. `openchef deferred reject <id> [reason]` closes one.
 
 Usage: openchef deferred [OPTIONS] [COMMAND]
 
@@ -846,13 +725,42 @@ Options:
 ```text
 Chef, the agent that supervises the others.
 
-Shows Chef's state, agent and last note; `on` and `off` turn it on or off until the daemon restarts (`[chef] enabled` in config.toml keeps it).
+Shows Chef's state, agent and last note. Chef is never off (D-062): when its agent cannot go on, a successor takes over or Chef says when it continues.
 
 Usage: openchef chef [OPTIONS]
 
 Options:
       --home <DIR>
           OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef away`
+
+```text
+Tell OpenChef you are away, or back (D-079).
+
+While you are away no task waits for you: Chef settles routine requests, critical ones (sending data out, mail, …) wait in `openchef deferred`, and questions are answered "the user is away". It reaches tasks already running. New tasks start in the OS sandbox unless --no-sandbox. Without on/off, shows it.
+
+Usage: openchef away [OPTIONS] [STATE]
+
+Arguments:
+  [STATE]
+          on: you are leaving; off: you are back
+          
+          [possible values: on, off]
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --no-sandbox
+          While away, start new tasks without the OS sandbox
 
       --json
           Print as JSON
