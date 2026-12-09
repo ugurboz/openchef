@@ -121,6 +121,9 @@ pub struct ConversationWire {
     pub created_at: String,
     /// When its last message was said (RFC 3339).
     pub updated_at: String,
+    /// The user's latest choices there, which `--continue` and `/resume` bring back.
+    #[serde(default)]
+    pub choices: ChatChoices,
 }
 
 /// One message.

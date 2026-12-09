@@ -69,6 +69,19 @@ impl Service {
         Ok((conv, msg))
     }
 
+    /// Keeps `choices` (JSON) as the user's latest in `conversation` (D-070).
+    ///
+    /// # Errors
+    ///
+    /// Store failures, an unknown conversation.
+    pub async fn conversation_chose(&self, conversation: i64, choices: &str) -> Result<(), Error> {
+        Ok(self
+            .inner
+            .store
+            .set_conversation_choices(conversation, choices)
+            .await?)
+    }
+
     /// Records what Chef said in `conversation`, about `tasks`.
     ///
     /// # Errors

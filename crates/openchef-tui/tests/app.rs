@@ -2929,6 +2929,50 @@ fn new_resume_and_continue() {
     );
 }
 
+/// `--continue` and `/resume` bring back the choices kept with the conversation
+/// (`/mode team` was lost on `-c`); a reconnect keeps what the user chose since.
+#[test]
+fn a_reopened_conversation_brings_back_its_choices() {
+    let mut app = App {
+        cwd: "/work/repo".into(),
+        ..App::default()
+    };
+    app.chat.continue_last = true;
+    app.update(Msg::Connected);
+    app.update(Msg::Conversations {
+        list: vec![conversation(4, "add a dark mode")],
+        resume: false,
+    });
+    let mut kept = conversation(4, "add a dark mode");
+    kept.choices.mode = Some("team".into());
+    kept.choices.importance = Some("high".into());
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: kept.clone(),
+        messages: vec![said(1, 4, "user", "hi")],
+    })));
+    assert_eq!(app.options.mode.as_deref(), Some("team"));
+    assert_eq!(app.options.importance.as_deref(), Some("high"));
+
+    // A reconnect's history does not undo a choice made since.
+    app.options.mode = Some("isolated".into());
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: kept,
+        messages: Vec::new(),
+    })));
+    assert_eq!(app.options.mode.as_deref(), Some("isolated"));
+
+    // A conversation that kept none leaves this session's choices.
+    app.update(Msg::Conversations {
+        list: vec![conversation(2, "fix the flaky login test")],
+        resume: false,
+    });
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: conversation(2, "fix the flaky login test"),
+        messages: Vec::new(),
+    })));
+    assert_eq!(app.options.mode.as_deref(), Some("isolated"));
+}
+
 /// A transcript keeps the newest `MAX_LINES` lines, so a long-running task does not grow
 /// the TUI without limit; `openchef logs` has the whole log (#206).
 #[test]
