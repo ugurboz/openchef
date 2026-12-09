@@ -136,3 +136,26 @@ async fn a_task_is_presented_by_chefs_latest_message_about_it() {
     assert!(matches!(s.message(999).await, Err(Error::NotFound(_))));
     s.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_conversation_keeps_the_users_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let c = s
+        .create_conversation(Path::new("/p/a"), "hi")
+        .await
+        .unwrap();
+    assert_eq!(c.choices, "{}");
+    s.set_conversation_choices(c.id, r#"{"mode":"team"}"#)
+        .await
+        .unwrap();
+    assert_eq!(
+        s.conversation(c.id).await.unwrap().choices,
+        r#"{"mode":"team"}"#
+    );
+    assert!(matches!(
+        s.set_conversation_choices(999, "{}").await,
+        Err(Error::NotFound(_))
+    ));
+    s.close().await.unwrap();
+}
