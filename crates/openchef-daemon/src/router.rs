@@ -60,6 +60,10 @@ pub(crate) struct QuotaRouter {
     /// The pool Chef works on now, whose last `[chef] reserve` workers may not use
     /// (D-046). A small leaf value, never held across `.await` (D-030).
     chef_pool: Mutex<Option<String>>,
+    /// The runtime the user chose for Chef (`chef/set`, the quick panel's Chef row),
+    /// for the daemon's life; `None` lets the router choose. A small leaf value, never
+    /// held across `.await` (D-030).
+    chef_runtime: Mutex<Option<String>>,
     /// Running attempts with their task and pool, for `max_concurrent` (D-064). A
     /// small leaf value, never held across `.await` (D-030).
     running: Mutex<HashMap<i64, (TaskId, String)>>,
@@ -92,6 +96,7 @@ impl QuotaRouter {
             review_counters: Mutex::new(Counters::new()),
             models: Mutex::new(cfg.models.clone()),
             chef_pool: Mutex::new(None),
+            chef_runtime: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
         }
     }
@@ -261,12 +266,52 @@ impl QuotaRouter {
     ///
     /// [`NoAgent`] when no agent may work now.
     pub(crate) fn chef(&self) -> Result<Agent, NoAgent> {
+        let chosen = self.chef_runtime();
+        match chosen.as_deref().map(|r| self.chef_among(Some(r))) {
+            Some(Ok(agent)) => Ok(agent),
+            // The chosen runtime cannot be Chef now: the router's pick until it can.
+            Some(Err(_)) | None => self.chef_among(None),
+        }
+    }
+
+    /// The runtime the user chose for Chef; `None` when the router chooses.
+    pub(crate) fn chef_runtime(&self) -> Option<String> {
+        self.chef_runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Chef runs on `runtime` from its next move on; `None` gives the choice back to
+    /// the router.
+    ///
+    /// # Errors
+    ///
+    /// A runtime no configured agent uses.
+    pub(crate) fn set_chef_runtime(&self, runtime: Option<String>) -> Result<(), String> {
+        if let Some(r) = &runtime
+            && !self.agents.iter().any(|a| &a.runtime == r)
+        {
+            return Err(format!("no configured agent runs on {r}"));
+        }
+        *self
+            .chef_runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = runtime;
+        Ok(())
+    }
+
+    /// [`Self::chef`] among the agents of `runtime`, or all of them.
+    fn chef_among(&self, runtime: Option<&str>) -> Result<Agent, NoAgent> {
         let models = self.models();
         let view = self.quota.view();
         let now = self.quota.now();
         let mut refused = Vec::new();
         let mut best: Option<(openchef_core::Tier, Agent, Option<openchef_config::Pin>)> = None;
         for a in &self.agents {
+            if runtime.is_some_and(|r| a.runtime != r) {
+                continue;
+            }
             let pin = self
                 .column(a, &models)
                 .and_then(|c| models.pin(c, openchef_config::Target::Chef))
@@ -1519,6 +1564,36 @@ mod tests {
         q.set("gemini", 1.0, H4);
         let none = next(None).unwrap_err();
         assert!(none.resume_at.is_some(), "{none:?}");
+    }
+
+    /// The quick panel's Chef row: a chosen runtime wins while one of its agents may
+    /// work, the router's pick when none can; an unknown runtime is refused.
+    #[test]
+    fn chef_runs_on_the_runtime_the_user_chose() {
+        let q = Arc::new(FakeQuota::default());
+        let r = QuotaRouter::new(
+            &config(Strategy::Ordered),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        );
+        let home = r.chef().unwrap().name;
+        let (runtime, name) = if home == "opus" {
+            ("codex", "gpt")
+        } else {
+            ("claude", "opus")
+        };
+        r.set_chef_runtime(Some(runtime.into())).unwrap();
+        assert_eq!(r.chef_runtime().as_deref(), Some(runtime));
+        assert_eq!(r.chef().unwrap().name, name);
+        let pool = if name == "opus" {
+            "claude-max"
+        } else {
+            "chatgpt"
+        };
+        q.set(pool, 1.0, H4);
+        assert_eq!(r.chef().unwrap().name, home, "chosen runtime out of quota");
+        r.set_chef_runtime(None).unwrap();
+        assert_eq!(r.chef_runtime(), None);
+        assert!(r.set_chef_runtime(Some("gemini".into())).is_err());
     }
 
     /// R7.C1b: with Chef's pool at the reserve, a worker step goes to another pool (or

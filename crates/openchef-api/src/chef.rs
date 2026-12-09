@@ -39,6 +39,10 @@ pub struct ChefWire {
     /// absent while it works normally (R7.C1b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub economy: Option<String>,
+    /// The runtime the user chose for Chef (`chef/set`); absent while the router
+    /// chooses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
 }
 
 impl Client {
@@ -49,6 +53,29 @@ impl Client {
     /// When the call fails.
     pub async fn chef(&self) -> Result<ChefWire, Error> {
         self.call(METHOD_CHEF_STATUS, &serde_json::json!({})).await
+    }
+}
+
+/// Chooses the runtime Chef runs on, from its next turn on, for the daemon's life.
+pub const METHOD_CHEF_SET: &str = "chef/set";
+
+/// `chef/set`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChefSetParams {
+    /// The runtime (`claude`, `codex`, `agy`); absent gives the choice back to the
+    /// router. A runtime that cannot work now is skipped until it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+}
+
+impl Client {
+    /// Chooses the runtime Chef runs on; answers Chef's state.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails, or no configured agent runs on the runtime.
+    pub async fn set_chef(&self, p: &ChefSetParams) -> Result<ChefWire, Error> {
+        self.call(METHOD_CHEF_SET, p).await
     }
 }
 
