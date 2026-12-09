@@ -105,8 +105,9 @@ that machine is your responsibility.
 
 ## Verification commands
 
-A pipeline checks each step with a shell command that the planner, an agent, wrote.
-Before such a command runs, OpenChef checks it as it checks an agent's command (#206):
+Every check comes from an agent: the planner writes a plan step's command, and Chef
+passes the command of a single-step task (#400). Before such a command runs, OpenChef
+checks it as it checks an agent's command (#206, D-082):
 
 - The invariants and your deny rules refuse it; an `allow` rule of yours or a
   read-only command lets it run.
@@ -114,8 +115,12 @@ Before such a command runs, OpenChef checks it as it checks an agent's command (
   linters) runs; a critical one (network, installs, anything OpenChef cannot parse)
   does not run, and the task waits for you in `needs_attention`. With
   `i_take_full_responsibility` it runs.
-- OpenChef cannot yet ask you to approve such a command; run it yourself if you trust
-  it. The `--verify` command of a `run` task is yours and runs as given.
+- The one exception is a plan you approved yourself in the plan box, which showed you
+  each step's command (#309): those run as shown. The step's agent may also run
+  exactly that command without asking you again (#398); a longer or chained command
+  is asked as usual.
+- OpenChef cannot yet ask you to approve a refused command; run it yourself if you
+  trust it.
 
 ## Chef reads text that agents wrote
 
