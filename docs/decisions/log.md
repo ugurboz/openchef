@@ -2088,3 +2088,18 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `test/start`, served only by their test daemons (`test_start_methods`). An unknown
   agent is refused by Chef's `start_task`, as before.
 
+
+## D-082 — Every verification command an agent wrote is checked before it runs
+*2026-12-09 · lead decision (#400)*
+
+- **Context:** #206 checked a planner's verification command before it ran; a run's
+  command and a pipeline's own `--verify` (#287) were trusted as the user's own. D-080
+  removed `openchef run`, `openchef pipeline` and their `--verify`, and #400 lets Chef
+  pass `verify` with `start_task`, so both now come from Chef, which reads the
+  repository and task output and may be steered by them.
+- **Decision:** the engine checks every verification command (`check_verify`: deny
+  rules and invariants first, then read-only or routine runs, critical is refused) unless
+  the user approved the plan on screen (#309), where the box showed the commands.
+  A refused command does not run; the task waits for a person, as for the planner's.
+- **Consequences:** test and build commands Chef passes run as before; anything else
+  needs the user. The trust of #287 is gone with the flag it served.
