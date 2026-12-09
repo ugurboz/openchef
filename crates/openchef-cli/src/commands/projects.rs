@@ -1,7 +1,7 @@
-//! `openchef projects [TEXT]` and the project question of `run`/`pipeline` (R7.P,
-//! D-053): the folders OpenChef remembers, or the projects a text names.
+//! `openchef projects [TEXT]` (R7.P, D-053): the folders OpenChef remembers, or the
+//! projects a text names.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 
 use openchef_api::{FindProjectParams, ProjectWire, friendly};
 use openchef_config::Paths;
@@ -58,50 +58,13 @@ fn listed(projects: &[ProjectWire]) -> String {
     table(&rows)
 }
 
-/// Asks which of `projects` a request should run in: enter takes the first, a number
-/// another, `n` the current folder (`None`). Anything else asks again; end of input
-/// keeps the current folder.
-pub(crate) fn choose(
-    out: &mut dyn Write,
-    input: &mut dyn BufRead,
-    projects: &[ProjectWire],
-) -> std::io::Result<Option<String>> {
-    writeln!(out, "the request names a project:")?;
-    for (i, p) in projects.iter().enumerate() {
-        writeln!(out, "  {}. {}", i + 1, p.path)?;
-    }
-    loop {
-        write!(out, "run it in 1? [enter = 1, number, n = here] ")?;
-        out.flush()?;
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        let answer = line.trim();
-        if answer.is_empty() {
-            return Ok(projects.first().map(|p| p.path.clone()));
-        }
-        if answer.eq_ignore_ascii_case("n") {
-            return Ok(None);
-        }
-        if let Some(p) = answer
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|i| projects.get(i))
-        {
-            return Ok(Some(p.path.clone()));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use openchef_api::ProjectWire;
 
-    use super::{choose, listed};
+    use super::listed;
 
     fn projects() -> Vec<ProjectWire> {
         ["/p/openchef", "/p/openchef-go"]
@@ -113,24 +76,6 @@ mod tests {
                 last_used: None,
             })
             .collect()
-    }
-
-    fn answer(input: &str) -> Option<String> {
-        let mut out = Vec::new();
-        choose(&mut out, &mut input.as_bytes(), &projects()).unwrap()
-    }
-
-    #[test]
-    fn the_user_picks_where_to_run() {
-        assert_eq!(answer("\n").as_deref(), Some("/p/openchef"));
-        assert_eq!(answer("2\n").as_deref(), Some("/p/openchef-go"));
-        assert_eq!(answer("n\n"), None);
-        assert_eq!(
-            answer("9\nx\n2\n").as_deref(),
-            Some("/p/openchef-go"),
-            "asks again"
-        );
-        assert_eq!(answer(""), None, "end of input stays here");
     }
 
     #[test]

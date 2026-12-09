@@ -114,7 +114,6 @@ async fn services(
     awake.recount().await;
     let mut methods = service_methods(service.clone());
     let agents: Vec<String> = cfg.agents.keys().cloned().collect();
-    crate::tasks::refuse_unknown_agents(&mut methods, &agents);
     methods.extend(approval_methods(&service, &paths, Arc::clone(&router)));
     let reserve_of = Arc::clone(&router);
     methods.extend(quota_methods(

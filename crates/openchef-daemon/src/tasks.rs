@@ -9,11 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use openchef_api::{
     CODE_APPROVAL_SETTLED, CODE_INVALID_PARAMS, CODE_TASK_INVALID, EditParams, FindingWire,
     ListParams, METHOD_PLAN_APPROVE, METHOD_PLAN_EDIT, METHOD_PLAN_GET, METHOD_PLAN_REJECT,
-    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_PIPELINE,
-    METHOD_TASK_RETRY, METHOD_TASK_RUN, METHOD_TASK_UNDO, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH,
-    MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, PlanResult, RejectParams,
-    RunParams, TaskDetail, TaskParams, TaskWire, UndoResult, WatchEnded, WatchParams, WatchResult,
-    finished, rpc_error,
+    METHOD_TASK_CANCEL, METHOD_TASK_GET, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_RETRY,
+    METHOD_TASK_UNDO, METHOD_TASK_UNWATCH, METHOD_TASK_WATCH, METHOD_TEST_START, MergeResult,
+    NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PlanResult, RejectParams, StartParams, TaskDetail,
+    TaskParams, TaskWire, UndoResult, WatchEnded, WatchParams, WatchResult, finished, rpc_error,
 };
 use openchef_core::{PermissionMode, TaskId};
 
@@ -47,6 +46,20 @@ struct Handlers {
     watches: Mutex<Watches>,
 }
 
+/// `test/start` over `service`, for end-to-end tests and their helper daemons: users
+/// start work by telling Chef (D-080), so the real daemon does not register it.
+#[must_use]
+pub fn test_start_methods(service: Service) -> HashMap<String, Method> {
+    let h = Arc::new(Handlers {
+        service,
+        watches: Mutex::new(Watches::default()),
+    });
+    HashMap::from([(
+        METHOD_TEST_START.to_owned(),
+        method(&h, |h, _, p| async move { h.start(p).await }),
+    )])
+}
+
 /// The task methods, served by `service`.
 #[must_use]
 pub fn task_methods(service: Service) -> HashMap<String, Method> {
@@ -55,14 +68,6 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
         watches: Mutex::new(Watches::default()),
     });
     let mut methods: HashMap<String, Method> = HashMap::new();
-    methods.insert(
-        METHOD_TASK_RUN.into(),
-        method(&h, |h, _, p| async move { h.run(p).await }),
-    );
-    methods.insert(
-        METHOD_TASK_PIPELINE.into(),
-        method(&h, |h, _, p| async move { h.pipeline(p).await }),
-    );
     methods.insert(
         METHOD_PLAN_GET.into(),
         method(&h, |h, _, p| async move { h.plan(p).await }),
@@ -177,20 +182,16 @@ impl Handlers {
         self.watches.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn run(&self, params: Value) -> Result<Value, RpcError> {
-        let req = request(decode_required(params)?)?;
-        let t = self.service.run(req).await.map_err(|e| rpc_err(&e))?;
-        encode(&TaskWire::from(&t))
-    }
-
-    async fn pipeline(&self, params: Value) -> Result<Value, RpcError> {
-        let p: PipelineParams = decode_required(params)?;
-        let req = request(p.run)?;
-        let t = self
-            .service
-            .pipeline(req, p.yes)
-            .await
-            .map_err(|e| rpc_err(&e))?;
+    async fn start(&self, params: Value) -> Result<Value, RpcError> {
+        let p: StartParams = decode_required(params)?;
+        let (pipeline, yes) = (p.pipeline, p.yes);
+        let req = request(p)?;
+        let t = if pipeline {
+            self.service.pipeline(req, yes).await
+        } else {
+            self.service.run(req).await
+        }
+        .map_err(|e| rpc_err(&e))?;
         encode(&TaskWire::from(&t))
     }
 
@@ -270,7 +271,7 @@ where
 }
 
 /// A run or pipeline request from its parameters.
-fn request(p: RunParams) -> Result<RunRequest, RpcError> {
+fn request(p: StartParams) -> Result<RunRequest, RpcError> {
     let dir = PathBuf::from(&p.dir);
     if !dir.is_absolute() {
         return Err(rpc_error(
@@ -529,65 +530,5 @@ fn finding_wire(f: &openchef_store::FindingRow) -> FindingWire {
         fix: f.fix.clone(),
         status: f.status.clone(),
         note: f.note.clone(),
-    }
-}
-
-/// Makes `task/run` and `task/pipeline` refuse an agent the configuration does not
-/// name, before a task exists (#344). The router finds out only when the task runs,
-/// and the task then waits for attention. Agents change only with a restart (D-071).
-pub(crate) fn refuse_unknown_agents(methods: &mut HashMap<String, Method>, agents: &[String]) {
-    let agents: Arc<[String]> = agents.into();
-    for name in [METHOD_TASK_RUN, METHOD_TASK_PIPELINE] {
-        let Some(inner) = methods.remove(name) else {
-            continue;
-        };
-        let agents = Arc::clone(&agents);
-        let checked: Method = Arc::new(move |conn, params, cancel| {
-            if let Some(e) = unknown_agent(&params, &agents) {
-                return Box::pin(async move { Err(e) });
-            }
-            inner(conn, params, cancel)
-        });
-        methods.insert(name.into(), checked);
-    }
-}
-
-/// The refusal for a request whose `agent` is not configured, worded like Chef's
-/// `start_task`; an empty or missing `agent` routes, as before.
-fn unknown_agent(params: &Value, agents: &[String]) -> Option<RpcError> {
-    let name = params
-        .get("agent")
-        .and_then(Value::as_str)
-        .filter(|a| !a.is_empty())?;
-    (!agents.iter().any(|a| a == name)).then(|| {
-        rpc_error(
-            CODE_TASK_INVALID,
-            format!(
-                "agent {name:?} is not configured; use one of: {}",
-                agents.join(", ")
-            ),
-        )
-    })
-}
-
-#[cfg(test)]
-mod agent_tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use serde_json::json;
-
-    use super::unknown_agent;
-
-    #[test]
-    fn an_unknown_agent_is_refused_before_a_task_exists() {
-        let agents = ["opus".to_owned(), "gpt".to_owned()];
-        let e = unknown_agent(&json!({"prompt": "x", "agent": "nosuch"}), &agents).unwrap();
-        assert_eq!(
-            e.message,
-            r#"agent "nosuch" is not configured; use one of: opus, gpt"#
-        );
-        assert!(unknown_agent(&json!({"prompt": "x", "agent": "gpt"}), &agents).is_none());
-        assert!(unknown_agent(&json!({"prompt": "x", "agent": ""}), &agents).is_none());
-        assert!(unknown_agent(&json!({"prompt": "x"}), &agents).is_none());
     }
 }

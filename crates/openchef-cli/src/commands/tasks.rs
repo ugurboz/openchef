@@ -1,19 +1,19 @@
-//! `openchef run|status|logs|cancel|retry`, ported from Go `internal/cli/tasks.go`.
+//! `openchef status|logs|cancel|retry`, ported from Go `internal/cli/tasks.go`.
 
 use std::io::Write;
 
 use anyhow::Context as _;
 use openchef_api::{
-    Client, FindingWire, ListParams, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, PipelineParams, RunParams,
-    TaskDetail, TaskWire, WatchEnded, WatchParams, finished, friendly,
+    Client, FindingWire, ListParams, NOTIFY_EVENT, NOTIFY_WATCH_ENDED, TaskDetail, TaskWire,
+    WatchEnded, WatchParams, finished, friendly,
 };
 use openchef_config::Paths;
-use openchef_core::{AttemptRole, AttemptStatus, PermissionMode, TaskStatus};
+use openchef_core::{AttemptRole, AttemptStatus, TaskStatus};
 use openchef_engine::{Event, EventKind};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::cli::{LogsArgs, PipelineArgs, RunArgs, StatusArgs, TaskArgs};
+use crate::cli::{LogsArgs, StatusArgs, TaskArgs};
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, launch, report};
 use crate::output::table;
 use crate::render::{Renderer, since};
@@ -48,184 +48,9 @@ pub(crate) async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Resul
     Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
 }
 
-/// Whether the task runs in the sandbox (D-067): `--sandbox` or `--no-sandbox`, else
-/// `[sandbox] default` (normal mode when the file does not load; the daemon reports
-/// that file's problems itself).
-pub(crate) fn sandbox_mode(paths: &Paths, args: &RunArgs) -> bool {
-    if args.sandbox || args.no_sandbox {
-        return args.sandbox;
-    }
-    openchef_config::Config::load(&paths.config).is_ok_and(|c| c.sandbox.default)
-}
-
-/// The one-line recommendation for `--unattended` without `--sandbox` (§21.3, R7.5),
-/// on stderr so the output and `--json` stay clean. With `bypassPermissions` the
-/// daemon refuses the task instead, so the line would only repeat its error.
-pub(crate) fn recommend_sandbox(err: &mut dyn Write, args: &RunArgs) -> anyhow::Result<()> {
-    let bypass = args
-        .permission_mode
-        .as_deref()
-        .and_then(|m| m.parse::<PermissionMode>().ok())
-        == Some(PermissionMode::BypassPermissions);
-    if args.unattended && !args.sandbox && !bypass {
-        writeln!(err, "{SANDBOX_HINT}")?;
-    }
-    Ok(())
-}
-
-/// What `recommend_sandbox` prints.
-pub(crate) const SANDBOX_HINT: &str = "hint: add --sandbox to unattended work: the agents then \
-    cannot write outside the worktree or read your private files";
-
-pub(crate) fn run(
-    out: &mut dyn Write,
-    deps: &Deps,
-    paths: &Paths,
-    args: &RunArgs,
-) -> anyhow::Result<i32> {
-    start(out, deps, paths, args, None)
-}
-
-/// `openchef pipeline`: like `run`, but the task plans first and stops for approval
-/// (or, with `--yes`, runs on).
-pub(crate) fn pipeline(
-    out: &mut dyn Write,
-    deps: &Deps,
-    paths: &Paths,
-    args: &PipelineArgs,
-) -> anyhow::Result<i32> {
-    start(
-        out,
-        deps,
-        paths,
-        &args.run,
-        Some(&Pipeline {
-            yes: args.yes,
-            mode: args.mode.clone(),
-        }),
-    )
-}
-
-/// What a pipeline adds to a run.
-struct Pipeline {
-    yes: bool,
-    mode: Option<String>,
-}
-
-/// The project the request names that the user chose to run it in (D-053); `None`
-/// runs it in `dir`. A failed search runs it in `dir` too.
-fn named_project(
-    out: &mut dyn Write,
-    deps: &Deps,
-    paths: &Paths,
-    prompt: &str,
-    dir: &std::path::Path,
-) -> anyhow::Result<Option<String>> {
-    let found = client_runtime()?.block_on(async {
-        let c = connect(Some(deps), paths).await?;
-        let found = c
-            .find_projects(&openchef_api::FindProjectParams {
-                text: prompt.to_owned(),
-                cwd: dir.to_string_lossy().into_owned(),
-            })
-            .await;
-        c.close();
-        anyhow::Ok(found.map_or_else(|_| Vec::new(), |f| f.projects))
-    })?;
-    if found.is_empty() {
-        return Ok(None);
-    }
-    let mut input = std::io::stdin().lock();
-    Ok(crate::commands::projects::choose(out, &mut input, &found)?)
-}
-
-/// Starts a run (`pipeline` is `None`) or a pipeline and follows it.
-fn start(
-    out: &mut dyn Write,
-    deps: &Deps,
-    paths: &Paths,
-    args: &RunArgs,
-    pipeline: Option<&Pipeline>,
-) -> anyhow::Result<i32> {
-    let dir = match &deps.cwd {
-        Some(d) => d.clone(),
-        None => std::env::current_dir().context("current directory")?,
-    };
-    let dir = std::path::absolute(&dir).context("current directory")?;
-    let prompt = args.prompt.join(" ");
-    let dir = if args.here || args.json || !deps.interactive {
-        dir
-    } else {
-        named_project(out, deps, paths, &prompt, &dir)?.map_or(dir, std::path::PathBuf::from)
-    };
-    client_runtime()?.block_on(async {
-        let mut c = connect(Some(deps), paths).await?;
-        let params = RunParams {
-            prompt,
-            dir: dir.to_string_lossy().into_owned(),
-            verify: args.verify.clone(),
-            agent: args.agent.clone(),
-            permission_mode: args.permission_mode.clone(),
-            sandbox: args.sandbox,
-            importance: args.importance.clone(),
-            mode: pipeline.and_then(|p| p.mode.clone()),
-            unattended: args.unattended,
-        };
-        let started = match pipeline {
-            None => c.run(&params).await,
-            Some(p) => {
-                c.pipeline(&PipelineParams {
-                    run: params,
-                    yes: p.yes,
-                })
-                .await
-            }
-        };
-        let t = match started {
-            Ok(t) => t,
-            Err(e) => {
-                c.close();
-                return Err(api(&e));
-            }
-        };
-        if args.detach {
-            c.close();
-            let text = format!(
-                "task {} started; follow it with: openchef logs {} -f",
-                t.id, t.id
-            );
-            report(out, args.json, &t, &text)?;
-            return Ok(exit::OK);
-        }
-        if !args.json {
-            writeln!(out, "task {} on branch openchef/{}", t.id, t.id)?;
-        }
-        let through_approval = pipeline.is_some_and(|p| p.yes);
-        let code = {
-            let mut r = Renderer::new(out, args.json, args.quiet);
-            follow(&mut c, &t.id, &mut r, through_approval).await
-        };
-        if pipeline.is_some() && !args.json && code.is_ok() {
-            let shown = c.plan(&t.id).await;
-            if let Ok(p) = shown
-                && p.task.status == TaskStatus::AwaitingApproval.as_str()
-            {
-                out.write_all(crate::commands::plans::text(&p).as_bytes())?;
-            }
-        }
-        c.close();
-        code
-    })
-}
-
 /// Renders a task's past and live events until it finishes or parks, the daemon goes,
 /// or Ctrl-C detaches. Returns the exit code: failure when the task did not succeed.
-async fn follow(
-    c: &mut Client,
-    id: &str,
-    r: &mut Renderer<'_>,
-    through_approval: bool,
-) -> anyhow::Result<i32> {
+async fn follow(c: &mut Client, id: &str, r: &mut Renderer<'_>) -> anyhow::Result<i32> {
     let res = c
         .watch(&WatchParams {
             id: id.to_owned(),
@@ -239,11 +64,7 @@ async fn follow(
     for ev in &res.events {
         r.event(ev)?;
     }
-    // `--yes` approves the plan right after it is stored: keep following through it.
-    let stops = |status: &str| {
-        finished(status) && !(through_approval && status == TaskStatus::AwaitingApproval.as_str())
-    };
-    if res.finished && stops(&res.status) {
+    if res.finished && finished(&res.status) {
         r.finish()?;
         return Ok(outcome(&res.status)); // the store's status, not the last logged event
     }
@@ -269,7 +90,7 @@ async fn follow(
                 r.event(&ev)?;
                 if ev.kind == EventKind::TaskStatus
                     && let Some(status) = ev.status.as_deref()
-                    && stops(status)
+                    && finished(status)
                 {
                     r.finish()?;
                     return Ok(outcome(status));
@@ -304,7 +125,7 @@ pub(crate) fn logs(out: &mut dyn Write, paths: &Paths, args: &LogsArgs) -> anyho
         let mut c = connect(None, paths).await?;
         let mut r = Renderer::new(out, args.json, false);
         if args.follow {
-            let code = follow(&mut c, &args.task, &mut r, false).await;
+            let code = follow(&mut c, &args.task, &mut r).await;
             c.close();
             return code;
         }
@@ -689,12 +510,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    /// #303: the hint is one sentence, without a run of spaces in it.
-    #[test]
-    fn sandbox_hint_has_single_spaces() {
-        assert!(!SANDBOX_HINT.contains("  "), "{SANDBOX_HINT}");
-    }
 
     /// The TUI starts a daemon that is not running only when it opens: a daemon gone
     /// later (`openchef daemon stop`) stays stopped, and the TUI says so.
