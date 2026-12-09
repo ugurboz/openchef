@@ -127,11 +127,9 @@ impl Sandboxes {
         };
         runtime_support(cli).map_err(|e| e.to_string())?;
         let state = agent_state(cli, &self.home, uid_of(&self.home));
-        // The session directories must exist before the session: on Linux the CLI
-        // cannot create them itself inside a state home that holds protected files.
-        for dir in &state.dirs {
-            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        }
+        // The CLI cannot create entries itself in a state home that holds protected
+        // files: its session directories and SQLite journals are made first.
+        state.prepare().map_err(|e| e.to_string())?;
         policy.writable.extend(state.writable);
         policy.protected.extend(state.protected);
         self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))

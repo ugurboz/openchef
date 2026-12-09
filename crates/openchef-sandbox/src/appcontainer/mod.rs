@@ -65,21 +65,33 @@ fn capability(access: Access, path: &Path) -> Result<Sid, Error> {
 }
 
 /// The paths a policy opens, with their access. Refuses a grant that contains a
-/// private path: an inherited ACE would open it.
+/// private path: an inherited ACE would open it. A writable path that holds a protected
+/// one is split as on Linux (#290): it is only readable, and its other entries are
+/// writable one by one.
 fn grants(policy: &Policy) -> Result<Vec<(PathBuf, Access)>, Error> {
-    let out: Vec<(PathBuf, Access)> = policy
-        .writable
-        .iter()
-        .map(|p| (p.clone(), Access::Write))
-        .chain(policy.readable.iter().map(|p| (p.clone(), Access::Read)))
-        .collect();
-    for (granted, _) in &out {
+    for granted in policy.writable.iter().chain(&policy.readable) {
         if let Some(p) = policy.private.iter().find(|p| p.starts_with(granted)) {
             return Err(Error::Policy(format!(
                 "{} would expose the private path {}",
                 granted.display(),
                 p.display()
             )));
+        }
+    }
+    let mut read = policy.readable.clone();
+    let mut write = Vec::new();
+    for p in &policy.writable {
+        crate::policy::split(p.clone(), &policy.protected, &mut read, &mut write);
+    }
+    let mut out: Vec<(PathBuf, Access)> = Vec::new();
+    // Codex's login file is writable twice: on its own and as an entry of `.codex`.
+    for g in write
+        .into_iter()
+        .map(|p| (p, Access::Write))
+        .chain(read.into_iter().map(|p| (p, Access::Read)))
+    {
+        if !out.contains(&g) {
+            out.push(g);
         }
     }
     Ok(out)
@@ -525,6 +537,47 @@ mod tests {
         let system = super::system32();
         let system_root: PathBuf = system.components().take(2).collect();
         assert!(acl::attributes_open_to(&system_root, &cap).is_ok());
+    }
+
+    /// #290: a writable state home holding protected paths is only readable; its
+    /// other entries are writable, its protected ones readable, a link is not granted.
+    #[test]
+    fn protected_paths_split_their_directory() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path().to_path_buf();
+        let state = home.join(".codex");
+        for d in ["sessions", "plugins/cache"] {
+            std::fs::create_dir_all(state.join(d)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        for f in ["config.toml", "auth.json", "state_5.sqlite"] {
+            std::fs::write(state.join(f), "x").unwrap_or_else(|e| panic!("{e}"));
+        }
+        junction(&state.join("link"), &home);
+        let p = Policy {
+            home: home.clone(),
+            writable: vec![state.clone(), state.join("auth.json")],
+            protected: vec![state.join("config.toml"), state.join("plugins")],
+            ..Policy::default()
+        };
+        let g = grants(&p).unwrap_or_else(|e| panic!("{e}"));
+        let has = |p: PathBuf, a: Access| g.iter().filter(|x| **x == (p.clone(), a)).count();
+        assert_eq!(has(state.clone(), Access::Read), 1, "{g:?}");
+        assert_eq!(has(state.clone(), Access::Write), 0, "{g:?}");
+        for w in ["sessions", "auth.json", "state_5.sqlite"] {
+            assert_eq!(has(state.join(w), Access::Write), 1, "{w}: {g:?}");
+        }
+        for r in ["config.toml", "plugins"] {
+            assert_eq!(has(state.join(r), Access::Read), 1, "{r}: {g:?}");
+            assert!(
+                !g.iter()
+                    .any(|(p, a)| *a == Access::Write && state.join(r).starts_with(p)),
+                "{r} writable: {g:?}"
+            );
+        }
+        assert!(
+            !g.iter().any(|(p, _)| p.starts_with(state.join("link"))),
+            "a junction's target was granted: {g:?}"
+        );
     }
 
     #[test]

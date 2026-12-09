@@ -123,8 +123,12 @@ const HELPER: &str = env!("CARGO_BIN_EXE_sandbox-test-helper");
 /// preflight: a developer machine may have a FAT32 volume that makes `wrap` refuse
 /// (tested in `wrap_agrees_with_check`), and the enforcement must be tested anyway.
 fn confined_with_input(f: &Fixture, script: &str, input: &str) -> Output {
+    confined_policy(f, &policy(f), script, input)
+}
+
+fn confined_policy(f: &Fixture, policy: &Policy, script: &str, input: &str) -> Output {
     let spec = cmd_spec(f, script);
-    let json = serde_json::to_string(&policy(f)).unwrap();
+    let json = serde_json::to_string(policy).unwrap();
     let mut child = Command::new(HELPER)
         .arg(HELPER_COMMAND)
         .args(["--policy", &json, "--"])
@@ -468,4 +472,48 @@ fn a_short_work_dir_is_lengthened() {
         text(&out.stdout)
     );
     release(&policy(&f)).unwrap();
+}
+
+/// #290: an agent CLI's state home is writable, but the files in it that make the CLI
+/// run a command are not: they can be read, not changed, replaced, removed or created.
+#[test]
+fn protected_paths_stay_read_only() {
+    let f = fixture();
+    let cli = f.home.join(".claude");
+    std::fs::create_dir_all(cli.join("projects")).unwrap();
+    std::fs::write(cli.join("settings.json"), "{}").unwrap();
+    let mut p = policy(&f);
+    p.writable.push(cli.clone());
+    p.protected = vec![cli.join("settings.json"), cli.join("hooks")];
+    let c = cli.display();
+    let out = confined_policy(
+        &f,
+        &p,
+        &format!(r"echo x> {c}\projects\t.jsonl && type {c}\settings.json"),
+        "",
+    );
+    succeeds(&out, "session state must stay writable");
+    for denied in [
+        format!(r"echo x> {c}\settings.json"),
+        // `del` reports a denied file but exits 0: the file decides.
+        format!(r"del /q {c}\settings.json & if exist {c}\settings.json (exit 1) else (exit 0)"),
+        format!(r"ren {c}\settings.json s.json"),
+        format!(r"move {c}\settings.json {c}\projects\s.json"),
+        format!(r"mkdir {c}\hooks"),
+        format!(r"echo x> {c}\new.json"),
+    ] {
+        let out = confined_policy(&f, &p, &denied, "");
+        assert!(
+            !out.status.success(),
+            "allowed: {denied}\n{}",
+            text(&out.stdout)
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(cli.join("settings.json")).unwrap(),
+        "{}"
+    );
+    assert!(!cli.join("hooks").exists());
+    assert!(!cli.join("new.json").exists());
+    release(&p).unwrap();
 }
