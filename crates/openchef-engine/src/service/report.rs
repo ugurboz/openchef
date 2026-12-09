@@ -965,20 +965,7 @@ impl Report {
                 phase = &f.phase;
                 out.push(format!("  {phase}: {}", self.phase_counts(phase)));
             }
-            let place = match (&f.file, f.line) {
-                (Some(file), Some(line)) => format!(" {file}:{line}"),
-                (Some(file), None) => format!(" {file}"),
-                (None, _) => String::new(),
-            };
-            let step = if f.step > 0 {
-                format!("step {} ", f.step)
-            } else {
-                String::new()
-            };
-            out.push(format!(
-                "    {step}{} {} {}{place}: {}",
-                f.id, f.severity, f.status, f.claim
-            ));
+            out.push(finding_line(f));
             if let Some(n) = &f.note {
                 out.push(format!("      note: {n}"));
             }
@@ -1063,9 +1050,57 @@ fn when(t: OffsetDateTime) -> String {
     )
 }
 
+/// One finding of the report: `step 1 N1 nit cart.py:15: claim`. A nit's status is
+/// `nit` too, said once.
+fn finding_line(f: &FindingLine) -> String {
+    let place = match (&f.file, f.line) {
+        (Some(file), Some(line)) => format!(" {file}:{line}"),
+        (Some(file), None) => format!(" {file}"),
+        (None, _) => String::new(),
+    };
+    let step = if f.step > 0 {
+        format!("step {} ", f.step)
+    } else {
+        String::new()
+    };
+    let status = if f.status == f.severity {
+        String::new()
+    } else {
+        format!(" {}", f.status)
+    };
+    format!(
+        "    {step}{} {}{status}{place}: {}",
+        f.id, f.severity, f.claim
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{EXCERPT, excerpt};
+    use super::{EXCERPT, FindingLine, excerpt, finding_line};
+
+    #[test]
+    fn a_nit_is_said_once() {
+        let mut f = FindingLine {
+            phase: "review".into(),
+            step: 1,
+            id: "N1".into(),
+            severity: "nit".into(),
+            status: "nit".into(),
+            claim: "no docstring".into(),
+            file: Some("cart.py".into()),
+            line: Some(15),
+            note: None,
+        };
+        assert_eq!(
+            finding_line(&f),
+            "    step 1 N1 nit cart.py:15: no docstring"
+        );
+        (f.severity, f.status) = ("blocker".into(), "fixed".into());
+        assert_eq!(
+            finding_line(&f),
+            "    step 1 N1 blocker fixed cart.py:15: no docstring"
+        );
+    }
 
     #[test]
     fn excerpt_starts_at_the_assumption() {
