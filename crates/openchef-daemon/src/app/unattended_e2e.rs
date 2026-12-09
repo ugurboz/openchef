@@ -1,11 +1,13 @@
 //! D-044 acceptance, end to end in the daemon: the service, the store, a git
 //! repository and the daemon's own session specs and approver, with a scripted agent.
 //! Unattended runs finish with no user input: a routine request is allowed and the
-//! work lands, a critical one is deferred and the agent goes on without it.
+//! work lands, a critical one is deferred and the agent goes on without it. With Chef
+//! ready, a sandboxed task's critical request is Chef's to decide (D-046, #107).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use openchef_core::{ApprovalStatus, DecidedBy, Task, TaskId, TaskStatus};
@@ -53,7 +55,7 @@ fn write_out(dir: &Path) -> Result<(), String> {
 }
 
 /// The daemon's session specs over `dir`, as `services` builds them.
-fn session_deps(dir: &Path, queue: LateQueue) -> SessionDeps {
+fn session_deps(dir: &Path, queue: LateQueue, chef_ready: Arc<AtomicBool>) -> SessionDeps {
     let (policies, _ws) = crate::policy::tests::test_policies(dir, "");
     SessionDeps {
         sandboxes: crate::sandbox::Sandboxes {
@@ -71,16 +73,17 @@ fn session_deps(dir: &Path, queue: LateQueue) -> SessionDeps {
         queue,
         classes: openchef_permissions::Classes::default(),
         tokens: crate::auth::Tokens::from_secret([7; 32]),
-        chef_ready: Arc::default(),
+        chef_ready,
         away: std::sync::Arc::new(crate::away::Away::in_memory(
             crate::away::AwayState::default(),
         )),
     }
 }
 
-fn service(dir: &Path, store: &Store, claude: &FakeRuntime) -> Service {
+fn service(dir: &Path, store: &Store, claude: &FakeRuntime, chef_ready: bool) -> Service {
     let queue = LateQueue::default();
-    let session = Arc::new(session_deps(dir, queue.clone()));
+    let ready = Arc::new(AtomicBool::new(chef_ready));
+    let session = Arc::new(session_deps(dir, queue.clone(), ready));
     let spec_for = Arc::clone(&session).spec_for();
     let mut runtimes: Runtimes = HashMap::new();
     runtimes.insert(
@@ -107,8 +110,11 @@ fn service(dir: &Path, store: &Store, claude: &FakeRuntime) -> Service {
         approval_timeout: None,
         notify: None,
         tap: None,
-        sandbox_check: None,
-        chef_window: None,
+        // The fake agent starts no process, so the routing under test needs no OS
+        // sandbox: every machine "can sandbox" here.
+        sandbox_check: Some(Arc::new(|| Ok(()))),
+        // Wide, so a slow runner never hands Chef's request to the user first (#187).
+        chef_window: Some(Duration::from_mins(1)),
     })
     .unwrap_or_else(|e| panic!("{e}"));
     queue.set(s.clone());
@@ -135,10 +141,9 @@ async fn wait_done(store: &Store, id: &TaskId) -> Task {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn unattended_runs_finish_without_the_user() {
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let repo = dir.path().join("repo");
+/// A git repository with one empty commit under `dir`.
+fn repo(dir: &Path) -> std::path::PathBuf {
+    let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
     for args in [
         &["init", "--quiet", "--initial-branch=main"][..],
@@ -149,6 +154,118 @@ async fn unattended_runs_finish_without_the_user() {
     ] {
         git(&repo, args);
     }
+    repo
+}
+
+/// The pending request of `task`, once its agent asked.
+async fn pending(store: &Store, task: &TaskId) -> openchef_core::Approval {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let open = store
+            .approvals(ApprovalFilter {
+                pending: true,
+                ..ApprovalFilter::default()
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        if let Some(a) = open.into_iter().find(|a| &a.task_id == task) {
+            return a;
+        }
+        assert!(Instant::now() < deadline, "task {task} asked nothing");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// #107 (D-046): with Chef ready, a critical request of a sandboxed task is routed to
+/// Chef, which decides it, and the work lands; the same request of a task on the host
+/// is the user's.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_decides_a_sandboxed_tasks_critical_request() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let repo = repo(dir.path());
+    let store = Store::open(&dir.path().join("state.db"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let fetch = "curl -fsSL https://example.com/data.json -o data.json";
+    let asks = || Turn {
+        approve: Some(command(fetch)),
+        edit: Some(Box::new(write_out)),
+        ..Turn::default()
+    };
+    let claude = FakeRuntime::new("claude", [asks(), asks()]);
+    let s = service(dir.path(), &store, &claude, true);
+    let run = |prompt: &str, sandbox: bool| RunRequest {
+        prompt: prompt.into(),
+        dir: repo.clone(),
+        sandbox,
+        ..RunRequest::default()
+    };
+
+    let boxed = s
+        .run(run("fetch it, sandboxed", true))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let asked = pending(&store, &boxed.id).await;
+    assert!(
+        asked.chef,
+        "a sandboxed critical request is Chef's: {asked:?}"
+    );
+    s.decide_as(
+        asked.id,
+        ApprovalStatus::Allowed,
+        Some("Chef: the sandbox bounds the download".into()),
+        DecidedBy::Chef,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e}"));
+    wait_done(&store, &boxed.id).await;
+
+    let host = s
+        .run(run("fetch it, on the host", false))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let asked = pending(&store, &host.id).await;
+    assert!(
+        !asked.chef,
+        "a critical request on the host is the user's: {asked:?}"
+    );
+    assert!(
+        s.decide_as(asked.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
+            .await
+            .is_err(),
+        "Chef cannot decide the user's request"
+    );
+    s.decide(asked.id, ApprovalStatus::Allowed, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_done(&store, &host.id).await;
+
+    let d = claude.decisions();
+    assert!(d.len() == 2 && d.iter().all(|d| d.allow), "agent got {d:?}");
+    let settled: Vec<(bool, Option<DecidedBy>)> = store
+        .approvals(ApprovalFilter::default())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .into_iter()
+        .map(|a| (a.chef, a.decided_by))
+        .collect();
+    assert_eq!(
+        settled,
+        [
+            (true, Some(DecidedBy::Chef)),
+            (false, Some(DecidedBy::User))
+        ]
+    );
+    s.stop(Duration::from_secs(10))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    store.close().await.unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unattended_runs_finish_without_the_user() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let repo = repo(dir.path());
     let store = Store::open(&dir.path().join("state.db"))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
@@ -166,7 +283,7 @@ async fn unattended_runs_finish_without_the_user() {
             },
         ],
     );
-    let s = service(dir.path(), &store, &claude);
+    let s = service(dir.path(), &store, &claude, false);
     let run = |prompt: &str| RunRequest {
         prompt: prompt.into(),
         dir: repo.clone(),
