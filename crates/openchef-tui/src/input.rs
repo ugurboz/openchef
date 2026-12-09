@@ -234,7 +234,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "/quick",
         "",
-        "away, sandbox, agent, permissions, mode, importance, profile (ctrl+s)",
+        "away, sandbox, Chef, agent, permissions, mode, importance, profile (ctrl+s)",
     ),
     (
         "/away",
