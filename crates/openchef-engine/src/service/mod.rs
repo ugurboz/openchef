@@ -6,6 +6,7 @@
 
 mod approvals;
 mod chat;
+pub use chat::MAX_NAME;
 mod create;
 mod events;
 mod finish;
