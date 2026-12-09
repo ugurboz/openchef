@@ -1086,7 +1086,7 @@ pub(crate) async fn service(
         cooldown: None,
     });
     let spec_dir = dir.to_path_buf();
-    let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _, _| {
+    let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _, _, _| {
         Ok(SessionSpec {
             dir: spec_dir.clone(),
             model: None,
