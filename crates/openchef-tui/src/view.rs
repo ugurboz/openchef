@@ -780,7 +780,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
-            crate::settings::lines(values.as_deref(), *row),
+            crate::settings::lines(values.as_deref(), *row, inner_width(area)),
         ),
         Modal::Plan { plan, scroll, .. } => {
             let lines = plan.as_ref().map_or_else(
