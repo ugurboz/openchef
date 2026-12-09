@@ -1833,6 +1833,42 @@ async fn chef_starts_work_with_the_users_choices() {
     assert!(!planned.refused, "{planned:?}");
     let t = d.s.get(&started_id(&planned.text)).await.unwrap().task;
     assert_eq!(t.mode, Mode::Team, "a pipeline takes the workspace mode");
+
+    d.close().await;
+}
+
+/// #400: Chef passes the project's test command with `start_task`; a run checks its
+/// one step with it, and without one the step has no check.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_gives_a_run_the_command_that_checks_it() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    // One folder per case: two tasks never share a plain folder.
+    for (folder, verify, want) in [
+        (
+            "a",
+            Some(" python3 -m unittest "),
+            Some("python3 -m unittest"),
+        ),
+        ("b", None, None),
+    ] {
+        let dir = d.dir.path().join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (conv, _) = send_choosing(
+            &d,
+            json!({"dir": dir.display().to_string(), "text": "fix the total"}),
+        )
+        .await;
+        let mut args = json!({"conversation": conv, "prompt": "fix the total",
+                              "kind": "run", "reason": "small"});
+        if let Some(v) = verify {
+            args["verify"] = json!(v);
+        }
+        let started = d.hands.act("start_task", args).await;
+        assert!(!started.refused, "{started:?}");
+        let detail = d.s.get(&started_id(&started.text)).await.unwrap();
+        assert_eq!(detail.steps[0].verify.as_deref(), want);
+    }
     d.close().await;
 }
 
