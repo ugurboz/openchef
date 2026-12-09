@@ -311,7 +311,9 @@ impl QuotaRouter {
                 continue;
             }
             let pick = self.chef_among(Some(&a.runtime));
-            let pool = pick.as_ref().map_or_else(|_| a.pool.clone(), |p| p.pool.clone());
+            let pool = pick
+                .as_ref()
+                .map_or_else(|_| a.pool.clone(), |p| p.pool.clone());
             let (health, free) = self.room(&pool);
             out.push(openchef_api::ChefRuntimeWire {
                 runtime: a.runtime.clone(),

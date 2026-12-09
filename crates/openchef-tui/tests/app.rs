@@ -2944,6 +2944,50 @@ fn the_quick_panel_chooses_chefs_runtime() {
     );
 }
 
+/// #383: the Chef row marks a runtime out of quota (with when it is back) or running
+/// low; it stays selectable, and Chef moves once it can.
+#[test]
+fn the_quick_panel_marks_a_chef_runtime_out_of_quota() {
+    let now = time::macros::datetime!(2026-12-09 12:00 UTC);
+    let mut app = connected();
+    app.now = Some(now);
+    typed(&mut app, "/quick");
+    app.update(Msg::Settings(Box::new(settings())));
+    let runtime = |name: &str, health: &str, used: u8, ready: bool| openchef_api::ChefRuntimeWire {
+        runtime: name.into(),
+        pool: format!("{name}-pool"),
+        health: health.into(),
+        used: Some(used),
+        ready,
+        back_at: (!ready).then(|| now + time::Duration::minutes(102)),
+    };
+    let chef = |chosen: &str| {
+        Msg::Chef(Box::new(openchef_api::ChefWire {
+            state: "idle".into(),
+            agent: Some("opus".into()),
+            chosen: Some(chosen.into()),
+            runtimes: vec![
+                runtime("claude", "red", 90, true),
+                runtime("codex", "exhausted", 100, false),
+            ],
+            ..openchef_api::ChefWire::default()
+        }))
+    };
+    app.update(chef("codex"));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("‹ codex ›"), "{row}");
+    assert!(
+        row.contains("⊘ out of quota · back in 1h42m · Chef stays on opus till then"),
+        "{row}"
+    );
+    app.update(chef("claude"));
+    let row = quick_row(&app, "Chef");
+    assert!(
+        row.contains("⚠ 90 % used · Chef moves to claude at its next turn · now opus"),
+        "{row}"
+    );
+}
+
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
 /// mode, `1` saves the switch (the daemon starts new tasks by it); once saved the
 /// status line says so.
