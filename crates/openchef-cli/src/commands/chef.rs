@@ -67,6 +67,7 @@ mod tests {
             note: Some("task abc loops on cargo test".into()),
             why: Vec::new(),
             economy: None,
+            chosen: None,
         };
         assert_eq!(
             super::shown(&c),

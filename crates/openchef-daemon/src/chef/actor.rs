@@ -154,6 +154,7 @@ impl Actor {
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
+                    Some(Command::Recheck) => self.rechecked = None,
                     Some(Command::Ran(key, reply)) => {
                         drop(reply.send(self.acted.get(&key).cloned()));
                     }
