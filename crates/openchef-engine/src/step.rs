@@ -785,18 +785,17 @@ impl Run<'_> {
         let Some(command) = s.verify.clone() else {
             return Ok(None);
         };
-        // A pipeline's commands come from the planner, which reads the repository and
-        // may be steered by it; a run's come from the user. So do a pipeline's own
-        // `--verify` (#287) and the commands of a plan the user approved on screen (#309).
-        let users = task.plan_approved_by_user || task.verify.as_deref() == Some(&command);
-        if self.task.kind == openchef_core::Kind::Pipeline
-            && !users
+        // Every command but those of a plan the user approved on screen (#309) was
+        // written by an agent that reads the repository and may be steered by it: the
+        // planner's, and since `openchef run` is gone (D-080) a run's and a task's own
+        // `verify` too, which Chef passes (#400). Those run only when the check allows.
+        if !task.plan_approved_by_user
             && let Some(check) = &self.e.cfg.check_verify
             && let Err(why) = check(task, &command)
         {
             return Err(Error::VerifyRefused(format!(
-                "step {}: OpenChef did not run the plan's verification command `{command}`: {why}. \
-                 A command the planner wrote runs only when it is read-only or routine; run it \
+                "step {}: OpenChef did not run the verification command `{command}`: {why}. \
+                 A command an agent wrote runs only when it is read-only or routine; run it \
                  yourself if you trust it",
                 s.index
             )));

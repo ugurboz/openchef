@@ -146,6 +146,9 @@ pub(crate) struct PolicyApprover {
     pub(crate) reload: Option<Reload>,
     /// A deferred turn's approved request (R7.2), allowed without asking.
     pub(crate) granted: Option<Granted>,
+    /// The step's verification command of a plan the user approved on screen (#398):
+    /// exactly that command runs without asking where the rules would ask.
+    pub(crate) approved_check: Option<String>,
 }
 
 /// The request the user approved for a deferred turn (R7.2, D-052): an exact-match
@@ -267,6 +270,18 @@ struct Audit<'a> {
 }
 
 impl PolicyApprover {
+    /// Whether `req` is the shell command the user saw in the approved plan, as written
+    /// (#398). Only reached when the rules would ask: deny rules and invariants refuse
+    /// it first.
+    fn is_approved_check(&self, req: &ApprovalRequest) -> bool {
+        let Some(check) = self.approved_check.as_deref() else {
+            return false;
+        };
+        req.kind == RequestKind::Command
+            && permission_request(req).tool == "Bash"
+            && req.command.as_deref().map(str::trim) == Some(check.trim())
+    }
+
     /// The evaluator's immediate decision, or why a person decides. A mode change is
     /// always the user's call.
     fn evaluate(&self, req: &ApprovalRequest) -> Result<Decision, Open> {
@@ -471,7 +486,9 @@ impl Approver for PolicyApprover {
             Ok(d) => return Box::pin(async move { Ok(d) }),
             Err(open) => open,
         };
-        if self.granted.as_ref().is_some_and(|g| g.matches(&request)) {
+        if self.granted.as_ref().is_some_and(|g| g.matches(&request))
+            || self.is_approved_check(&request)
+        {
             return Box::pin(async move { Ok(Decision::allow()) });
         }
         if let Some(classes) = self.away_classes() {
@@ -745,6 +762,7 @@ mod tests {
             chef: None,
             reload: None,
             granted: None,
+            approved_check: None,
         }
     }
 
@@ -1483,6 +1501,64 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(d.allow, "{d:?}");
         assert!(q.asked().is_empty(), "nobody was asked again");
+    }
+
+    /// #398: the step's verification command of a plan the user approved runs without
+    /// asking, exactly as written; another command is asked, and a deny rule still
+    /// refuses the approved command.
+    #[tokio::test]
+    async fn the_approved_plans_check_runs_without_asking() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(
+            dir.path(),
+            "[permissions]\ndeny = [\"Bash(python3 -m pytest:*)\"]\n",
+        );
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::AcceptEdits),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let with = |check: &str, q: &Arc<FakeQueue>| PolicyApprover {
+            approved_check: Some(check.to_owned()),
+            ..approver(Arc::clone(q), &ps.eval, "opus")
+        };
+        let check = "python3 -m unittest discover -s tests -t . -v";
+        let q = FakeQueue::with(ApprovalStatus::Denied, None);
+        for (command, allow, asked) in [
+            (check, true, 0),
+            ("  python3 -m unittest discover -s tests -t . -v ", true, 0),
+            (
+                "python3 -m unittest discover -s tests -t . -v; rm -rf x",
+                false,
+                1,
+            ),
+            ("python3 -c 'print(1)'", false, 2),
+        ] {
+            let d = with(check, &q)
+                .approve(
+                    req(RequestKind::Command, "Bash", Some(command), &[]),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(d.allow, allow, "{command}: {d:?}");
+            assert_eq!(q.asked().len(), asked, "{command}");
+        }
+        let denied = "python3 -m pytest -q";
+        let d = with(denied, &q)
+            .approve(
+                req(RequestKind::Command, "Bash", Some(denied), &[]),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!d.allow && d.message.contains("refused"), "{d:?}");
+        assert_eq!(
+            q.asked().len(),
+            2,
+            "a deny rule decides first, nobody asked"
+        );
     }
 
     #[tokio::test]

@@ -46,6 +46,12 @@ pub(super) struct Args {
     pub(super) kind: Option<String>,
     pub(super) importance: Option<String>,
     pub(super) mode: Option<String>,
+    /// `say`: the conversation's name, given in Chef's first answer or when the work
+    /// changes (#422).
+    pub(super) name: Option<String>,
+    /// `start_task`: the command that proves the work (#400); a run checks its step
+    /// with it, a pipeline hands it to its planner and runs it at the end.
+    pub(super) verify: Option<String>,
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
@@ -268,7 +274,7 @@ impl Hands {
         }
         let tasks = about.iter().map(ToString::to_string).collect();
         let msg = chat
-            .chef_said(conversation, text, tasks)
+            .chef_said(conversation, text, tasks, a.name.as_deref())
             .await
             .map_err(|e| e.to_string())?;
         if let Some(id) = &about {
@@ -572,6 +578,7 @@ pub(super) async fn start_task(
         mode: if pipeline { chosen.mode.or(mode) } else { mode },
         permissions: chosen.permissions,
         sandbox,
+        verify: a.verify.clone(),
         ..openchef_engine::service::RunRequest::default()
     };
     let task = if pipeline {
