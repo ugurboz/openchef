@@ -21,6 +21,9 @@ pub struct Chat {
     pub continue_last: bool,
     /// A message is on its way to Chef: the next answer to it opens the conversation.
     pub sending: bool,
+    /// Reopened by `--continue` or `/resume`: its history brings back the user's
+    /// choices there. A reconnect's history does not, so a choice made since stays.
+    pub restore: bool,
 }
 
 impl Chat {
@@ -71,6 +74,9 @@ impl App {
     pub(crate) fn chat_history(&mut self, c: ChatWire) -> Vec<Cmd> {
         // Another conversation's history is stale: the user moved on meanwhile.
         if self.chat.id == Some(c.conversation.id) {
+            if std::mem::take(&mut self.chat.restore) {
+                self.restore_choices(c.conversation.choices);
+            }
             for m in c.messages {
                 self.chat.add(m);
             }
@@ -144,10 +150,22 @@ impl App {
         let mut cmds: Vec<Cmd> = self.chat.id.map(Cmd::ChatUnwatch).into_iter().collect();
         self.chat = Chat {
             id: Some(id),
+            restore: true,
             ..Chat::default()
         };
         cmds.push(Cmd::ChatWatch(id));
         cmds
+    }
+
+    /// The choices kept with a reopened conversation become the input line's; one
+    /// that kept none leaves what the user chose in this session.
+    fn restore_choices(&mut self, c: openchef_api::ChatChoices) {
+        if c != openchef_api::ChatChoices::default() {
+            self.options.agent = c.agent;
+            self.options.mode = c.mode;
+            self.options.importance = c.importance;
+            self.options.permissions = c.permission_mode;
+        }
     }
 
     #[allow(

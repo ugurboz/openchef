@@ -271,6 +271,8 @@ enum Command {
     Event(Box<Event>),
     Said(crate::chat::Said),
     Nominate(String, String),
+    /// The user chose Chef's runtime: the next turn checks where Chef should work.
+    Recheck,
     /// What a call with this key did in the turn under way, or in the failed turns it
     /// retries.
     Ran(String, oneshot::Sender<Option<String>>),
@@ -484,6 +486,12 @@ impl Chef {
         let _sent = self.tx.send(Command::Nominate(agent, reason)).await;
     }
 
+    /// Chef checks before its next turn which agent it should work on (`chef/set`).
+    pub(crate) async fn recheck(&self) {
+        // A stopped actor has no next turn.
+        let _sent = self.tx.send(Command::Recheck).await;
+    }
+
     /// What the call `key` did earlier in this turn, or in a failed turn this one
     /// retries (#206): such a call is not run twice.
     async fn ran(&self, key: String) -> Option<String> {
@@ -624,22 +632,49 @@ fn to_wire(s: Status) -> openchef_api::ChefWire {
         note: s.note,
         why: s.why,
         economy: (s.economy != Economy::Normal).then(|| s.economy.name().to_owned()),
+        chosen: None,
+    }
+}
+
+/// Chef's state with the runtime the user chose.
+async fn state(chef: &Chef, router: &crate::router::QuotaRouter) -> openchef_api::ChefWire {
+    openchef_api::ChefWire {
+        chosen: router.chef_runtime(),
+        ..to_wire(chef.status().await)
     }
 }
 
 /// `chef/status`, `chef/set` and `chef/act`.
-pub(crate) fn chef_methods(chef: Chef, hands: Hands) -> HashMap<String, crate::Method> {
-    use openchef_api::METHOD_CHEF_STATUS;
+pub(crate) fn chef_methods(
+    chef: Chef,
+    router: Arc<crate::router::QuotaRouter>,
+    hands: Hands,
+) -> HashMap<String, crate::Method> {
+    use openchef_api::{CODE_INVALID_PARAMS, METHOD_CHEF_SET, METHOD_CHEF_STATUS, rpc_error};
 
-    use crate::tasks::{decode_required, encode};
+    use crate::tasks::{decode, decode_required, encode};
 
     let mut methods: HashMap<String, crate::Method> = HashMap::new();
-    let c = chef;
+    let (c, r) = (chef.clone(), Arc::clone(&router));
     methods.insert(
         METHOD_CHEF_STATUS.into(),
         Arc::new(move |_conn, _params, _cancel| {
-            let c = c.clone();
-            Box::pin(async move { encode(&to_wire(c.status().await)) })
+            let (c, r) = (c.clone(), Arc::clone(&r));
+            Box::pin(async move { encode(&state(&c, &r).await) })
+        }),
+    );
+    methods.insert(
+        METHOD_CHEF_SET.into(),
+        Arc::new(move |_conn, params, _cancel| {
+            let (c, r) = (chef.clone(), Arc::clone(&router));
+            Box::pin(async move {
+                let p: openchef_api::ChefSetParams = decode(params)?;
+                let runtime = p.runtime.filter(|r| !r.is_empty() && r != "auto");
+                r.set_chef_runtime(runtime)
+                    .map_err(|e| rpc_error(CODE_INVALID_PARAMS, e))?;
+                c.recheck().await;
+                encode(&state(&c, &r).await)
+            })
         }),
     );
     methods.insert(

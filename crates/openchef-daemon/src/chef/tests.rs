@@ -793,6 +793,44 @@ async fn chef_returns_home_with_its_summary() {
     r.chef.stop().await;
 }
 
+/// `chef/set`: the user's choice takes effect at Chef's next turn, without waiting
+/// for the next periodic check of where Chef should work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recheck_moves_chef_at_its_next_turn() {
+    let r = rig(Settings {
+        recheck: Duration::from_secs(3600),
+        ..settings(60, 60)
+    });
+    r.fake.push([
+        Turn::completed("first"),
+        Turn::completed("second"),
+        Turn::completed("third"),
+        Turn::completed("SUMMARY: nothing waits"),
+        Turn::completed("on codex now"),
+    ]);
+    for (turns, kind) in [(1, EventKind::StepStarted), (2, EventKind::StepFinished)] {
+        r.publish(kind, None);
+        r.until("on chef", |s| s.turns == turns && s.state == "idle")
+            .await;
+    }
+
+    *r.agent.lock().unwrap() = chef_agent("gpt", "chatgpt");
+    r.publish(EventKind::StepStarted, None);
+    let s = r
+        .until("third", |s| s.turns == 3 && s.state == "idle")
+        .await;
+    assert_eq!(s.agent.unwrap().name, "chef", "no check before the hour");
+
+    r.chef.recheck().await;
+    r.publish(EventKind::StepFinished, None);
+    let s = r
+        .until("moved", |s| s.turns == 4 && s.state == "idle")
+        .await;
+    assert_eq!(s.agent.unwrap().name, "gpt");
+    assert_eq!(s.note.as_deref(), Some("on codex now"));
+    r.chef.stop().await;
+}
+
 /// A digest names its triggers and each task's step, time and last tools; never raw
 /// output.
 #[test]

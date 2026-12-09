@@ -130,7 +130,11 @@ async fn services(
         config_file: Some(paths.config.clone()),
         away: Some(Arc::clone(&away)),
     };
-    methods.extend(crate::chef::chef_methods(chef.clone(), hands));
+    methods.extend(crate::chef::chef_methods(
+        chef.clone(),
+        Arc::clone(&router),
+        hands,
+    ));
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::check_methods(|| {
         openchef_sandbox::check()
