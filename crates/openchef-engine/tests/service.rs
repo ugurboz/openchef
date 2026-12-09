@@ -1757,9 +1757,9 @@ async fn approved_pipeline(e: &Env, s: &Service, importance: &str) -> TaskId {
 
 /// #206: a pipeline's verification command, written by the planner, is checked before
 /// it runs when no person saw it (Chef approved the plan); a refused one does not run
-/// and the task waits for a person. A run's command is the user's own and is not
-/// checked, nor (#309) are the commands of a plan the user approved on screen, nor
-/// (#287) a pipeline's own `--verify`.
+/// and the task waits for a person. So is a run's command, which Chef writes now that
+/// `openchef run` is gone (D-080, #400). The commands of a plan the user approved on
+/// screen are not checked (#309).
 #[tokio::test(flavor = "multi_thread")]
 async fn planner_verification_is_checked_before_it_runs() {
     let e = env().await;
@@ -1792,40 +1792,25 @@ async fn planner_verification_is_checked_before_it_runs() {
         "the refused command ran"
     );
 
-    let mut req = e.run("by hand");
-    req.verify = Some("git --version".into());
+    let mut req = e.run("from Chef");
+    req.verify = Some("git status".into());
     e.claude.push([Turn::editing("done", write_file)]);
     let run = s.run(req).await.unwrap();
-    e.wait_status(&run.id, TaskStatus::Done).await;
-    assert_eq!(
-        checked.lock().unwrap().len(),
-        1,
-        "a run's command was checked"
+    let t = e.wait_status(&run.id, TaskStatus::NeedsAttention).await;
+    assert!(
+        t.reason.unwrap_or_default().contains("git status"),
+        "a run's command is refused like the planner's"
     );
+    assert_eq!(*checked.lock().unwrap(), ["git --version", "git status"]);
 
     let seen = approved_pipeline(&e, &s, "low").await;
     e.claude.push([Turn::editing("done", write_file)]);
     s.approve(&seen).await.unwrap();
     e.wait_status(&seen, TaskStatus::Done).await;
-    let mut own = e.run("with my check");
-    own.verify = Some("git --version".into());
-    e.claude.push([
-        Turn::completed(
-            serde_json::json!({"title": "T", "steps": [{"title": "only", "prompt": "write out.txt",
-                "files": ["out.txt"], "verify": "git --version", "size": "small", "importance": "low",
-                "reason": "r"}]})
-            .to_string(),
-        ),
-        Turn::editing("done", write_file),
-    ]);
-    let mine = s.pipeline(own, false).await.unwrap();
-    e.wait_status(&mine.id, TaskStatus::AwaitingApproval).await;
-    s.approve_by_chef(&mine.id).await.unwrap();
-    e.wait_status(&mine.id, TaskStatus::Done).await;
     assert_eq!(
         checked.lock().unwrap().len(),
-        1,
-        "a command the user approved or wrote was checked"
+        2,
+        "a command the user approved on screen was checked"
     );
     stop(&s).await;
 }
