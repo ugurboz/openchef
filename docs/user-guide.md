@@ -9,17 +9,19 @@ How to use OpenChef day to day. The design behind each feature is in
 One real run, start to finish, on a tiny Python repository (`cart.py` with a
 `subtotal()` function). It was recorded with only Claude configured, so the planner ran
 on `haiku` and the step on `opus`; with more providers the same flow adds a review by a
-different provider. The output below is trimmed but not edited.
+different provider. The output below is trimmed but not edited. It was recorded before
+work started only through Chef (D-080); the task Chef starts shows the same lines in
+`openchef logs <task> -f` and in the TUI.
 
 ### 1. Ask for the change
 
-From inside the repository:
+From inside the repository, run `openchef` and tell Chef:
 
-```sh
-openchef pipeline "add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused"
+```text
+add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused
 ```
 
-A planner agent reads the repository (it cannot change anything) and proposes a plan.
+Chef starts a pipeline for it. A planner agent reads the repository (it cannot change anything) and proposes a plan.
 The task then waits for you:
 
 ```text

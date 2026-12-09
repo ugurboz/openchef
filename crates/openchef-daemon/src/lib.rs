@@ -33,7 +33,7 @@ pub use lock::Lock;
 pub use sandbox::check_methods as sandbox_check_methods;
 pub use server::{Conn, Init, Method, OnStop, Options, STOP_TIMEOUT, Services, run};
 pub use spawn::{Detached, start_detached};
-pub use tasks::{MAX_REPLAY, task_methods};
+pub use tasks::{MAX_REPLAY, task_methods, test_start_methods};
 
 /// Why the daemon could not start, serve or stop.
 #[derive(Debug, thiserror::Error)]

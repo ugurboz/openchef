@@ -7,8 +7,9 @@ use time::OffsetDateTime;
 
 use crate::{Client, Error};
 
-/// Starts a single-step task.
-pub const METHOD_TASK_RUN: &str = "task/run";
+/// Starts a task in a test daemon (D-080): users start work by telling Chef, and the
+/// real daemon does not serve this method. End-to-end tests and helpers register it.
+pub const METHOD_TEST_START: &str = "test/start";
 /// Lists tasks.
 pub const METHOD_TASK_LIST: &str = "task/list";
 /// One task's detail.
@@ -35,9 +36,14 @@ pub const NOTIFY_WATCH_ENDED: &str = "watch/ended";
 /// task); its message is meant for the user as is.
 pub const CODE_TASK_INVALID: i64 = -32010;
 
-/// `task/run`.
+/// `test/start` ([`METHOD_TEST_START`]): what `task/run` and `task/pipeline` took before
+/// D-080.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunParams {
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent wire flags, each absent when false"
+)]
+pub struct StartParams {
     /// What to do.
     pub prompt: String,
     /// The caller's working directory, absolute; the task runs on its repository.
@@ -70,6 +76,12 @@ pub struct RunParams {
     /// allowed, critical ones deferred, questions answered "away".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
+    /// A pipeline (plan first); a single-step run otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pipeline: bool,
+    /// A pipeline's valid plan runs without waiting for approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yes: bool,
 }
 
 /// `task/merge`'s result.
@@ -447,15 +459,6 @@ pub fn finished(status: &str) -> bool {
 }
 
 impl Client {
-    /// Starts a task.
-    ///
-    /// # Errors
-    ///
-    /// When the call fails; a refusal carries [`CODE_TASK_INVALID`].
-    pub async fn run(&self, p: &RunParams) -> Result<TaskWire, Error> {
-        self.call(METHOD_TASK_RUN, p).await
-    }
-
     /// Tasks, newest first.
     ///
     /// # Errors

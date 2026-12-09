@@ -2082,4 +2082,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   without a plan, is a run.
 - **Consequences:** the walk-through in the user guide still shows `openchef pipeline`
   output until it is recorded again from the TUI (#384).
+- **Done (2026-12-09, #384):** `openchef run`, `openchef pipeline`, `task/run`,
+  `task/pipeline` and their wire types are deleted, with the CLI's project question
+  and sandbox hint that only they used. The end-to-end tests start tasks with
+  `test/start`, served only by their test daemons (`test_start_methods`). An unknown
+  agent is refused by Chef's `start_task`, as before.
 

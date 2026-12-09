@@ -823,9 +823,9 @@ preferred over the undocumented ChatGPT endpoint.
 
 Familiar verbs, consistent nouns. Every command supports `--json` for scripting.
 
-Work starts by asking Chef (D-080). `openchef run` and `openchef pipeline` remain as
-hidden commands for scripts and tests, and the API keeps `task/run` and `task/pipeline`
-undocumented. All of them are removed before the stable release.
+Work starts by asking Chef (D-080): there is no command or API method that starts a
+task by itself. End-to-end tests start tasks with `test/start`, which only their test
+daemons serve.
 
 ```
 openchef                          # open the TUI (like `claude`, `codex`)
@@ -845,14 +845,12 @@ openchef doctor                   # versions, auth, protocol checks, probe healt
 openchef daemon start|stop|status
 ```
 
-**Live by default (D-014).** `run` and `pipeline` without the TUI stay attached to the
-task and stream its normalized events to the terminal as they happen: streamed text,
-each tool call on one line (`● Bash  cargo test`) with a short result summary,
-approval requests, quota warnings, step and verification outcomes. `-q/--quiet` prints
-only the final summary, `--detach` returns immediately (follow later with
-`openchef logs <task> -f`), `--json` emits one event per line. Ctrl-C detaches the view;
-it does not cancel the task (`openchef cancel` does). The renderer is the same one
-`logs -f` uses, so both always show the same thing.
+**Live (D-014).** `openchef logs <task> -f` stays attached to a task and streams its
+normalized events to the terminal as they happen: streamed text, each tool call on one
+line (`● Bash  cargo test`) with a short result summary, approval requests, quota
+warnings, step and verification outcomes; `--json` emits one event per line. It exits
+when the task finishes or waits for the user, non-zero when it did not succeed. Ctrl-C
+detaches the view; it does not cancel the task (`openchef cancel` does).
 
 ### 12.2 TUI (v1, second milestone)
 

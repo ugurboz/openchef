@@ -16,7 +16,7 @@ use openchef_cli::{Deps, StartDaemon, exit, run};
 use openchef_config::{Detector, Paths};
 use openchef_core::{Approval, ApprovalKind, ApprovalStatus, PermissionMode, Task, TaskId};
 use openchef_daemon::quota::{Quota, Settings as QuotaSettings, quota_methods};
-use openchef_daemon::{Options, Services, service_methods};
+use openchef_daemon::{Options, Services, service_methods, test_start_methods};
 use openchef_engine::service::{AskRequest, Deps as ServiceDeps, Service};
 use openchef_engine::{Agent, Config, DynRuntime, Ordered, Runtimes};
 use openchef_fake::{FakeRuntime, Turn};
@@ -311,7 +311,8 @@ fn start_daemon(
                     *quota_slot.lock().unwrap() = Some(quota.clone());
                     let stopping = service.clone();
                     let chat = openchef_daemon::Chat::new(service.clone());
-                    let mut methods = service_methods(service);
+                    let mut methods = test_start_methods(service.clone());
+                    methods.extend(service_methods(service));
                     methods.extend(openchef_daemon::chat_methods(chat.clone(), fake_chef(chat)));
                     methods.extend(quota_methods(quota.clone(), Arc::new(|_| None)));
                     Ok(Services {
@@ -445,6 +446,101 @@ impl CliEnv {
     fn cli(&self, args: &[&str]) -> (i32, String, String) {
         cli_with(&self.deps, args)
     }
+
+    /// Starts a task the way `openchef run` and `openchef pipeline` did before D-080
+    /// (`args[0]` is `run` or `pipeline`), over the test daemon's `test/start`, then
+    /// follows it with `openchef logs -f` unless `--detach`; a pipeline that waits for
+    /// approval also prints its plan. `-q` is accepted and ignored.
+    fn start(&self, args: &[&str]) -> (i32, String, String) {
+        let (kind, mut rest) = args.split_first().unwrap();
+        let mut p = openchef_api::StartParams {
+            dir: self.repo.to_string_lossy().into_owned(),
+            pipeline: *kind == "pipeline",
+            ..openchef_api::StartParams::default()
+        };
+        let mut detach = false;
+        let mut prompt = Vec::new();
+        while let Some((arg, tail)) = rest.split_first() {
+            rest = tail;
+            let mut value = || {
+                let (v, tail) = rest.split_first().unwrap();
+                rest = tail;
+                Some((*v).to_owned())
+            };
+            match *arg {
+                "-q" | "--quiet" => {}
+                "--detach" => detach = true,
+                "--unattended" => p.unattended = true,
+                "--sandbox" => p.sandbox = true,
+                "--yes" => p.yes = true,
+                "--mode" => p.mode = value(),
+                "--importance" => p.importance = value(),
+                "--agent" => p.agent = value(),
+                "--verify" => p.verify = value(),
+                "--permission-mode" => p.permission_mode = value(),
+                word => prompt.push(word),
+            }
+        }
+        p.prompt = prompt.join(" ");
+        let paths = Paths::in_home(self.deps.home.as_ref().unwrap()).unwrap();
+        (self.deps.start_daemon.clone().unwrap())(&paths).unwrap();
+        let started = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let c = openchef_api::Client::dial(&paths.socket, "test")
+                    .await
+                    .unwrap();
+                let t = c
+                    .call::<openchef_api::TaskWire>(openchef_api::METHOD_TEST_START, &p)
+                    .await;
+                c.close();
+                t
+            });
+        let t = match started {
+            Ok(t) => t,
+            Err(e) => {
+                let why = openchef_api::friendly(&e);
+                return (exit::FAILURE, String::new(), format!("error: {why}\n"));
+            }
+        };
+        if detach {
+            let out = format!(
+                "task {} started; follow it with: openchef logs {} -f\n",
+                t.id, t.id
+            );
+            return (exit::OK, out, String::new());
+        }
+        if p.yes {
+            // `--yes` approves the plan once it is stored: follow from after that.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline
+                && matches!(
+                    self.status_of(&t.id).as_str(),
+                    "planning" | "awaiting_approval"
+                )
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let (code, logs, err) = self.cli(&["logs", &t.id, "-f"]);
+        let mut out = format!("task {} on branch openchef/{}\n{logs}", t.id, t.id);
+        if p.pipeline && self.status_of(&t.id) == "awaiting_approval" {
+            out.push_str(&self.cli(&["plan", &t.id]).1);
+        }
+        (code, out, err)
+    }
+
+    /// Task `id`'s status, as `status --json` shows it.
+    fn status_of(&self, id: &str) -> String {
+        let (_, out, _) = self.cli(&["status", id, "--json"]);
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        doc["task"]["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
 }
 
 impl Drop for CliEnv {
@@ -479,7 +575,7 @@ fn task_id_from(out: &str) -> String {
 }
 
 #[test]
-fn run_streams_live_and_finishes() {
+fn a_task_streams_live_and_finishes() {
     let e = CliEnv::new();
     e.claude.push([Turn {
         events: vec![
@@ -496,7 +592,7 @@ fn run_streams_live_and_finishes() {
         })),
         ..Turn::default()
     }]);
-    let (code, out, err) = e.cli(&["run", "add", "out.txt"]);
+    let (code, out, err) = e.start(&["run", "add", "out.txt"]);
     assert_eq!(code, exit::OK, "run: {err}\n{out}");
     for want in [
         "task ",
@@ -540,16 +636,13 @@ fn run_streams_live_and_finishes() {
 }
 
 #[test]
-fn run_failure_exits_non_zero() {
+fn a_failed_task_follows_with_a_non_zero_exit() {
     let e = CliEnv::new();
     e.claude
         .push([Turn::failing(FailureKind::Auth, "token expired")]);
-    let (code, out, err) = e.cli(&["run", "-q", "anything"]);
-    assert_eq!(code, exit::FAILURE, "quiet failing run: {err}\n{out}");
-    assert!(
-        out.contains("! needs attention") && !out.contains("▸ Step"),
-        "{out}"
-    );
+    let (code, out, err) = e.start(&["run", "-q", "anything"]);
+    assert_eq!(code, exit::FAILURE, "failing run: {err}\n{out}");
+    assert!(out.contains("! needs attention"), "{out}");
 }
 
 #[test]
@@ -559,7 +652,7 @@ fn detach_then_cancel() {
         hang: true,
         ..Turn::default()
     }]);
-    let (code, out, err) = e.cli(&["run", "--detach", "hang"]);
+    let (code, out, err) = e.start(&["run", "--detach", "hang"]);
     assert!(
         code == exit::OK && out.contains("started; follow it with: openchef logs"),
         "detach: {err}\n{out}"
@@ -598,12 +691,8 @@ fn deferred_lists_and_rejects() {
         hang: true,
         ..Turn::default()
     }]);
-    let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "hang"]);
+    let (code, out, err) = e.start(&["run", "--detach", "--unattended", "hang"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
-    assert!(
-        err.lines().any(|l| l.starts_with("hint: add --sandbox")),
-        "R7.5: one line recommends the sandbox: {err}"
-    );
     let id = task_id_from(&out);
     let deadline = Instant::now() + Duration::from_secs(10);
     while e.claude.turns().is_empty() {
@@ -697,7 +786,7 @@ fn deferred_approve_finishes_the_work() {
             ..Turn::default()
         },
     ]);
-    let (code, out, err) = e.cli(&["run", "-q", "--unattended", "publish it"]);
+    let (code, out, err) = e.start(&["run", "-q", "--unattended", "publish it"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     let id = task_id_from(&out);
     let (code, table, err) = e.cli(&["deferred", "--json"]);
@@ -971,7 +1060,7 @@ fn approval_round_trip() {
         ..Turn::default()
     }]);
     std::thread::scope(|scope| {
-        let run = scope.spawn(|| e.cli(&["run", "build", "it"]));
+        let run = scope.spawn(|| e.start(&["run", "build", "it"]));
         let p = e.wait_pending();
         assert_eq!(
             (p.tool.as_deref(), p.summary.as_str(), p.agent.as_str()),
@@ -1034,7 +1123,7 @@ fn deny_and_answer() {
         ..Turn::default()
     }]);
     std::thread::scope(|scope| {
-        let run = scope.spawn(|| e.cli(&["run", "-q", "risky"]));
+        let run = scope.spawn(|| e.start(&["run", "-q", "risky"]));
         let p = e.wait_pending();
         let id = p.id.to_string();
         let (code, out, err) = e.cli(&["deny", &id, "never", "pipe", "to", "sh"]);
@@ -1067,7 +1156,7 @@ fn deny_and_answer() {
         ..Turn::default()
     }]);
     std::thread::scope(|scope| {
-        let run = scope.spawn(|| e.cli(&["run", "serve"]));
+        let run = scope.spawn(|| e.start(&["run", "serve"]));
         let q = e.wait_pending();
         assert_eq!(q.kind, ApprovalKind::Question, "pending {q:?}");
         let (code, out, err) = e.cli(&["answer", &q.id.to_string(), "9090"]);
@@ -1113,7 +1202,7 @@ fn ask_user_through_the_daemon() {
         hang: true,
         ..Turn::default()
     }]);
-    let (code, out, err) = e.cli(&["run", "--detach", "work"]);
+    let (code, out, err) = e.start(&["run", "--detach", "work"]);
     assert_eq!(code, exit::OK, "run: {err}\n{out}");
     let id = task_id_from(&out);
 
@@ -1203,7 +1292,7 @@ fn ask_user_on_an_unattended_task_is_answered_away() {
         hang: true,
         ..Turn::default()
     }]);
-    let (code, out, err) = e.cli(&["run", "--detach", "--unattended", "work"]);
+    let (code, out, err) = e.start(&["run", "--detach", "--unattended", "work"]);
     assert_eq!(code, exit::OK, "run: {err}\n{out}");
     let id = task_id_from(&out);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1367,34 +1456,12 @@ fn quota_command() {
 #[test]
 fn sandbox_is_refused_without_a_sandbox() {
     let e = CliEnv::new();
-    let (code, out, err) = e.cli(&["run", "--sandbox", "anything"]);
+    let (code, out, err) = e.start(&["run", "--sandbox", "anything"]);
     assert_ne!(code, exit::OK, "{out}");
     assert!(err.contains("cannot sandbox"), "{err}");
     assert_eq!(e.claude.remaining(), 0);
     let (_, list, _) = e.cli(&["status", "--all"]);
     assert!(!list.contains("anything"), "no task was created:\n{list}");
-}
-
-/// D-067: `[sandbox] default = true` makes `run` sandboxed without the flag (refused by
-/// this daemon, which cannot sandbox); `--sandbox` and `--no-sandbox` together are a
-/// usage error.
-#[test]
-fn sandbox_mode_comes_from_the_config() {
-    let e = CliEnv::new();
-    let paths = Paths::in_home(&e.deps.home.clone().unwrap()).unwrap();
-    paths.ensure_dirs().unwrap();
-    std::fs::write(
-        &paths.config,
-        "[pools.p]\nprovider = \"anthropic\"\nbilling = \"subscription\"\n\
-         [agents.opus]\nruntime = \"claude\"\npool = \"p\"\ntier = \"frontier\"\n\
-         [sandbox]\ndefault = true\n",
-    )
-    .unwrap();
-    let (code, out, err) = e.cli(&["run", "anything"]);
-    assert_ne!(code, exit::OK, "{out}");
-    assert!(err.contains("cannot sandbox"), "{err}");
-    let (code, _, err) = e.cli(&["run", "--sandbox", "--no-sandbox", "anything"]);
-    assert_eq!(code, exit::USAGE, "{err}");
 }
 
 fn plan_json(titles: &[&str]) -> String {
@@ -1414,7 +1481,7 @@ fn plan_json(titles: &[&str]) -> String {
 fn pipeline_plan_edit_and_approve() {
     let e = CliEnv::new();
     e.claude.push([Turn::completed(plan_json(&["write out"]))]);
-    let (code, out, err) = e.cli(&["pipeline", "-q", "add", "out.txt"]);
+    let (code, out, err) = e.start(&["pipeline", "-q", "add", "out.txt"]);
     assert_eq!(code, exit::OK, "pipeline: {err}\n{out}");
     let id = task_id_from(&out);
     for want in [
@@ -1492,7 +1559,7 @@ fn pipeline_yes_and_reject() {
             std::fs::write(d.join("out.txt"), "x").map_err(|e| e.to_string())
         }),
     ]);
-    let (code, out, err) = e.cli(&["pipeline", "--yes", "auto"]);
+    let (code, out, err) = e.start(&["pipeline", "--yes", "auto"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     assert!(
         out.contains("✔ done"),
@@ -1500,7 +1567,7 @@ fn pipeline_yes_and_reject() {
     );
 
     e.claude.push([Turn::completed(plan_json(&["never"]))]);
-    let (_, out, _) = e.cli(&["pipeline", "-q", "nope"]);
+    let (_, out, _) = e.start(&["pipeline", "-q", "nope"]);
     let id = task_id_from(&out);
     let (code, out, err) = e.cli(&["plan", "reject", &id, "too", "risky"]);
     assert!(
@@ -1530,7 +1597,7 @@ fn status_shows_review_findings() {
         }),
         Turn::completed("FIXED F1"),
     ]);
-    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "write out.txt"]);
+    let (code, out, err) = e.start(&["pipeline", "--yes", "-q", "write out.txt"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     let id = task_id_from(&out);
     let (code, detail, err) = e.cli(&["status", &id]);
@@ -1578,7 +1645,7 @@ fn plan_shows_open_council_findings() {
         )
     };
     codex.push([blocker(), blocker()]);
-    let (code, out, err) = e.cli(&["pipeline", "-q", "risky change"]);
+    let (code, out, err) = e.start(&["pipeline", "-q", "risky change"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     let id = task_id_from(&out);
     let (code, shown, err) = e.cli(&["plan", &id]);
@@ -1607,7 +1674,7 @@ fn pipeline_mode_and_importance_reach_the_task() {
         hang: true,
         ..Turn::default()
     }]);
-    let (code, out, err) = e.cli(&[
+    let (code, out, err) = e.start(&[
         "pipeline",
         "--detach",
         "--mode",
@@ -1627,8 +1694,6 @@ fn pipeline_mode_and_importance_reach_the_task() {
         detail.contains("(pipeline, team, high importance)"),
         "{detail}"
     );
-    let (code, _, err) = e.cli(&["run", "--mode", "team", "x"]);
-    assert_eq!(code, exit::USAGE, "run has no --mode: {err}");
     let (code, _, err) = e.cli(&["cancel", &id]);
     assert_eq!(code, exit::OK, "{err}");
 }
@@ -1638,7 +1703,7 @@ fn done_task(e: &CliEnv, file: &'static str, text: &'static str) -> String {
     e.claude.push([Turn::editing("done", move |d: &Path| {
         std::fs::write(d.join(file), text).map_err(|e| e.to_string())
     })]);
-    let (code, out, err) = e.cli(&["run", "-q", "write it"]);
+    let (code, out, err) = e.start(&["run", "-q", "write it"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     task_id_from(&out)
 }
@@ -1760,7 +1825,7 @@ fn e2e_high_pipeline_isolated_across_providers() {
         Turn::completed(findings(&[])),
         Turn::completed(findings(&[("F1", "major", Some("b.txt"))])),
     ]);
-    let (code, out, err) = e.cli(&["pipeline", "--yes", "--importance", "high", "build it"]);
+    let (code, out, err) = e.start(&["pipeline", "--yes", "--importance", "high", "build it"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     for want in [
         "plan critique by gpt",
@@ -1827,7 +1892,7 @@ fn e2e_high_pipeline_team_with_an_audit_fix() {
         Turn::completed(findings(&[])),
         Turn::completed(findings(&[("F1", "blocker", Some("s1.txt"))])),
     ]);
-    let (code, out, err) = e.cli(&[
+    let (code, out, err) = e.start(&[
         "pipeline",
         "--yes",
         "--mode",
@@ -1869,7 +1934,7 @@ fn e2e_debate_depth_follows_importance() {
         Turn::completed(plan_of(&[("a", "a.txt")], "low", None)),
         writes("a.txt"),
     ]);
-    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "--importance", "low", "cheap"]);
+    let (code, out, err) = e.start(&["pipeline", "--yes", "-q", "--importance", "low", "cheap"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     assert!(codex.turns().is_empty(), "low: no debate");
 
@@ -1882,7 +1947,7 @@ fn e2e_debate_depth_follows_importance() {
         Turn::completed(findings(&[])),
         Turn::completed(findings(&[])),
     ]);
-    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "usual"]);
+    let (code, out, err) = e.start(&["pipeline", "--yes", "-q", "usual"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     let turns = codex.turns();
     assert!(
@@ -1906,7 +1971,7 @@ fn e2e_quota_failover_mid_pipeline() {
         Turn::completed(findings(&[])),
     ]);
     codex.push([writes("a.txt")]);
-    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "failover"]);
+    let (code, out, err) = e.start(&["pipeline", "--yes", "-q", "failover"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     let id = task_id_from(&out);
     let (_, detail, _) = e.cli(&["status", &id]);
@@ -1935,7 +2000,7 @@ fn e2e_stagnation_escalates_then_needs_attention() {
         Turn::completed("tried again"),
     ]);
     codex.push([Turn::completed("tried something else")]);
-    let (code, out, err) = e.cli(&["pipeline", "--yes", "-q", "stuck"]);
+    let (code, out, err) = e.start(&["pipeline", "--yes", "-q", "stuck"]);
     assert_eq!(code, exit::FAILURE, "{err}\n{out}");
     assert!(out.contains("stagnated"), "{out}");
     let id = task_id_from(&out);
@@ -1986,7 +2051,7 @@ fn tui_lists_and_follows_a_task() {
                 *started = true;
                 // The CLI runs its own runtime: off this one's thread.
                 let (code, out, err) = std::thread::scope(|s| {
-                    s.spawn(|| e.cli(&["run", "--detach", "write tui.txt"]))
+                    s.spawn(|| e.start(&["run", "--detach", "write tui.txt"]))
                         .join()
                         .unwrap()
                 });
@@ -2066,7 +2131,7 @@ fn tui_approves_a_plan() {
             std::fs::write(d.join("out.txt"), "x").map_err(|e| e.to_string())
         }),
     ]);
-    let (code, out, err) = e.cli(&["pipeline", "--detach", "plan then write"]);
+    let (code, out, err) = e.start(&["pipeline", "--detach", "plan then write"]);
     assert_eq!(code, exit::OK, "{err}{out}");
     let id = task_id_from(&out);
     let socket = paths.socket.clone();

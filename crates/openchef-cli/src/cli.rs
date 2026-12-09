@@ -61,26 +61,6 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
-    /// Run one step in a new worktree, verify it and commit it.
-    ///
-    /// Runs the prompt as a single step on a routed agent in a worktree of the current
-    /// repository, then verifies it with --verify and commits the result on branch
-    /// openchef/<task>. Output streams live; Ctrl-C detaches without cancelling (use
-    /// `openchef cancel`).
-    ///
-    /// Hidden (D-080): people ask Chef; scripts and tests still start tasks here until
-    /// the stable release removes it.
-    #[command(hide = true)]
-    Run(RunArgs),
-    /// Plan a goal, approve the plan, then implement it step by step.
-    ///
-    /// A planner agent reads the repository (read-only) and proposes up to seven steps.
-    /// The task then waits for you: read the plan with `openchef plan <task>`, approve,
-    /// edit or reject it. With --yes a valid plan runs at once.
-    ///
-    /// Hidden (D-080), as `run`.
-    #[command(hide = true)]
-    Pipeline(PipelineArgs),
     /// Show a pipeline's plan, or approve, edit or reject it.
     Plan(PlanArgs),
     /// List tasks, or show one task's steps and attempts.
@@ -270,67 +250,6 @@ pub(crate) struct JsonFlag {
     /// Print the result as JSON.
     #[arg(long)]
     pub(crate) json: bool,
-}
-
-#[derive(Debug, clap::Args)]
-#[allow(clippy::struct_excessive_bools)] // independent command-line flags
-pub(crate) struct RunArgs {
-    /// What to do.
-    #[arg(required = true, num_args = 1.., value_name = "PROMPT")]
-    pub(crate) prompt: Vec<String>,
-    /// Command that must pass in the workspace, e.g. "cargo test".
-    #[arg(long, value_name = "COMMAND")]
-    pub(crate) verify: Option<String>,
-    /// Pin an agent from config.toml instead of routing.
-    #[arg(long, value_name = "NAME")]
-    pub(crate) agent: Option<String>,
-    /// Permission mode for this task (manual, acceptEdits, plan, auto, dontAsk,
-    /// bypassPermissions).
-    #[arg(long, value_name = "MODE")]
-    pub(crate) permission_mode: Option<String>,
-    /// Run the agents and verification inside OpenChef's OS sandbox: writes only in the
-    /// worktree, no reads of your home directory's private files. Refused where the
-    /// sandbox cannot apply. Default: `[sandbox] default` in config.toml (normal mode).
-    #[arg(long, conflicts_with = "no_sandbox")]
-    pub(crate) sandbox: bool,
-    /// Run on the host (normal mode) even when `[sandbox] default` is on.
-    #[arg(long)]
-    pub(crate) no_sandbox: bool,
-    /// How much a mistake would hurt: sets debate depth, the reviewer's tier and effort
-    /// (default normal).
-    #[arg(long, value_name = "LEVEL", value_parser = ["low", "normal", "high", "critical"])]
-    pub(crate) importance: Option<String>,
-    /// Finish without you: after plan approval routine requests are allowed, critical
-    /// ones deferred for later (`openchef deferred`), questions answered "away".
-    #[arg(long)]
-    pub(crate) unattended: bool,
-    /// Run in the current folder even when the request names a project elsewhere
-    /// (otherwise a terminal asks where to run it).
-    #[arg(long)]
-    pub(crate) here: bool,
-    /// Print only the final result.
-    #[arg(short, long)]
-    pub(crate) quiet: bool,
-    /// Return immediately; follow with `openchef logs <task> -f`.
-    #[arg(long)]
-    pub(crate) detach: bool,
-    /// Print events as JSON lines.
-    #[arg(long)]
-    pub(crate) json: bool,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct PipelineArgs {
-    #[command(flatten)]
-    pub(crate) run: RunArgs,
-    /// Run a valid plan without waiting for approval.
-    #[arg(long)]
-    pub(crate) yes: bool,
-    /// isolated: steps one after another in one worktree (default). team: steps whose
-    /// files do not overlap run side by side, each in its own worktree, and are merged
-    /// one at a time.
-    #[arg(long, value_name = "MODE", value_parser = ["isolated", "team"])]
-    pub(crate) mode: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
