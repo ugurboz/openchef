@@ -155,6 +155,9 @@ pub(super) fn user_messages(said: &[crate::chat::Said]) -> String {
         out.push_str(" (");
         out.push_str(&m.folder);
         out.push_str(")\n");
+        if m.name.is_none() {
+            out.push_str("[this conversation has no name yet: pass name with your say]\n");
+        }
         let chosen = m.choices.summary();
         if !chosen.is_empty() {
             out.push_str("[the user's choices for work started here: ");
