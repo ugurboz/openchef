@@ -776,7 +776,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
-            crate::chat::resume_lines(list, *at),
+            crate::chat::resume_lines(list, *at, app.local_offset),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
