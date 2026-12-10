@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 140, 24)"
 ---
- ◉ OpenChef · /work/repo                                                                                                ● 1 task · 3 agents
+ ◉ OpenChef · repo                                                                                                      ● 1 task · 3 agents
 ›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                  │ Quota
     Moving the refund rule into the service.                                                            │ reading…
                                                                                                         │

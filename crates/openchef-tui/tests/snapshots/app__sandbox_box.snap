@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · /r                                                                                    ● 1 task · 0 agents
+ ◉ OpenChef · r                                                                                     ● 1 task · 0 agents
                                                                                     │ Quota
                     ┌ /sandbox — normal or sandbox mode ───────────────────────────────────────────┐
                     │ Now: normal mode · applies to new tasks only                                 │

@@ -2,15 +2,15 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 16)"
 ---
- ◉ OpenChef · /work/repo                                                        ● 1 task · 0 agents
+ ◉ OpenChef · repo                                                              ● 1 task · 0 agents
                                 ○                               │ Quota
-      ┌ /resume — conversations of this folder ─────────────────────────────────────────────┐
-      │                                                                                     │
-      │  › add a dark mode                                               2026-12-05 09:30   │
-      │    fix the flaky login test                                      2026-12-05 09:30   │ing
-      │                                                                                     │shed
-What s│    ↑↓ choose · enter open · esc close                                               │
-      └─────────────────────────────────────────────────────────────────────────────────────┘
+           ┌ /resume — conversations of this folder ───────────────────────────────────┐
+           │                                                                           │
+           │  › add a dark mode                                     2026-12-05 09:30   │
+           │    fix the flaky login test                            2026-12-05 09:30   │limiting
+           │                                                                           │ finished
+What should│    ↑↓ choose · enter open · esc close                                     │
+           └───────────────────────────────────────────────────────────────────────────┘
            › add a refund when a booking is cancelled           │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────

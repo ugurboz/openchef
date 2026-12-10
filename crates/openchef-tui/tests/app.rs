@@ -2455,7 +2455,11 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     app.update(key(KeyCode::Esc));
     let s = screen(&app, 60, 20);
     let header = s.lines().next().unwrap();
-    assert!(header.contains("… ●"), "{header:?}");
+    // #422: the project's name, not the folder's path.
+    assert!(
+        header.contains("◉ OpenChef · and-deeper ") && !header.contains('/'),
+        "{header:?}"
+    );
 }
 
 fn sandbox_ok() -> Msg {
@@ -3029,6 +3033,101 @@ fn new_resume_and_continue() {
         }),
         [Cmd::ChatWatch(4)]
     );
+}
+
+/// #422: the header shows the project's name and the conversation's, not the folder's
+/// path; the name Chef gives it shows at once; on a narrow terminal the name is cut
+/// before the project.
+#[test]
+fn the_header_names_the_project_and_the_conversation() {
+    let mut app = connected();
+    app.cwd = "/work/clients/shop".into();
+    let header = |app: &App, width: u16| screen(app, width, 20).lines().next().unwrap().to_owned();
+    assert!(
+        header(&app, 100).contains("◉ OpenChef · shop "),
+        "{}",
+        header(&app, 100)
+    );
+    assert!(
+        !header(&app, 100).contains("/work"),
+        "{}",
+        header(&app, 100)
+    );
+
+    typed(&mut app, "add a refund when a booking is cancelled");
+    let mut c = conversation(4, "add a refund when a booking is cancelled");
+    c.project = "shop".into();
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: c,
+        message: said(10, 4, "user", "add a refund when a booking is cancelled"),
+    })));
+    assert!(
+        header(&app, 100).contains("◉ OpenChef · shop · add a refund when a booking"),
+        "the title stands in until Chef names it: {}",
+        header(&app, 100)
+    );
+    let mut named = said(11, 4, "chef", "On it.");
+    named.name = Some("Refunds on cancel".into());
+    app.update(Msg::ChatMessage(Box::new(named)));
+    assert!(
+        header(&app, 100).contains("◉ OpenChef · shop · Refunds on cancel"),
+        "{}",
+        header(&app, 100)
+    );
+    let narrow = header(&app, 60);
+    assert!(
+        narrow.contains("· shop · Refu") && narrow.contains('…'),
+        "{narrow}"
+    );
+}
+
+/// #422: `/resume` lists each conversation by its name (or its title), then how long
+/// ago it was spoken in; the folder only when it is not this one. Reopened, its name is
+/// in the header.
+#[test]
+fn resume_lists_names_and_how_long_ago() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.now = Some(time::macros::datetime!(2026-12-05 11:30 UTC));
+    let mut named = conversation(4, "add discount codes to the cart");
+    named.name = Some("Cart discount codes".into());
+    named.project = "repo".into();
+    let mut old = conversation(2, "fix the flaky login test");
+    old.updated_at = "2026-12-04T08:00:00Z".into();
+    let mut other = conversation(1, "tidy the docs");
+    other.folder = "/work/other".into();
+    other.updated_at = "2026-12-01T08:00:00Z".into();
+    typed(&mut app, "/resume");
+    app.update(Msg::Conversations {
+        list: vec![named.clone(), old, other],
+        resume: true,
+    });
+    let s = screen(&app, 100, 16);
+    let row = |text: &str| {
+        s.lines()
+            .find(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text}:\n{s}"))
+            .to_owned()
+    };
+    assert!(row("Cart discount codes").contains("2h ago"), "{s}");
+    assert!(
+        !s.contains("add discount codes"),
+        "the name, not the title:\n{s}"
+    );
+    assert!(row("fix the flaky login test").contains("yesterday"), "{s}");
+    assert!(!row("fix the flaky login test").contains("/work"), "{s}");
+    assert!(row("tidy the docs").contains("4 days ago"), "{s}");
+    assert!(row("tidy the docs").contains("/work/other"), "{s}");
+    insta::assert_snapshot!("resume_names", s);
+
+    app.modal_opened = None;
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: named,
+        messages: vec![said(10, 4, "user", "add discount codes to the cart")],
+    })));
+    let top = screen(&app, 100, 16).lines().next().unwrap().to_owned();
+    assert!(top.contains("· repo · Cart discount codes"), "{top}");
 }
 
 /// `--continue` and `/resume` bring back the choices kept with the conversation

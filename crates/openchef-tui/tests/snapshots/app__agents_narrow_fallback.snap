@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 90, 16)"
 ---
- ◉ OpenChef · /work/repo                                              ● 1 task · 3 agents
+ ◉ OpenChef · repo                                                    ● 1 task · 3 agents
  the grid does not fit this terminal; showing tabs
  ✻ claude · sonnet │ ◆ codex · gpt-5 │ ● agy · gemini │
 ──────────────────────────────────────────────────────────────────────────────────────────

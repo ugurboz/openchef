@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · /work/notes                                                                           ● 1 task · 0 agents
+ ◉ OpenChef · notes                                                                                 ● 1 task · 0 agents
                                                                                     │ Quota
                                                                                     │ reading…
                                                                                     │
