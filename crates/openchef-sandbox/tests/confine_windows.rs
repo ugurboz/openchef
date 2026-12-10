@@ -520,7 +520,9 @@ fn canonical_name(path: &Path) -> String {
 fn powershell_starts_in_the_worktree() {
     let f = fixture();
     let ps = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command";
-    let out = confined(&f, &format!("{ps} (Get-Location).Path"));
+    // Engine variables, not cmdlets: the Windows Server runner's AppContainer cannot load
+    // PowerShell's modules, so `Get-Location` itself is missing there.
+    let out = confined(&f, &format!("{ps} $PWD.Path"));
     succeeds(&out, "PowerShell");
     let ws = canonical_name(&f.ws);
     assert_eq!(
@@ -529,7 +531,12 @@ fn powershell_starts_in_the_worktree() {
         "PowerShell's location\nstderr: {}",
         text(&out.stderr)
     );
-    read_denied(&f, &format!("{ps} Get-ChildItem -Name .."));
+    read_denied(
+        &f,
+        &format!(
+            "{ps} [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($PWD.Path))"
+        ),
+    );
 
     // Directories above the worktree the user owns get exactly one ACE each, for the
     // home's capability, shared by the worktree and the temp dir; nothing inherits it.
