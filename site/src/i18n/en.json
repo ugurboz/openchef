@@ -127,7 +127,7 @@
   "trustText": "OpenChef runs the agent CLIs on your machine, with your own logins. Nothing goes to us, because there is no us in the loop. What it protects, and what it does not, is written down.",
   "trustLink": "Read the security notes",
   "t1t": "Local only",
-  "t1": "No account, no cloud, no telemetry unless you turn it on.",
+  "t1": "No account, no cloud, no telemetry: nothing about you is ever sent to us.",
   "t2": "Open source. Read every line, fork it, ship it.",
   "t3": "Tests on macOS, Linux and Windows for every change.",
   "t4t": "Your branch is safe",
@@ -153,5 +153,6 @@
   "fcLang": "Language",
   "fnote": "© 2026 OpenChef contributors · Apache-2.0 · Not affiliated with Anthropic, OpenAI or Google.",
   "preRelease": "The first release is on its way. Until it ships, build OpenChef from source; you need Rust and git.",
-  "usedLabel": "{who} used this week"
+  "usedLabel": "{who} used this week",
+  "openCode": "Coming later: OpenCode joins the kitchen, so you can also bring your own API keys through it."
 }

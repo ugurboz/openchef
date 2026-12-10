@@ -127,7 +127,7 @@
   "trustText": "OpenChef 直接在你的本机运行各智能体 CLI，复用你自己的登录态。没有任何数据会发给我们，因为整个链路中根本没有我们的服务器。它提供哪些保护、不涵盖哪些范围，均已明确写入文档。",
   "trustLink": "阅读安全说明",
   "t1t": "纯本地运行",
-  "t1": "无需注册账号，不依赖云端，除非你主动开启否则零遥测。",
+  "t1": "无需账号，不上云，零遥测：不会向我们发送任何关于你的信息。",
   "t2": "完全开源。每一行代码皆可审阅，随时可 Fork 与分发。",
   "t3": "每次变更均在 macOS、Linux 和 Windows 三大平台通过测试。",
   "t4t": "你的分支始终安全",
@@ -153,5 +153,6 @@
   "fcLang": "语言",
   "fnote": "© 2026 OpenChef contributors · Apache-2.0 · 与 Anthropic、OpenAI 及 Google 无关。",
   "preRelease": "首个正式版即将发布。在此之前请从源码构建 OpenChef（需要安装 Rust 和 git）。",
-  "usedLabel": "{who} 本周已用额度"
+  "usedLabel": "{who} 本周已用额度",
+  "openCode": "即将推出：OpenCode 也将加入厨房，你还可以通过它使用自己的 API 密钥。"
 }

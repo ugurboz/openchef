@@ -127,7 +127,7 @@
   "trustText": "OpenChef ajan araçlarını senin bilgisayarında, senin hesaplarınla çalıştırır. Bize hiçbir şey gelmez, çünkü arada biz yokuz. Neyi koruduğu ve neyi korumadığı açıkça yazılıdır.",
   "trustLink": "Güvenlik notlarını oku",
   "t1t": "Yalnızca yerel",
-  "t1": "Hesap yok, bulut yok; sen açmadıkça telemetri yok.",
+  "t1": "Hesap yok, bulut yok, telemetri yok: seninle ilgili hiçbir şey bize gönderilmez.",
   "t2": "Açık kaynak. Her satırı oku, çatalla, kullan.",
   "t3": "Her değişiklikte macOS, Linux ve Windows'ta test.",
   "t4t": "Dalın güvende",
@@ -153,5 +153,6 @@
   "fcLang": "Dil",
   "fnote": "© 2026 OpenChef katkıcıları · Apache-2.0 · Anthropic, OpenAI veya Google ile bağlantılı değildir.",
   "preRelease": "İlk sürüm yolda. Çıkana kadar OpenChef'i kaynaktan derle; Rust ve git gerekir.",
-  "usedLabel": "{who}: bu haftaki kullanım"
+  "usedLabel": "{who}: bu haftaki kullanım",
+  "openCode": "Yakında: OpenCode da mutfağa katılacak; kendi API anahtarlarını da onun üzerinden kullanabileceksin."
 }
