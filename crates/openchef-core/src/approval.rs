@@ -76,14 +76,30 @@ string_enum! {
     }
 }
 
+impl Approval {
+    /// What the request is on, for people: its task, or `chat <id>` for Chef's own
+    /// request (D-089).
+    #[must_use]
+    pub fn on(&self) -> String {
+        match (&self.task_id, self.conversation) {
+            (Some(t), _) => t.to_string(),
+            (None, Some(c)) => format!("chat {c}"),
+            (None, None) => "-".to_owned(),
+        }
+    }
+}
+
 /// One queued permission request or question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     /// Store id, typed by users (`openchef approve 12`).
     pub id: i64,
-    /// The task that asked.
-    #[serde(rename = "task")]
-    pub task_id: TaskId,
+    /// The task that asked; `None` for Chef's own request (D-089).
+    #[serde(rename = "task", default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<TaskId>,
+    /// The conversation Chef's own request belongs to (D-089); `None` for a task's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<i64>,
     /// The agent that asked.
     pub agent: String,
     /// What is asked.

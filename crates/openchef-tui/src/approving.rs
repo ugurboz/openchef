@@ -79,9 +79,17 @@ impl App {
 
     /// Whether `a` opens its box by itself: the user's requests, and those Chef decides
     /// first (D-046) only when the user may step in: one of a sandboxed task, or one
-    /// Chef allowed and holds for the user to stop (D-068).
+    /// Chef allowed and holds for the user to stop (D-068). Chef's own request (D-089)
+    /// opens in its conversation only; `/approvals` lists it everywhere.
     fn opens_itself(&self, a: &Approval) -> bool {
-        !a.chef || a.held_until.is_some() || self.sandboxed(a.task_id.as_str())
+        if let Some(c) = a.conversation {
+            return self.chat.id == Some(c);
+        }
+        !a.chef
+            || a.held_until.is_some()
+            || a.task_id
+                .as_ref()
+                .is_some_and(|t| self.sandboxed(t.as_str()))
     }
 
     /// `/plan`: the plan box of the opened task, else of the first task whose plan waits.
@@ -715,7 +723,11 @@ fn heading(a: &Approval) -> String {
     } else {
         ""
     };
-    format!("{what} · {} · task {}{deciding}", a.agent, a.task_id)
+    let on = a
+        .task_id
+        .as_ref()
+        .map_or_else(|| "this conversation".to_owned(), |t| format!("task {t}"));
+    format!("{what} · {} · {on}{deciding}", a.agent)
 }
 
 /// A request Chef allowed and holds (D-068): what it allowed and why, and the seconds

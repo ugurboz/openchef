@@ -586,9 +586,12 @@ fn agent_list(
 fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let since = &elapsed(app, &a.attempt.started_at);
     // A request of this agent waits: a warn stripe and the question at the bottom.
-    let asks = app
-        .waiting_for_user()
-        .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
+    let asks = app.waiting_for_user().find(|r| {
+        r.task_id
+            .as_ref()
+            .is_some_and(|t| t.as_str() == a.task.task.id)
+            && r.agent == a.attempt.agent
+    });
     let area = if asks.is_some() {
         let block = Block::new()
             .borders(Borders::LEFT)

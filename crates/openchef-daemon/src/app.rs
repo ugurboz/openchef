@@ -241,6 +241,22 @@ fn runtimes(version: &str) -> Runtimes {
     runtimes
 }
 
+/// Chef's agent tools (D-089): the workers' policies and risk classes, the approval
+/// queue for asking the user, and the away switch.
+fn chef_tools(
+    policies: &Policies,
+    classes: &openchef_permissions::Classes,
+    queue: &LateQueue,
+    away: &Arc<crate::away::Away>,
+) -> crate::chef::ChefTools {
+    crate::chef::ChefTools::new(
+        policies.clone(),
+        classes.clone(),
+        Arc::new(queue.clone()),
+        Arc::clone(away),
+    )
+}
+
 /// Chef over the daemon's agents (D-046); the service is connected through `cell`
 /// once it exists.
 fn start_chef(
@@ -357,7 +373,7 @@ fn build(
         (
             exe.clone(),
             tokens.chef(),
-            crate::chef::ChefTools::new(policies.clone(), classes.clone()),
+            chef_tools(&policies, &classes, &queue, &away),
         ),
         (&cell, &chat_cell),
     );

@@ -355,7 +355,8 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     let now = time::OffsetDateTime::now_utc();
     let request = openchef_core::Approval {
         id: 1,
-        task_id: r.task.clone(),
+        task_id: Some(r.task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind: openchef_core::ApprovalKind::Command,
         status: openchef_core::ApprovalStatus::Pending,
@@ -975,7 +976,8 @@ fn task_view_names_the_plan_approver_and_the_merge() {
     // Live test 2026-12-08: a deferred request shows on its own task only.
     let away = |task: &openchef_core::TaskId| openchef_core::Approval {
         id: 9,
-        task_id: task.clone(),
+        task_id: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind: openchef_core::ApprovalKind::Command,
         status: openchef_core::ApprovalStatus::Deferred,
@@ -1211,7 +1213,8 @@ impl Desk {
         let (s, req) = (
             self.s.clone(),
             openchef_engine::service::AskRequest {
-                task: self.task.id.clone(),
+                task: Some(self.task.id.clone()),
+                conversation: None,
                 agent: "opus".into(),
                 kind,
                 tool: Some("Bash".into()),

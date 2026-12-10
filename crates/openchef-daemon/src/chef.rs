@@ -110,7 +110,8 @@ user's own request: help it along, never cancel it, and leave refusing its reque
 the user. You also have your agent tools (read, search, edit, run commands) in the \
 project of the conversation the user spoke in last, under the user's rules: use absolute \
 paths there, do quick looks and small fixes yourself, and start a task for larger work. \
-A request of yours that needs the user is refused: start a task for it. A task \
+A request of yours that needs the user waits for them in a box, as a worker's does; \
+while they are away it is refused: start a task for it. A task \
 with workspace folder works in the user's folder itself: its work is already there, \
 there is nothing to merge, and `openchef undo <task>` puts the folder back; a git task \
 works on its own branch until it is merged. plan_approved_by says who let a plan run \

@@ -1286,7 +1286,8 @@ async fn delete_task_cascades() {
 async fn queue(db: &Store, task: &TaskId, kind: ApprovalKind) -> openchef_core::Approval {
     let question = kind == ApprovalKind::Question;
     db.create_approval(NewApproval {
-        task_id: task.clone(),
+        task_id: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind,
         tool: (!question).then(|| "Bash".to_owned()),
@@ -1403,7 +1404,8 @@ async fn approval_needs_active_task() {
     .unwrap();
     let r = db
         .create_approval(NewApproval {
-            task_id: t.id.clone(),
+            task_id: Some(t.id.clone()),
+            conversation: None,
             agent: "opus".into(),
             kind: ApprovalKind::Command,
             tool: None,
@@ -1420,7 +1422,8 @@ async fn approval_needs_active_task() {
     );
     let empty = db
         .create_approval(NewApproval {
-            task_id: t.id.clone(),
+            task_id: Some(t.id.clone()),
+            conversation: None,
             agent: String::new(),
             kind: ApprovalKind::Command,
             tool: None,

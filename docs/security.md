@@ -18,9 +18,11 @@ where each choice and its reason are written down.
 - Chef also reads, edits and runs commands itself, in the project of the conversation
   you spoke in last (D-089). It meets a worker's rules there: the invariants below, your
   deny, ask and allow rules and your permission mode. What those rules would ask you
-  about runs only when it is routine (see Away); anything critical is refused and Chef
-  starts a task for it, whose requests reach you. Chef's own edits land directly, like
-  Claude Code's: no task checks them. Chef runs on the host, never in the sandbox.
+  about comes to you as a request box from Chef, in that conversation, and waits for
+  your answer, as a worker's request does. While you are away it runs only when it is
+  routine (see Away); anything critical is refused and Chef starts a task for it.
+  Chef never decides its own request. Chef's own edits land directly, like Claude
+  Code's: no task checks them. Chef runs on the host, never in the sandbox.
 
 ## Built-in invariants
 

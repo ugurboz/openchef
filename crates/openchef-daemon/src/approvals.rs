@@ -264,10 +264,21 @@ async fn remember(
                     "request {id} has nothing to remember: it runs commands only known at run time"
                 )));
             }
-            let task = s.get(&a.task_id).await.map_err(|e| rpc_err(&e))?.task;
-            let file = task.repo_root.join(openchef_permissions::LOCAL_SETTINGS);
-            openchef_permissions::remember::allow(&file, &a.options)
-                .map(|()| ignore_locally(&task.repo_root))
+            // A task's rules go to its repository; Chef's own to its conversation's
+            // project (D-089).
+            let root = match (&a.task_id, a.conversation) {
+                (Some(t), _) => s.get(t).await.map_err(|e| rpc_err(&e))?.task.repo_root,
+                (None, Some(c)) => {
+                    s.conversation(c, 0)
+                        .await
+                        .map_err(|e| rpc_err(&e))?
+                        .0
+                        .folder
+                }
+                (None, None) => return Err(invalid(format!("request {id} has no project"))),
+            };
+            let file = root.join(openchef_permissions::LOCAL_SETTINGS);
+            openchef_permissions::remember::allow(&file, &a.options).map(|()| ignore_locally(&root))
         }
         Remember::Everything => {
             let Some(file) = settings else {
@@ -318,7 +329,10 @@ fn ignore_locally(repo_root: &Path) {
 /// asking agent's running attempt works after plan approval. The decision rests on the
 /// daemon's own records, not on anything the asking process says.
 async fn away(s: &Service, req: &AskRequest) -> Result<bool, ServiceError> {
-    let detail = s.get(&req.task).await?;
+    let Some(task) = &req.task else {
+        return Ok(false);
+    };
+    let detail = s.get(task).await?;
     if !detail.task.unattended {
         return Ok(false);
     }
@@ -362,7 +376,8 @@ async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Va
         ));
     }
     let req = AskRequest {
-        task: task_id(&p.task)?,
+        task: Some(task_id(&p.task)?),
+        conversation: None,
         agent: p.agent,
         kind: ApprovalKind::Question,
         tool: None,
@@ -445,7 +460,8 @@ mod tests {
         chef: bool,
     ) -> (i64, tokio::task::JoinHandle<Approval>) {
         let req = AskRequest {
-            task: task.id.clone(),
+            task: Some(task.id.clone()),
+            conversation: None,
             agent: "opus".into(),
             kind: ApprovalKind::Command,
             tool: Some("Bash".into()),
