@@ -57,15 +57,18 @@ fn write_out(dir: &Path) -> Result<(), String> {
 /// The daemon's session specs over `dir`, as `services` builds them.
 fn session_deps(dir: &Path, queue: LateQueue, chef_ready: Arc<AtomicBool>) -> SessionDeps {
     let (policies, _ws) = crate::policy::tests::test_policies(dir, "");
+    // Under the temp dir: `/bin/openchef` is not absolute on Windows, and the sandbox
+    // policy refuses a relative path, so a sandboxed session never started there.
+    let exe = dir.join("openchef");
     SessionDeps {
         sandboxes: crate::sandbox::Sandboxes {
-            exe: "/bin/openchef".into(),
+            exe: exe.clone(),
             home: dir.to_path_buf(),
             paths: openchef_config::Paths::in_home(&dir.join("oc"))
                 .unwrap_or_else(|e| panic!("{e}")),
             private: Vec::new(),
         },
-        exe: "/bin/openchef".into(),
+        exe,
         home: dir.join("h"),
         env: Vec::new(),
         pools: BTreeMap::new(),
@@ -171,7 +174,10 @@ async fn pending(store: &Store, task: &TaskId) -> openchef_core::Approval {
         if let Some(a) = open.into_iter().find(|a| &a.task_id == task) {
             return a;
         }
-        assert!(Instant::now() < deadline, "task {task} asked nothing");
+        if Instant::now() >= deadline {
+            let t = store.task(task).await.unwrap_or_else(|e| panic!("{e}"));
+            panic!("task {task} asked nothing: {} ({:?})", t.status, t.reason);
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
