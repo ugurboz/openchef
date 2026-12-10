@@ -22,9 +22,15 @@ pub(crate) struct DaemonKitchen {
     pub(crate) home: std::path::PathBuf,
     /// Chef's tool-only token (D-048).
     pub(crate) token: String,
+    /// Decides Chef's tool requests, in the project the user spoke about last (D-089).
+    pub(crate) tools: Arc<ChefTools>,
 }
 
 impl Kitchen for DaemonKitchen {
+    fn heard(&self, acting: Acting) {
+        self.tools.heard(acting);
+    }
+
     fn agent(&self) -> Result<Agent, String> {
         self.router.chef().map_err(|e| e.reason)
     }
@@ -36,7 +42,8 @@ impl Kitchen for DaemonKitchen {
             dir: self.dir.clone(),
             model: agent.model.clone(),
             effort: agent.effort,
-            // Manual: every tool comes to `NoTools`, which lets only Chef's own run.
+            // Manual: every tool comes to `ChefTools`, which applies the user's mode
+            // and the worker's rules in the project (D-089).
             mode: openchef_core::PermissionMode::Manual,
             deny_rules: openchef_runtime::INVARIANT_DENY_RULES
                 .iter()
@@ -45,7 +52,7 @@ impl Kitchen for DaemonKitchen {
             ask_rules: Vec::new(),
             web_access: false,
             env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
-            approver: Arc::new(NoTools),
+            approver: Arc::clone(&self.tools) as Arc<dyn openchef_runtime::Approver>,
             ask_user: Some(openchef_runtime::McpServer {
                 name: openchef_api::mcp::SERVER_NAME.to_owned(),
                 command: self.exe.clone(),

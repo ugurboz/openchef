@@ -2184,3 +2184,36 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the home and the directories between it and the worktree, never their contents or
   names. `release` of one policy removes the ACEs another policy of the same home still
   uses; that policy's next run grants them again (nothing calls `release` yet).
+
+## D-089 — Chef uses every agent tool, under a worker's rules in the project
+*2026-12-10 · maintainer decision · amends D-046, D-060*
+
+- **Context:** the maintainer wants Chef to have all the abilities of the agent CLI it
+  runs on (Claude Code, Codex, agy), whether the user is at the desk or away. Until now
+  Chef's session let only Chef's own OpenChef tools run (`NoTools`): it could not read a
+  file, look at a repository or make a one-line fix, and every look became a task.
+- **Options:** (a) keep Chef tool-less; (b) give Chef its CLI's tools with no OpenChef
+  checks; (c) give Chef its CLI's tools, each request decided by the rules a worker in
+  the same project meets.
+- **Challenge:** (a) is what the maintainer rejected. (b) lets an agent that reads
+  other agents' text (D-046) write anywhere. In (c) Chef must not settle its own
+  request: Chef's request cannot reach the approval queue, which belongs to tasks, and
+  Chef deciding a request it made itself is no decision. Chef's session also serves
+  every conversation, so it has no single workspace.
+- **Decision:** (c). Chef's session keeps `manual`, so every request reaches the daemon.
+  Chef's OpenChef tools run. Any other request is evaluated in the project of the
+  conversation the user spoke in last, with the user's settings, rules and the mode they
+  chose there (none is `acceptEdits`, D-057; `bypassPermissions` is `acceptEdits`, since
+  Chef works on the host); a repository is bound like a git task, another folder like a
+  folder task (D-049). Deny and allow stand. What the rules would ask about meets the
+  unattended risk classes, the way Chef settles a worker's request: routine runs,
+  critical is refused (allowed only under full responsibility, D-055), present or away;
+  in `manual` mode nothing that asks runs. A refusal tells Chef to start a task, whose
+  requests reach the user. A mode change and Chef's own questions are never settled by
+  Chef. Before the user speaks, Chef's agent tools act nowhere.
+- **Consequences:** Chef's edits land directly in the project, like Claude Code's, and
+  no task checks them; "only checked work lands" now holds for tasks. Larger work still
+  goes to tasks; Chef's own work is paid from Chef's quota reserve. Web tools stay off
+  for Chef as for workers. Chef's commands start in its session folder, so it uses
+  absolute paths (or `cd`) into the project; moving Chef to the project a request names
+  is the next step.
