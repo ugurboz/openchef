@@ -53,3 +53,25 @@ test('no release is promised before there is one', () => {
   if (RELEASED) return;
   assert.doesNotMatch(page(''), /brew install|openchef-installer/);
 });
+
+test('every ready language has its own landing page', () => {
+  for (const l of LANGS.filter((x) => x.lang !== 'en' && READY.includes(x.lang))) {
+    const html = text(page(l.path));
+    const htmlLang = l.lang === 'zh-cn' ? 'zh-CN' : l.lang;
+    assert.match(html, new RegExp(`<html lang="${htmlLang}"`), `${l.lang} lang attribute`);
+    const s = strings(l.lang);
+    for (const key of ['lead', 'whatTitle', 'teamTitle', 'neverTitle', 'awayTitle', 'checkedTitle', 'trustTitle', 'insTitle', 'invTitle'] as const) {
+      assert.ok(html.includes(s[key]), `${l.lang}: missing ${key}`);
+    }
+  }
+});
+
+test('every ready language has its install and quickstart pages', () => {
+  for (const l of LANGS.filter((x) => x.lang !== 'en' && READY.includes(x.lang))) {
+    for (const p of ['start/install/', 'start/quickstart/']) {
+      // A page not yet translated is Starlight's English fallback: same title as English.
+      const title = (html: string) => /<title>([^<]*)<\/title>/.exec(html)?.[1];
+      assert.notEqual(title(page(`${l.path}${p}`)), title(page(p)), `${l.lang} ${p} is still the English fallback`);
+    }
+  }
+});
