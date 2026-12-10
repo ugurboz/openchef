@@ -191,7 +191,7 @@ merge. Every decision has a written reason in [`docs/decisions/log.md`](docs/dec
 **Later**
 - A built-in lightweight VM per task (Virtualization.framework, KVM, Windows hypervisor)
 - Network allowlists and keeping real credentials out of the confined environment
-- OpenCode as a fourth runtime
+- OpenCode as a fourth runtime, so you can also bring your own API keys through it
 - A desktop / menu-bar companion
 
 Details and task cards: [`docs/plan/roadmap.md`](docs/plan/roadmap.md).

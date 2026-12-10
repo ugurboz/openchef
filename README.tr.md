@@ -189,7 +189,7 @@ yazılı gerekçesi [`docs/decisions/log.md`](docs/decisions/log.md) içinde.
 **Daha sonra**
 - Görev başına yerleşik hafif sanal makine (Virtualization.framework, KVM, Windows hypervisor)
 - Ağ izin listeleri ve gerçek kimlik bilgilerini sınırlı ortamın dışında tutmak
-- Dördüncü çalışma ortamı olarak OpenCode
+- Dördüncü çalışma ortamı olarak OpenCode; kendi API anahtarlarını da onun üzerinden kullanabileceksin
 - Masaüstü / menü çubuğu uygulaması
 
 Ayrıntılar ve görev kartları: [`docs/plan/roadmap.md`](docs/plan/roadmap.md).
