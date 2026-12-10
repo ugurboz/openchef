@@ -1,0 +1,72 @@
+---
+// The landing page in one language (docs/plan/2026-12-10-site-redesign.md §9).
+import '../../styles/tokens.css';
+import '../../styles/landing.css';
+import Nav from './Nav.astro';
+import Hero from './Hero.astro';
+import What from './What.astro';
+import Ways from './Ways.astro';
+import Never from './Never.astro';
+import Away from './Away.astro';
+import Checked from './Checked.astro';
+import Safe from './Safe.astro';
+import Install from './Install.astro';
+import Involved from './Involved.astro';
+import Footer from './Footer.astro';
+import { LANGS, READY, strings, type Lang } from '../../i18n/index.ts';
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const s = strings(lang);
+const base = import.meta.env.BASE_URL;
+const site = Astro.site ?? new URL('https://openchef.vercel.app');
+const here = LANGS.find((l) => l.lang === lang)!;
+const htmlLang = lang === 'zh-cn' ? 'zh-CN' : lang;
+// Only what the page's script needs, so the bundled script stays language-free.
+const live = {
+  vPick: s.vPick, whyRoom: s.whyRoom, whyReserve: s.whyReserve, plusReview: s.plusReview,
+  vWait: s.vWait, mod_routine: s.mod_routine, mod_important: s.mod_important,
+  mod_critical: s.mod_critical,
+};
+---
+<!doctype html>
+<html lang={htmlLang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{s.metaTitle}</title>
+    <meta name="description" content={s.metaDescription} />
+    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+    <link rel="canonical" href={new URL(`${base}${here.path}`, site).href} />
+    {LANGS.filter((l) => READY.includes(l.lang)).map((l) => (
+      <link rel="alternate" hreflang={l.lang === 'zh-cn' ? 'zh-CN' : l.lang} href={new URL(`${base}${l.path}`, site).href} />
+    ))}
+    <meta property="og:title" content={s.metaTitle} />
+    <meta property="og:description" content={s.metaDescription} />
+    <meta property="og:image" content={new URL(`${base}landing/social.png`, site).href} />
+    <meta name="theme-color" content="#0f0e0c" />
+    <script is:inline>document.documentElement.classList.add('js');</script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <Nav s={s} lang={lang} />
+    <main id="main">
+      <Hero s={s} />
+      <What s={s} />
+      <Ways s={s} />
+      <Never s={s} />
+      <Away s={s} />
+      <Checked s={s} />
+      <Safe s={s} lang={lang} />
+      <Install s={s} />
+      <Involved s={s} />
+    </main>
+    <Footer s={s} lang={lang} />
+    <script type="application/json" id="oc-live" set:html={JSON.stringify(live)} />
+    <script>
+      import { start } from '../../scripts/landing.ts';
+      start();
+    </script>
+  </body>
+</html>

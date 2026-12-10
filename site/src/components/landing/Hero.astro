@@ -1,0 +1,31 @@
+---
+import HeroTerminal from './HeroTerminal.astro';
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const promises = [
+  [s.p1t, s.p1],
+  [s.p2t, s.p2],
+  [s.p3t, s.p3],
+  [s.p4t, s.p4],
+];
+---
+<div class="wrap">
+  <div class="hero">
+    <div>
+      <h1>Yes, Chef.</h1>
+      <p class="lead">{s.lead}</p>
+      <div class="actions">
+        <a class="btn primary" href="#install">{s.ctaInstall}</a>
+        <a class="btn ghost" href="https://github.com/ugurboz/openchef"><span aria-hidden="true">★</span> {s.ctaStar}</a>
+      </div>
+      <ul class="promises">
+        {promises.map(([title, text]) => <li><span><b>{title}</b> {text}</span></li>)}
+      </ul>
+      <p class="facts">{s.heroFacts}</p>
+    </div>
+    <HeroTerminal />
+  </div>
+</div>

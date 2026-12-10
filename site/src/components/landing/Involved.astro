@@ -1,0 +1,29 @@
+---
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const repo = 'https://github.com/ugurboz/openchef';
+const routes = [
+  [`${repo}/issues/new/choose`, s.r2t, s.r2],
+  [`${repo}/discussions`, s.r6t, s.r6],
+  [`${repo}/blob/main/CONTRIBUTING.md`, s.r4t, s.r4],
+  [`${repo}/labels/good%20first%20issue`, s.r3t, s.r3],
+];
+---
+<section id="involved">
+  <div class="wrap split">
+    <div class="rv">
+      <h2>{s.invTitle}</h2>
+      <p class="sub">{s.invText}</p>
+      <div class="actions">
+        <a class="btn primary" href={repo}><span aria-hidden="true">★</span> {s.ctaStar}</a>
+        <a class="btn ghost" href={`${repo}/blob/main/CONTRIBUTING.md`}>{s.ctaContrib}</a>
+      </div>
+    </div>
+    <ul class="ways2 rv">
+      {routes.map(([href, t, d]) => <li><a href={href}><b>{t}</b><span>{d}</span></a></li>)}
+    </ul>
+  </div>
+</section>

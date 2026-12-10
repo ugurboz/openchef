@@ -1,0 +1,31 @@
+---
+import type { Lang, Strings } from '../../i18n/index.ts';
+import { LANGS } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+  lang: Lang;
+}
+const { s, lang } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const path = LANGS.find((l) => l.lang === lang)!.path;
+const facts = [
+  [s.t1t, s.t1],
+  [s.t4t, s.t4],
+  [s.f2t, s.f2],
+  [s.f3t, s.f3],
+  ['Apache-2.0', s.t2],
+  ['1,000+', s.t3],
+];
+---
+<section id="trust">
+  <div class="wrap split">
+    <div class="rv">
+      <h2>{s.trustTitle}</h2>
+      <p class="sub">{s.trustText}</p>
+      <a class="btn ghost" href={`${base}${path}reference/security/`}>{s.trustLink}</a>
+    </div>
+    <dl class="safe rv">
+      {facts.map(([t, d]) => <div><dt>{t}</dt><dd>{d}</dd></div>)}
+    </dl>
+  </div>
+</section>

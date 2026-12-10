@@ -1,0 +1,31 @@
+---
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const rows = [
+  [s.k1, s.o1],
+  [s.k2, 'Claude Code, Codex, Antigravity'],
+  [s.k3, s.o3],
+  [s.k4, s.o4],
+  [s.k5, s.o5],
+  [s.k6, s.o6],
+  [s.k7, s.o7],
+];
+---
+<section class="alt" id="what">
+  <div class="wrap split">
+    <div class="rv">
+      <h2>{s.whatTitle}</h2>
+      <p class="sub">{s.whatText}</p>
+    </div>
+    <table class="legend rv">
+      <caption class="skip">{s.legendCap}</caption>
+      <thead><tr><th scope="col">{s.thKitchen}</th><th scope="col">OpenChef</th></tr></thead>
+      <tbody>
+        {rows.map(([kitchen, chef]) => <tr><td>{kitchen}</td><td>{chef}</td></tr>)}
+      </tbody>
+    </table>
+  </div>
+</section>

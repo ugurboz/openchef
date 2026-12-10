@@ -1,0 +1,35 @@
+---
+import Logo from './Logo.astro';
+import { LANGS, READY, type Lang, type Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+  lang: Lang;
+}
+const { s, lang } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const here = LANGS.find((l) => l.lang === lang)!;
+const short: Record<Lang, string> = { en: 'EN', tr: 'TR', 'zh-cn': '中文', es: 'ES' };
+---
+<header class="wrap">
+  <nav class="top" aria-label="Main">
+    <a class="brand" href={`${base}${here.path}`}><Logo size={30} />OpenChef</a>
+    <div class="links">
+      <a class="wide" href="#what">{s.navHow}</a>
+      <a class="wide" href="#install">{s.navInstall}</a>
+      <a class="wide" href={`${base}${here.path}start/quickstart/`}>{s.navDocs}</a>
+      <a href="https://github.com/ugurboz/openchef">GitHub</a>
+      <details class="lang">
+        <summary aria-label={s.fcLang}>{short[lang]} ▾</summary>
+        <ul>
+          {LANGS.filter((l) => READY.includes(l.lang)).map((l) => (
+            <li>
+              <a href={`${base}${l.path}`} hreflang={l.lang} lang={l.lang} aria-current={l.lang === lang ? 'page' : undefined}>
+                {l.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  </nav>
+</header>

@@ -1,0 +1,28 @@
+---
+// The TUI during the real run of 7 December, rebuilt as text so it is sharp at every width.
+// It stays English in every language: it is the product's own output.
+---
+<div class="term" data-ui role="img" aria-label="The OpenChef terminal UI during a real run: Chef hands the step to Codex, the tests pass, Gemini's review finds a bug, it is fixed and merged.">
+  <div class="bar"><i></i><i></i><i></i></div>
+  <div class="body">
+    <div class="log" id="hero-log">
+      <div class="line"><span class="m">you  ›</span> add a discount to the cart, with a test</div>
+      <div class="line"><span class="y">chef ›</span> Claude is at 93 % this week, so Codex takes it.</div>
+      <div class="line">       Plan: 1 step, checked by <span class="g">python -m unittest</span></div>
+      <div class="line"><span class="y">plan ❯</span> 1. Approve   2. Reject   3. Tell Chef</div>
+      <div class="line"><span class="m">codex  · implement ·</span> tests passed <span class="m">(70 ms)</span></div>
+      <div class="line"><span class="m">gemini · review    ·</span> 1 blocker → fixed → <span class="g">passed</span></div>
+      <div class="line"><span class="y">chef ›</span> Merged into main in 3 min 24 s.</div>
+    </div>
+    <div class="side">
+      <h4>Quota · this week</h4>
+      <div class="q hot"><span>claude</span><span class="b"><i style="width:93%"></i></span><span>93%</span></div>
+      <div class="q"><span>codex</span><span class="b"><i style="width:31%"></i></span><span>31%</span></div>
+      <div class="q"><span>antigravity</span><span class="b"><i style="width:18%"></i></span><span>18%</span></div>
+      <h4 style="margin-top:18px">Kitchen</h4>
+      <div>chef · claude opus</div>
+      <div class="y">codex · cooking</div>
+      <div>gemini · reviewing</div>
+    </div>
+  </div>
+</div>

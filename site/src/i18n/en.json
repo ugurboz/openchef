@@ -151,5 +151,7 @@
   "fDec": "Decision log",
   "fcTalk": "Talk",
   "fcLang": "Language",
-  "fnote": "© 2026 OpenChef contributors · Apache-2.0 · Not affiliated with Anthropic, OpenAI or Google."
+  "fnote": "© 2026 OpenChef contributors · Apache-2.0 · Not affiliated with Anthropic, OpenAI or Google.",
+  "preRelease": "The first release is on its way. Until it ships, build OpenChef from source; you need Rust and git.",
+  "usedLabel": "{who} used this week"
 }

@@ -151,5 +151,7 @@
   "fDec": "Karar kaydı",
   "fcTalk": "Konuş",
   "fcLang": "Dil",
-  "fnote": "© 2026 OpenChef katkıcıları · Apache-2.0 · Anthropic, OpenAI veya Google ile bağlantılı değildir."
+  "fnote": "© 2026 OpenChef katkıcıları · Apache-2.0 · Anthropic, OpenAI veya Google ile bağlantılı değildir.",
+  "preRelease": "İlk sürüm yolda. Çıkana kadar OpenChef'i kaynaktan derle; Rust ve git gerekir.",
+  "usedLabel": "{who}: bu haftaki kullanım"
 }

@@ -1,0 +1,30 @@
+---
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const ways = [
+  { t: s.m1t, w: s.m1w, p: s.m1, hi: false },
+  { t: s.m2t, w: s.m2w, p: s.m2, hi: true },
+  { t: s.m3t, w: s.m3w, p: s.m3, hi: false },
+];
+---
+<section id="team">
+  <div class="wrap">
+    <div class="rv">
+      <h2>{s.teamTitle}</h2>
+      <p class="sub">{s.teamText}</p>
+    </div>
+    <div class="ways rv">
+      {ways.map((w) => (
+        <div class={w.hi ? 'hi' : undefined}>
+          <h3>{w.t}</h3>
+          <p class="when">{w.w}</p>
+          <p>{w.p}</p>
+        </div>
+      ))}
+    </div>
+    <p class="note">{s.teamNote}</p>
+  </div>
+</section>
