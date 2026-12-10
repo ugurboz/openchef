@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.tr.md">Türkçe</a> · <a href="https://openchef-lovat.vercel.app">Website</a>
+  <b>English</b> · <a href="README.tr.md">Türkçe</a> · <a href="https://openchef-agent.vercel.app">Website</a>
 </p>
 
 > [!WARNING]
@@ -178,7 +178,7 @@ merge. Every decision has a written reason in [`docs/decisions/log.md`](docs/dec
 - [x] The office in the TUI: chat with Chef, `/settings`, the quick panel, `openchef chat`
 - [x] Away: one switch, Chef stands in, risky host tasks move into the sandbox
 - [x] The overnight end-to-end run (sandbox defaults)
-- [x] [Website](https://openchef-lovat.vercel.app) in English, Turkish, Chinese and Spanish
+- [x] [Website](https://openchef-agent.vercel.app) in English, Turkish, Chinese and Spanish
 - [ ] Windows sandbox
 - [ ] Release: Homebrew tap, prebuilt binaries
 
@@ -248,7 +248,7 @@ machine supports the sandbox.
 
 ## Documentation
 
-- Website and docs: [openchef-lovat.vercel.app](https://openchef-lovat.vercel.app)
+- Website and docs: [openchef-agent.vercel.app](https://openchef-agent.vercel.app)
 - User guide: [`docs/user-guide.md`](docs/user-guide.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
 - Decisions and their reasons: [`docs/decisions/log.md`](docs/decisions/log.md)
