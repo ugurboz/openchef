@@ -46,11 +46,15 @@ tek bir şefin, **Chef**'in yönettiği tek bir mutfak gibi çalıştırır:
 - **Hiç durmaz.** Bir aboneliğin hakkı bitince diğeri, projeyi baştan okumadan, planla ve
   kısa bir devir notuyla son kontrol edilen adımdan devam eder. Hepsi bitince Chef
   sıfırlanmayı bekler ve kaldığı yerden sürdürür.
-- **Yalnızca kontrol edilmiş iş birleşir.** Her adımı OpenChef kendisi test eder ve
-  birleşmeden önce başka bir sağlayıcının ajanı inceler.
+- **Yalnızca kontrol edilmiş iş birleşir.** Bir görevin her adımını OpenChef kendisi
+  test eder ve birleşmeden önce başka bir sağlayıcının ajanı inceler.
 
-Sen bilgisayar başındayken Chef riskli her isteği sana getirir. Sen yokken görevi
-sandbox'a alır ve geliştirmeye orada devam eder.
+Chef de Claude Code gibi tam bir ajandır: adını verdiğin projeyi bulur, bir şeye bakar,
+kodu açıklar ve küçük düzeltmeleri orada doğrudan yapar. Daha büyük işi görev olarak
+diğer ajanlara verir, OpenChef bunları kontrol eder, Chef de nedenini söyler.
+
+Sen bilgisayar başındayken Chef riskli her isteği, kendininkiler dahil, sana getirir.
+Sen yokken görevi sandbox'a alır ve geliştirmeye orada devam eder.
 
 <p align="center">
   <img src="docs/assets/tui-agents.png" width="900" alt="OpenChef terminal arayüzü: Codex bir adımı uygularken Antigravity inceliyor; Chef Claude Opus'ta; sağda kotalar, görevler ve aşama ağacı">

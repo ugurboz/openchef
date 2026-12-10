@@ -631,8 +631,11 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 - Worktrees live under `~/.openchef/worktrees/<repo-id>/<task-id>` (team workers in
   `<task-id>.step-N`), outside the
   repository, so they never appear in the user's `git status`.
-- The user's working tree and current branch are **never** written by OpenChef except by
-  `openchef merge`, which refuses to run on a dirty tree.
+- The user's working tree and current branch are **never** written by OpenChef's tasks
+  except through `openchef merge`, which refuses to run on a dirty tree (a folder task,
+  D-049, works in place). Chef itself is a full agent (D-089): its own small edits land
+  in the project directly, as Claude Code's do, under the user's rules; nothing checks
+  them, so larger work goes to tasks.
 - Step commits stage only the paths the agent changed (`git status --porcelain -z` in the
   worktree, minus ignored and `.openchef/` paths). Commits carry trailers
   `OpenChef-Task`, `OpenChef-Step`, `OpenChef-Agent`, `OpenChef-Pool`.
