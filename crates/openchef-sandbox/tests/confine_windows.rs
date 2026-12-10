@@ -517,3 +517,119 @@ fn protected_paths_stay_read_only() {
     assert!(!cli.join("new.json").exists());
     release(&p).unwrap();
 }
+
+/// The capability SID (`S-1-15-3-1024-…`) Windows derives from `name`, as icacls shows it.
+#[allow(unsafe_code)] // Two Win32 calls; this crate is allowed `unsafe` (AGENTS.md §3).
+fn capability_sid(name: &str) -> String {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{DeriveCapabilitySidsFromName, PSID};
+    let wide: Vec<u16> = std::ffi::OsStr::new(name)
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut groups: *mut PSID = std::ptr::null_mut();
+    let mut caps: *mut PSID = std::ptr::null_mut();
+    let (mut n_groups, mut n_caps) = (0u32, 0u32);
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated and every out pointer is valid; `caps` holds
+    // `n_caps` SIDs and `text` a NUL-terminated string when the calls succeed. The test
+    // leaks what Windows allocated.
+    unsafe {
+        let derived = DeriveCapabilitySidsFromName(
+            wide.as_ptr(),
+            &raw mut groups,
+            &raw mut n_groups,
+            &raw mut caps,
+            &raw mut n_caps,
+        );
+        assert!(derived != 0 && n_caps > 0, "{name}");
+        assert!(ConvertSidToStringSidW(*caps, &raw mut text) != 0);
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+    }
+}
+
+/// `path` as the helper names it: canonical, lowercase.
+fn canonical_name(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+/// PowerShell starts in the worktree, not in `C:\` (#406): it reads the attributes of
+/// every directory above it, which the sandbox opens with one non-inherited ACE per
+/// directory (D-087), without the names in them. `release` removes those ACEs.
+#[test]
+fn powershell_starts_in_the_worktree() {
+    let f = fixture();
+    let ps = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command";
+    // Engine variables, not cmdlets: the Windows Server runner's AppContainer cannot load
+    // PowerShell's modules, so `Get-Location` itself is missing there.
+    let out = confined(&f, &format!("{ps} $PWD.Path"));
+    succeeds(&out, "PowerShell");
+    let ws = canonical_name(&f.ws);
+    assert_eq!(
+        text(&out.stdout).trim().to_lowercase(),
+        ws.strip_prefix(r"\\?\").unwrap_or(&ws),
+        "PowerShell's location\nstderr: {}",
+        text(&out.stderr)
+    );
+    read_denied(
+        &f,
+        &format!(
+            "{ps} [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($PWD.Path))"
+        ),
+    );
+
+    // Directories above the worktree the user owns get exactly one ACE each, for the
+    // home's capability, shared by the worktree and the temp dir; nothing inherits it.
+    let profile = std::env::home_dir().unwrap().canonicalize().unwrap();
+    let home = canonical_name(&f.home);
+    let owned: Vec<PathBuf> =
+        f.ws.canonicalize()
+            .unwrap()
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a.starts_with(&profile))
+            .map(Path::to_path_buf)
+            .collect();
+    assert!(owned.len() >= 3, "{owned:?}");
+    let ours = |a: &Path| -> Vec<String> {
+        let sid = capability_sid(&format!(
+            "openchef.sandbox.attributes:{home}|{}",
+            a.to_string_lossy().to_lowercase()
+        ));
+        capability_aces(a)
+            .into_iter()
+            .filter(|l| l.contains(&sid))
+            .collect()
+    };
+    for a in &owned {
+        let aces = ours(a);
+        assert_eq!(aces.len(), 1, "{}: {aces:?}", a.display());
+        assert!(
+            aces[0].ends_with(":(RA)"),
+            "attributes only, not inherited: {aces:?}"
+        );
+    }
+    assert_eq!(
+        capability_aces(&f.home).len(),
+        1,
+        "one ACE on the shared home"
+    );
+    assert_eq!(
+        capability_aces(&f.ws.join("readme.txt")).len(),
+        1,
+        "the worktree's file inherits the worktree's ACE alone"
+    );
+
+    release(&policy(&f)).unwrap();
+    for a in &owned {
+        assert_eq!(ours(a), Vec::<String>::new(), "release: {}", a.display());
+    }
+}

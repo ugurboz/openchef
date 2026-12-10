@@ -74,7 +74,12 @@ pub async fn start_detached(d: &Detached) -> Result<InitializeResult, Error> {
     }
     detach(&mut cmd);
     // The daemon outlives this process: std's Child does not kill on drop.
-    let mut child = cmd.spawn().map_err(|e| Error::io("start daemon", e))?;
+    let spawned = {
+        // The daemon gets its log, not this program's pipes (#428).
+        let _private = openchef_procs::console::private_std_handles();
+        cmd.spawn()
+    };
+    let mut child = spawned.map_err(|e| Error::io("start daemon", e))?;
     let deadline = Instant::now() + d.timeout;
     loop {
         match Client::dial(&d.socket, "openchef-start").await {
