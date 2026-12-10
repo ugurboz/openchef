@@ -40,6 +40,12 @@ impl App {
         self.got_away(w)
     }
 
+    /// Away runs new tasks in the sandbox now, whatever `[sandbox] default` says (#394).
+    #[must_use]
+    pub fn away_sandbox(&self) -> bool {
+        self.away.is_some_and(|w| w.on && w.sandbox)
+    }
+
     /// After a message to Chef: the first one while away asks whether to turn it off.
     pub(crate) fn ask_away(&mut self) {
         let away = self.away.is_some_and(|w| w.on);
