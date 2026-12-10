@@ -58,11 +58,16 @@ impl Chat {
 impl App {
     /// What the user typed, said to Chef in the open conversation (a new one first).
     pub(crate) fn say(&mut self, text: String) -> Vec<Cmd> {
+        self.say_in(self.chat.id, text)
+    }
+
+    /// `text` said to Chef in `conversation`; its answer opens that conversation here.
+    pub(crate) fn say_in(&mut self, conversation: Option<i64>, text: String) -> Vec<Cmd> {
         self.chat.sending = true;
         self.ask_away();
         vec![Cmd::ChatSend {
             dir: self.cwd.clone(),
-            conversation: self.chat.id,
+            conversation,
             text,
             choices: openchef_api::ChatChoices {
                 agent: self.options.agent.clone(),

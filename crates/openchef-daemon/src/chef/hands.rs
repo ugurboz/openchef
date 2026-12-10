@@ -614,6 +614,7 @@ pub(super) async fn start_task(
         permissions: chosen.permissions,
         sandbox,
         verify: a.verify.clone(),
+        conversation: Some(conversation),
         ..openchef_engine::service::RunRequest::default()
     };
     let task = if pipeline {
