@@ -120,7 +120,12 @@ async fn services(
         quota.clone(),
         Arc::new(move |pool| reserve_of.chef_reserve(pool)),
     ));
+    let finder = Arc::new(crate::projects::Finder::new(
+        service.clone(),
+        &cfg.workspace.roots,
+    ));
     let hands = crate::chef::Hands {
+        finder: Some(Arc::clone(&finder)),
         chat: Some(chat.clone()),
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
@@ -148,10 +153,7 @@ async fn services(
         })
     };
     methods.extend(crate::chat::chat_methods(chat, on_said));
-    methods.extend(crate::projects::project_methods(
-        service.clone(),
-        &cfg.workspace.roots,
-    ));
+    methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::settings::settings_methods(
         router,
         chef.clone(),

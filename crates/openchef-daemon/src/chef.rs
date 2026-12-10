@@ -108,8 +108,12 @@ within its limits, stop a looping or stalled attempt early, and keep your own tu
 short. A task with started_by user is the \
 user's own request: help it along, never cancel it, and leave refusing its requests to \
 the user. You also have your agent tools (read, search, edit, run commands) in the \
-project of the conversation the user spoke in last, under the user's rules: use absolute \
-paths there, do quick looks and small fixes yourself, and start a task for larger work. \
+project of the conversation you are handling, under the user's rules: your commands start \
+in that folder; do quick looks and small fixes yourself, and start a task for larger \
+work. When the user names a project the conversation is not in (\"openchef'e devam\", a \
+path), call find_project; with one clear match call set_project at once, without \
+asking, and say in one line where you moved; when several match, ask which with say. \
+After a move, answer in the conversation set_project names. \
 A request of yours that needs the user waits for them in a box, as a worker's does; \
 while they are away it is refused: start a task for it. A task \
 with workspace folder works in the user's folder itself: its work is already there, \
@@ -140,11 +144,17 @@ starts a list item.";
 pub(crate) trait Kitchen: Send + Sync + 'static {
     /// Chef's agent now.
     fn agent(&self) -> Result<Agent, String>;
-    /// The session settings for Chef on `agent`.
-    fn spec(&self, agent: &Agent) -> Result<SessionSpec, String>;
-    /// The user spoke in a conversation: Chef's agent tools now act in its project
-    /// (D-089). Kitchens without agent tools ignore it.
+    /// The session settings for Chef on `agent`, working in `dir` (the project of the
+    /// conversation it handles, D-089); `None` is Chef's own folder.
+    fn spec(&self, agent: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String>;
+    /// Chef handles this conversation now: its agent tools act in its project (D-089).
+    /// Kitchens without agent tools ignore it.
     fn heard(&self, _acting: Acting) {}
+    /// Where `conversations` left off, for a session that has not seen them (D-089):
+    /// their recent messages and their projects' recent tasks. Empty by default.
+    fn memory(&self, _conversations: Vec<i64>) -> BoxFuture<'static, String> {
+        Box::pin(async { String::new() })
+    }
     /// A digest of the daemon's work for these triggers: the active tasks, and the
     /// `ended` ones (by id) that are no longer active but Chef has not seen end.
     fn digest(
@@ -289,6 +299,8 @@ enum Command {
     Event(Box<Event>),
     Said(crate::chat::Said),
     Nominate(String, String),
+    /// Chef moved a conversation's work to another project (`set_project`, D-089).
+    Moved(Acting),
     /// The user chose Chef's runtime: the next turn checks where Chef should work.
     Recheck,
     /// What a call with this key did in the turn under way, or in the failed turns it
@@ -442,6 +454,9 @@ impl Chef {
             notes: Vec::new(),
             last_turn: None,
             rechecked: None,
+            acting: None,
+            session_dir: None,
+            briefed: BTreeSet::new(),
             stop: CancellationToken::new(),
             status: Status {
                 state: idle(),
@@ -502,6 +517,13 @@ impl Chef {
     pub(crate) async fn nominate(&self, agent: String, reason: String) {
         // A stopped actor has no successor to keep.
         let _sent = self.tx.send(Command::Nominate(agent, reason)).await;
+    }
+
+    /// Chef moved the work to `acting`'s conversation and project (`set_project`,
+    /// D-089): its tools act there now, and its next turn works in that folder.
+    pub(crate) async fn moved(&self, acting: Acting) {
+        // A stopped actor has no tools to point anywhere.
+        let _sent = self.tx.send(Command::Moved(acting)).await;
     }
 
     /// Chef checks before its next turn which agent it should work on (`chef/set`).

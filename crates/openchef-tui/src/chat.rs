@@ -120,14 +120,27 @@ impl App {
             self.dismissed_plans.remove(id);
             self.plan_told = None;
         }
-        if self.chat.id == Some(m.conversation) {
-            // Chef named or renamed it: the header follows at once.
-            if m.name.is_some() {
-                self.chat.name.clone_from(&m.name);
-            }
-            self.chat.add(m);
+        if self.chat.id != Some(m.conversation) {
+            return Vec::new();
         }
-        Vec::new()
+        // Chef named or renamed it: the header follows at once.
+        if m.name.is_some() {
+            self.chat.name.clone_from(&m.name);
+        }
+        let moved = m.moved_to.clone();
+        self.chat.add(m);
+        // Chef moved the work to another project (D-089): the screen follows it there,
+        // to the conversation it continues in.
+        let Some(to) = moved else {
+            return Vec::new();
+        };
+        let mut cmds = self.move_to(std::path::Path::new(&to.folder));
+        cmds.extend(self.switch_to(to.conversation));
+        self.notice = Some(format!(
+            "Chef moved the work to {}",
+            crate::view::short_dir(&to.folder)
+        ));
+        cmds
     }
 
     /// Back on the daemon: watches end with a connection, so the open one starts again.
@@ -423,6 +436,7 @@ mod tests {
             tasks: Vec::new(),
             at: String::new(),
             name: None,
+            moved_to: None,
         }
     }
 

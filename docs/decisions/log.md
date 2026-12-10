@@ -2226,3 +2226,21 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   the TUI, `openchef approvals`, `approve` and `deny` work on it, it times out as a
   worker's does, and it writes no task events: the request row is its record. Chef can
   never decide it (it is never routed to Chef).
+- **Amended (2026-12-10, lead decision): projects and memory.** Chef finds and moves to
+  the project the user names, as Claude Code does: `find_project(text)` ranks the
+  remembered folders and the projects under `[workspace] roots` (D-053's matcher), and
+  `set_project(conversation, path)` moves the work to that project's latest
+  conversation (a new one when it has none), so "openchef'e devam" said in the home
+  folder continues where the user left off there. The user's last message comes along;
+  the old conversation gets a Chef line whose live `moved_to` makes the TUI follow
+  (folder, header, conversation). With one clear match Chef moves without asking;
+  with several it asks. The TUI no longer holds a message to offer a folder: every
+  message goes to Chef at once. Chef's tools act in the conversation of the turn's
+  newest user message (or the one `set_project` named), not the last one spoken in
+  anywhere. Chef's session works in that project's folder: a turn for another project
+  closes the session and opens one there (its raw log and MCP config, which holds
+  Chef's token, stay in Chef's own folder). A session is told, once per conversation
+  it handles, where that conversation left off: its last 30 messages (400 characters
+  each) and the project's 10 latest tasks. Codex as Chef gets the project as its
+  working directory, so its `workspace-write` sandbox covers it; agy runs there too.
+  Two people talking to Chef from two projects at once cost a new session per switch.

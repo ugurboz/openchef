@@ -130,77 +130,14 @@ impl App {
     }
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
-        // A new conversation belongs to a folder: the one the request names, if any.
-        let finds = if let Command::Say(text) = &c
-            && self.chat.id.is_none()
-        {
-            Some(text)
-        } else {
-            None
-        };
-        if let Some(text) = finds {
-            let text = text.clone();
-            return vec![Cmd::FindProject {
-                request: c,
-                text,
-                cwd: self.cwd.clone(),
-            }];
-        }
+        // Every message goes to Chef at once; Chef moves to the project it names
+        // (D-089).
         self.start(c)
-    }
-
-    /// The daemon's answer to [`Cmd::FindProject`]: offer the projects the request
-    /// named, or run it where the TUI is (D-053).
-    pub(crate) fn projects_found(&mut self, request: Command, dirs: Vec<String>) -> Vec<Cmd> {
-        if dirs.is_empty() {
-            return self.start(request);
-        }
-        self.offer = Some(crate::app::Offer {
-            dirs,
-            at: 0,
-            request,
-        });
-        Vec::new()
-    }
-
-    /// `enter` runs the offered request in the folder it named, `tab` shows the next
-    /// project it may mean, `esc` runs it here; other keys leave the question open
-    /// (D-049, D-053).
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "crossterm's KeyCode: only enter and esc answer"
-    )]
-    pub(crate) fn offer_key(&mut self, k: KeyCode) -> Vec<Cmd> {
-        let Some(offer) = self.offer.take() else {
-            return Vec::new();
-        };
-        match k {
-            KeyCode::Enter => {
-                let mut cmds = offer
-                    .dirs
-                    .get(offer.at)
-                    .map_or_else(Vec::new, |dir| self.move_to(std::path::Path::new(dir)));
-                cmds.extend(self.start(offer.request));
-                cmds
-            }
-            KeyCode::Tab => {
-                self.offer = Some(crate::app::Offer {
-                    at: (offer.at + 1) % offer.dirs.len().max(1),
-                    ..offer
-                });
-                Vec::new()
-            }
-            KeyCode::Esc => self.start(offer.request),
-            _ => {
-                self.offer = Some(offer);
-                Vec::new()
-            }
-        }
     }
 
     /// New tasks run in `dir` from now on; its kind follows from the session, which
     /// runs git off the input loop (#105).
-    fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
+    pub(crate) fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
         self.cwd_kind = None;
         self.cwd = dir.to_string_lossy().into_owned();
         self.notice = Some(format!("new tasks run in {}", self.cwd));
