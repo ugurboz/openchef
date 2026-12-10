@@ -6,6 +6,7 @@
 
 mod approvals;
 mod chat;
+pub use chat::MAX_NAME;
 mod create;
 mod events;
 mod finish;
@@ -520,7 +521,7 @@ impl Service {
                 return Err(Error::Invalid(format!("task {id} is already {}", t.status)));
             }
             if let Some(r) = self.inner.store.queued_resume(id).await? {
-                match self.cancel_deferred(&t, &r).await {
+                match self.cancel_deferred(&t, &r, reason).await {
                     Err(Error::Store(e)) if e.is_conflict() => continue, // the engine moved it
                     // The turn ended first; cancelling now would cancel the whole task.
                     Err(Error::Store(e)) if e.is_not_found() => {
@@ -566,8 +567,14 @@ impl Service {
     }
 
     /// Stops a task's deferred turn: the task returns to its status before the turn,
-    /// the request stays approved, and its turn is not run again.
-    async fn cancel_deferred(&self, t: &Task, r: &openchef_store::Resume) -> Result<Task, Error> {
+    /// the request stays approved, and its turn is not run again. `reason` says who
+    /// cancelled ("cancelled by the user", "cancelled by Chef: …").
+    async fn cancel_deferred(
+        &self,
+        t: &Task,
+        r: &openchef_store::Resume,
+        reason: &str,
+    ) -> Result<Task, Error> {
         let got = self
             .inner
             .store
@@ -580,7 +587,7 @@ impl Service {
             }
             st.running.get(&t.id).inspect(|t| t.cancel()).is_some()
         };
-        let why = format!("deferred request {} cancelled by the user", r.approval.id);
+        let why = format!("deferred request {} {reason}", r.approval.id);
         let mut ev = Event::new(&t.id, self.inner.now(), EventKind::DeferredFinished);
         ev.status = Some("cancelled".to_owned());
         ev.message = Some(why.clone());
