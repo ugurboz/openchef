@@ -311,6 +311,11 @@ impl Fake {
                 self.done(id, "cancelled");
             }
             "refuse" => self.done(id, "refusal"),
+            "unverified" => {
+                // agy 1.5.23 when the Google account must be verified first (#195).
+                self.chunk("\n⚠ Verification Required\n");
+                self.done(id, "end_turn");
+            }
             _ => {
                 self.chunk(&format!("unknown {text}"));
                 self.done(id, "end_turn");

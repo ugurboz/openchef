@@ -236,6 +236,26 @@ fn fleet(claude: FakeRuntime, codex: Option<FakeRuntime>) -> (Runtimes, Arc<Orde
     (runtimes, router)
 }
 
+/// Sessions whose requests go to the service's approval queue, as the daemon's do.
+fn queued_spec_for(late: &Arc<OnceLock<Service>>) -> openchef_engine::SpecFor {
+    let late = Arc::clone(late);
+    Arc::new(
+        move |t: &Task,
+              a: &Agent,
+              _: openchef_core::AttemptRole,
+              granted: Option<&openchef_store::Resume>,
+              _: Option<&str>| {
+            Ok(spec(Arc::new(Queued {
+                service: Arc::clone(&late),
+                task: t.id.clone(),
+                agent: a.name.clone(),
+                unattended: t.unattended,
+                granted: granted.map(|g| (g.approval.tool.clone(), g.approval.summary.clone())),
+            })))
+        },
+    )
+}
+
 /// A daemon over the fakes of [`fleet`].
 fn start_daemon(
     paths: &Paths,
@@ -262,23 +282,7 @@ fn start_daemon(
                         .map_err(|e| e.to_string())?;
                     let (runtimes, router) = fleet(claude, codex);
                     let late: Arc<OnceLock<Service>> = Arc::new(OnceLock::new());
-                    let spec_for: openchef_engine::SpecFor = {
-                        let late = Arc::clone(&late);
-                        Arc::new(
-                            move |t: &Task,
-                                  a: &Agent,
-                                  _: openchef_core::AttemptRole,
-                                  granted: Option<&openchef_store::Resume>| {
-                                Ok(spec(Arc::new(Queued {
-                                    service: Arc::clone(&late),
-                                    task: t.id.clone(),
-                                    agent: a.name.clone(),
-                                    unattended: t.unattended,
-                                    granted: granted.map(|g| (g.approval.tool.clone(), g.approval.summary.clone())),
-                                })))
-                            },
-                        )
-                    };
+                    let spec_for = queued_spec_for(&late);
                     let mut cfg =
                         Config::new(store.clone(), runtimes, router, spec_for, &init_paths.home);
                     cfg.sleep = Some(Arc::new(|_| Box::pin(async {})));
@@ -350,7 +354,7 @@ fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
         let chat = chat.clone();
         Box::pin(async move {
             let text = format!("chef heard: {}", said.text);
-            chat.chef_said(said.conversation, &text, Vec::new())
+            chat.chef_said(said.conversation, &text, Vec::new(), None)
                 .await
                 .unwrap();
         })

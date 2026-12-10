@@ -299,7 +299,7 @@ pub(crate) fn run(
     )?;
     writeln!(
         out,
-        "Away:     run unattended work with --unattended --sandbox (rules in [unattended])"
+        "Away:     tell Chef you are leaving or run `openchef away on`: new tasks start in the sandbox (rules in [unattended])"
     )?;
     writeln!(out, "Next:     openchef doctor")?;
     Ok(exit::OK)

@@ -370,11 +370,7 @@ fn build(
         chef_ready: chef.ready(),
         away: Arc::clone(&away),
     };
-    let spec_for: SpecFor = Arc::new(
-        move |t: &Task, a: &Agent, role: AttemptRole, granted: Option<&openchef_store::Resume>| {
-            session.spec(t, a, role, granted)
-        },
-    );
+    let spec_for = Arc::new(session).spec_for();
     let mut engine = EngineConfig::new(
         store.clone(),
         runtimes,
@@ -470,6 +466,17 @@ struct SessionDeps {
 }
 
 impl SessionDeps {
+    /// The engine's [`SpecFor`]: every session's settings come from these deps.
+    fn spec_for(self: Arc<Self>) -> SpecFor {
+        Arc::new(
+            move |t: &Task,
+                  a: &Agent,
+                  role: AttemptRole,
+                  granted: Option<&openchef_store::Resume>,
+                  approved: Option<&str>| { self.spec(t, a, role, granted, approved) },
+        )
+    }
+
     /// The session settings for an agent working on a task (the engine sets dir,
     /// model, effort, log path and `on_spawn`). The settings files are read again for
     /// every session, so edits apply to the next one; `bypassPermissions` runs only in
@@ -480,6 +487,7 @@ impl SessionDeps {
         a: &Agent,
         role: AttemptRole,
         granted: Option<&openchef_store::Resume>,
+        approved: Option<&str>,
     ) -> Result<SessionSpec, String> {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
@@ -516,6 +524,7 @@ impl SessionDeps {
                 }),
                 reload: Some(self.reload(t, role)),
                 granted: granted.and_then(Granted::of),
+                approved_check: approved.map(str::to_owned),
             }),
             ask_user: Some(self.ask_user(t, a)),
             log_path: None,
@@ -725,7 +734,7 @@ mod tests {
             effort: None,
         };
         let spec = session
-            .spec(&t, &a, openchef_core::AttemptRole::Implement, None)
+            .spec(&t, &a, openchef_core::AttemptRole::Implement, None, None)
             .unwrap_or_else(|e| panic!("{e}"));
         let m = spec
             .ask_user
@@ -826,7 +835,7 @@ mod tests {
             (AttemptRole::Audit, true),
         ] {
             let spec = session
-                .spec(&t, &a, role, None)
+                .spec(&t, &a, role, None, None)
                 .unwrap_or_else(|e| panic!("{role}: {e}"));
             let d = spec
                 .approver
