@@ -145,6 +145,10 @@ impl Actor {
                 cmd = rx.recv() => match cmd {
                     Some(Command::Event(ev)) => self.event(&ev),
                     Some(Command::Said(said)) => {
+                        self.kitchen.heard(Acting {
+                            folder: said.folder.clone().into(),
+                            permissions: said.choices.permissions,
+                        });
                         self.heard_in(said.conversation);
                         self.said.push(said);
                     }
@@ -806,10 +810,12 @@ pub(super) async fn ask(
 /// The prefix of Chef's own tools as agents' CLIs name them.
 pub(super) const CHEF_TOOLS: &str = "mcp__openchef__";
 
-/// Chef's CLI asks before each tool: Chef's own tools run (the daemon checks each
-/// call); nothing else does — Chef works from digests, not the file system.
+/// The test kitchens' approver: Chef's own tools run, nothing else does. The daemon's
+/// Chef uses [`super::ChefTools`] (D-089).
+#[cfg(test)]
 pub(super) struct NoTools;
 
+#[cfg(test)]
 impl openchef_runtime::Approver for NoTools {
     fn approve(
         &self,

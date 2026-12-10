@@ -622,7 +622,7 @@ impl Approver for PolicyApprover {
 
 /// What the evaluator decides on. Tool names follow Claude Code (every adapter
 /// normalizes to them); a request without one is judged by its kind.
-fn permission_request(req: &ApprovalRequest) -> Request {
+pub(crate) fn permission_request(req: &ApprovalRequest) -> Request {
     let tool = match (req.tool.as_str(), req.kind) {
         ("", RequestKind::Command) => "Bash",
         ("", RequestKind::FileChange) => "Edit",

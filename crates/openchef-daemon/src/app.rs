@@ -249,7 +249,7 @@ fn start_chef(
     router: &Arc<QuotaRouter>,
     quota: &Quota,
     runtimes: Runtimes,
-    (exe, token): (PathBuf, String),
+    (exe, token, tools): (PathBuf, String, crate::chef::ChefTools),
     (cell, chat): (
         &Arc<std::sync::OnceLock<Service>>,
         &Arc<std::sync::OnceLock<crate::chat::Chat>>,
@@ -267,6 +267,7 @@ fn start_chef(
             exe,
             home: paths.home.clone(),
             token,
+            tools: Arc::new(tools),
         }),
         runtimes,
         (&cfg.chef).into(),
@@ -353,7 +354,11 @@ fn build(
         &router,
         quota,
         chef_runtimes,
-        (exe.clone(), tokens.chef()),
+        (
+            exe.clone(),
+            tokens.chef(),
+            crate::chef::ChefTools::new(policies.clone(), classes.clone()),
+        ),
         (&cell, &chat_cell),
     );
     let check_verify = verify_check(&policies, &classes);
