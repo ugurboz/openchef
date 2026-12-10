@@ -1106,15 +1106,90 @@ fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
     assert!(last.contains("1. Yes"), "{last}");
     assert!(last.contains(" of 42 "), "{last}");
 
-    app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::PageUp));
+    for _ in 0..6 {
+        app.update(key(KeyCode::PageUp));
+    }
     assert_eq!(screen(&app, 100, 24), first, "pgup goes back to the top");
     app.update(key(KeyCode::PageDown));
-    assert!(screen(&app, 100, 24).contains("line 2"), "pgdn moves on");
+    let next = screen(&app, 100, 24);
+    assert!(
+        next.contains("pgup pgdn 9–16 of 42") && !next.contains("line 01"),
+        "pgdn moves on by the rows shown:\n{next}"
+    );
     // ↑↓ still choose an answer, the box does not scroll away from it.
     app.update(key(KeyCode::Down));
     assert!(screen(&app, 100, 24).contains("❯ 2."));
+}
+
+/// #395: on a narrow terminal the mode line ends in `…` where it is cut, and a request
+/// answer that wraps goes on under its text, not under its number.
+#[test]
+fn narrow_cuts_end_in_an_ellipsis_and_answers_wrap_under_their_text() {
+    let mut app = connected();
+    app.options.permissions = Some("acceptEdits".into());
+    let s = screen(&app, 56, 20);
+    let mode = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
+    assert!(mode.trim_end().ends_with('…'), "{mode:?}");
+
+    app.update(Msg::Approvals(vec![request(9, "command", "ls", &[])]));
+    let s = screen(&app, 44, 20);
+    let rows: Vec<&str> = s.lines().collect();
+    let at = rows
+        .iter()
+        .position(|l| l.contains("2. No, and tell opus"))
+        .unwrap_or_else(|| panic!("{s}"));
+    let next = rows[at + 1];
+    assert!(
+        next.starts_with("│      ") && !next.contains("3."),
+        "the answer goes on under its text:\n{s}"
+    );
+}
+
+/// #393: pgdn and pgup step by the rows the command gets, so on a small screen no row
+/// is skipped between the first page and the last.
+#[test]
+fn a_request_box_pages_by_the_rows_it_shows() {
+    let mut app = connected();
+    app.rows = 20;
+    let script: Vec<String> = (1..=12).map(|i| format!("print('line {i:02}')")).collect();
+    let summary = format!("python3 - <<'EOF'\n{}\nEOF", script.join("\n"));
+    app.update(Msg::Approvals(vec![request(9, "command", &summary, &[])]));
+    let title = |app: &App| {
+        let s = screen(app, 56, 20);
+        s.lines()
+            .find(|l| l.contains("pgup pgdn"))
+            .unwrap_or_else(|| panic!("{s}"))
+            .to_owned()
+    };
+    let first = title(&app);
+    let (shown, total) = first
+        .split("pgup pgdn 1–")
+        .nth(1)
+        .and_then(|r| r.split(' ').next().zip(r.split(" of ").nth(1)))
+        .unwrap();
+    let shown: usize = shown.parse().unwrap();
+    let total: usize = total.split(' ').next().unwrap().parse().unwrap();
+    assert!(shown < total, "{first}");
+    // Every row comes into view, one page after another.
+    let mut seen = shown;
+    while seen < total {
+        app.update(key(KeyCode::PageDown));
+        let next = title(&app);
+        let from: usize = next
+            .split("pgup pgdn ")
+            .nth(1)
+            .and_then(|r| r.split('–').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(from <= seen + 1, "a row was skipped: {next}");
+        seen = from - 1 + shown;
+    }
+    app.update(key(KeyCode::PageUp));
+    assert!(
+        !title(&app).contains(&format!("{total} of {total}")),
+        "pgup steps back"
+    );
 }
 
 /// `/away`, `/away nosandbox` and `/away off` set the switch; the answer shows in the
@@ -2599,13 +2674,13 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     app.agent_names = vec!["opus".into(), "gpt".into()];
     assert_eq!(
         app.update(ctrl('s')),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
     assert_eq!(
         typed(&mut app, "/quick"),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(Msg::Settings(Box::new(settings())));
     insta::assert_snapshot!("quick_panel", screen(&app, 120, 30));
@@ -2614,6 +2689,7 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     for label in [
         "Away",
         "Sandbox",
+        "Chef",
         "Agent",
         "Permissions",
         "Mode",
@@ -2644,6 +2720,9 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetSandbox(true)]);
     app.update(Msg::SandboxSet(true));
     assert!(quick_row(&app, "Sandbox").contains("new tasks start in the OS sandbox"));
+
+    // Chef: its own test below.
+    app.update(key(KeyCode::Down));
 
     // Agent: auto, then each agent, both ways.
     app.update(key(KeyCode::Down));
@@ -2729,6 +2808,63 @@ fn the_quick_panel_confirms_leaving_the_sandbox_and_follows_chef() {
         sandbox: false,
     }));
     assert!(quick_row(&app, "Away").contains("‹ off ›"));
+}
+
+/// #383: the Chef row chooses the runtime Chef runs on (`chef/set`): `auto` and the
+/// configured runtimes; the value is the choice, the meaning says what Chef runs on now,
+/// since the move happens at its next turn.
+#[test]
+fn the_quick_panel_chooses_chefs_runtime() {
+    let mut app = connected();
+    typed(&mut app, "/quick");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("❯") && row.contains("‹ auto ›"), "{row}");
+    assert!(
+        row.contains("the router picks Chef's agent · now opus"),
+        "{row}"
+    );
+
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("claude".into()))]
+    );
+    assert!(
+        quick_row(&app, "Chef").contains("‹ claude ›"),
+        "shown at once"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        chosen: Some("codex".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("‹ codex ›"), "{row}");
+    assert!(
+        row.contains("Chef moves to codex at its next turn · now opus"),
+        "{row}"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(None)],
+        "wraps to auto"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Left)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
 }
 
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
