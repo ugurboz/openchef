@@ -1,13 +1,13 @@
 ---
 title: How OpenChef works
-description: The daemon, the pipeline phases and the rules every step follows.
+description: The daemon, the life of a task and the rules every step follows.
 ---
 
 OpenChef is a local orchestrator. It does not call model APIs and has no agent loop of its
 own: it drives the agent CLIs you already have (Claude Code, Codex, Antigravity) through
 their own machine protocols and turns them into one workflow.
 
-## The pipeline
+## From request to merged work
 
 1. **Plan.** A strong model reads the repository in read-only `plan` mode and returns a
    plan as validated JSON: up to seven steps, each with a prompt, a file scope, a
@@ -20,10 +20,14 @@ their own machine protocols and turns them into one workflow.
 5. **Review and fix.** An agent from a *different* provider reviews the step's diff.
    Blocking findings go back to the author for a bounded number of fix rounds, each one
    re-verified.
+6. **Merge.** Chef merges the verified work into your branch as clean commits, not one
+   per step, and tells you what changed. With `[chef] merge = "ask"` it waits for you.
 
 You never start these steps yourself: you tell Chef, the lead agent, what you want, and
 Chef starts the work. A small request takes the short path: one step, no plan, verify
-and commit.
+and commit. When you say you are leaving, Chef stands in for you: it approves the plans of
+your tasks and settles routine requests, and a task that turns risky moves into the
+[sandbox](../../guides/sandbox/) and carries on there.
 
 ## Rules every step follows
 

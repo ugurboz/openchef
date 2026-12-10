@@ -10,7 +10,7 @@ description: How OpenChef chooses which agent does a step, and what happens when
 | **Provider** | A CLI family: `anthropic` (Claude Code), `openai` (Codex), `google` (Antigravity). |
 | **Pool** | One quota bucket you own, such as a Claude Max or ChatGPT Plus subscription. Quota is tracked per pool. |
 | **Agent** | A named runtime, model and pool, such as `opus = claude / opus / claude`. Several agents can share a pool. |
-| **Task** | One request: a `run` or a `pipeline`. |
+| **Task** | One request you give Chef: a single step, or a plan of steps. |
 | **Step** | One unit of a plan, with a prompt, a file scope and a verification command. At most seven per task. |
 | **Attempt** | One agent working on one step in one session. Moving to another pool starts a new attempt. |
 
@@ -18,8 +18,8 @@ description: How OpenChef chooses which agent does a step, and what happens when
 
 Every agent has a capability **tier**: `frontier`, `standard` or `fast`. Every step has an
 **importance**: `low`, `normal`, `high` or `critical`. The planner assigns importance with
-a one-line reason; you can change it while approving the plan, and `--importance`
-sets the level for a whole task.
+a one-line reason; you can change it while approving the plan, and `/importance` in the
+TUI (or asking Chef to be careful) sets the level for new tasks.
 
 | Importance | Allowed tiers | Review |
 |---|---|---|
@@ -44,8 +44,8 @@ concurrency limit and of an allowed tier, then chooses with the phase's strategy
   time with a deterministic round-robin.
 - **`ordered`**: the first available agent in the list.
 
-Reviews prefer a provider different from the step's author. `--agent <name>` pins one
-agent for a task.
+Reviews prefer a provider different from the step's author. `/agent <name>` in the TUI
+pins one agent for new tasks.
 
 ## Effort
 

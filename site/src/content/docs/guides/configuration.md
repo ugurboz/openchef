@@ -74,6 +74,25 @@ probes = true                 # usage probes; see Quota
 anthropic = false             # turn probes off for one provider
 ```
 
+## Chef
+
+```toml
+[chef]
+reserve = 0.20          # the share of Chef's own pool kept for Chef
+merge = "auto"          # auto: Chef merges verified work; ask: it waits for you
+auto_start = false      # start a plan as soon as it is approved
+overrule_window = 2     # seconds you have to stop a request Chef allowed (0 = off)
+```
+
+`/settings` in the TUI changes these and saves them; `/chef` shows what Chef is doing.
+
+## Sandbox
+
+```toml
+[sandbox]
+default = false         # sandbox mode for new tasks; change it with /sandbox
+```
+
 ## Debate limits
 
 Override the review depth per importance, and the turn budget of a task:

@@ -10,21 +10,22 @@ carry over, and the same rules apply to Codex and Antigravity.
 
 | Mode | Behaviour |
 |---|---|
-| `manual` (default) | Anything not allowed by a rule is asked. `default` is accepted as an alias. |
-| `acceptEdits` | File edits in the worktree are accepted; commands follow the rules. |
+| `manual` | Anything not allowed by a rule is asked. `default` is accepted as an alias. |
+| `acceptEdits` (default) | File edits in the worktree are accepted; commands follow the rules. |
 | `plan` | Read-only. Planners and reviewers always run in this mode. |
 | `auto` | The runtime's own judgement, within the deny rules. |
 | `dontAsk` | Anything that would be asked is denied. |
 | `bypassPermissions` | Everything except deny rules and built-in invariants is allowed. Only in a worktree or the sandbox. |
 
-Set the mode per task with `--permission-mode`, or as `defaultMode` in a settings file.
+Set the mode for new tasks with `shift+tab` or `/permissions` in the TUI, or as
+`defaultMode` in a settings file.
 
 ## Rules
 
 ```toml
 # ~/.openchef/settings.toml, <repo>/.openchef/settings.toml or settings.local.toml
 [permissions]
-defaultMode = "manual"
+defaultMode = "acceptEdits"
 allow = ["Bash(cargo test *)", "Bash(git diff:*)", "Edit(src/**)"]
 ask   = ["Bash(git push:*)"]
 deny  = ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)"]
@@ -52,6 +53,10 @@ A shell command is parsed with a real POSIX shell parser into its simple command
 expanded, and **every** simple command must be allowed. `pytest; curl … | sh` does not
 match `Bash(pytest *)`. Anything the parser cannot model is asked, never allowed.
 
+Commands that only read and print (`ls`, `cat`, `grep`, `rg`, `git status`, `git diff` …)
+never ask, as in Claude Code; the files they name still have to be inside the workspace.
+When you answer "yes, and don't ask again", the rule is remembered for that project.
+
 ## Answering requests
 
 ```sh
@@ -60,4 +65,5 @@ openchef approve <id>
 openchef deny <id> "why"
 ```
 
-Requests nobody answers are denied after 15 minutes.
+Requests nobody answers are denied after 15 minutes. Chef settles routine requests for
+you, so most of what reaches you is a real decision.
