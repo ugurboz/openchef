@@ -1106,15 +1106,66 @@ fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
     assert!(last.contains("1. Yes"), "{last}");
     assert!(last.contains(" of 42 "), "{last}");
 
-    app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::PageUp));
+    for _ in 0..6 {
+        app.update(key(KeyCode::PageUp));
+    }
     assert_eq!(screen(&app, 100, 24), first, "pgup goes back to the top");
     app.update(key(KeyCode::PageDown));
-    assert!(screen(&app, 100, 24).contains("line 2"), "pgdn moves on");
+    let next = screen(&app, 100, 24);
+    assert!(
+        next.contains("pgup pgdn 9–16 of 42") && !next.contains("line 01"),
+        "pgdn moves on by the rows shown:\n{next}"
+    );
     // ↑↓ still choose an answer, the box does not scroll away from it.
     app.update(key(KeyCode::Down));
     assert!(screen(&app, 100, 24).contains("❯ 2."));
+}
+
+/// #393: pgdn and pgup step by the rows the command gets, so on a small screen no row
+/// is skipped between the first page and the last.
+#[test]
+fn a_request_box_pages_by_the_rows_it_shows() {
+    let mut app = connected();
+    app.rows = 20;
+    let script: Vec<String> = (1..=12).map(|i| format!("print('line {i:02}')")).collect();
+    let summary = format!("python3 - <<'EOF'\n{}\nEOF", script.join("\n"));
+    app.update(Msg::Approvals(vec![request(9, "command", &summary, &[])]));
+    let title = |app: &App| {
+        let s = screen(app, 56, 20);
+        s.lines()
+            .find(|l| l.contains("pgup pgdn"))
+            .unwrap_or_else(|| panic!("{s}"))
+            .to_owned()
+    };
+    let first = title(&app);
+    let (shown, total) = first
+        .split("pgup pgdn 1–")
+        .nth(1)
+        .and_then(|r| r.split(' ').next().zip(r.split(" of ").nth(1)))
+        .unwrap();
+    let shown: usize = shown.parse().unwrap();
+    let total: usize = total.split(' ').next().unwrap().parse().unwrap();
+    assert!(shown < total, "{first}");
+    // Every row comes into view, one page after another.
+    let mut seen = shown;
+    while seen < total {
+        app.update(key(KeyCode::PageDown));
+        let next = title(&app);
+        let from: usize = next
+            .split("pgup pgdn ")
+            .nth(1)
+            .and_then(|r| r.split('–').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(from <= seen + 1, "a row was skipped: {next}");
+        seen = from - 1 + shown;
+    }
+    app.update(key(KeyCode::PageUp));
+    assert!(
+        !title(&app).contains(&format!("{total} of {total}")),
+        "pgup steps back"
+    );
 }
 
 /// `/away`, `/away nosandbox` and `/away off` set the switch; the answer shows in the

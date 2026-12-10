@@ -725,6 +725,7 @@ fn request_box(
         .max(1);
     let last = body.len().saturating_sub(room);
     app.request_scroll_max.set(last);
+    app.request_page.set(room);
     let scroll = if app.request_scroll.0 == a.id {
         app.request_scroll.1.min(last)
     } else {
