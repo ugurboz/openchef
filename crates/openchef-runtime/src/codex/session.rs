@@ -197,6 +197,14 @@ pub(crate) enum Thread {
 /// OpenChef's sandbox Codex's own cannot apply (sandboxes do not nest, D-032), so it
 /// runs `danger-full-access` and OpenChef's sandbox is the boundary.
 pub(crate) fn thread_params(spec: &SessionSpec, extra: &[(&str, Value)]) -> Value {
+    params_for(spec, extra, cfg!(windows))
+}
+
+/// [`thread_params`] for the given OS, so every OS tests both cases. On Windows the
+/// host sandbox is `unelevated` (D-086): `elevated` runs commands as another account
+/// that cannot see per-user installs such as Python, and this setting wins over the
+/// user's `config.toml`.
+fn params_for(spec: &SessionSpec, extra: &[(&str, Value)], windows: bool) -> Value {
     let sandbox = if spec.confine.is_some() {
         "danger-full-access"
     } else if spec.mode == PermissionMode::Plan {
@@ -223,7 +231,10 @@ pub(crate) fn thread_params(spec: &SessionSpec, extra: &[(&str, Value)]) -> Valu
                 m.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             server["env"] = Value::Object(env);
         }
-        p["config"] = json!({ "mcp_servers": { m.name.clone(): server } });
+        p["config"]["mcp_servers"] = json!({ m.name.clone(): server });
+    }
+    if windows && spec.confine.is_none() {
+        p["config"]["windows"] = json!({ "sandbox": "unelevated" });
     }
     for (k, v) in extra {
         p[*k] = v.clone();
@@ -1188,4 +1199,56 @@ fn invalid(reply: oneshot::Sender<Result<Value, RpcError>>, method: &str) {
         message: format!("invalid {method} params"),
         data: None,
     })));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use openchef_core::PermissionMode;
+    use serde_json::{Value, json};
+
+    use super::params_for;
+    use crate::{McpServer, SessionSpec};
+
+    fn windows_sandbox(spec: &SessionSpec, windows: bool) -> Value {
+        params_for(spec, &[], windows)["config"]["windows"]["sandbox"].clone()
+    }
+
+    #[test]
+    fn windows_host_sandbox_is_unelevated() {
+        let mut spec = super::super::replay_tests::spec();
+        assert_eq!(windows_sandbox(&spec, true), json!("unelevated"));
+        assert_eq!(windows_sandbox(&spec, false), Value::Null);
+        spec.mode = PermissionMode::Plan;
+        assert_eq!(windows_sandbox(&spec, true), json!("unelevated"));
+    }
+
+    #[test]
+    fn confined_session_keeps_no_windows_sandbox() {
+        let mut spec = super::super::replay_tests::spec();
+        spec.confine = Some(Arc::new(Ok));
+        let p = params_for(&spec, &[], true);
+        assert_eq!(p["sandbox"], "danger-full-access");
+        assert_eq!(p.get("config"), None, "{p}");
+    }
+
+    #[test]
+    fn windows_sandbox_joins_mcp_servers() {
+        let mut spec = super::super::replay_tests::spec();
+        spec.ask_user = Some(McpServer {
+            name: "openchef".into(),
+            command: "/bin/openchef".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            tool_timeout: None,
+        });
+        let config = &params_for(&spec, &[], true)["config"];
+        assert_eq!(config["windows"]["sandbox"], "unelevated");
+        assert_eq!(
+            config["mcp_servers"]["openchef"]["command"],
+            "/bin/openchef"
+        );
+        assert_eq!(params_for(&spec, &[], false)["config"].get("windows"), None);
+    }
 }
