@@ -284,18 +284,53 @@ impl Classifier {
         if cmds.is_empty() {
             return Classified::critical("the command runs nothing recognizable");
         }
+        let mut dirs = vec![self.workspace.clone()];
         for s in &cmds {
-            let c = self.simple(s, policy);
+            let c = self.in_dirs(s, &dirs, policy);
             if c.risk == Risk::Critical {
                 return c;
+            }
+            if let Some(dir) = cd_target(s) {
+                let Some(next) = after_cd(&dirs, dir, &self.home) else {
+                    return Classified::critical("the command changes folders too often");
+                };
+                dirs = next;
             }
         }
         Classified::routine("every command is routine")
     }
 
+    /// `s` checked from every folder it may run in (D-084); `git -C dir` as `cd dir`
+    /// followed by the git command.
+    fn in_dirs(&self, s: &Simple, dirs: &[PathBuf], policy: Option<&Evaluator>) -> Classified {
+        let all = |s: &Simple, dirs: &[PathBuf]| {
+            dirs.iter()
+                .map(|d| self.simple(s, d, policy))
+                .find(|c| c.risk == Risk::Critical)
+        };
+        let Some((dir, inner)) = git_c(s) else {
+            return all(s, dirs).unwrap_or_else(|| Classified::routine("routine"));
+        };
+        let guards = |r: &&Rule| r.matches_tool("Bash") && r.guards_command(s);
+        if let Some(r) = self.classes.critical.iter().find(guards) {
+            return Classified::critical(format!("{:?} is critical by {}", s.line(), r.raw));
+        }
+        let cd = Simple {
+            args: vec!["cd".to_owned(), dir.to_owned()],
+            ..Simple::default()
+        };
+        let targets: Vec<PathBuf> = dirs
+            .iter()
+            .map(|d| pathguard::absolute(dir, d, &self.home))
+            .collect();
+        all(&cd, dirs)
+            .or_else(|| all(&inner, &targets))
+            .unwrap_or_else(|| Classified::routine("routine"))
+    }
+
     /// The user's critical rules first, then the redirections; a command only known at
     /// run time is critical before any routine rule can match it.
-    fn simple(&self, s: &Simple, policy: Option<&Evaluator>) -> Classified {
+    fn simple(&self, s: &Simple, dir: &Path, policy: Option<&Evaluator>) -> Classified {
         let line = s.line();
         let matches = |r: &Rule| r.matches_tool("Bash") && r.matches_command(s);
         let guards = |r: &&Rule| r.matches_tool("Bash") && r.guards_command(s);
@@ -303,8 +338,8 @@ impl Classifier {
             return Classified::critical(format!("{line:?} is critical by {}", r.raw));
         }
         let redirected = self
-            .check_paths(&s.reads, Access::Read, policy)
-            .and_then(|()| self.check_paths(&s.writes, Access::Write, policy));
+            .check_paths(&s.reads, Access::Read, dir, policy)
+            .and_then(|()| self.check_paths(&s.writes, Access::Write, dir, policy));
         if let Err(why) = redirected {
             return Classified::critical(format!("{line:?} {why}"));
         }
@@ -314,9 +349,14 @@ impl Classifier {
         if let Some(r) = self.classes.routine.iter().find(|r| matches(r)) {
             return Classified::routine(format!("{line:?} is routine by {}", r.raw));
         }
+        if is_git(s) && !at_root(&self.workspace, dir) {
+            return Classified::critical(format!(
+                "{line:?} runs git outside the workspace's own folder"
+            ));
+        }
         let checked = builtin(s).and_then(|named| {
-            self.check_paths(&named.reads, Access::Read, policy)?;
-            self.check_paths(&named.writes, Access::Write, policy)
+            self.check_paths(&named.reads, Access::Read, dir, policy)?;
+            self.check_paths(&named.writes, Access::Write, dir, policy)
         });
         match checked {
             Ok(()) => Classified::routine(format!("{line:?} is a routine command")),
@@ -330,10 +370,11 @@ impl Classifier {
         &self,
         paths: &[String],
         access: Access,
+        dir: &Path,
         policy: Option<&Evaluator>,
     ) -> Result<(), String> {
         for p in paths {
-            let abs = self.abs(p);
+            let abs = pathguard::absolute(p, dir, &self.home);
             let inside = self.inside_path(&abs);
             if !inside && !self.bounded {
                 return Err(format!("names {p} outside the workspace"));
@@ -468,6 +509,8 @@ const READ_ONLY: &[&str] = &[
     "find",
     "sed",
     "git",
+    // A literal folder only (D-084); the line's later commands are checked from it.
+    "cd",
     // PowerShell (D-072), by the canonical names the splitter gives them.
     "Get-Content",
     "Get-ChildItem",
@@ -502,6 +545,68 @@ pub(crate) fn read_only(s: &Simple) -> Option<Vec<String>> {
     )
 }
 
+/// At most this many folders a line's commands may run in (D-084); more asks.
+const MAX_DIRS: usize = 8;
+
+/// The folder a `cd` changes to when it names one literal folder (D-084): no option,
+/// no `-`, nothing known only at run time.
+pub(crate) fn cd_target(s: &Simple) -> Option<&str> {
+    let [cd, dir] = s.args.as_slice() else {
+        return None;
+    };
+    if cd != "cd" || s.dynamic || dir.starts_with('-') {
+        return None;
+    }
+    let spelled = dir.starts_with(['/', '\\', '.', '~']) || Path::new(dir).is_absolute();
+    // shortcut: with CDPATH set a bare name may lead elsewhere, so such a cd is not
+    // followed (it asks); resolve CDPATH like the shell if agents hit this.
+    if !spelled && std::env::var_os("CDPATH").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    Some(dir)
+}
+
+/// `git -C <dir> …`: the folder git runs in and the command without the option.
+pub(crate) fn git_c(s: &Simple) -> Option<(&str, Simple)> {
+    let [git, c, dir, rest @ ..] = s.args.as_slice() else {
+        return None;
+    };
+    if git != "git" || c != "-C" || s.dynamic || rest.is_empty() {
+        return None;
+    }
+    let mut inner = s.clone();
+    inner.args = std::iter::once(git.clone())
+        .chain(rest.iter().cloned())
+        .collect();
+    Some((dir, inner))
+}
+
+/// The folders the next command may run in after `cd dir` (D-084): each folder so far
+/// and `dir` from it, since a `cd` that fails leaves the shell where it was. `None`
+/// past [`MAX_DIRS`].
+pub(crate) fn after_cd(dirs: &[PathBuf], dir: &str, home: &Path) -> Option<Vec<PathBuf>> {
+    let mut out = dirs.to_vec();
+    for d in dirs {
+        let next = pathguard::absolute(dir, d, home);
+        if !out.contains(&next) {
+            out.push(next);
+        }
+    }
+    (out.len() <= MAX_DIRS).then_some(out)
+}
+
+/// Whether `dir` is the workspace itself. Git anywhere else may read a repository the
+/// agent made there, whose config can run programs (`diff.external`, `core.fsmonitor`).
+pub(crate) fn at_root(workspace: &Path, dir: &Path) -> bool {
+    pathguard::is_within(workspace, dir).unwrap_or(false)
+        && pathguard::is_within(dir, workspace).unwrap_or(false)
+}
+
+/// Whether `s` runs git.
+pub(crate) fn is_git(s: &Simple) -> bool {
+    s.args.first().is_some_and(|p| p == "git")
+}
+
 /// The paths a known simple command reads and writes; `Err` says why it is not routine.
 fn builtin(s: &Simple) -> Result<args::Parsed, String> {
     let Some((program, rest)) = s.args.split_first() else {
@@ -514,6 +619,14 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "sed" => return sed(rest),
         // These only print; a redirect is checked as a write on its own.
         "echo" | "printf" | "command" => return Ok(args::Parsed::default()),
+        "cd" => {
+            return cd_target(s)
+                .map(|dir| args::Parsed {
+                    reads: vec![dir.to_owned()],
+                    ..args::Parsed::default()
+                })
+                .ok_or_else(|| "changes to a folder only known at run time".into());
+        }
         "rm" if recursive(rest) => return Err("deletes recursively".into()),
         _ => {}
     }
@@ -732,6 +845,33 @@ mod tests {
             ..Request::default()
         })
         .risk
+    }
+
+    /// #435 (D-084): the classifier follows `cd` and `git -C` as the evaluator does.
+    #[test]
+    fn cd_and_git_c_are_followed() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let w = e.ws.display();
+        for cmd in [
+            "cd src && ls".to_owned(),
+            "cd src && cargo test".to_owned(),
+            // Quoted: a Windows path's backslashes are escapes to the shell.
+            format!("git -C '{w}' diff"),
+            format!("cd '{w}' && git status"),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Routine, "{cmd}");
+        }
+        for cmd in [
+            "cd .. && ls".to_owned(),
+            "cd src/a; cat ../../x".to_owned(),
+            "cd src && rm ../../x".to_owned(),
+            "cd src && git diff".to_owned(),
+            "git -C .. diff".to_owned(),
+            "cd \"$X\" && ls".to_owned(),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
+        }
     }
 
     #[test]

@@ -2104,6 +2104,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** test and build commands Chef passes run as before; anything else
   needs the user. The trust of #287 is gone with the flag it served.
 
+## D-084 — `cd <dir>` and `git -C <dir>` are followed; git is read-only only in the workspace's own folder
+*2026-12-10 · lead decision (#435)*
+
+- **Context:** agents start most commands with `cd <dir> &&`, and Codex runs
+  `git -C <dir> diff`. Neither was read-only, so plain reads asked all session (#195).
+  Making `cd` read-only by itself would let `cd /etc && cat passwd` check `passwd`
+  against the workspace.
+- **Decision:** the evaluator and the risk classifier follow a `cd` that names one
+  literal folder (no option, no `-`, nothing known only at run time). The `cd` itself is
+  a read of that folder. Each later command of the line is checked from every folder it
+  may run in: the workspace and each `cd` target so far, because a `cd` that fails
+  leaves the shell where it was. More than eight folders asks. `git -C <dir> …` is
+  checked as `cd <dir>` followed by the git command; the rules also see it as written.
+  Read-only git counts only in the workspace's own folder: git elsewhere may read a
+  repository the agent made there, whose config can run programs (`diff.external`,
+  `core.fsmonitor`). With `CDPATH` set in the daemon's environment, a bare `cd name` is
+  not followed.
+- **Consequences:** `cd src && ls`, `git -C <worktree> diff` and `cd <worktree> && git
+  status` run without asking; `cd src && git diff` still asks; `cd ..` and paths that
+  leave the workspace still ask. PowerShell's `Set-Location` is not followed yet.
+
 ## D-085 — While away, a risky host task moves into the sandbox; bypass never runs unbounded
 *2026-12-10 · maintainer decision*
 
