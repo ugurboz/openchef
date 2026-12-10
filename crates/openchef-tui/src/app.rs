@@ -339,8 +339,12 @@ pub enum Modal {
         id: String,
         /// The plan, once read.
         plan: Option<Box<PlanResult>>,
-        /// Lines scrolled down.
+        /// Lines of the plan scrolled down (pgup pgdn).
         scroll: usize,
+        /// The highlighted choice: approve, edit, or tell Chef (#421).
+        choice: usize,
+        /// What the user tells Chef, typed with the third choice highlighted.
+        note: crate::input::Line,
     },
 }
 
@@ -425,6 +429,8 @@ pub struct App {
     pub dismissed: BTreeSet<i64>,
     /// Tasks whose plan box the user dismissed.
     pub dismissed_plans: BTreeSet<String>,
+    /// The plan whose note just went to Chef (#421): Chef's answer opens its box again.
+    pub plan_told: Option<String>,
     /// What kind of folder requests run in (D-049), for the empty screen.
     pub cwd_kind: Option<String>,
     /// Where submitted lines are kept across sessions; `None` keeps them in memory.
@@ -487,6 +493,11 @@ pub struct App {
     /// The furthest that box scrolls, as last drawn: the key handler does not know the
     /// width the request wraps at.
     pub request_scroll_max: std::cell::Cell<usize>,
+    /// The plan box's furthest scroll and the rows it gives the plan, as last drawn.
+    pub plan_scroll: std::cell::Cell<(usize, usize)>,
+    /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
+    /// (#393).
+    pub request_page: std::cell::Cell<usize>,
     /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
     pub default_permissions: String,
     /// The custom status line command (`[tui.statusline] command`).
@@ -545,6 +556,7 @@ impl Default for App {
             modal_opened: None,
             dismissed: BTreeSet::new(),
             dismissed_plans: BTreeSet::new(),
+            plan_told: None,
             cwd_kind: None,
             history_file: None,
             options: Options::default(),
@@ -575,6 +587,8 @@ impl Default for App {
             chef_popup: false,
             request_scroll: (0, 0),
             request_scroll_max: std::cell::Cell::new(0),
+            plan_scroll: std::cell::Cell::new((0, 1)),
+            request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
             status_extra: Vec::new(),

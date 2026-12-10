@@ -128,7 +128,10 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     notice(app, f, notice_area);
     input(app, f, prompt);
     f.render_widget(
-        Paragraph::new(crate::footer::mode_line(app, keys_area.width)),
+        Paragraph::new(fit(
+            crate::footer::mode_line(app, keys_area.width),
+            usize::from(keys_area.width),
+        )),
         keys_area,
     );
     let width = usize::from(bottom.width);
@@ -689,6 +692,33 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
     out
 }
 
+/// `line` wrapped at `width`; an answer (`❯ 2. …`, `  2. …`) goes on under its text,
+/// not under its number (#395).
+fn hanging(line: &str, width: usize) -> Vec<String> {
+    let rows = wrapped(&[line.to_owned()], width);
+    let digits = line
+        .chars()
+        .skip(2)
+        .take_while(char::is_ascii_digit)
+        .count();
+    let numbered = digits > 0 && line.chars().skip(2 + digits).take(2).eq(". ".chars());
+    let indent = 2 + digits + 2;
+    let Some(first) = rows
+        .first()
+        .filter(|_| numbered && rows.len() > 1 && width > indent + 1)
+    else {
+        return rows;
+    };
+    let rest: String = line.chars().skip(first.chars().count()).collect();
+    let mut out = vec![first.clone()];
+    out.extend(
+        wrapped(&[rest], width - indent)
+            .into_iter()
+            .map(|r| format!("{:indent$}{r}", "")),
+    );
+    out
+}
+
 /// A waiting request's box: its title and lines, wrapped, never cut: the user must see
 /// all of what they allow. Every row of the chosen option stays highlighted. Taller
 /// than `area`, what it asks for scrolls (pgup pgdn) while its heading and answers stay.
@@ -715,15 +745,13 @@ fn request_box(
         part.iter()
             .flat_map(|l| {
                 let chosen = l.starts_with('❯');
-                wrapped(std::slice::from_ref(l), width)
-                    .into_iter()
-                    .map(move |row| {
-                        if chosen {
-                            Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
-                        } else {
-                            Line::raw(row)
-                        }
-                    })
+                hanging(l, width).into_iter().map(move |row| {
+                    if chosen {
+                        Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+                    } else {
+                        Line::raw(row)
+                    }
+                })
             })
             .collect()
     };
@@ -742,6 +770,7 @@ fn request_box(
         .max(1);
     let last = body.len().saturating_sub(room);
     app.request_scroll_max.set(last);
+    app.request_page.set(room);
     let scroll = if app.request_scroll.0 == a.id {
         app.request_scroll.1.min(last)
     } else {
@@ -759,6 +788,62 @@ fn request_box(
     shown.extend(body.into_iter().skip(scroll).take(room));
     shown.extend(tail);
     Some((title, shown))
+}
+
+/// The plan box (#421): the plan, then the question and its choices, which never get
+/// cut; on a short screen the plan scrolls (pgup pgdn) instead.
+fn plan_box(
+    app: &App,
+    id: &str,
+    plan: Option<&openchef_api::PlanResult>,
+    (scroll, choice): (usize, usize),
+    note: &str,
+    area: Rect,
+) -> (String, Vec<Line<'static>>) {
+    let width = inner_width(area);
+    let body = wrapped(
+        &plan.map_or_else(
+            || vec!["loading the plan…".to_owned()],
+            crate::approving::plan_lines,
+        ),
+        width,
+    );
+    let tail: Vec<Line<'static>> = crate::approving::plan_choices(choice, note)
+        .into_iter()
+        .flat_map(|l| {
+            let style = if l.starts_with('❯') {
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            wrapped(&[l], width)
+                .into_iter()
+                .map(move |row| Line::styled(row, style))
+        })
+        .collect();
+    let room = usize::from(area.height)
+        .saturating_sub(2 + tail.len())
+        .max(1);
+    let last = body.len().saturating_sub(room);
+    app.plan_scroll.set((last, room));
+    let scroll = scroll.min(last);
+    let mut title = format!("plan · {id} — ↑↓ enter · esc later");
+    if last > 0 {
+        title = format!(
+            "{title} · pgup pgdn {}–{} of {}",
+            scroll + 1,
+            scroll + room,
+            body.len()
+        );
+    }
+    let mut shown: Vec<Line<'static>> = body
+        .into_iter()
+        .skip(scroll)
+        .take(room)
+        .map(Line::raw)
+        .collect();
+    shown.extend(tail);
+    (title, shown)
 }
 
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
@@ -799,21 +884,20 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             "/settings — saved in config.toml".to_owned(),
             crate::settings::lines(values.as_deref(), *row, inner_width(area)),
         ),
-        Modal::Plan { plan, scroll, .. } => {
-            let lines = plan.as_ref().map_or_else(
-                || vec!["loading the plan…".to_owned()],
-                |p| crate::approving::plan_lines(p),
-            );
-            let shown = wrapped(&lines, inner_width(area))
-                .into_iter()
-                .skip(*scroll)
-                .map(Line::raw)
-                .collect();
-            (
-                "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
-                shown,
-            )
-        }
+        Modal::Plan {
+            id,
+            plan,
+            scroll,
+            choice,
+            note,
+        } => plan_box(
+            app,
+            id,
+            plan.as_deref(),
+            (*scroll, *choice),
+            note.text(),
+            area,
+        ),
     };
     let width = lines
         .iter()
