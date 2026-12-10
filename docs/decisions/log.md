@@ -2124,3 +2124,23 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** `cd src && ls`, `git -C <worktree> diff` and `cd <worktree> && git
   status` run without asking; `cd src && git diff` still asks; `cd ..` and paths that
   leave the workspace still ask. PowerShell's `Set-Location` is not followed yet.
+
+## D-085 — While away, a risky host task moves into the sandbox; bypass never runs unbounded
+*2026-12-10 · maintainer decision*
+
+- **Context:** D-080 removed `--unattended`, and with it the only place that refused
+  `bypassPermissions` without the sandbox while nobody watched: Chef's tasks never set
+  the flag, so away + no sandbox + bypass ran with nothing asking and nothing bounding.
+  Tasks that started on the host before the user left also kept running there.
+- **Decision:** while the away switch is on, a host task's session starts in
+  `acceptEdits` instead of `bypassPermissions`, so its requests meet the away classes;
+  in the sandbox it keeps bypass. A host task's critical request, deferred as before,
+  also moves the task into the OS sandbox, and Chef gets `sandbox_task` to do the same
+  when it sees work turn risky. The move is one way (nothing takes a task out), keeps
+  the worktree, and the running implementer resumes its session confined; every later
+  session and check follows the task's row. It never happens when the user said "no
+  sandbox" while away, or on a machine that cannot sandbox (refused, never run
+  unconfined).
+- **Consequences:** a bypass session that started before the user left keeps its mode
+  until its next session. An attempt in review takes no order; its next session is
+  confined.

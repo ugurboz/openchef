@@ -92,6 +92,14 @@ pub(crate) fn chef_note(msg: &str, message: &str) -> String {
     format!("{msg}\n\nYour supervisor, Chef, adds: {message}")
 }
 
+/// What Chef tells an agent whose session moved into the OS sandbox (D-085).
+pub(crate) fn confined_note(reason: &str) -> String {
+    format!(
+        "OpenChef moved this task into the operating system's sandbox ({reason}). Your \
+         session and work are unchanged; writes outside the workspace are now refused."
+    )
+}
+
 pub(crate) fn resume_prompt(t: &Task, s: &Step, total: usize) -> String {
     format!(
         "Your previous process ended unexpectedly. Check the current state of the workspace and continue.\n\n{}",
