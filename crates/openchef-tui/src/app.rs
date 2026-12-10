@@ -228,6 +228,9 @@ pub enum Cmd {
     Away,
     /// Set the away switch.
     SetAway(openchef_api::AwayWire),
+    /// Choose the runtime Chef runs on from its next turn (`chef/set`); `None` gives
+    /// the choice back to the router.
+    SetChef(Option<String>),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
@@ -484,6 +487,9 @@ pub struct App {
     /// The furthest that box scrolls, as last drawn: the key handler does not know the
     /// width the request wraps at.
     pub request_scroll_max: std::cell::Cell<usize>,
+    /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
+    /// (#393).
+    pub request_page: std::cell::Cell<usize>,
     /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
     pub default_permissions: String,
     /// The custom status line command (`[tui.statusline] command`).
@@ -572,6 +578,7 @@ impl Default for App {
             chef_popup: false,
             request_scroll: (0, 0),
             request_scroll_max: std::cell::Cell::new(0),
+            request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
             status_extra: Vec::new(),

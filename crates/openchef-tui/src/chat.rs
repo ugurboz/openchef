@@ -208,14 +208,14 @@ fn dim() -> Style {
 
 /// `/resume`'s picker: one conversation per line, the last spoken in first.
 #[must_use]
-pub fn resume_lines(list: &[ConversationWire], at: usize) -> Vec<Line<'static>> {
+pub fn resume_lines(
+    list: &[ConversationWire],
+    at: usize,
+    offset: time::UtcOffset,
+) -> Vec<Line<'static>> {
     let mut out = vec![Line::raw("")];
     for (i, c) in list.iter().enumerate() {
-        let when = c
-            .updated_at
-            .get(..16)
-            .unwrap_or(&c.updated_at)
-            .replace('T', " ");
+        let when = local_minute(&c.updated_at, offset);
         let title = crate::transcript::first_line(&c.title, 60);
         out.push(if i == at {
             Line::from(vec![
@@ -239,6 +239,21 @@ pub fn resume_lines(list: &[ConversationWire], at: usize) -> Vec<Line<'static>> 
     out.push(Line::raw(""));
     out.push(Line::styled("   ↑↓ choose · enter open · esc close", dim()));
     out
+}
+
+/// An RFC 3339 time as `YYYY-MM-DD HH:MM` on the local clock, as the event lines show
+/// times (#316); text that does not parse is shown as it came.
+fn local_minute(rfc3339: &str, offset: time::UtcOffset) -> String {
+    time::OffsetDateTime::parse(rfc3339, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .and_then(|t| {
+            t.to_offset(offset)
+                .format(time::macros::format_description!(
+                    "[year]-[month]-[day] [hour]:[minute]"
+                ))
+                .ok()
+        })
+        .unwrap_or_else(|| rfc3339.to_owned())
 }
 
 /// The conversation as lines `width` wide: `you  › …` and `chef › …`, wrapped under
@@ -318,7 +333,17 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 mod tests {
     use openchef_api::MessageWire;
 
-    use super::{Chat, wrap};
+    use super::{Chat, local_minute, wrap};
+
+    #[test]
+    fn resume_times_are_local() {
+        let tr = time::UtcOffset::from_hms(3, 0, 0).unwrap();
+        assert_eq!(
+            local_minute("2026-12-09T18:18:05.123Z", tr),
+            "2026-12-09 21:18"
+        );
+        assert_eq!(local_minute("not a time", tr), "not a time");
+    }
 
     #[test]
     fn text_wraps_between_words() {
@@ -335,6 +360,7 @@ mod tests {
             text: format!("m{id}"),
             tasks: Vec::new(),
             at: String::new(),
+            name: None,
         }
     }
 

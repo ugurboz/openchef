@@ -378,9 +378,11 @@ impl Walker {
                         // On Windows the shell may be cmd or PowerShell, where a
                         // backslash is a path separator: the word read that way is
                         // checked as a file too, so `~\.openchef\token` stays private.
+                        // Not the program word: it is run, not read (Codex quotes
+                        // `"C:\\Windows\\…\\powershell.exe"` with every `\` doubled).
                         if let Some(raw) = self
                             .reading(text, false)
-                            .filter(|r| cfg!(windows) && *r != lit)
+                            .filter(|r| cfg!(windows) && !s.args.is_empty() && *r != lit)
                         {
                             s.reads.push(raw);
                         }

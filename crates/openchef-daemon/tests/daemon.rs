@@ -490,7 +490,7 @@ mod socket {
             cooldown: None,
         });
         let spec_for: openchef_engine::SpecFor =
-            Arc::new(|_, _, _, _| Err("no tasks in this test".to_owned()));
+            Arc::new(|_, _, _, _, _| Err("no tasks in this test".to_owned()));
         let engine = Config::new(store, runtimes, router, spec_for, home);
         Service::new(Deps {
             engine,

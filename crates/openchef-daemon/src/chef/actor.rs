@@ -20,7 +20,7 @@ pub(super) fn triggers(ev: &Event) -> bool {
             ev.runtime.as_ref().map(|r| &r.body),
             Some(EventBody::ToolCall(_))
         ),
-        EventKind::TaskStatus => wakes(ev),
+        EventKind::TaskStatus => wakes(ev) || ends(ev),
         EventKind::VerifyStarted
         | EventKind::VerifyFinished
         | EventKind::Notice
@@ -55,6 +55,15 @@ pub(super) fn wakes(ev: &Event) -> bool {
                     | TaskStatus::AwaitingApproval
             )
         })
+}
+
+/// Whether a task's new status is final: none of its attempts runs any more, whether
+/// or not each reported its end (a cancel, a deferred turn stopped, #245).
+fn ends(ev: &Event) -> bool {
+    ev.status
+        .as_deref()
+        .and_then(|s| s.parse::<TaskStatus>().ok())
+        .is_some_and(StateMachine::is_terminal)
 }
 
 /// Whether the user stopped a request Chef allowed (D-068).
@@ -208,6 +217,9 @@ impl Actor {
             ev.task,
             ev.step.map_or_else(|| "?".to_owned(), |s| s.to_string())
         );
+        if ev.kind == EventKind::TaskStatus && ends(ev) {
+            self.forget_attempts(&ev.task.to_string());
+        }
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
@@ -297,6 +309,22 @@ impl Actor {
             | EventKind::ChefAction
             | EventKind::DeferredResumed
             | EventKind::DeferredFinished => {}
+        }
+    }
+
+    /// Drops the attempts of a task that ended: a stopped attempt can end without an
+    /// `AttemptEnded` event, and its silence is never a stall (#195).
+    fn forget_attempts(&mut self, task: &str) {
+        let gone: Vec<i64> = self
+            .attempts
+            .iter()
+            .filter(|(_, (t, _, _))| t == task)
+            .map(|(a, _)| *a)
+            .collect();
+        for a in gone {
+            self.attempts.remove(&a);
+            self.stalled.remove(&a);
+            self.activity.forget(a);
         }
     }
 

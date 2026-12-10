@@ -753,6 +753,7 @@ fn request_box(
         .max(1);
     let last = body.len().saturating_sub(room);
     app.request_scroll_max.set(last);
+    app.request_page.set(room);
     let scroll = if app.request_scroll.0 == a.id {
         app.request_scroll.1.min(last)
     } else {
@@ -804,11 +805,11 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
-            crate::chat::resume_lines(list, *at),
+            crate::chat::resume_lines(list, *at, app.local_offset),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
-            crate::settings::lines(values.as_deref(), *row),
+            crate::settings::lines(values.as_deref(), *row, inner_width(area)),
         ),
         Modal::Plan { plan, scroll, .. } => {
             let lines = plan.as_ref().map_or_else(
@@ -960,7 +961,11 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
             Paragraph::new(Line::styled(
                 format!(
                     " {}",
-                    first_line(n, usize::from(area.width).saturating_sub(2))
+                    // An error's reasons follow on lines of their own: keep them.
+                    first_line(
+                        &n.lines().map(str::trim).collect::<Vec<_>>().join(" "),
+                        usize::from(area.width).saturating_sub(2)
+                    )
                 ),
                 Style::new().fg(Color::Yellow),
             )),

@@ -1150,15 +1150,20 @@ dependencies are in `docs/plan/roadmap.md`.
 
 ## 21. Unattended mode and sandbox
 
-Scenario: the user starts a pipeline, approves the plan, and leaves (or the machine is
-left overnight). OpenChef finishes the task without blocking on the human, and on return
-the user finds a verified result and a report. Both features are **optional**, and both
-work without any external runtime (G5).
+Scenario: the user asks Chef for the work, approves the plan, and leaves (or the
+machine is left overnight). OpenChef finishes the task without blocking on the human, and
+on return the user finds a verified result and a report. Both features are **optional**,
+and both work without any external runtime (G5).
 
-### 21.1 Unattended mode (`--unattended`)
+### 21.1 Away (D-079)
 
-Plan approval still happens up front, while the user is present. After that, nothing may
-block on a human:
+The user says they are leaving: to Chef in the conversation, with `/away` in the TUI or
+`openchef away on [--no-sandbox]`. Away is one switch for the whole daemon, kept across
+restarts and read by every session's approver at each request, so it reaches tasks that
+are already running. While it is on, Chef approves the plans of tasks the user gave and
+starts nothing on its own, and Chef's new tasks start in the OS sandbox (§21.3) unless
+the user said not to. The first message after returning offers to turn it off. While
+away, nothing may block on a human:
 
 - **Keep-awake** while the task is active: `caffeinate -i` (macOS),
   `systemd-inhibit --what=idle:sleep` (Linux), `SetThreadExecutionState` (Windows).
@@ -1215,7 +1220,7 @@ every request is still recorded. It is off by default, absent from `init`'s temp
 and `--help`, refuses `critical` rules beside it, and the daemon log and `doctor` warn
 while it is on: the user, not OpenChef's authors, is responsible for what agents do.
 
-### 21.3 Built-in OS sandbox (`--sandbox`)
+### 21.3 Built-in OS sandbox (sandbox mode, D-067)
 
 - **What:** every agent process of the task, and every verification and setup command,
   runs confined by the operating system's own sandboxing primitives. No container, no
@@ -1238,7 +1243,7 @@ while it is on: the user, not OpenChef's authors, is responsible for what agents
   `/etc/resolv.conf`) are covered. The exact paths per CLI and OS are in
   `docs/research/s1-macos-seatbelt.md` and `s2-linux-landlock.md` (D-032).
 - **One sandbox, ours:** OS sandboxes do not nest (Seatbelt refuses a second profile).
-  With `--sandbox`, OpenChef's sandbox replaces the CLI's own: Codex runs with
+  For a sandboxed task, OpenChef's sandbox replaces the CLI's own: Codex runs with
   `danger-full-access` (its approvals still reach OpenChef), and agy's own sandbox is not
   counted as a boundary — it silently retries a command unsandboxed when its sandbox
   cannot be applied (S1).
@@ -1250,14 +1255,15 @@ while it is on: the user, not OpenChef's authors, is responsible for what agents
 - **Windows:** a restricted token or AppContainer (chosen by S3) inside the task's Job
   Object, with ACLs granting the token access to the worktree.
 - **Fail closed:** if the policy cannot be enforced (old kernel without Landlock, a
-  CLI that cannot run confined), `--sandbox` refuses the task or excludes that runtime
+  CLI that cannot run confined), a sandboxed task is refused or that runtime is excluded
   from routing, and `openchef doctor` explains why. It never silently runs unconfined.
 - **Permissions:** the sandbox does not replace the evaluator. Writes outside the
-  worktree are impossible inside it, so in unattended mode such requests are routine
-  denials rather than deferrals; network access stays `critical` (§21.2) because the
+  worktree are impossible inside it, so while away such requests are not deferred
+  (D-081); network access stays `critical` (§21.2) because the
   network is not confined in v1. Deny rules and invariants apply unchanged.
-- **Default:** off for attended runs, recommended by `openchef init`; required for
-  unattended `bypassPermissions`.
+- **Default:** normal mode (off) unless `[sandbox] default` says otherwise; `/sandbox`
+  switches it for new tasks, and away turns it on for Chef's new tasks (D-079).
+  Unattended `bypassPermissions` requires it.
 
 ### 21.4 Report
 
