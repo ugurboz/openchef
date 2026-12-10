@@ -20,7 +20,7 @@ interface Props {
 const { lang } = Astro.props;
 const s = strings(lang);
 const base = import.meta.env.BASE_URL;
-const site = Astro.site ?? new URL('https://openchef.vercel.app');
+const site = Astro.site ?? new URL('https://openchef-lovat.vercel.app');
 const here = LANGS.find((l) => l.lang === lang)!;
 const htmlLang = lang === 'zh-cn' ? 'zh-CN' : lang;
 // Only what the page's script needs, so the bundled script stays language-free.

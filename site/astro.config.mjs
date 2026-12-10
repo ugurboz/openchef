@@ -6,7 +6,7 @@ import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 
 export default defineConfig({
-  site: 'https://openchef.vercel.app',
+  site: 'https://openchef-lovat.vercel.app',
   base: '/',
   trailingSlash: 'always',
   integrations: [
