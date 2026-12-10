@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
-use crate::prompts::{chef_prompt, deferred_fresh_prompt, deferred_prompt};
+use crate::prompts::{chef_prompt, confined_note, deferred_fresh_prompt, deferred_prompt};
 use crate::router::Agent;
 use crate::session::Live;
 use crate::steer::Order;
@@ -248,8 +248,35 @@ impl Run<'_> {
         Ok((self.open_session(a, agent, None, None, 1).await?, false, 1))
     }
 
+    /// The session moves into the sandbox (D-085): the next message, or why it could
+    /// not resume there.
+    async fn deferred_confine(
+        &mut self,
+        attempt: &Attempt,
+        agent: &Agent,
+        live: &mut Option<Live>,
+        seq: u32,
+        i: usize,
+        reason: &str,
+    ) -> Result<Result<String, String>, Error> {
+        match self.confine(attempt, agent, live, seq, reason).await {
+            Ok(()) => Ok(Ok(chef_prompt(
+                &self.task,
+                &self.steps[i],
+                self.total(),
+                &confined_note(reason),
+            ))),
+            Err(e) if e.stopped() || self.shutdown.is_cancelled() => Err(e),
+            Err(e) => Ok(Err(format!(
+                "agent {} could not resume in the sandbox: {e}",
+                agent.name
+            ))),
+        }
+    }
+
     #[allow(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "the turn loop of one deferred attempt, as attempt_turns"
     )]
     async fn deferred_turns(
@@ -290,6 +317,19 @@ impl Run<'_> {
                     );
                     continue;
                 }
+                TurnEnd::Steered(Order::Confine(reason)) => {
+                    seq += 1;
+                    match self
+                        .deferred_confine(attempt, agent, live, seq, i, &reason)
+                        .await?
+                    {
+                        Ok(next) => {
+                            (kind, msg) = (TurnKind::Nudge, next);
+                            continue;
+                        }
+                        Err(why) => why,
+                    }
+                }
                 TurnEnd::Steered(Order::Restart(reason) | Order::Reassign { reason, .. }) => {
                     format!("Chef stopped it: {reason}")
                 }
@@ -315,7 +355,16 @@ impl Run<'_> {
                         let Some(old) = live.take() else {
                             return Err(Error::Session("the attempt has no session".into()));
                         };
-                        match self.resume(attempt, agent, old, seq).await {
+                        match self
+                            .resume(
+                                attempt,
+                                agent,
+                                old,
+                                seq,
+                                "resuming the session after a failure",
+                            )
+                            .await
+                        {
                             Ok(reopened) => {
                                 *live = Some(reopened);
                                 (kind, msg) = (

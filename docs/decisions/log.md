@@ -43,7 +43,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   events, `Close` must return).
 
 ## D-003 — Codex: one sandbox/approval setting for all modes except `plan`
-*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions*
+*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions, by D-086 on Windows*
 
 - **Context:** Codex has `approvalPolicy` × `sandbox`, not Claude's six modes.
 - **Decision:** every mode except `plan` uses `approvalPolicy: "untrusted"` +
@@ -2103,3 +2103,49 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   A refused command does not run; the task waits for a person, as for the planner's.
 - **Consequences:** test and build commands Chef passes run as before; anything else
   needs the user. The trust of #287 is gone with the flag it served.
+
+## D-085 — While away, a risky host task moves into the sandbox; bypass never runs unbounded
+*2026-12-10 · maintainer decision*
+
+- **Context:** D-080 removed `--unattended`, and with it the only place that refused
+  `bypassPermissions` without the sandbox while nobody watched: Chef's tasks never set
+  the flag, so away + no sandbox + bypass ran with nothing asking and nothing bounding.
+  Tasks that started on the host before the user left also kept running there.
+- **Decision:** while the away switch is on, a host task's session starts in
+  `acceptEdits` instead of `bypassPermissions`, so its requests meet the away classes;
+  in the sandbox it keeps bypass. A host task's critical request, deferred as before,
+  also moves the task into the OS sandbox, and Chef gets `sandbox_task` to do the same
+  when it sees work turn risky. The move is one way (nothing takes a task out), keeps
+  the worktree, and the running implementer resumes its session confined; every later
+  session and check follows the task's row. It never happens when the user said "no
+  sandbox" while away, or on a machine that cannot sandbox (refused, never run
+  unconfined).
+- **Consequences:** a bypass session that started before the user left keeps its mode
+  until its next session. An attempt in review takes no order; its next session is
+  confined.
+
+## D-086 — Codex on Windows: the host sandbox is `unelevated`
+*2026-12-10 · maintainer decision (#403) · amends D-003*
+
+- **Context:** on Windows, Codex applies its own sandbox to D-003's `workspace-write`.
+  Its `elevated` mode, the one Codex's setup offers, runs commands as a separate
+  sandbox account. That account cannot read the user's profile, so tools installed per
+  user (Python in `%LOCALAPPDATA%`, `py`, often node and uv) are "not recognized", and
+  Codex steps cannot run their tests.
+- **Options:** (a) pass `windows.sandbox = "unelevated"` in the thread's `config`;
+  (b) keep the user's choice and explain it in `doctor`; (c) `danger-full-access` on
+  Windows, which leaves OpenChef's approver as the only write boundary.
+- **Challenge:** does `unelevated` let more writes through? Checked live: a command
+  OpenChef approved wrote a file outside the workspace under `elevated` and under
+  `unelevated` alike. For approved commands the approver is the write boundary in both
+  modes, as D-003 already relies on.
+  What the switch changes is what commands can read.
+- **Decision:** (a). `thread/start` and `thread/resume` carry
+  `config: {"windows": {"sandbox": "unelevated"}}` on Windows, next to `mcp_servers`.
+  `unelevated` is a restricted token of the same user, and every request still
+  reaches the approver, which is D-003's point. Sessions inside OpenChef's sandbox run
+  `danger-full-access` (D-032) and get no Windows setting.
+- **Consequences:** the thread's `config` wins over the user's `config.toml` (checked
+  live with Codex 0.174.0: `elevated` in `config.toml`, `python --version` works), so
+  `doctor` needs no line for it. Only an administrator's `requirements.toml` can still
+  forbid `unelevated`; OpenChef does not handle that case until one is seen.

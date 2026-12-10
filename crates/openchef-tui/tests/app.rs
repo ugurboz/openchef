@@ -2719,6 +2719,32 @@ fn the_sandbox_box_fits_80_columns() {
     }
 }
 
+/// #152, D-067: the `/settings` box fits an 80-column terminal: no value is cut, and a
+/// wide one shows the labels whole.
+#[test]
+fn the_settings_box_fits_80_columns() {
+    let mut app = connected();
+    typed(&mut app, "/settings");
+    app.update(Msg::Config(Box::new(office_config())));
+    let s = screen(&app, 80, 24);
+    for want in [
+        "Chef's reserve ",
+        "set in /model (enter)",
+        "by itself",
+        "normal mode ",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+    assert!(!s.contains("kept for Chef"), "{s}");
+    let s = screen(&app, 140, 24);
+    for want in [
+        "Chef's reserve — the share of Chef's CLI quota kept for Chef",
+        "normal mode — change with /sandbox",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+}
+
 /// R7.C4: `/decisions` shows what Chef did to the opened task and why, from the top;
 /// again, or `ctrl+o`, goes back to its events.
 #[test]

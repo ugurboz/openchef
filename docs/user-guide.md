@@ -192,7 +192,12 @@ AppContainer on Windows): the agents and every verification command can write on
 the task's worktree and cannot read your private files (`~/.ssh`, `~/.aws`, browser
 profiles, other repositories). The network stays open. Say "no sandbox" to Chef, use
 `/away nosandbox`, or run `openchef away on --no-sandbox` to keep new tasks on the host.
-Tasks that were already running keep how they started.
+A task that was already running on the host moves into the sandbox the first time
+it does something risky (the request itself still waits for you), and Chef may move
+one there when its work turns risky. The move is one way, its session goes on with
+its work, and it never happens when you said "no sandbox". While you are away, a task
+on the host that runs in `bypassPermissions` works in `acceptEdits` instead, so its
+requests meet the rules below.
 
 ### What OpenChef decides while you are away
 
