@@ -84,16 +84,25 @@ chef › I started planning the shipping change as task 7yerregphb. No work will
        4.99 shipping is added after the discount. Tell me if you want it the other way.
 ```
 
-The plan then opens in a box: `1` approves, `2` rejects, `3` opens it in your editor,
-`esc` keeps it for later (`/approvals` brings it back).
+The plan then opens in a box. `↑↓` move `❯` and `enter` chooses; `1` `2` `3` are
+shortcuts. `1` starts the work, `2` opens the plan in your editor, and `3` opens a field
+under it: what you type goes to Chef, which changes the plan or answers (an empty field
+and `enter` go back to the choices). A long plan scrolls with `pgup` `pgdn`. `esc` keeps
+it for later (`/plan` brings it back). To drop the plan, tell Chef ("cancel it") or run
+`openchef plan reject`.
 
 ```text
-┌ plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later ──────────────┐
+┌ plan · 7yerregphb — ↑↓ enter · esc later ──────────────────────────────────┐
 │ Add shipping to the cart (cart.py): orders with a subtotal of 50 or mor…   │
 │                                                                            │
 │ 1. Add shipping charge to total() with tests  [high]                       │
 │    files   cart.py, tests/test_cart.py                                     │
 │    verify  python3 -m unittest discover -s tests -t . -v                   │
+│                                                                            │
+│ Would you like to proceed?                                                 │
+│ ❯ 1. Yes, start the work                                                   │
+│   2. Edit the plan in your editor                                          │
+│   3. No, tell Chef what to change                                          │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
