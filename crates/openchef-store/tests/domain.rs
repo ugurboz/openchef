@@ -76,6 +76,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         backend: Backend::Local,
         importance: Importance::Normal,
         plan_approved_by_user: false,
+        conversation: None,
         verify: None,
         agent_pin: None,
         unattended: false,
@@ -184,6 +185,7 @@ async fn create_and_read_task() {
     let db = open_domain().await;
     let (mut task, steps) = new_run_task();
     task.agent_pin = Some("opus".to_owned());
+    task.conversation = Some(7);
     let (created, _) = db.create_task(task, steps).await.unwrap();
     assert_ne!(created.created_at, OffsetDateTime::UNIX_EPOCH);
     assert_eq!(created.created_at, created.updated_at);
@@ -1284,7 +1286,8 @@ async fn delete_task_cascades() {
 async fn queue(db: &Store, task: &TaskId, kind: ApprovalKind) -> openchef_core::Approval {
     let question = kind == ApprovalKind::Question;
     db.create_approval(NewApproval {
-        task_id: task.clone(),
+        task_id: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind,
         tool: (!question).then(|| "Bash".to_owned()),
@@ -1401,7 +1404,8 @@ async fn approval_needs_active_task() {
     .unwrap();
     let r = db
         .create_approval(NewApproval {
-            task_id: t.id.clone(),
+            task_id: Some(t.id.clone()),
+            conversation: None,
             agent: "opus".into(),
             kind: ApprovalKind::Command,
             tool: None,
@@ -1418,7 +1422,8 @@ async fn approval_needs_active_task() {
     );
     let empty = db
         .create_approval(NewApproval {
-            task_id: t.id.clone(),
+            task_id: Some(t.id.clone()),
+            conversation: None,
             agent: String::new(),
             kind: ApprovalKind::Command,
             tool: None,

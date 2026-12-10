@@ -360,7 +360,8 @@ impl PolicyApprover {
         })
         .ok();
         AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: req.kind.into(),
             tool: Some(req.tool.clone()).filter(|t| !t.is_empty()),
@@ -496,7 +497,7 @@ pub(crate) fn log_unrecorded(e: &ServiceError) {
 }
 
 /// The decision the user's answer stands for.
-fn decision(got: &Approval) -> Decision {
+pub(crate) fn decision(got: &Approval) -> Decision {
     let answer = got.answer.as_deref().unwrap_or_default();
     match got.status {
         ApprovalStatus::Allowed => Decision::allow(),
@@ -519,7 +520,10 @@ fn decision(got: &Approval) -> Decision {
 
 /// A failed ask: an error while the agent stopped waiting or the daemon stops (the
 /// adapter then denies), otherwise a denial the agent can read and work around.
-fn ask_failed(e: &ServiceError, cancel: &CancellationToken) -> Result<Decision, ApproverError> {
+pub(crate) fn ask_failed(
+    e: &ServiceError,
+    cancel: &CancellationToken,
+) -> Result<Decision, ApproverError> {
     let stopped = match e {
         ServiceError::Withdrawn(_) | ServiceError::Stopping => true,
         ServiceError::Invalid(_)
@@ -577,7 +581,8 @@ impl Approver for PolicyApprover {
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<String, ApproverError>> {
         let req = AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: ApprovalKind::Question,
             tool: None,
@@ -622,7 +627,7 @@ impl Approver for PolicyApprover {
 
 /// What the evaluator decides on. Tool names follow Claude Code (every adapter
 /// normalizes to them); a request without one is judged by its kind.
-fn permission_request(req: &ApprovalRequest) -> Request {
+pub(crate) fn permission_request(req: &ApprovalRequest) -> Request {
     let tool = match (req.tool.as_str(), req.kind) {
         ("", RequestKind::Command) => "Bash",
         ("", RequestKind::FileChange) => "Edit",
@@ -647,7 +652,7 @@ fn permission_request(req: &ApprovalRequest) -> Request {
 
 /// What the user decides on: the whole command, the paths, or the tool's input. It
 /// is never shortened.
-fn summary(req: &ApprovalRequest) -> String {
+pub(crate) fn summary(req: &ApprovalRequest) -> String {
     if let Some(c) = req.command.as_deref().filter(|c| !c.is_empty()) {
         return c.to_owned();
     }
@@ -667,7 +672,7 @@ fn summary(req: &ApprovalRequest) -> String {
 const NO_DETAILS: &str = "(no details given)";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -690,7 +695,7 @@ mod tests {
 
     /// Answers every request with its status and answer and records what it was asked.
     #[derive(Default)]
-    struct FakeQueue {
+    pub(crate) struct FakeQueue {
         status: Option<ApprovalStatus>,
         answer: Option<String>,
         fail: Option<fn() -> ServiceError>,
@@ -700,7 +705,7 @@ mod tests {
     }
 
     impl FakeQueue {
-        fn with(status: ApprovalStatus, answer: Option<&str>) -> Arc<Self> {
+        pub(crate) fn with(status: ApprovalStatus, answer: Option<&str>) -> Arc<Self> {
             Arc::new(Self {
                 status: Some(status),
                 answer: answer.map(str::to_owned),
@@ -708,7 +713,7 @@ mod tests {
             })
         }
 
-        fn asked(&self) -> Vec<AskRequest> {
+        pub(crate) fn asked(&self) -> Vec<AskRequest> {
             self.asked.lock().unwrap_or_else(|e| panic!("{e}")).clone()
         }
 
@@ -750,6 +755,7 @@ mod tests {
                 None => Ok(Approval {
                     id: 1,
                     task_id: req.task.clone(),
+                    conversation: req.conversation,
                     agent: req.agent.clone(),
                     kind: req.kind,
                     status: self.status.unwrap_or(ApprovalStatus::Pending),
@@ -783,6 +789,7 @@ mod tests {
                 None => Ok(Approval {
                     id: 2,
                     task_id: req.task.clone(),
+                    conversation: req.conversation,
                     agent: req.agent.clone(),
                     kind: req.kind,
                     status: decision.status,
@@ -1349,7 +1356,8 @@ mod tests {
     fn approval(kind: ApprovalKind, status: ApprovalStatus, summary: &str) -> Approval {
         Approval {
             id: 7,
-            task_id: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
+            task_id: Some(TaskId::generate().unwrap_or_else(|e| panic!("{e}"))),
+            conversation: None,
             agent: "opus".into(),
             kind,
             status,

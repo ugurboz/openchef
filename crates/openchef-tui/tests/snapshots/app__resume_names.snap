@@ -1,0 +1,20 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: s
+---
+ ◉ OpenChef · repo                                                              ● 1 task · 0 agents
+       ┌ /resume — conversations of this folder ───────────────────────────────────────────┐
+       │                                                                                   │
+       │  › Cart discount codes                                 2h ago                     │
+       │    fix the flaky login test                            yesterday                  │
+       │    tidy the docs                                       4 days ago   /work/other   │ting
+       │                                                                                   │ished
+What sh│    ↑↓ choose · enter open · esc close                                             │
+       └───────────────────────────────────────────────────────────────────────────────────┘
+           › add a refund when a booking is cancelled           │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › talk to Chef, or / for commands
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+ ◉ Chef — · grid · 0 agents

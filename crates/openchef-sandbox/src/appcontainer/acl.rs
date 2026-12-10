@@ -12,14 +12,18 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-    INHERIT_ONLY_ACE, INHERITED_ACE, NO_INHERITANCE, PSECURITY_DESCRIPTOR,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT, WinBuiltinAnyPackageSid,
+    GetSecurityDescriptorControl, INHERIT_ONLY_ACE, INHERITED_ACE, InitializeSecurityDescriptor,
+    NO_INHERITANCE, PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
+    SECURITY_DESCRIPTOR, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetFileSecurityW,
+    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, WinBuiltinAnyPackageSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES,
 };
-use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+};
 
 use super::sid::Sid;
 
@@ -30,6 +34,9 @@ pub(crate) enum Access {
     Read,
     /// Read, write, create, delete and execute ("modify" without changing the ACL).
     Write,
+    /// Read attributes, on that directory alone: what PowerShell needs on each ancestor
+    /// of its location (D-087). It reveals no names.
+    Attributes,
 }
 
 impl Access {
@@ -37,6 +44,16 @@ impl Access {
         match self {
             Self::Read => FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
             Self::Write => FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
+            Self::Attributes => FILE_READ_ATTRIBUTES,
+        }
+    }
+
+    /// Whether the ACE is inherited by everything below a directory. An attributes ACE
+    /// is not, so setting it need not walk the tree below (a profile holds a lot).
+    const fn inherits(self) -> bool {
+        match self {
+            Self::Read | Self::Write => true,
+            Self::Attributes => false,
         }
     }
 }
@@ -131,14 +148,20 @@ pub(crate) fn has_grant(path: &Path, sid: &Sid, access: Access) -> io::Result<bo
     }))
 }
 
-/// Applies one explicit-access entry to `path`; `SetNamedSecurityInfoW` propagates the
-/// result to the inherited ACEs of everything below a directory.
-fn apply(path: &Path, sid: &Sid, mask: u32, mode: i32) -> io::Result<()> {
+/// Applies one explicit-access entry for `access` to `path`. An inherited grant goes
+/// through `SetNamedSecurityInfoW`, which propagates it to everything below a directory;
+/// an attributes grant is set on `path` alone, which leaves the tree below untouched.
+fn apply(path: &Path, sid: &Sid, access: Access, mode: i32) -> io::Result<()> {
     let dacl = Dacl::of(path)?;
+    let inherit = access.inherits() && path.is_dir();
     let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: mask,
+        grfAccessPermissions: if mode == GRANT_ACCESS {
+            access.mask()
+        } else {
+            0
+        },
         grfAccessMode: mode,
-        grfInheritance: if path.is_dir() {
+        grfInheritance: if inherit {
             SUB_CONTAINERS_AND_OBJECTS_INHERIT
         } else {
             NO_INHERITANCE
@@ -157,8 +180,19 @@ fn apply(path: &Path, sid: &Sid, mask: u32, mode: i32) -> io::Result<()> {
     if rc != 0 {
         return Err(win32(rc));
     }
-    // SAFETY: the path is NUL-terminated and `new` is a valid ACL; owner, group and
-    // SACL stay as they are.
+    let set = if access.inherits() {
+        set_propagated(path, new)
+    } else {
+        set_here(path, &dacl, new)
+    };
+    // SAFETY: allocated by SetEntriesInAclW, freed once.
+    let _freed = unsafe { LocalFree(new as HLOCAL) };
+    set
+}
+
+/// Sets `acl` as `path`'s DACL and propagates it below; owner, group and SACL stay.
+fn set_propagated(path: &Path, acl: *mut ACL) -> io::Result<()> {
+    // SAFETY: the path is NUL-terminated and `acl` is a valid ACL.
     let rc = unsafe {
         SetNamedSecurityInfoW(
             wide(path).as_ptr(),
@@ -166,36 +200,60 @@ fn apply(path: &Path, sid: &Sid, mask: u32, mode: i32) -> io::Result<()> {
             DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            new,
+            acl,
             std::ptr::null(),
         )
     };
-    // SAFETY: allocated by SetEntriesInAclW, freed once.
-    let _freed = unsafe { LocalFree(new as HLOCAL) };
     if rc != 0 {
         return Err(win32(rc));
     }
     Ok(())
 }
 
-/// Grants `sid` `access` on `path` (inherited by everything below a directory), unless
-/// the ACE is already there.
+/// Sets `acl` as `path`'s DACL on `path` alone, keeping the old DACL's protected and
+/// auto-inherited flags (`old`): `SetFileSecurityW` does not propagate.
+fn set_here(path: &Path, old: &Dacl, acl: *mut ACL) -> io::Result<()> {
+    const KEPT: u16 = SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED;
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    // SAFETY: zeroed is a valid bit pattern for this plain C struct; it is initialized
+    // below before use.
+    let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let psd: PSECURITY_DESCRIPTOR = (&raw mut sd).cast();
+    // SAFETY: `old.sd` is a valid descriptor; `psd` points to a writable descriptor that
+    // outlives every call; `acl` is a valid ACL that outlives `sd`'s use.
+    let ok = unsafe {
+        GetSecurityDescriptorControl(old.sd, &raw mut control, &raw mut revision) != 0
+            && InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorDacl(psd, 1, acl, 0) != 0
+            && SetSecurityDescriptorControl(psd, KEPT, control & KEPT) != 0
+            && SetFileSecurityW(wide(path).as_ptr(), DACL_SECURITY_INFORMATION, psd) != 0
+    };
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Grants `sid` `access` on `path` (inherited by everything below a directory, except an
+/// attributes grant), unless the ACE is already there.
 pub(crate) fn grant(path: &Path, sid: &Sid, access: Access) -> io::Result<()> {
     if has_grant(path, sid, access)? {
         return Ok(());
     }
-    apply(path, sid, access.mask(), GRANT_ACCESS)
+    apply(path, sid, access, GRANT_ACCESS)
 }
 
-/// Removes every explicit ACE for `sid` from `path` (and the ACEs inherited from it).
-pub(crate) fn revoke(path: &Path, sid: &Sid) -> io::Result<()> {
+/// Removes every explicit ACE for `sid`, granted with `access`, from `path` (and the ACEs
+/// inherited from it).
+pub(crate) fn revoke(path: &Path, sid: &Sid, access: Access) -> io::Result<()> {
     let present = Dacl::of(path)?.allowed().into_iter().any(|(s, _, flags)| {
         s.is_some_and(|s| same(s, sid)) && u32::from(flags) & INHERITED_ACE == 0
     });
     if !present {
         return Ok(());
     }
-    apply(path, sid, 0, REVOKE_ACCESS)
+    apply(path, sid, access, REVOKE_ACCESS)
 }
 
 /// Whether `path` lets `cap` (or every `AppContainer`) read its attributes: an allow ACE

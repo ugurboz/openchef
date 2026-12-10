@@ -99,13 +99,6 @@ pub enum Msg {
     },
     /// A daemon call failed; the message is for the user.
     Failed(String),
-    /// The projects a request named (D-053), best first; empty runs it where it is.
-    Projects {
-        /// The request.
-        request: crate::input::Command,
-        /// The projects' folders.
-        dirs: Vec<String>,
-    },
     /// A task action finished; what to tell the user.
     Acted(String),
     /// The pools' quota, for `/quota`.
@@ -127,17 +120,6 @@ pub enum Msg {
         /// The edited JSON, or the error.
         result: Result<String, String>,
     },
-}
-
-/// A request that named another folder: `enter` runs it there, `esc` here (D-049).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Offer {
-    /// The folders the request named, best first.
-    pub dirs: Vec<String>,
-    /// The one `enter` moves to.
-    pub at: usize,
-    /// The request, as parsed.
-    pub request: crate::input::Command,
 }
 
 /// A daemon call to make.
@@ -228,20 +210,14 @@ pub enum Cmd {
     Away,
     /// Set the away switch.
     SetAway(openchef_api::AwayWire),
+    /// Choose the runtime Chef runs on from its next turn (`chef/set`); `None` gives
+    /// the choice back to the router.
+    SetChef(Option<String>),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
     /// Keep a submitted line in the history file (handled by the session).
     Remember(String),
-    /// Look for the projects a request names before running it (D-053).
-    FindProject {
-        /// The request.
-        request: crate::input::Command,
-        /// Its text.
-        text: String,
-        /// The folder it would run in.
-        cwd: String,
-    },
     /// Find out what kind of folder this is (it runs git; handled by the session off
     /// the input loop, #105).
     FolderKind(String),
@@ -336,8 +312,12 @@ pub enum Modal {
         id: String,
         /// The plan, once read.
         plan: Option<Box<PlanResult>>,
-        /// Lines scrolled down.
+        /// Lines of the plan scrolled down (pgup pgdn).
         scroll: usize,
+        /// The highlighted choice: approve, edit, or tell Chef (#421).
+        choice: usize,
+        /// What the user tells Chef, typed with the third choice highlighted.
+        note: crate::input::Line,
     },
 }
 
@@ -422,6 +402,8 @@ pub struct App {
     pub dismissed: BTreeSet<i64>,
     /// Tasks whose plan box the user dismissed.
     pub dismissed_plans: BTreeSet<String>,
+    /// The plan whose note just went to Chef (#421): Chef's answer opens its box again.
+    pub plan_told: Option<String>,
     /// What kind of folder requests run in (D-049), for the empty screen.
     pub cwd_kind: Option<String>,
     /// Where submitted lines are kept across sessions; `None` keeps them in memory.
@@ -430,8 +412,6 @@ pub struct App {
     pub options: Options,
     /// The directory new tasks run on (the TUI's working directory, or `/cd`).
     pub cwd: String,
-    /// A request waiting for the user to say where it runs (D-049).
-    pub offer: Option<Offer>,
     /// A box over the panes.
     pub popup: Option<Popup>,
     /// The requests waiting for the user.
@@ -484,6 +464,11 @@ pub struct App {
     /// The furthest that box scrolls, as last drawn: the key handler does not know the
     /// width the request wraps at.
     pub request_scroll_max: std::cell::Cell<usize>,
+    /// The plan box's furthest scroll and the rows it gives the plan, as last drawn.
+    pub plan_scroll: std::cell::Cell<(usize, usize)>,
+    /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
+    /// (#393).
+    pub request_page: std::cell::Cell<usize>,
     /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
     pub default_permissions: String,
     /// The custom status line command (`[tui.statusline] command`).
@@ -542,11 +527,11 @@ impl Default for App {
             modal_opened: None,
             dismissed: BTreeSet::new(),
             dismissed_plans: BTreeSet::new(),
+            plan_told: None,
             cwd_kind: None,
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
-            offer: None,
             popup: None,
             approvals: Vec::new(),
             modal: None,
@@ -572,6 +557,8 @@ impl Default for App {
             chef_popup: false,
             request_scroll: (0, 0),
             request_scroll_max: std::cell::Cell::new(0),
+            plan_scroll: std::cell::Cell::new((0, 1)),
+            request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
             status_extra: Vec::new(),
@@ -742,7 +729,6 @@ impl App {
                 self.notice = Some(why);
                 Vec::new()
             }
-            Msg::Projects { request, dirs } => self.projects_found(request, dirs),
             Msg::Acted(text) => {
                 self.notice = Some(text);
                 self.refresh()

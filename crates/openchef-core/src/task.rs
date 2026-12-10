@@ -31,6 +31,8 @@ pub struct Task {
     /// The user approved the plan themselves, its verification commands on screen
     /// (#309); a plan approved by Chef or `--yes` was not seen.
     pub plan_approved_by_user: bool,
+    /// The conversation Chef started it from; a note on its plan goes there (#446).
+    pub conversation: Option<i64>,
     /// The absolute path of the user's repository, or of the folder a non-git task
     /// works in.
     pub repo_root: PathBuf,

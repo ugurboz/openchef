@@ -903,7 +903,8 @@ async fn running_task(e: &Env, s: &Service) -> TaskId {
 
 fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str) -> AskRequest {
     AskRequest {
-        task: task.clone(),
+        task: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind,
         tool: tool.map(str::to_owned),
@@ -1056,6 +1057,63 @@ async fn chef_off_hands_its_requests_to_the_user_at_once() {
     assert!(!now[0].chef, "the user's now");
     s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
     assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
+}
+
+/// D-089: Chef's own request belongs to a conversation: the user is told, decides it
+/// as a task's, and no task's event log hears of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chefs_own_request_waits_for_the_user_on_its_conversation() {
+    let e = env().await;
+    let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = {
+        let notes = Arc::clone(&notes);
+        e.service_deps(move |d| {
+            d.notify = Some(Arc::new(move |_: &str, body: &str| {
+                notes.lock().unwrap().push(body.to_owned());
+            }));
+        })
+    };
+    let (conv, _) = s.user_said(&e.repo, None, "publish it").await.unwrap();
+    let req = AskRequest {
+        task: None,
+        conversation: Some(conv.id),
+        agent: "Chef".into(),
+        kind: ApprovalKind::Command,
+        tool: Some("Bash".into()),
+        summary: "cargo publish".into(),
+        options: Vec::new(),
+        raw: None,
+        chef: false,
+    };
+    let res = ask(&s, req, CancellationToken::new());
+    let mut pending = Vec::new();
+    wait_for(async || {
+        pending = s
+            .approvals(ApprovalFilter {
+                pending: true,
+                ..ApprovalFilter::default()
+            })
+            .await
+            .unwrap();
+        pending.len() == 1
+    })
+    .await;
+    let p = pending.remove(0);
+    assert_eq!((p.task_id.clone(), p.conversation), (None, Some(conv.id)));
+    // The user is told (no task to watch); deciding first would settle it before.
+    wait_for(async || {
+        notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("cargo publish"))
+    })
+    .await;
+    s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
+    let got = asked(res).await;
+    assert_eq!(got.status, ApprovalStatus::Allowed);
+    assert_eq!(got.decided_by, Some(DecidedBy::User));
     stop(&s).await;
 }
 
@@ -3963,7 +4021,8 @@ impl Approver for Deferring {
             return Box::pin(async { Ok(Decision::allow()) });
         }
         let ask = AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: req.kind.into(),
             tool: Some(req.tool),

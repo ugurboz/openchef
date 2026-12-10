@@ -55,7 +55,7 @@ pub(crate) fn list(
         for a in &list {
             rows.push(vec![
                 a.id.to_string(),
-                a.task_id.to_string(),
+                a.on(),
                 a.agent.clone(),
                 a.status.to_string(),
                 since(a.created_at, now),
@@ -89,7 +89,9 @@ pub(crate) fn deferred(
                 &a,
                 &format!(
                     "request {} approved; task {} finishes it (openchef logs -f {})",
-                    a.id, a.task_id, a.task_id
+                    a.id,
+                    a.on(),
+                    a.on()
                 ),
             )?;
             Ok(exit::OK)
@@ -142,7 +144,7 @@ pub(crate) fn deferred(
         for a in &list {
             rows.push(vec![
                 a.id.to_string(),
-                a.task_id.to_string(),
+                a.on(),
                 a.agent.clone(),
                 since(a.created_at, now),
                 first_line(&what(a), 50),
