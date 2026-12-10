@@ -2484,13 +2484,13 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     app.agent_names = vec!["opus".into(), "gpt".into()];
     assert_eq!(
         app.update(ctrl('s')),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
     assert_eq!(
         typed(&mut app, "/quick"),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(Msg::Settings(Box::new(settings())));
     insta::assert_snapshot!("quick_panel", screen(&app, 120, 30));
@@ -2499,6 +2499,7 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     for label in [
         "Away",
         "Sandbox",
+        "Chef",
         "Agent",
         "Permissions",
         "Mode",
@@ -2529,6 +2530,9 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetSandbox(true)]);
     app.update(Msg::SandboxSet(true));
     assert!(quick_row(&app, "Sandbox").contains("new tasks start in the OS sandbox"));
+
+    // Chef: its own test below.
+    app.update(key(KeyCode::Down));
 
     // Agent: auto, then each agent, both ways.
     app.update(key(KeyCode::Down));
@@ -2614,6 +2618,63 @@ fn the_quick_panel_confirms_leaving_the_sandbox_and_follows_chef() {
         sandbox: false,
     }));
     assert!(quick_row(&app, "Away").contains("‹ off ›"));
+}
+
+/// #383: the Chef row chooses the runtime Chef runs on (`chef/set`): `auto` and the
+/// configured runtimes; the value is the choice, the meaning says what Chef runs on now,
+/// since the move happens at its next turn.
+#[test]
+fn the_quick_panel_chooses_chefs_runtime() {
+    let mut app = connected();
+    typed(&mut app, "/quick");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("❯") && row.contains("‹ auto ›"), "{row}");
+    assert!(
+        row.contains("the router picks Chef's agent · now opus"),
+        "{row}"
+    );
+
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("claude".into()))]
+    );
+    assert!(
+        quick_row(&app, "Chef").contains("‹ claude ›"),
+        "shown at once"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        chosen: Some("codex".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("‹ codex ›"), "{row}");
+    assert!(
+        row.contains("Chef moves to codex at its next turn · now opus"),
+        "{row}"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(None)],
+        "wraps to auto"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Left)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
 }
 
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the

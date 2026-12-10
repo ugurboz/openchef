@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
-    ApprovalListParams, Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
-    QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
+    ApprovalListParams, ChefSetParams, Client, ListParams, MergeResult, NOTIFY_EVENT,
+    NOTIFY_WATCH_ENDED, QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
 };
 use openchef_engine::Event;
 use openchef_runtime::BoxFuture;
@@ -291,6 +291,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
         | Cmd::SetAway(_)
+        | Cmd::SetChef(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
         | Cmd::FindProject { .. }
@@ -569,6 +570,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::SetAway(w) => match client.set_away(w).await {
             Ok(w) => Msg::AwaySet(w),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetChef(runtime) => match client.set_chef(&ChefSetParams { runtime }).await {
+            Ok(c) => Msg::Chef(Box::new(c)),
             Err(e) => failed(&e),
         },
         Cmd::SetSandbox(on) => match set_sandbox(client, on).await {
