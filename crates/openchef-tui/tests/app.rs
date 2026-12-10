@@ -2777,6 +2777,40 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     );
 }
 
+/// #394: while away runs new tasks in the sandbox, the mode line and the quick panel
+/// say so, though `[sandbox] default` is normal; away without the sandbox does not.
+#[test]
+fn away_shows_its_sandbox() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    let mode = |app: &App| {
+        screen(app, 120, 30)
+            .lines()
+            .find(|l| l.contains("(shift+tab)"))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: true,
+    }));
+    assert!(mode(&app).contains("▣ sandbox (away)"), "{}", mode(&app));
+    typed(&mut app, "/quick");
+    let row = quick_row(&app, "Sandbox");
+    assert!(row.contains("‹ on (away) ›"), "{row}");
+    assert!(row.contains("while you are away"), "{row}");
+    app.update(key(KeyCode::Esc));
+
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: false,
+    }));
+    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    typed(&mut app, "/quick");
+    assert!(quick_row(&app, "Sandbox").contains("‹ off ›"));
+}
+
 /// #383: turning the sandbox off from the panel keeps the D-067 confirmation, away or
 /// not; a change Chef made while the panel is open shows up with the next reads.
 #[test]
