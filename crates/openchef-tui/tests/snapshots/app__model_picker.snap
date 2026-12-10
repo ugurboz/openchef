@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · /work/repo                                                                            ● 1 task · 0 agents
+ ◉ OpenChef · repo                                                                                  ● 1 task · 0 agents
                                                                                     │ Quota
              ┌ /model — model and effort per profile and CLI ────────────────────────────────────────────┐
              │                                                                                           │

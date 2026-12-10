@@ -24,9 +24,28 @@ pub struct Chat {
     /// Reopened by `--continue` or `/resume`: its history brings back the user's
     /// choices there. A reconnect's history does not, so a choice made since stays.
     pub restore: bool,
+    /// Its project's short name, for the header (#422).
+    pub project: String,
+    /// The name Chef gave it; `title` stands in until then.
+    pub name: Option<String>,
+    /// The start of its first message.
+    pub title: String,
 }
 
 impl Chat {
+    /// What the header shows of `c`.
+    fn about(&mut self, c: &ConversationWire) {
+        self.project.clone_from(&c.project);
+        self.name.clone_from(&c.name);
+        self.title.clone_from(&c.title);
+    }
+
+    /// The conversation's name, or its title until Chef names it; empty before one.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.title)
+    }
+
     /// Adds `m` unless it is there already (the sender's copy and the watch's).
     fn add(&mut self, m: MessageWire) {
         if self.messages.iter().all(|old| old.id != m.id) {
@@ -66,6 +85,7 @@ impl App {
             };
             cmds.push(Cmd::ChatWatch(id));
         }
+        self.chat.about(&sent.conversation);
         self.chat.add(sent.message);
         cmds
     }
@@ -74,6 +94,7 @@ impl App {
     pub(crate) fn chat_history(&mut self, c: ChatWire) -> Vec<Cmd> {
         // Another conversation's history is stale: the user moved on meanwhile.
         if self.chat.id == Some(c.conversation.id) {
+            self.chat.about(&c.conversation);
             if std::mem::take(&mut self.chat.restore) {
                 self.restore_choices(c.conversation.choices);
             }
@@ -95,6 +116,10 @@ impl App {
             self.plan_told = None;
         }
         if self.chat.id == Some(m.conversation) {
+            // Chef named or renamed it: the header follows at once.
+            if m.name.is_some() {
+                self.chat.name.clone_from(&m.name);
+            }
             self.chat.add(m);
         }
         Vec::new()
@@ -214,39 +239,63 @@ fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
 }
 
-/// `/resume`'s picker: one conversation per line, the last spoken in first.
+/// `/resume`'s picker: one conversation per line, the last spoken in first: its name
+/// (or title), how long ago it was spoken in, and its folder when it is not `cwd`'s
+/// (#422).
 #[must_use]
 pub fn resume_lines(
     list: &[ConversationWire],
     at: usize,
+    now: Option<time::OffsetDateTime>,
     offset: time::UtcOffset,
+    cwd: &str,
 ) -> Vec<Line<'static>> {
     let mut out = vec![Line::raw("")];
     for (i, c) in list.iter().enumerate() {
-        let when = local_minute(&c.updated_at, offset);
-        let title = crate::transcript::first_line(&c.title, 60);
-        out.push(if i == at {
-            Line::from(vec![
-                Span::styled(" › ", Style::new().fg(crate::view::ACCENT)),
-                Span::styled(
-                    format!("{title:<60}"),
-                    Style::new()
-                        .fg(crate::view::ACCENT)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("  {when}"), dim()),
-            ])
+        let when = ago(&c.updated_at, now).unwrap_or_else(|| local_minute(&c.updated_at, offset));
+        let label = crate::transcript::first_line(c.name.as_deref().unwrap_or(&c.title), 50);
+        let elsewhere = !std::path::Path::new(cwd).starts_with(&c.folder);
+        let folder = if elsewhere {
+            format!("  {}", c.folder)
         } else {
-            Line::from(vec![
-                Span::raw("   "),
-                Span::raw(format!("{title:<60}")),
-                Span::styled(format!("  {when}"), dim()),
-            ])
-        });
+            String::new()
+        };
+        let (mark, style) = if i == at {
+            (
+                Span::styled(" › ", Style::new().fg(crate::view::ACCENT)),
+                Style::new()
+                    .fg(crate::view::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            (Span::raw("   "), Style::new())
+        };
+        out.push(Line::from(vec![
+            mark,
+            Span::styled(format!("{label:<50}"), style),
+            Span::styled(format!("  {when:<11}{folder}"), dim()),
+        ]));
     }
     out.push(Line::raw(""));
     out.push(Line::styled("   ↑↓ choose · enter open · esc close", dim()));
     out
+}
+
+/// `just now`, `12m ago`, `2h ago`, `yesterday`, `4 days ago`; `None` without a clock
+/// or for a time that does not parse.
+fn ago(rfc3339: &str, now: Option<time::OffsetDateTime>) -> Option<String> {
+    let then = time::OffsetDateTime::parse(rfc3339, &time::format_description::well_known::Rfc3339)
+        .ok()?;
+    let gone = now? - then;
+    Some(
+        match (gone.whole_minutes(), gone.whole_hours(), gone.whole_days()) {
+            (m, _, _) if m < 1 => "just now".to_owned(),
+            (m, 0, _) => format!("{m}m ago"),
+            (_, h, 0) => format!("{h}h ago"),
+            (_, _, 1) => "yesterday".to_owned(),
+            (_, _, d) => format!("{d} days ago"),
+        },
+    )
 }
 
 /// An RFC 3339 time as `YYYY-MM-DD HH:MM` on the local clock, as the event lines show

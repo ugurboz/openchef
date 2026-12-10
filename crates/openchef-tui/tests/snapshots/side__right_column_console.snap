@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/side.rs
 expression: "screen(&app, 140, 34)"
 ---
- ◙ OpenChef · /work/repo                                                                                               ● 2 tasks · 2 agents
+ ◙ OpenChef · repo                                                                                                     ● 2 tasks · 2 agents
                                                                                                         │ Quota
                                                                                                         │ claude  5h ███████░░░  68% → 1h42m
                                                                                                         │         7d ████░░░░░░  41% → 3d

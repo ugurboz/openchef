@@ -189,12 +189,7 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     };
     let right_len = right.chars().count() + away.chars().count();
     let room = usize::from(area.width).saturating_sub(name.chars().count() + right_len + 6);
-    let dir = short_dir(&app.cwd);
-    let place = if dir.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", first_line(&dir, room))
-    };
+    let place = header_place(app, room);
     let pad = usize::from(area.width)
         .saturating_sub(name.chars().count() + place.chars().count() + right_len + 2);
     f.render_widget(
@@ -218,6 +213,28 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
 }
 
 /// The working directory with the home directory as `~`.
+/// ` · <project> · <conversation>` in `room` characters (#422): the conversation's
+/// name is cut first, then the project's.
+fn header_place(app: &App, room: usize) -> String {
+    let project = if app.chat.project.is_empty() {
+        std::path::Path::new(&app.cwd)
+            .file_name()
+            .map_or_else(|| app.cwd.clone(), |n| n.to_string_lossy().into_owned())
+    } else {
+        app.chat.project.clone()
+    };
+    if project.is_empty() {
+        return String::new();
+    }
+    let project = first_line(&project, room.saturating_sub(3));
+    let left = room.saturating_sub(project.chars().count() + 6);
+    let label = app.chat.label();
+    if label.is_empty() || left < 4 {
+        return format!(" · {project}");
+    }
+    format!(" · {project} · {}", first_line(label, left))
+}
+
 fn short_dir(cwd: &str) -> String {
     // `home_dir`, as `folders.rs`: Windows usually sets no `HOME`.
     short_dir_in(cwd, std::env::home_dir().as_deref())
@@ -861,7 +878,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
-            crate::chat::resume_lines(list, *at, app.local_offset),
+            crate::chat::resume_lines(list, *at, app.now, app.local_offset, &app.cwd),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),

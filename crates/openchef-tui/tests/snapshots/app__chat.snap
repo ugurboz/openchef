@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
- ◉ OpenChef · /work/repo                                                        ● 1 task · 0 agents
+ ◉ OpenChef · repo · add a dark mode                                            ● 1 task · 0 agents
                                                                 │ Quota
                                                                 │ reading…
                                                                 │
