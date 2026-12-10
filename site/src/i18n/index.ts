@@ -2,6 +2,8 @@
 // English is the source; a language is READY once its file exists and passes tests/i18n.test.ts.
 import en from './en.json' with { type: 'json' };
 import tr from './tr.json' with { type: 'json' };
+import zhCn from './zh-cn.json' with { type: 'json' };
+import es from './es.json' with { type: 'json' };
 
 export type Lang = 'en' | 'tr' | 'zh-cn' | 'es';
 
@@ -15,7 +17,7 @@ export const LANGS: readonly { lang: Lang; label: string; path: string }[] = [
   { lang: 'es', label: 'Español', path: 'es/' },
 ];
 
-const FILES: Partial<Record<Lang, Strings>> = { en, tr };
+const FILES: Partial<Record<Lang, Strings>> = { en, tr, 'zh-cn': zhCn, es };
 
 /** Languages whose landing page is built. */
 export const READY: readonly Lang[] = LANGS.map((l) => l.lang).filter((l) => l in FILES);
