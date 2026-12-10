@@ -90,6 +90,11 @@ waits for a person once a plan is approved. Each request falls in one class:
 | File edits outside the workspace; `git push` and other history changes | **Refused**: the invariants, away or not |
 | Asks you a question | Answered at once with "assume the most reasonable option and say which" |
 
+A task on the host that makes a deferred request moves into the OS sandbox, unless
+you said "no sandbox", and Chef may move one there itself (`sandbox_task`); neither can
+move a task out (D-085). A host task's session never runs in `bypassPermissions` while
+you are away: it runs in `acceptEdits`, so its requests reach these classes.
+
 When you come back, `openchef report <task>` lists what was allowed, deferred and
 assumed. `openchef deferred approve <id>` lets the agent that asked do the deferred
 part then (D-052). The [user guide](user-guide.md#away-let-the-work-finish-while-you-are-gone)
@@ -105,8 +110,9 @@ that machine is your responsibility.
 
 ## Verification commands
 
-A pipeline checks each step with a shell command that the planner, an agent, wrote.
-Before such a command runs, OpenChef checks it as it checks an agent's command (#206):
+Every check comes from an agent: the planner writes a plan step's command, and Chef
+passes the command of a single-step task (#400). Before such a command runs, OpenChef
+checks it as it checks an agent's command (#206, D-082):
 
 - The invariants and your deny rules refuse it; an `allow` rule of yours or a
   read-only command lets it run.
@@ -114,8 +120,12 @@ Before such a command runs, OpenChef checks it as it checks an agent's command (
   linters) runs; a critical one (network, installs, anything OpenChef cannot parse)
   does not run, and the task waits for you in `needs_attention`. With
   `i_take_full_responsibility` it runs.
-- OpenChef cannot yet ask you to approve such a command; run it yourself if you trust
-  it. The `--verify` command of a `run` task is yours and runs as given.
+- The one exception is a plan you approved yourself in the plan box, which showed you
+  each step's command (#309): those run as shown. The step's agent may also run
+  exactly that command without asking you again (#398); a longer or chained command
+  is asked as usual.
+- OpenChef cannot yet ask you to approve a refused command; run it yourself if you
+  trust it.
 
 ## Chef reads text that agents wrote
 

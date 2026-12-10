@@ -464,6 +464,26 @@ impl Store {
         .await
     }
 
+    /// Moves a task that runs on the host into the OS sandbox (D-085). One way: nothing
+    /// moves a task out of the sandbox. `false` when it already was there or is
+    /// finished.
+    pub async fn sandbox_task(&self, id: &TaskId) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                &format!(
+                    "UPDATE tasks SET backend = 'sandbox', updated_at = ?1 \
+                     WHERE id = ?2 AND backend = 'local' AND status NOT IN {}",
+                    terminal_sql()
+                ),
+                params![now, id.as_str()],
+            )
+        })
+        .await
+    }
+
     /// A task's steps in order.
     pub async fn steps(&self, id: &TaskId) -> Result<Vec<Step>, Error> {
         let id = id.clone();

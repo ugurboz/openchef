@@ -521,7 +521,7 @@ impl Service {
                 return Err(Error::Invalid(format!("task {id} is already {}", t.status)));
             }
             if let Some(r) = self.inner.store.queued_resume(id).await? {
-                match self.cancel_deferred(&t, &r).await {
+                match self.cancel_deferred(&t, &r, reason).await {
                     Err(Error::Store(e)) if e.is_conflict() => continue, // the engine moved it
                     // The turn ended first; cancelling now would cancel the whole task.
                     Err(Error::Store(e)) if e.is_not_found() => {
@@ -567,8 +567,14 @@ impl Service {
     }
 
     /// Stops a task's deferred turn: the task returns to its status before the turn,
-    /// the request stays approved, and its turn is not run again.
-    async fn cancel_deferred(&self, t: &Task, r: &openchef_store::Resume) -> Result<Task, Error> {
+    /// the request stays approved, and its turn is not run again. `reason` says who
+    /// cancelled ("cancelled by the user", "cancelled by Chef: …").
+    async fn cancel_deferred(
+        &self,
+        t: &Task,
+        r: &openchef_store::Resume,
+        reason: &str,
+    ) -> Result<Task, Error> {
         let got = self
             .inner
             .store
@@ -581,7 +587,7 @@ impl Service {
             }
             st.running.get(&t.id).inspect(|t| t.cancel()).is_some()
         };
-        let why = format!("deferred request {} cancelled by the user", r.approval.id);
+        let why = format!("deferred request {} {reason}", r.approval.id);
         let mut ev = Event::new(&t.id, self.inner.now(), EventKind::DeferredFinished);
         ev.status = Some("cancelled".to_owned());
         ev.message = Some(why.clone());
@@ -668,6 +674,42 @@ impl Service {
             )));
         }
         Ok(())
+    }
+
+    /// Moves a task that runs on the host into the OS sandbox (D-085), from its running
+    /// sessions on: each running implementer resumes its session confined, and every
+    /// later session and check of the task is confined too. One way: nothing moves a
+    /// task back. `false` when the task already was in the sandbox or is finished.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when this machine cannot sandbox (a sandboxed task is never
+    /// run unconfined), or the store's error.
+    pub async fn sandbox_task(&self, task: &TaskId, reason: &str) -> Result<bool, Error> {
+        let Some(check) = &self.inner.sandbox_check else {
+            return Err(Error::Invalid("this daemon cannot sandbox tasks".into()));
+        };
+        check()
+            .map_err(|why| Error::Invalid(format!("the sandbox is not available here: {why}")))?;
+        if !self.inner.store.sandbox_task(task).await? {
+            return Ok(false);
+        }
+        let attempts = self.inner.store.attempts(task).await?;
+        for a in attempts.iter().filter(|a| {
+            a.status == openchef_core::AttemptStatus::Running
+                && a.role == openchef_core::AttemptRole::Implement
+        }) {
+            // An attempt in review takes no order; its next session follows the row.
+            let _posted = self
+                .inner
+                .engine
+                .board
+                .post(a.id, crate::steer::Order::Confine(reason.to_owned()));
+        }
+        let mut ev = Event::new(task, self.inner.now(), EventKind::Notice);
+        ev.message = Some(format!("moved into the sandbox: {reason}"));
+        self.inner.sink.publish(ev);
+        Ok(true)
     }
 
     /// The agent of `runtime` the router picks now for `attempt`'s step, for Chef's

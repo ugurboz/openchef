@@ -271,7 +271,10 @@ fn init_recommends_the_sandbox_and_writes_unattended_examples() {
     let env = fake_env(&["claude"], &["claude"]);
     let (code, out, err) = run_with(&env, &["init"]);
     assert_eq!(code, exit::OK, "{out}{err}");
-    assert!(out.contains("--unattended --sandbox"), "{out}");
+    assert!(
+        out.contains("`openchef away on`: new tasks start in the sandbox"),
+        "{out}"
+    );
     let text = std::fs::read_to_string(&env.paths.config).unwrap();
     assert!(
         text.contains(
