@@ -661,6 +661,8 @@ async fn quota_and_refusal() {
         FailureKind::QuotaExhausted,
     );
     must_fail(&text_turn(&mut s, "refuse").await, FailureKind::Unknown);
+    let f = must_fail(&text_turn(&mut s, "unverified").await, FailureKind::Auth);
+    assert!(f.message.contains("verification"), "{}", f.message);
     must_complete(&text_turn(&mut s, "ok").await, "Hello"); // the session survives both
     s.close().await.unwrap();
 }
