@@ -2149,3 +2149,38 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   live with Codex 0.174.0: `elevated` in `config.toml`, `python --version` works), so
   `doctor` needs no line for it. Only an administrator's `requirements.toml` can still
   forbid `unelevated`; OpenChef does not handle that case until one is seen.
+
+## D-087 — Windows sandbox: the directories above a writable path open their attributes only
+*2026-12-10 · maintainer decision (#406, option A)*
+
+- **Context:** in the AppContainer, PowerShell started in `C:\`, not in the worktree,
+  so every relative path Codex used acted on `C:\`. PowerShell reads each directory
+  above its location to set it, and the profile directories above a worktree are
+  closed to every AppContainer. `cmd.exe` was not affected.
+- **Measured** (Windows 11 26300, `powershell.exe` 5.1, `(Get-Location).Path` in a
+  confined `-Command`, one non-inherited ACE per directory above the worktree):
+
+  | Rights on each directory above the worktree | `Get-Location` |
+  |---|---|
+  | none (today) | `C:\` |
+  | `FILE_TRAVERSE` | `C:\` |
+  | `FILE_LIST_DIRECTORY` | `C:\` |
+  | `FILE_READ_ATTRIBUTES` | the worktree |
+  | `FILE_READ_ATTRIBUTES \| FILE_TRAVERSE` | the worktree |
+  | `FILE_LIST_DIRECTORY \| FILE_READ_ATTRIBUTES (\| FILE_TRAVERSE)` | the worktree |
+
+  `SYNCHRONIZE` made no difference. With `FILE_READ_ATTRIBUTES` alone,
+  `Get-ChildItem ..` is still denied, so no names are revealed. `C:\Users` needs
+  nothing: the user may not change its DACL, and the volume root's list right
+  (D-051) already shows its attributes. The volume root is not touched.
+- **Decision:** every directory above a writable path, below its volume root and not
+  inside a grant, gets one ACE for `FILE_READ_ATTRIBUTES`, on that directory alone (not
+  inherited). Its capability is derived from the policy's home and the directory, so
+  directories shared by several writable paths get one ACE. The ACE is set with
+  `SetFileSecurityW`, which does not walk the tree below (a profile holds a lot). A
+  directory whose DACL the user may not change is left as it is. `release` removes
+  these ACEs with the others.
+- **Consequences:** a confined process can read the attributes (times, size, flags) of
+  the home and the directories between it and the worktree, never their contents or
+  names. `release` of one policy removes the ACEs another policy of the same home still
+  uses; that policy's next run grants them again (nothing calls `release` yet).
