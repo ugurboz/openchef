@@ -1,0 +1,44 @@
+---
+import Logo from './Logo.astro';
+import { LANGS, READY, type Lang, type Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+  lang: Lang;
+}
+const { s, lang } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const path = LANGS.find((l) => l.lang === lang)!.path;
+const repo = 'https://github.com/ugurboz/openchef';
+---
+<footer>
+  <div class="wrap">
+    <div class="fcols">
+      <div>
+        <h2>{s.fcStart}</h2>
+        <a href={`${base}${path}start/install/`}>{s.navInstall}</a>
+        <a href={`${base}${path}start/quickstart/`}>{s.fQuick}</a>
+        <a href={`${base}${path}concepts/how-it-works/`}>{s.navDocs}</a>
+      </div>
+      <div>
+        <h2>{s.fcLearn}</h2>
+        <a href={`${base}${path}concepts/how-it-works/`}>{s.navHow}</a>
+        <a href={`${base}${path}reference/security/`}>{s.fSec}</a>
+        <a href={`${repo}/blob/main/docs/decisions/log.md`}>{s.fDec}</a>
+      </div>
+      <div>
+        <h2>{s.fcTalk}</h2>
+        <a href={`${repo}/discussions`}>Discussions</a>
+        <a href={`${repo}/issues`}>Issues</a>
+        <a href={repo}>GitHub</a>
+      </div>
+      <div>
+        <h2>{s.fcLang}</h2>
+        {LANGS.filter((l) => READY.includes(l.lang)).map((l) => (
+          <a href={`${base}${l.path}`} hreflang={l.lang} lang={l.lang}>{l.label}</a>
+        ))}
+      </div>
+    </div>
+    <p class="fnote">{s.fnote}</p>
+    <div class="word" aria-hidden="true"><Logo /><span>OpenChef</span></div>
+  </div>
+</footer>

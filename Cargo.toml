@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/ugurboz/openchef"
+homepage = "https://ugurboz.github.io/openchef/"
 
 # Every third-party crate the architecture intends (§16). Crates opt in with
 # `name.workspace = true`; adding a new entry needs a reason in the PR (AGENTS.md §3).

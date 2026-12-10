@@ -1,0 +1,12 @@
+---
+// The landing page in every ready language but English (English is at the root).
+import Landing from '../../components/landing/Landing.astro';
+import { READY, type Lang } from '../../i18n/index.ts';
+
+export function getStaticPaths() {
+  return READY.filter((lang) => lang !== 'en').map((lang) => ({ params: { lang } }));
+}
+
+const lang = Astro.params.lang as Lang;
+---
+<Landing lang={lang} />

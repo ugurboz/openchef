@@ -1,0 +1,43 @@
+---
+import DecisionLog from './DecisionLog.astro';
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const night: [string, string, string?][] = [
+  ['23:10', s.n1],
+  ['23:12', s.n2],
+  ['01:40', s.n3],
+  ['03:55', s.n4, 'dim'],
+  ['04:30', s.n5, 'dim'],
+  ['06:00', s.n6],
+  ['07:20', s.n7, 'end'],
+];
+---
+<section id="away">
+  <div class="wrap split">
+    <div class="rv">
+      <h2>{s.awayTitle}</h2>
+      <p class="sub">{s.awayText}</p>
+      <ul class="does"><li>{s.c1}</li><li>{s.c2}</li><li>{s.c3}</li><li>{s.c4}</li></ul>
+    </div>
+    <div class="rv">
+      <ol class="clock">
+        {night.map(([time, text, kind]) => <li class={kind}><b>{time}</b><span>{text}</span></li>)}
+      </ol>
+      <p class="note">{s.nightNote}</p>
+    </div>
+  </div>
+  <div class="wrap rv">
+    <div class="compare here">
+      <div class="after"><h3>{s.hereT}</h3><p>{s.here}</p></div>
+      <div class="after"><h3>{s.awayT}</h3><p>{s.awayP}</p></div>
+    </div>
+    <p class="note">{s.howKnows}</p>
+  </div>
+  <div class="wrap rv away-log">
+    <DecisionLog />
+    <p class="note">{s.chefNote}</p>
+  </div>
+</section>

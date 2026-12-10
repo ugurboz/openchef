@@ -1,0 +1,17 @@
+/* The docs take the site's tokens: saffron accent on Starlight's greys (dark), a darker
+   saffron for contrast on white (light). */
+:root {
+  --sl-font: var(--face);
+  --sl-font-mono: var(--mono);
+  --sl-color-accent-low: #3a2a0c;
+  --sl-color-accent: #f2b33d;
+  --sl-color-accent-high: #fbe3b0;
+  --sl-color-black: #0f0e0c;
+  --sl-color-gray-6: #1a1814;
+  --sl-color-gray-5: #2e2a23;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fbecc8;
+  --sl-color-accent: #a8740f;
+  --sl-color-accent-high: #4a3306;
+}

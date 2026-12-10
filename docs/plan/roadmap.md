@@ -146,3 +146,18 @@ unused dependencies and `pub` items, dead or duplicated helpers, modules over ~8
 that should split, stray or empty files, stale task cards and docs that no longer match
 the code, and a consolidated decision log. Output: one issue per finding, fixed before
 v1.0.0.
+
+Prepared early on branch `infra/dist-site` (D-083), merged at launch: cargo-dist with the
+Homebrew tap, musl fallback, attestations, SBOM, pinned actions and the CI gate before
+release builds; the Starlight site in `site/` with the generated CLI reference;
+SECURITY.md and issue forms. Remaining for R8: winget/Scoop and code signing, examples,
+v1.0.0.
+
+**Website (decided 2026-12-07).** The site's root is a landing page
+(`site/src/pages/index.astro`, dressed as a kitchen: "Yes, Chef.", a working quota slider,
+a real run as a kitchen ticket, real TUI captures); the docs stay under the same base.
+Hosting for v0.1: **GitHub Pages** (`ugurboz.github.io/openchef`), already wired in
+`site.yml`; no extra account. Later, maintainer's call: a custom domain (bought by the
+maintainer; only `site` and `base` in `astro.config.mjs` change), and Vercel only if
+per-PR site previews become worth an extra integration. Launch day: Settings → Pages →
+Source "GitHub Actions", then run `site.yml` once from main.

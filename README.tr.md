@@ -95,16 +95,17 @@ uyumu tamam (konsol karakterleri, yapıştırma, `AltGr`); sandbox'ı hâlâ tam
 
 ## Hızlı başlangıç
 
-Henüz yayın paketi yok, kaynaktan derle.
-
-**Gerekenler:** [Rust](https://rustup.rs) (sabitlenmiş sürüm kendiliğinden kurulur), `git`
-ve kurulu, giriş yapılmış en az bir ajan CLI'ı: `claude`, `codex` ya da `agy`.
+**Gerekenler:** `git` ve kurulu, giriş yapılmış en az bir ajan CLI'ı: `claude`, `codex`
+ya da `agy`.
 
 ```sh
-git clone https://github.com/ugurboz/openchef
-cd openchef
-cargo install --path crates/openchef-cli --locked
+brew install ugurboz/tap/openchef
+```
 
+Kabuk yükleyicisi, PowerShell ve elle indirme: [kurulum rehberi](https://ugurboz.github.io/openchef/start/install/).
+Kaynaktan (Rust gerekir): `cargo install --git https://github.com/ugurboz/openchef openchef --locked`.
+
+```sh
 openchef init      # CLI'larını bulur, CLI başına oturum sayısını ve Chef'in payını sorar, ~/.openchef/config.toml yazar
 openchef doctor    # CLI'ları, girişleri, yapılandırmayı ve sandbox'ı kontrol eder
 openchef           # terminal arayüzünü açar

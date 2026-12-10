@@ -95,23 +95,25 @@ the reset and carries on.
 
 ## Quick start
 
-There are no release packages yet, so build from source.
-
-**You need:** [Rust](https://rustup.rs) (the pinned toolchain installs itself), `git`, and
-at least one agent CLI installed and logged in: `claude`, `codex` or `agy`.
+**You need:** `git` and at least one agent CLI installed and logged in: `claude`,
+`codex` or `agy`.
 
 ```sh
-git clone https://github.com/ugurboz/openchef
-cd openchef
-cargo install --path crates/openchef-cli --locked
+brew install ugurboz/tap/openchef
+```
 
+Shell installer, PowerShell and manual downloads: the
+[install guide](https://ugurboz.github.io/openchef/start/install/). From source (needs
+[Rust](https://rustup.rs)): `cargo install --git https://github.com/ugurboz/openchef openchef --locked`.
+
+```sh
 openchef init      # finds your CLIs, asks sessions per CLI and Chef's reserve, writes ~/.openchef/config.toml
 openchef doctor    # checks CLIs, logins, configuration and the sandbox
 openchef           # opens the terminal UI
 ```
 
-In the TUI, type what you want and press Enter: OpenChef plans it and shows you the plan
-before anything changes. `/help` lists every command; `shift+tab` cycles the permission
+In the TUI, tell Chef what you want: it starts a small task at once, or plans a bigger
+one with you and shows the plan before anything changes. `/help` lists every command; `shift+tab` cycles the permission
 mode, `ctrl+t` switches isolated/team, `/model` sets models and effort, `/chef` shows what
 Chef is doing.
 

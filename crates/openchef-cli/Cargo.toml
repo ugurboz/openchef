@@ -1,11 +1,12 @@
 [package]
 name = "openchef"
-description = "The openchef binary: command line, daemon entry and hidden helpers."
+description = "Orchestrate AI coding agents (Claude Code, Codex, Antigravity) across your subscriptions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 publish = false
 build = "build.rs"
 
