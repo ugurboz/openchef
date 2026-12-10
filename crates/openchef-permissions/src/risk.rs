@@ -817,6 +817,7 @@ mod tests {
         let e = env();
         let c = classifier(&e, &[], &[]);
         let ps = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
+        let codex = r#""C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe""#;
         for cmd in [
             format!("{ps} -Command 'Get-Content src/main.rs,README.md'"),
             format!(
@@ -826,6 +827,9 @@ mod tests {
                 "{ps} -Command 'if (Test-Path -LiteralPath AGENTS.md) {{ Get-Content -LiteralPath AGENTS.md }}'"
             ),
             "pwsh -c 'rg foo src; cargo test'".to_owned(),
+            // Codex 0.174 quotes the program for a POSIX shell, so each `\` is doubled.
+            format!("{codex} -Command 'Get-ChildItem -Force -Name'"),
+            format!(r#"{codex} -Command "rg --files --hidden -g '"'!.git'"'""#),
         ] {
             assert_eq!(bash(&c, &cmd), Risk::Routine, "{cmd}");
         }

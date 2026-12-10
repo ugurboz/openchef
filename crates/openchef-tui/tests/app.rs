@@ -253,6 +253,21 @@ fn quitting_takes_ctrl_c_twice_and_never_cancels() {
     assert!(app.quit, "ctrl+d twice on an empty line leaves too");
 }
 
+/// An error's reasons on lines of their own stay on the one notice line.
+#[test]
+fn a_notice_keeps_the_reasons_on_its_next_lines() {
+    let mut app = connected();
+    app.notice = Some(
+        "not saved: invalid configuration:\n  - chef.spare_below: must not be below chef.reserve"
+            .into(),
+    );
+    let s = screen(&app, 140, 20);
+    assert!(
+        s.contains("invalid configuration: - chef.spare_below: must not be below chef.reserve"),
+        "{s}"
+    );
+}
+
 fn screen(app: &App, w: u16, h: u16) -> String {
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
     t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
@@ -2760,6 +2775,32 @@ fn the_sandbox_box_fits_80_columns() {
         "as the sandbox policy allows",
         "Chef decides all, in the sandbox",
         "pending requests shown to you",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+}
+
+/// #152, D-067: the `/settings` box fits an 80-column terminal: no value is cut, and a
+/// wide one shows the labels whole.
+#[test]
+fn the_settings_box_fits_80_columns() {
+    let mut app = connected();
+    typed(&mut app, "/settings");
+    app.update(Msg::Config(Box::new(office_config())));
+    let s = screen(&app, 80, 24);
+    for want in [
+        "Chef's reserve ",
+        "set in /model (enter)",
+        "by itself",
+        "normal mode ",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+    assert!(!s.contains("kept for Chef"), "{s}");
+    let s = screen(&app, 140, 24);
+    for want in [
+        "Chef's reserve — the share of Chef's CLI quota kept for Chef",
+        "normal mode — change with /sandbox",
     ] {
         assert!(s.contains(want), "{want:?} cut:\n{s}");
     }
