@@ -1087,3 +1087,58 @@ fn a_bare_tilde_is_the_home_folder() {
     assert_eq!(v.decision, Decision::Ask, "{v:?}");
     assert_eq!(v.rule.as_deref(), Some("invariant: private"), "{v:?}");
 }
+
+/// #435 (D-084): `cd <dir>` and `git -C <dir>` are followed, so reading in a folder of
+/// the workspace does not ask, and a path after them is checked where it really is.
+#[test]
+fn cd_and_git_c_are_followed() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    let w = ws();
+    for c in [
+        "cd src && ls".to_owned(),
+        "cd src && cat main.rs && grep -rn foo .".to_owned(),
+        "cd ./src/lib; sed -n '1,20p' a.rs".to_owned(),
+        format!("cd {w} && git diff"),
+        format!("git -C {w} diff"),
+        format!("git -C {w} status --short"),
+        "cd src && cd lib && ls".to_owned(),
+    ] {
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+    for c in [
+        // Leaving the workspace still asks, before or through the later command.
+        "cd /etc && cat passwd".to_owned(),
+        "cd .. && cat secret".to_owned(),
+        "cd src && cat ../../secret".to_owned(),
+        // If the cd fails, the next command runs where the line started.
+        "cd src/a || pwd; cat ../../x".to_owned(),
+        "cd src; cat ../../x".to_owned(),
+        // If the first cd fails, `..` is above the workspace.
+        format!("cd {w}/src && cd .. && ls"),
+        "git -C / diff".to_owned(),
+        "git -C .. status".to_owned(),
+        // Git elsewhere reads that folder's own config, which can run programs.
+        "cd src && git diff".to_owned(),
+        "git -C src log".to_owned(),
+        // Only a literal directory is followed.
+        "cd \"$X\" && ls".to_owned(),
+        "cd - && ls".to_owned(),
+        "cd && ls".to_owned(),
+        "cd -P src && ls".to_owned(),
+    ] {
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {}", v.reason);
+    }
+    // An option that sets git config is never followed (the invariant refuses it).
+    let v = e.evaluate(&bash(&format!("git -C {w} -c core.pager=x log")));
+    assert_ne!(v.decision, Decision::Allow, "{}", v.reason);
+    let d = evaluator(policy(
+        PermissionMode::Manual,
+        &[],
+        &[],
+        &["Read(//etc/**)"],
+    ));
+    let v = d.evaluate(&bash("cd /etc && cat hosts"));
+    assert_eq!(v.decision, Decision::Deny, "{}", v.reason);
+}
