@@ -86,6 +86,14 @@ impl App {
 
     /// A message said in a watched conversation.
     pub(crate) fn chat_message(&mut self, m: MessageWire) -> Vec<Cmd> {
+        if m.role == "chef"
+            && let Some(id) = &self.plan_told
+            && m.tasks.contains(id)
+        {
+            // Chef answered the note: the plan, changed or not, opens again.
+            self.dismissed_plans.remove(id);
+            self.plan_told = None;
+        }
         if self.chat.id == Some(m.conversation) {
             self.chat.add(m);
         }
