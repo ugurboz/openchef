@@ -321,6 +321,30 @@ async fn heartbeat_is_bounded_and_stalls_are_reported() {
     r.chef.stop().await;
 }
 
+/// #195: an attempt stopped with its task (a cancel, a deferred turn Chef stopped) can
+/// end without an `AttemptEnded` event; once the task ended, its silence is no stall.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_ended_leaves_no_stalled_attempt() {
+    let r = rig(settings(600, 1));
+    r.fake
+        .push((0..5).map(|i| Turn::completed(format!("note {i}"))));
+    r.publish(EventKind::AttemptStarted, Some(8));
+    let mut ev = Event::new(
+        &r.task,
+        time::OffsetDateTime::now_utc(),
+        EventKind::TaskStatus,
+    );
+    ev.status = Some("cancelled".into());
+    ChefTap(r.chef.clone()).publish(ev);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let whys = r.whys.lock().unwrap().clone();
+    assert!(
+        !whys.iter().flatten().any(|w| w.starts_with("stall:")),
+        "{whys:?}"
+    );
+    r.chef.stop().await;
+}
+
 /// #206: an attempt whose agent waits for a decision is not stalled, however long the
 /// wait; once the request is settled, its silence counts again.
 #[tokio::test(flavor = "multi_thread")]
@@ -1095,7 +1119,7 @@ pub(crate) async fn service(
         cooldown: None,
     });
     let spec_dir = dir.to_path_buf();
-    let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _, _| {
+    let spec_for: openchef_engine::SpecFor = Arc::new(move |_, _, _, _, _| {
         Ok(SessionSpec {
             dir: spec_dir.clone(),
             model: None,
@@ -2645,6 +2669,43 @@ async fn set_away_takes_only_the_users_newest_message() {
             on: true,
             sandbox: false
         }
+    );
+}
+
+/// D-085: Chef may move a task into the sandbox only while the user is away and did not
+/// say "no sandbox"; past those gates the service decides (here it has no sandbox, so
+/// it refuses rather than run unconfined).
+#[tokio::test(flavor = "multi_thread")]
+async fn sandbox_task_only_while_away_and_never_against_the_user() {
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let args = json!({"task": d.task.id.to_string(), "reason": "curl | sh while away"});
+    let here = d.hands.act("sandbox_task", args.clone()).await;
+    assert!(
+        here.refused && here.text.contains("only while the user is away"),
+        "{here:?}"
+    );
+    d.hands.away = Some(Arc::new(crate::away::Away::in_memory(
+        crate::away::AwayState {
+            on: true,
+            sandbox: false,
+        },
+    )));
+    let said_no = d.hands.act("sandbox_task", args.clone()).await;
+    assert!(
+        said_no.refused && said_no.text.contains("said not to"),
+        "{said_no:?}"
+    );
+    d.hands.away = Some(away_on());
+    let tried = d.hands.act("sandbox_task", args).await;
+    assert!(
+        tried.refused && tried.text.contains("cannot sandbox"),
+        "{tried:?}"
+    );
+    assert_eq!(
+        d.s.get(&d.task.id).await.unwrap().task.backend,
+        openchef_core::Backend::Local,
+        "never moved without a sandbox"
     );
 }
 
