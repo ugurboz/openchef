@@ -55,7 +55,7 @@ impl UserWaits {
                 "request {} ({}, task {}): {}",
                 a.id,
                 a.kind,
-                a.task_id,
+                a.on(),
                 // The box shows all of it; the line only names it (live test 2026-12-08).
                 super::view::short(&a.summary, 60)
             );
@@ -84,7 +84,8 @@ mod tests {
     fn approval(id: i64, chef: bool, expires_in: time::Duration, wall: OffsetDateTime) -> Approval {
         Approval {
             id,
-            task_id: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
+            task_id: Some(TaskId::generate().unwrap_or_else(|e| panic!("{e}"))),
+            conversation: None,
             agent: "gpt".into(),
             kind: ApprovalKind::Command,
             status: ApprovalStatus::Pending,

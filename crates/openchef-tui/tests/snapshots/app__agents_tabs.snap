@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 140, 24)"
 ---
- ◉ OpenChef · /work/repo                                                                                                ● 1 task · 3 agents
+ ◉ OpenChef · repo                                                                                                      ● 1 task · 3 agents
  ✻ claude · sonnet │ ◆ codex · gpt-5 │ ● agy · gemini │                                                 │ Quota
 ────────────────────────────────────────────────────────────────────────────────────────────────────────│ reading…
 ›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                  │

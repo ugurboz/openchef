@@ -275,7 +275,8 @@ fn ask(
     summary: &str,
 ) -> NewApproval {
     NewApproval {
-        task_id: id.clone(),
+        task_id: Some(id.clone()),
+        conversation: None,
         agent: agent.into(),
         kind,
         tool: tool.map(Into::into),
@@ -343,6 +344,7 @@ async fn eventful(e: &Env) -> TaskId {
         backend: Backend::Local,
         importance: Importance::High,
         plan_approved_by_user: false,
+        conversation: None,
         verify: None,
         agent_pin: None,
         unattended: true,

@@ -91,7 +91,7 @@ pub(crate) fn add_deferred(view: &mut serde_json::Value, deferred: &[openchef_co
     };
     let items: Vec<String> = deferred
         .iter()
-        .filter(|a| a.task_id.as_str() == id)
+        .filter(|a| a.task_id.as_ref().is_some_and(|t| t.as_str() == id))
         .map(|a| one_line(&format!("{} {}: {}", a.id, a.kind, a.summary)))
         .collect();
     if !items.is_empty() {

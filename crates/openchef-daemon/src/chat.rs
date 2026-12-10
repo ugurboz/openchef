@@ -3,20 +3,20 @@
 //! user says is recorded first, then handed to Chef as its top-priority trigger.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use openchef_api::{
     ChatChoices, ChatGetParams, ChatListParams, ChatSendParams, ChatSent, ChatWatchEnded, ChatWire,
     ConversationWire, ConversationsWire, DEFAULT_MESSAGES, METHOD_CHAT_GET, METHOD_CHAT_LIST,
-    METHOD_CHAT_SEND, METHOD_CHAT_UNWATCH, METHOD_CHAT_WATCH, MessageWire, NOTIFY_CHAT_MESSAGE,
-    NOTIFY_CHAT_WATCH_ENDED,
+    METHOD_CHAT_SEND, METHOD_CHAT_UNWATCH, METHOD_CHAT_WATCH, MessageWire, MovedWire,
+    NOTIFY_CHAT_MESSAGE, NOTIFY_CHAT_WATCH_ENDED,
 };
 use openchef_core::{Importance, Mode, PermissionMode};
 use openchef_engine::service::Service;
 use openchef_runtime::BoxFuture;
 use openchef_runtime::linerpc::RpcError;
-use openchef_store::{ConversationRow, MessageRow};
+use openchef_store::{ConversationRow, MessageRow, Role};
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -29,6 +29,8 @@ use crate::{Conn, Method};
 /// How many new messages a slow viewer may miss before its watch ends (it is told,
 /// [`NOTIFY_CHAT_WATCH_ENDED`]); it can watch again, the store has everything.
 const LIVE_BUFFER: usize = 256;
+/// How far back `moved` looks for the user's last message.
+const MOVE_LOOKBACK: u32 = 20;
 /// `chat/list`'s default.
 const DEFAULT_CONVERSATIONS: u32 = 50;
 
@@ -182,6 +184,58 @@ impl Chat {
         };
         self.publish(&message);
         Ok(message)
+    }
+
+    /// Moves the work of conversation `from` to the project of `dir` (D-089): it
+    /// continues in that project's latest conversation, or a new one, so "continue
+    /// openchef" said anywhere picks up where the user left off there. The user's last
+    /// message in `from` comes along; a Chef line in `from` says where the work went and
+    /// carries [`MovedWire`] so its watchers follow. Returns the conversation and its
+    /// project; `from` itself when it is already that project's.
+    ///
+    /// # Errors
+    ///
+    /// An unknown conversation or folder, a conversation the user said nothing in, store
+    /// failures.
+    pub async fn moved(
+        &self,
+        from: i64,
+        dir: &Path,
+    ) -> Result<(i64, PathBuf), openchef_engine::service::Error> {
+        use openchef_engine::service::Error;
+        let (old, messages) = self.service.conversation(from, MOVE_LOOKBACK).await?;
+        let project = self.service.project_of(dir).await?;
+        if old.folder == project {
+            return Ok((from, project));
+        }
+        let last = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .ok_or_else(|| Error::Invalid(format!("conversation {from} has no message to move")))?;
+        let latest = self
+            .service
+            .conversations(&project, 1)
+            .await?
+            .first()
+            .map(|c| c.id);
+        let (to, carried) = self.service.user_said(&project, latest, &last.text).await?;
+        self.publish(&message_wire(&carried));
+        let choices = self.choices(from);
+        if self.choices(to.id) == Choices::default() {
+            self.chose(to.id, choices);
+        }
+        let folder = project.to_string_lossy().into_owned();
+        let text = format!("Moved to {folder}: the work continues there.");
+        let note = self.service.chef_said(from, &text, Vec::new()).await?;
+        self.publish(&MessageWire {
+            moved_to: Some(MovedWire {
+                conversation: to.id,
+                folder,
+            }),
+            ..message_wire(&note)
+        });
+        Ok((to.id, project))
     }
 
     fn publish(&self, message: &MessageWire) {
@@ -439,6 +493,7 @@ fn message_wire(m: &MessageRow) -> MessageWire {
         tasks: m.tasks.clone(),
         at: rfc3339(m.at),
         name: None,
+        moved_to: None,
     }
 }
 
@@ -512,6 +567,7 @@ pub(crate) mod tests {
             tasks: Vec::new(),
             at: String::new(),
             name: None,
+            moved_to: None,
         }
     }
 

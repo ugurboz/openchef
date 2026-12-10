@@ -336,27 +336,13 @@ fn disconnected_banner() {
 
 /// Types `text` and presses Enter; the daemon calls, without the history write.
 fn typed(app: &mut App, text: &str) -> Vec<Cmd> {
-    answered(app, text, &[])
-}
-
-/// Types `text` and enter; a project search is answered with `dirs`, as the daemon
-/// would (D-053).
-fn answered(app: &mut App, text: &str, dirs: &[&str]) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     for c in text.chars() {
         cmds.extend(app.update(key(KeyCode::Char(c))));
     }
     cmds.extend(app.update(key(KeyCode::Enter)));
     cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
-    cmds.into_iter()
-        .flat_map(|c| match c {
-            Cmd::FindProject { request, .. } => app.update(Msg::Projects {
-                request,
-                dirs: dirs.iter().map(|d| (*d).to_owned()).collect(),
-            }),
-            other => vec![other],
-        })
-        .collect()
+    cmds
 }
 
 /// #318: `/agent` takes only a configured agent (or `auto`), as `/importance` takes
@@ -787,6 +773,30 @@ fn a_lost_daemon_takes_its_live_state_with_it() {
     );
 }
 
+/// D-089: Chef's own request opens its box in its conversation, asked by Chef, and
+/// stays closed elsewhere.
+#[test]
+fn chefs_own_request_opens_in_its_conversation() {
+    let mut app = connected();
+    let mut own = request(8, "command", "cargo publish", &[]);
+    own.task_id = None;
+    own.conversation = Some(4);
+    own.agent = "Chef".into();
+    app.chat.id = Some(3);
+    app.update(Msg::Approvals(vec![own.clone()]));
+    assert!(app.modal.is_none(), "another conversation: no box");
+    app.chat.id = Some(4);
+    app.update(Msg::Approvals(vec![own]));
+    assert!(app.modal.is_some(), "its conversation: the box opens");
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Chef")
+            && shown.contains("this conversation")
+            && shown.contains("cargo publish"),
+        "{shown}"
+    );
+}
+
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
 /// (no longer Chef's), it does.
 #[test]
@@ -1106,15 +1116,90 @@ fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
     assert!(last.contains("1. Yes"), "{last}");
     assert!(last.contains(" of 42 "), "{last}");
 
-    app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::PageUp));
-    app.update(key(KeyCode::PageUp));
+    for _ in 0..6 {
+        app.update(key(KeyCode::PageUp));
+    }
     assert_eq!(screen(&app, 100, 24), first, "pgup goes back to the top");
     app.update(key(KeyCode::PageDown));
-    assert!(screen(&app, 100, 24).contains("line 2"), "pgdn moves on");
+    let next = screen(&app, 100, 24);
+    assert!(
+        next.contains("pgup pgdn 9–16 of 42") && !next.contains("line 01"),
+        "pgdn moves on by the rows shown:\n{next}"
+    );
     // ↑↓ still choose an answer, the box does not scroll away from it.
     app.update(key(KeyCode::Down));
     assert!(screen(&app, 100, 24).contains("❯ 2."));
+}
+
+/// #395: on a narrow terminal the mode line ends in `…` where it is cut, and a request
+/// answer that wraps goes on under its text, not under its number.
+#[test]
+fn narrow_cuts_end_in_an_ellipsis_and_answers_wrap_under_their_text() {
+    let mut app = connected();
+    app.options.permissions = Some("acceptEdits".into());
+    let s = screen(&app, 56, 20);
+    let mode = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
+    assert!(mode.trim_end().ends_with('…'), "{mode:?}");
+
+    app.update(Msg::Approvals(vec![request(9, "command", "ls", &[])]));
+    let s = screen(&app, 44, 20);
+    let rows: Vec<&str> = s.lines().collect();
+    let at = rows
+        .iter()
+        .position(|l| l.contains("2. No, and tell opus"))
+        .unwrap_or_else(|| panic!("{s}"));
+    let next = rows[at + 1];
+    assert!(
+        next.starts_with("│      ") && !next.contains("3."),
+        "the answer goes on under its text:\n{s}"
+    );
+}
+
+/// #393: pgdn and pgup step by the rows the command gets, so on a small screen no row
+/// is skipped between the first page and the last.
+#[test]
+fn a_request_box_pages_by_the_rows_it_shows() {
+    let mut app = connected();
+    app.rows = 20;
+    let script: Vec<String> = (1..=12).map(|i| format!("print('line {i:02}')")).collect();
+    let summary = format!("python3 - <<'EOF'\n{}\nEOF", script.join("\n"));
+    app.update(Msg::Approvals(vec![request(9, "command", &summary, &[])]));
+    let title = |app: &App| {
+        let s = screen(app, 56, 20);
+        s.lines()
+            .find(|l| l.contains("pgup pgdn"))
+            .unwrap_or_else(|| panic!("{s}"))
+            .to_owned()
+    };
+    let first = title(&app);
+    let (shown, total) = first
+        .split("pgup pgdn 1–")
+        .nth(1)
+        .and_then(|r| r.split(' ').next().zip(r.split(" of ").nth(1)))
+        .unwrap();
+    let shown: usize = shown.parse().unwrap();
+    let total: usize = total.split(' ').next().unwrap().parse().unwrap();
+    assert!(shown < total, "{first}");
+    // Every row comes into view, one page after another.
+    let mut seen = shown;
+    while seen < total {
+        app.update(key(KeyCode::PageDown));
+        let next = title(&app);
+        let from: usize = next
+            .split("pgup pgdn ")
+            .nth(1)
+            .and_then(|r| r.split('–').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(from <= seen + 1, "a row was skipped: {next}");
+        seen = from - 1 + shown;
+    }
+    app.update(key(KeyCode::PageUp));
+    assert!(
+        !title(&app).contains(&format!("{total} of {total}")),
+        "pgup steps back"
+    );
 }
 
 /// `/away`, `/away nosandbox` and `/away off` set the switch; the answer shows in the
@@ -1244,11 +1329,12 @@ fn plan_result(id: &str) -> openchef_api::PlanResult {
     .unwrap()
 }
 
-/// R6.3 + D-047: a plan awaiting approval opens its box by itself: 1 approves, 2
-/// rejects, 3 edits in the editor; an edited document is stored, anything else is
-/// refused. `/plan` reopens it.
+/// R6.3 + D-047, #421: a plan awaiting approval opens its box by itself, with choices
+/// as Claude Code's: ↑↓ move `❯`, enter chooses, digits are shortcuts. 1 approves, 2
+/// edits in the editor (an edited document is stored, anything else is refused), 3
+/// opens a field whose text goes to Chef. `/plan` reopens it.
 #[test]
-fn a_plan_is_approved_rejected_or_edited_in_its_box() {
+fn a_plan_is_approved_edited_or_sent_back_to_chef_in_its_box() {
     let mut app = connected();
     app.update(key(KeyCode::Enter));
     assert_eq!(typed(&mut app, "/plan"), Vec::new());
@@ -1271,7 +1357,18 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
         "not before it is read"
     );
     app.update(Msg::Plan(Box::new(plan_result(A))));
-    let cmds = app.update(key(KeyCode::Char('3')));
+    let shown = screen(&app, 100, 30);
+    for line in [
+        "Would you like to proceed?",
+        "❯ 1. Yes, start the work",
+        "  2. Edit the plan in your editor",
+        "  3. No, tell Chef what to change",
+    ] {
+        assert!(shown.contains(line), "{line}:\n{shown}");
+    }
+
+    // 2: the editor, by digit or by ↓ enter.
+    let cmds = app.update(key(KeyCode::Char('2')));
     let [Cmd::EditPlan { id, text }] = cmds.as_slice() else {
         panic!("{cmds:?}");
     };
@@ -1298,12 +1395,24 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
             .unwrap()
             .contains("not a plan document")
     );
-    assert_eq!(
-        app.update(key(KeyCode::Char('1'))),
-        [Cmd::ApprovePlan(A.into())]
+    assert!(
+        screen(&app, 100, 30).contains("❯ 2. Edit the plan"),
+        "2 stays on it"
     );
-    assert!(app.modal.is_none());
-    assert_eq!(typed(&mut app, "/plan"), [Cmd::GetPlan(A.into())]);
+    app.update(key(KeyCode::Up));
+    assert!(screen(&app, 100, 30).contains("❯ 1. Yes"));
+    app.update(key(KeyCode::Down));
+    assert!(screen(&app, 100, 30).contains("❯ 2. Edit the plan"));
+    assert!(
+        matches!(
+            app.update(key(KeyCode::Enter)).as_slice(),
+            [Cmd::EditPlan { .. }]
+        ),
+        "enter chooses the highlighted one"
+    );
+
+    // 1 approves; esc keeps it for later; /plan reopens.
+    typed(&mut app, "/plan");
     app.update(Msg::Plan(Box::new(plan_result(A))));
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
@@ -1317,9 +1426,135 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
     typed(&mut app, "/plan");
     app.update(Msg::Plan(Box::new(plan_result(A))));
     assert_eq!(
-        app.update(key(KeyCode::Char('2'))),
-        [Cmd::RejectPlan(A.into())]
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::ApprovePlan(A.into())]
     );
+    assert!(app.modal.is_none());
+}
+
+/// #421: the plan box's third choice opens a field; empty, enter goes back to the
+/// choices; with text, it goes to Chef with the plan's task, and the box waits.
+#[test]
+fn a_plan_note_goes_to_chef() {
+    let mut app = connected();
+    typed(&mut app, "/plan");
+    app.modal = Some(openchef_tui::app::Modal::Plan {
+        id: A.into(),
+        plan: Some(Box::new(plan_result(A))),
+        scroll: 0,
+        choice: 0,
+        note: openchef_tui::input::Line::default(),
+    });
+    assert_eq!(app.update(key(KeyCode::Char('3'))), Vec::new());
+    assert!(screen(&app, 100, 30).contains("❯ 3. No, tell Chef what to change"));
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new());
+    assert!(
+        screen(&app, 100, 30).contains("❯ 1. Yes"),
+        "back to the choices"
+    );
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    for c in "split it in two".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert!(screen(&app, 100, 30).contains("› split it in two"));
+    let cmds = app.update(key(KeyCode::Enter));
+    let [Cmd::ChatSend { text, .. }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert!(
+        text.contains(A) && text.ends_with("split it in two"),
+        "Chef learns which plan: {text}"
+    );
+    assert!(app.modal.is_none(), "the box waits for Chef's change");
+    assert!(app.input.text().is_empty(), "nothing leaked to the input");
+
+    // Chef's answer opens the box again, with the plan as it is now.
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "awaiting_approval",
+        "2026-11-30T10:00:00Z",
+        "add rate limiting",
+    )]));
+    assert!(app.modal.is_none(), "not before Chef answers");
+    app.update(Msg::ChatMessage(Box::new(
+        serde_json::from_value(json!({
+            "id": 2, "conversation": 1, "role": "chef",
+            "text": "Done, two steps now.", "tasks": [A], "at": "2026-11-30T10:00:00Z"
+        }))
+        .unwrap(),
+    )));
+    let cmds = app.update(Msg::Tick);
+    assert!(cmds.contains(&Cmd::GetPlan(A.into())), "{cmds:?}");
+}
+
+/// #446: a note on a plan goes to the conversation Chef started its task from, not to
+/// the one open here; a task without one keeps the open conversation.
+#[test]
+fn a_plan_note_goes_to_the_plans_conversation() {
+    let note = |conversation: Option<i64>| {
+        let mut app = connected();
+        app.chat.id = Some(9);
+        let mut t = task(
+            A,
+            "awaiting_approval",
+            "2026-11-30T10:00:00Z",
+            "add rate limiting",
+        );
+        t.conversation = conversation;
+        app.update(Msg::Tasks(vec![t]));
+        app.modal = Some(openchef_tui::app::Modal::Plan {
+            id: A.into(),
+            plan: Some(Box::new(plan_result(A))),
+            scroll: 0,
+            choice: 2,
+            note: openchef_tui::input::Line::default(),
+        });
+        for c in "split it".chars() {
+            app.update(key(KeyCode::Char(c)));
+        }
+        let cmds = app.update(key(KeyCode::Enter));
+        let [Cmd::ChatSend { conversation, .. }] = cmds.as_slice() else {
+            panic!("{cmds:?}");
+        };
+        *conversation
+    };
+    assert_eq!(note(Some(4)), Some(4), "the plan's own conversation");
+    assert_eq!(note(None), Some(9), "the open one when the task names none");
+}
+
+/// #421: a plan taller than the screen scrolls with pgup pgdn; its choices never get
+/// cut.
+#[test]
+fn a_long_plan_scrolls_and_keeps_its_choices() {
+    let mut app = connected();
+    let mut p = plan_result(A);
+    let step = p.plan.steps[0].clone();
+    p.plan.steps = (1..=20)
+        .map(|i| {
+            let mut s = step.clone();
+            s.title = format!("step number {i:02}");
+            s
+        })
+        .collect();
+    typed(&mut app, "/plan");
+    app.modal = Some(openchef_tui::app::Modal::Plan {
+        id: A.into(),
+        plan: Some(Box::new(p)),
+        scroll: 0,
+        choice: 0,
+        note: openchef_tui::input::Line::default(),
+    });
+    let first = screen(&app, 56, 20);
+    assert!(first.contains("step number 01"), "{first}");
+    assert!(first.contains("3. No, tell Chef"), "{first}");
+    assert!(first.contains("pgup pgdn"), "{first}");
+    app.update(key(KeyCode::End));
+    let last = screen(&app, 56, 20);
+    assert!(last.contains("no burst limit"), "{last}");
+    assert!(last.contains("1. Yes, start the work"), "{last}");
+    app.update(key(KeyCode::Home));
+    assert_eq!(screen(&app, 56, 20), first);
 }
 
 #[test]
@@ -1901,34 +2136,18 @@ fn welcome_names_the_folder_kind() {
     }
 }
 
-/// D-049 acceptance: a request naming a project offers to move there first; with
-/// several, `tab` shows the next (D-053).
+/// D-089: a message naming a project goes to Chef at once from the home folder; no
+/// question holds it (Chef moves the work there itself).
 #[test]
-fn the_folder_offer() {
+fn a_message_naming_a_project_goes_to_chef_at_once() {
     let mut app = connected();
-    app.cwd = "/work/notes".into();
-    let cmds = typed_only(&mut app, "fix login in sahabook");
+    app.cwd = "/home/u".into();
+    let cmds = typed(&mut app, "openchef'e devam");
     assert!(
-        matches!(&cmds[..], [Cmd::FindProject { text, cwd, .. }] if text == "fix login in sahabook" && cwd == "/work/notes"),
-        "the daemon is asked first: {cmds:?}"
+        matches!(&cmds[..], [Cmd::ChatSend { text, dir, .. }] if text == "openchef'e devam" && dir == "/home/u"),
+        "sent at once: {cmds:?}"
     );
-    answered(
-        &mut app,
-        "fix login in sahabook",
-        &["/work/sahabook", "/old/sahabook"],
-    );
-    insta::assert_snapshot!("folder_offer", screen(&app, 120, 24));
-}
-
-/// Types `text` and enter, without answering a project search.
-fn typed_only(app: &mut App, text: &str) -> Vec<Cmd> {
-    let mut cmds = Vec::new();
-    for c in text.chars() {
-        cmds.extend(app.update(key(KeyCode::Char(c))));
-    }
-    cmds.extend(app.update(key(KeyCode::Enter)));
-    cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
-    cmds
+    assert!(!screen(&app, 120, 24).contains("esc stay"));
 }
 
 #[test]
@@ -2168,69 +2387,48 @@ fn model_picker() {
     insta::assert_snapshot!(screen(&app, 120, 24));
 }
 
-/// D-049, D-053: a request naming projects offers the move; `tab` picks another, enter
-/// runs it there, esc where the TUI is; `/cd` moves without asking.
+/// D-089: when Chef moves the work, the screen follows it to that project and the
+/// conversation it continues in; `/cd` still moves by hand.
 #[test]
-fn a_named_project_is_offered_and_cd_moves() {
-    let root = tempfile::tempdir().unwrap();
-    let canon = |p: &std::path::Path| {
-        openchef_tui::folders::canonical(p)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()
-    };
-    std::fs::create_dir(root.path().join("sahabook")).unwrap();
-    std::fs::create_dir(root.path().join("sahabook-old")).unwrap();
-    let first = canon(&root.path().join("sahabook"));
-    let second = canon(&root.path().join("sahabook-old"));
+fn the_screen_follows_chef_to_the_project_and_cd_moves() {
     let here = tempfile::tempdir().unwrap();
-    let here_dir = here.path().to_string_lossy().into_owned();
     let mut app = connected();
-    app.cwd.clone_from(&here_dir);
-    // Moving also asks for the new folder's kind first, off the input loop (#105).
-    let dir_of = |cmds: &[Cmd]| match cmds {
-        [Cmd::ChatSend { dir, .. }] => dir.clone(),
-        [Cmd::FolderKind(kind_of), Cmd::ChatSend { dir, .. }] if kind_of == dir => dir.clone(),
-        other => panic!("{other:?}"),
-    };
-    let found = [first.as_str(), second.as_str()];
-
-    assert_eq!(
-        answered(&mut app, "fix login in sahabook", &found),
-        Vec::new(),
-        "asks first"
+    app.cwd = "/home/u".into();
+    typed(&mut app, "openchef'e devam");
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "openchef'e devam"),
+        message: said(10, 4, "user", "openchef'e devam"),
+    })));
+    let mut moved = said(
+        11,
+        4,
+        "chef",
+        "Moved to /work/openchef: the work continues there.",
     );
-    assert!(app.offer.is_some());
+    moved.moved_to = Some(openchef_api::MovedWire {
+        conversation: 9,
+        folder: "/work/openchef".into(),
+    });
+    let cmds = app.update(Msg::ChatMessage(Box::new(moved)));
+    assert_eq!(app.cwd, "/work/openchef");
+    assert_eq!(app.chat.id, Some(9));
     assert!(
-        app.update(key(KeyCode::Char('x'))).is_empty(),
-        "other keys wait"
+        cmds.contains(&Cmd::ChatUnwatch(4))
+            && cmds.contains(&Cmd::ChatWatch(9))
+            && cmds.contains(&Cmd::FolderKind("/work/openchef".into())),
+        "{cmds:?}"
     );
-    assert_eq!(
-        dir_of(&app.update(key(KeyCode::Esc))),
-        here_dir,
-        "esc stays"
-    );
-
-    assert_eq!(
-        dir_of(&typed(&mut app, "fix login in sahabook")),
-        here_dir,
-        "nothing found: runs here"
-    );
-
-    answered(&mut app, "fix login in sahabook", &found);
+    let cmds = typed(&mut app, "and the tests");
     assert!(
-        app.update(key(KeyCode::Tab)).is_empty(),
-        "tab shows the next"
+        matches!(&cmds[..], [Cmd::ChatSend { conversation: Some(9), dir, .. }] if dir == "/work/openchef"),
+        "the next message goes to the new conversation: {cmds:?}"
     );
-    assert_eq!(
-        dir_of(&app.update(key(KeyCode::Enter))),
-        second,
-        "enter moves"
-    );
-    assert_eq!(app.cwd, second, "and later tasks follow");
-
-    typed(&mut app, &format!("/cd {here_dir}"));
-    assert_eq!(app.cwd, canon(here.path()));
+    let canon = openchef_tui::folders::canonical(here.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    typed(&mut app, &format!("/cd {}", here.path().display()));
+    assert_eq!(app.cwd, canon);
 }
 
 /// #105: `/cd` never runs git on a key press: the kind is asked for with a command,
@@ -2455,7 +2653,11 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     app.update(key(KeyCode::Esc));
     let s = screen(&app, 60, 20);
     let header = s.lines().next().unwrap();
-    assert!(header.contains("… ●"), "{header:?}");
+    // #422: the project's name, not the folder's path.
+    assert!(
+        header.contains("◉ OpenChef · and-deeper ") && !header.contains('/'),
+        "{header:?}"
+    );
 }
 
 fn sandbox_ok() -> Msg {
@@ -2484,13 +2686,13 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     app.agent_names = vec!["opus".into(), "gpt".into()];
     assert_eq!(
         app.update(ctrl('s')),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
     assert_eq!(
         typed(&mut app, "/quick"),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(Msg::Settings(Box::new(settings())));
     insta::assert_snapshot!("quick_panel", screen(&app, 120, 30));
@@ -2499,6 +2701,7 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     for label in [
         "Away",
         "Sandbox",
+        "Chef",
         "Agent",
         "Permissions",
         "Mode",
@@ -2529,6 +2732,9 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetSandbox(true)]);
     app.update(Msg::SandboxSet(true));
     assert!(quick_row(&app, "Sandbox").contains("new tasks start in the OS sandbox"));
+
+    // Chef: its own test below.
+    app.update(key(KeyCode::Down));
 
     // Agent: auto, then each agent, both ways.
     app.update(key(KeyCode::Down));
@@ -2579,6 +2785,40 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     );
 }
 
+/// #394: while away runs new tasks in the sandbox, the mode line and the quick panel
+/// say so, though `[sandbox] default` is normal; away without the sandbox does not.
+#[test]
+fn away_shows_its_sandbox() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    let mode = |app: &App| {
+        screen(app, 120, 30)
+            .lines()
+            .find(|l| l.contains("(shift+tab)"))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: true,
+    }));
+    assert!(mode(&app).contains("▣ sandbox (away)"), "{}", mode(&app));
+    typed(&mut app, "/quick");
+    let row = quick_row(&app, "Sandbox");
+    assert!(row.contains("‹ on (away) ›"), "{row}");
+    assert!(row.contains("while you are away"), "{row}");
+    app.update(key(KeyCode::Esc));
+
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: false,
+    }));
+    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    typed(&mut app, "/quick");
+    assert!(quick_row(&app, "Sandbox").contains("‹ off ›"));
+}
+
 /// #383: turning the sandbox off from the panel keeps the D-067 confirmation, away or
 /// not; a change Chef made while the panel is open shows up with the next reads.
 #[test]
@@ -2614,6 +2854,63 @@ fn the_quick_panel_confirms_leaving_the_sandbox_and_follows_chef() {
         sandbox: false,
     }));
     assert!(quick_row(&app, "Away").contains("‹ off ›"));
+}
+
+/// #383: the Chef row chooses the runtime Chef runs on (`chef/set`): `auto` and the
+/// configured runtimes; the value is the choice, the meaning says what Chef runs on now,
+/// since the move happens at its next turn.
+#[test]
+fn the_quick_panel_chooses_chefs_runtime() {
+    let mut app = connected();
+    typed(&mut app, "/quick");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("❯") && row.contains("‹ auto ›"), "{row}");
+    assert!(
+        row.contains("the router picks Chef's agent · now opus"),
+        "{row}"
+    );
+
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("claude".into()))]
+    );
+    assert!(
+        quick_row(&app, "Chef").contains("‹ claude ›"),
+        "shown at once"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        chosen: Some("codex".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("‹ codex ›"), "{row}");
+    assert!(
+        row.contains("Chef moves to codex at its next turn · now opus"),
+        "{row}"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(None)],
+        "wraps to auto"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Left)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
 }
 
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
@@ -2968,6 +3265,101 @@ fn new_resume_and_continue() {
         }),
         [Cmd::ChatWatch(4)]
     );
+}
+
+/// #422: the header shows the project's name and the conversation's, not the folder's
+/// path; the name Chef gives it shows at once; on a narrow terminal the name is cut
+/// before the project.
+#[test]
+fn the_header_names_the_project_and_the_conversation() {
+    let mut app = connected();
+    app.cwd = "/work/clients/shop".into();
+    let header = |app: &App, width: u16| screen(app, width, 20).lines().next().unwrap().to_owned();
+    assert!(
+        header(&app, 100).contains("◉ OpenChef · shop "),
+        "{}",
+        header(&app, 100)
+    );
+    assert!(
+        !header(&app, 100).contains("/work"),
+        "{}",
+        header(&app, 100)
+    );
+
+    typed(&mut app, "add a refund when a booking is cancelled");
+    let mut c = conversation(4, "add a refund when a booking is cancelled");
+    c.project = "shop".into();
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: c,
+        message: said(10, 4, "user", "add a refund when a booking is cancelled"),
+    })));
+    assert!(
+        header(&app, 100).contains("◉ OpenChef · shop · add a refund when a booking"),
+        "the title stands in until Chef names it: {}",
+        header(&app, 100)
+    );
+    let mut named = said(11, 4, "chef", "On it.");
+    named.name = Some("Refunds on cancel".into());
+    app.update(Msg::ChatMessage(Box::new(named)));
+    assert!(
+        header(&app, 100).contains("◉ OpenChef · shop · Refunds on cancel"),
+        "{}",
+        header(&app, 100)
+    );
+    let narrow = header(&app, 60);
+    assert!(
+        narrow.contains("· shop · Refu") && narrow.contains('…'),
+        "{narrow}"
+    );
+}
+
+/// #422: `/resume` lists each conversation by its name (or its title), then how long
+/// ago it was spoken in; the folder only when it is not this one. Reopened, its name is
+/// in the header.
+#[test]
+fn resume_lists_names_and_how_long_ago() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    app.now = Some(time::macros::datetime!(2026-12-05 11:30 UTC));
+    let mut named = conversation(4, "add discount codes to the cart");
+    named.name = Some("Cart discount codes".into());
+    named.project = "repo".into();
+    let mut old = conversation(2, "fix the flaky login test");
+    old.updated_at = "2026-12-04T08:00:00Z".into();
+    let mut other = conversation(1, "tidy the docs");
+    other.folder = "/work/other".into();
+    other.updated_at = "2026-12-01T08:00:00Z".into();
+    typed(&mut app, "/resume");
+    app.update(Msg::Conversations {
+        list: vec![named.clone(), old, other],
+        resume: true,
+    });
+    let s = screen(&app, 100, 16);
+    let row = |text: &str| {
+        s.lines()
+            .find(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text}:\n{s}"))
+            .to_owned()
+    };
+    assert!(row("Cart discount codes").contains("2h ago"), "{s}");
+    assert!(
+        !s.contains("add discount codes"),
+        "the name, not the title:\n{s}"
+    );
+    assert!(row("fix the flaky login test").contains("yesterday"), "{s}");
+    assert!(!row("fix the flaky login test").contains("/work"), "{s}");
+    assert!(row("tidy the docs").contains("4 days ago"), "{s}");
+    assert!(row("tidy the docs").contains("/work/other"), "{s}");
+    insta::assert_snapshot!("resume_names", s);
+
+    app.modal_opened = None;
+    app.update(key(KeyCode::Enter));
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: named,
+        messages: vec![said(10, 4, "user", "add discount codes to the cart")],
+    })));
+    let top = screen(&app, 100, 16).lines().next().unwrap().to_owned();
+    assert!(top.contains("· repo · Cart discount codes"), "{top}");
 }
 
 /// `--continue` and `/resume` bring back the choices kept with the conversation
