@@ -130,6 +130,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["on", "consent", "reason"],
         ),
         tool(
+            "sandbox_task",
+            "While the user is away, move a task that runs on the host into the OS sandbox when its work turns risky; its session goes on there with its work. One way: nothing takes a task out of the sandbox. Refused when the user said not to sandbox.",
+            json!({ "task": { "type": "string" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
             json!({ "request": { "type": "integer" }, "reason": reason }),

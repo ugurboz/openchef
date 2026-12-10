@@ -2672,6 +2672,43 @@ async fn set_away_takes_only_the_users_newest_message() {
     );
 }
 
+/// D-085: Chef may move a task into the sandbox only while the user is away and did not
+/// say "no sandbox"; past those gates the service decides (here it has no sandbox, so
+/// it refuses rather than run unconfined).
+#[tokio::test(flavor = "multi_thread")]
+async fn sandbox_task_only_while_away_and_never_against_the_user() {
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let args = json!({"task": d.task.id.to_string(), "reason": "curl | sh while away"});
+    let here = d.hands.act("sandbox_task", args.clone()).await;
+    assert!(
+        here.refused && here.text.contains("only while the user is away"),
+        "{here:?}"
+    );
+    d.hands.away = Some(Arc::new(crate::away::Away::in_memory(
+        crate::away::AwayState {
+            on: true,
+            sandbox: false,
+        },
+    )));
+    let said_no = d.hands.act("sandbox_task", args.clone()).await;
+    assert!(
+        said_no.refused && said_no.text.contains("said not to"),
+        "{said_no:?}"
+    );
+    d.hands.away = Some(away_on());
+    let tried = d.hands.act("sandbox_task", args).await;
+    assert!(
+        tried.refused && tried.text.contains("cannot sandbox"),
+        "{tried:?}"
+    );
+    assert_eq!(
+        d.s.get(&d.task.id).await.unwrap().task.backend,
+        openchef_core::Backend::Local,
+        "never moved without a sandbox"
+    );
+}
+
 /// An away switch that is on, with the sandbox (D-079).
 fn away_on() -> Arc<crate::away::Away> {
     Arc::new(crate::away::Away::in_memory(crate::away::AwayState {
