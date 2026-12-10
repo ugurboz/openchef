@@ -773,6 +773,62 @@ fn request_box(
     Some((title, shown))
 }
 
+/// The plan box (#421): the plan, then the question and its choices, which never get
+/// cut; on a short screen the plan scrolls (pgup pgdn) instead.
+fn plan_box(
+    app: &App,
+    id: &str,
+    plan: Option<&openchef_api::PlanResult>,
+    (scroll, choice): (usize, usize),
+    note: &str,
+    area: Rect,
+) -> (String, Vec<Line<'static>>) {
+    let width = inner_width(area);
+    let body = wrapped(
+        &plan.map_or_else(
+            || vec!["loading the plan…".to_owned()],
+            crate::approving::plan_lines,
+        ),
+        width,
+    );
+    let tail: Vec<Line<'static>> = crate::approving::plan_choices(choice, note)
+        .into_iter()
+        .flat_map(|l| {
+            let style = if l.starts_with('❯') {
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            wrapped(&[l], width)
+                .into_iter()
+                .map(move |row| Line::styled(row, style))
+        })
+        .collect();
+    let room = usize::from(area.height)
+        .saturating_sub(2 + tail.len())
+        .max(1);
+    let last = body.len().saturating_sub(room);
+    app.plan_scroll.set((last, room));
+    let scroll = scroll.min(last);
+    let mut title = format!("plan · {id} — ↑↓ enter · esc later");
+    if last > 0 {
+        title = format!(
+            "{title} · pgup pgdn {}–{} of {}",
+            scroll + 1,
+            scroll + room,
+            body.len()
+        );
+    }
+    let mut shown: Vec<Line<'static>> = body
+        .into_iter()
+        .skip(scroll)
+        .take(room)
+        .map(Line::raw)
+        .collect();
+    shown.extend(tail);
+    (title, shown)
+}
+
 fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     use crate::app::Modal;
     let (title, lines) = match m {
@@ -811,21 +867,20 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
             "/settings — saved in config.toml".to_owned(),
             crate::settings::lines(values.as_deref(), *row, inner_width(area)),
         ),
-        Modal::Plan { plan, scroll, .. } => {
-            let lines = plan.as_ref().map_or_else(
-                || vec!["loading the plan…".to_owned()],
-                |p| crate::approving::plan_lines(p),
-            );
-            let shown = wrapped(&lines, inner_width(area))
-                .into_iter()
-                .skip(*scroll)
-                .map(Line::raw)
-                .collect();
-            (
-                "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
-                shown,
-            )
-        }
+        Modal::Plan {
+            id,
+            plan,
+            scroll,
+            choice,
+            note,
+        } => plan_box(
+            app,
+            id,
+            plan.as_deref(),
+            (*scroll, *choice),
+            note.text(),
+            area,
+        ),
     };
     let width = lines
         .iter()

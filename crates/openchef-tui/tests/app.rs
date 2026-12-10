@@ -1319,11 +1319,12 @@ fn plan_result(id: &str) -> openchef_api::PlanResult {
     .unwrap()
 }
 
-/// R6.3 + D-047: a plan awaiting approval opens its box by itself: 1 approves, 2
-/// rejects, 3 edits in the editor; an edited document is stored, anything else is
-/// refused. `/plan` reopens it.
+/// R6.3 + D-047, #421: a plan awaiting approval opens its box by itself, with choices
+/// as Claude Code's: ↑↓ move `❯`, enter chooses, digits are shortcuts. 1 approves, 2
+/// edits in the editor (an edited document is stored, anything else is refused), 3
+/// opens a field whose text goes to Chef. `/plan` reopens it.
 #[test]
-fn a_plan_is_approved_rejected_or_edited_in_its_box() {
+fn a_plan_is_approved_edited_or_sent_back_to_chef_in_its_box() {
     let mut app = connected();
     app.update(key(KeyCode::Enter));
     assert_eq!(typed(&mut app, "/plan"), Vec::new());
@@ -1346,7 +1347,18 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
         "not before it is read"
     );
     app.update(Msg::Plan(Box::new(plan_result(A))));
-    let cmds = app.update(key(KeyCode::Char('3')));
+    let shown = screen(&app, 100, 30);
+    for line in [
+        "Would you like to proceed?",
+        "❯ 1. Yes, start the work",
+        "  2. Edit the plan in your editor",
+        "  3. No, tell Chef what to change",
+    ] {
+        assert!(shown.contains(line), "{line}:\n{shown}");
+    }
+
+    // 2: the editor, by digit or by ↓ enter.
+    let cmds = app.update(key(KeyCode::Char('2')));
     let [Cmd::EditPlan { id, text }] = cmds.as_slice() else {
         panic!("{cmds:?}");
     };
@@ -1373,12 +1385,24 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
             .unwrap()
             .contains("not a plan document")
     );
-    assert_eq!(
-        app.update(key(KeyCode::Char('1'))),
-        [Cmd::ApprovePlan(A.into())]
+    assert!(
+        screen(&app, 100, 30).contains("❯ 2. Edit the plan"),
+        "2 stays on it"
     );
-    assert!(app.modal.is_none());
-    assert_eq!(typed(&mut app, "/plan"), [Cmd::GetPlan(A.into())]);
+    app.update(key(KeyCode::Up));
+    assert!(screen(&app, 100, 30).contains("❯ 1. Yes"));
+    app.update(key(KeyCode::Down));
+    assert!(screen(&app, 100, 30).contains("❯ 2. Edit the plan"));
+    assert!(
+        matches!(
+            app.update(key(KeyCode::Enter)).as_slice(),
+            [Cmd::EditPlan { .. }]
+        ),
+        "enter chooses the highlighted one"
+    );
+
+    // 1 approves; esc keeps it for later; /plan reopens.
+    typed(&mut app, "/plan");
     app.update(Msg::Plan(Box::new(plan_result(A))));
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
@@ -1392,9 +1416,100 @@ fn a_plan_is_approved_rejected_or_edited_in_its_box() {
     typed(&mut app, "/plan");
     app.update(Msg::Plan(Box::new(plan_result(A))));
     assert_eq!(
-        app.update(key(KeyCode::Char('2'))),
-        [Cmd::RejectPlan(A.into())]
+        app.update(key(KeyCode::Char('1'))),
+        [Cmd::ApprovePlan(A.into())]
     );
+    assert!(app.modal.is_none());
+}
+
+/// #421: the plan box's third choice opens a field; empty, enter goes back to the
+/// choices; with text, it goes to Chef with the plan's task, and the box waits.
+#[test]
+fn a_plan_note_goes_to_chef() {
+    let mut app = connected();
+    typed(&mut app, "/plan");
+    app.modal = Some(openchef_tui::app::Modal::Plan {
+        id: A.into(),
+        plan: Some(Box::new(plan_result(A))),
+        scroll: 0,
+        choice: 0,
+        note: openchef_tui::input::Line::default(),
+    });
+    assert_eq!(app.update(key(KeyCode::Char('3'))), Vec::new());
+    assert!(screen(&app, 100, 30).contains("❯ 3. No, tell Chef what to change"));
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new());
+    assert!(
+        screen(&app, 100, 30).contains("❯ 1. Yes"),
+        "back to the choices"
+    );
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    for c in "split it in two".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert!(screen(&app, 100, 30).contains("› split it in two"));
+    let cmds = app.update(key(KeyCode::Enter));
+    let [Cmd::ChatSend { text, .. }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert!(
+        text.contains(A) && text.ends_with("split it in two"),
+        "Chef learns which plan: {text}"
+    );
+    assert!(app.modal.is_none(), "the box waits for Chef's change");
+    assert!(app.input.text().is_empty(), "nothing leaked to the input");
+
+    // Chef's answer opens the box again, with the plan as it is now.
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "awaiting_approval",
+        "2026-11-30T10:00:00Z",
+        "add rate limiting",
+    )]));
+    assert!(app.modal.is_none(), "not before Chef answers");
+    app.update(Msg::ChatMessage(Box::new(
+        serde_json::from_value(json!({
+            "id": 2, "conversation": 1, "role": "chef",
+            "text": "Done, two steps now.", "tasks": [A], "at": "2026-11-30T10:00:00Z"
+        }))
+        .unwrap(),
+    )));
+    let cmds = app.update(Msg::Tick);
+    assert!(cmds.contains(&Cmd::GetPlan(A.into())), "{cmds:?}");
+}
+
+/// #421: a plan taller than the screen scrolls with pgup pgdn; its choices never get
+/// cut.
+#[test]
+fn a_long_plan_scrolls_and_keeps_its_choices() {
+    let mut app = connected();
+    let mut p = plan_result(A);
+    let step = p.plan.steps[0].clone();
+    p.plan.steps = (1..=20)
+        .map(|i| {
+            let mut s = step.clone();
+            s.title = format!("step number {i:02}");
+            s
+        })
+        .collect();
+    typed(&mut app, "/plan");
+    app.modal = Some(openchef_tui::app::Modal::Plan {
+        id: A.into(),
+        plan: Some(Box::new(p)),
+        scroll: 0,
+        choice: 0,
+        note: openchef_tui::input::Line::default(),
+    });
+    let first = screen(&app, 56, 20);
+    assert!(first.contains("step number 01"), "{first}");
+    assert!(first.contains("3. No, tell Chef"), "{first}");
+    assert!(first.contains("pgup pgdn"), "{first}");
+    app.update(key(KeyCode::End));
+    let last = screen(&app, 56, 20);
+    assert!(last.contains("no burst limit"), "{last}");
+    assert!(last.contains("1. Yes, start the work"), "{last}");
+    app.update(key(KeyCode::Home));
+    assert_eq!(screen(&app, 56, 20), first);
 }
 
 #[test]
