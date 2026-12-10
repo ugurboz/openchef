@@ -46,6 +46,9 @@ pub(super) struct Args {
     pub(super) kind: Option<String>,
     pub(super) importance: Option<String>,
     pub(super) mode: Option<String>,
+    /// `say`: the conversation's name, given in Chef's first answer or when the work
+    /// changes (#422).
+    pub(super) name: Option<String>,
     /// `start_task`: the command that proves the work (#400); a run checks its step
     /// with it, a pipeline hands it to its planner and runs it at the end.
     pub(super) verify: Option<String>,
@@ -219,6 +222,7 @@ impl Hands {
             }
             "say" => self.say(&s, &me, &a).await,
             "set_away" => self.set_away(&s, &a).await,
+            "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
             "start_task" => {
                 let chosen = self
                     .chat
@@ -271,7 +275,7 @@ impl Hands {
         }
         let tasks = about.iter().map(ToString::to_string).collect();
         let msg = chat
-            .chef_said(conversation, text, tasks)
+            .chef_said(conversation, text, tasks, a.name.as_deref())
             .await
             .map_err(|e| e.to_string())?;
         if let Some(id) = &about {
@@ -331,6 +335,40 @@ impl Hands {
             (true, true) => "away on, new tasks in the sandbox".to_owned(),
             (true, false) => "away on, new tasks without the sandbox".to_owned(),
         })
+    }
+
+    /// `sandbox_task` (D-085): while the user is away, a task on the host moves into
+    /// the OS sandbox. Chef can only tighten: nothing takes a task out, and the user's
+    /// "no sandbox" stands.
+    pub(super) async fn sandbox_task(
+        &self,
+        s: &Service,
+        me: &str,
+        a: &Args,
+    ) -> Result<String, String> {
+        const TOOL: &str = "sandbox_task";
+        let (id, why) = (
+            task_of(TOOL, a)?,
+            text_of(TOOL, "reason", a.reason.as_deref())?,
+        );
+        let away = self.away.as_ref().map(|a| a.state());
+        match away {
+            Some(state) if state.on && state.sandbox => {}
+            Some(state) if state.on => {
+                return Err("the user said not to use the sandbox while away".to_owned());
+            }
+            Some(_) | None => {
+                return Err("only while the user is away; ask them with say".to_owned());
+            }
+        }
+        let moved = s.sandbox_task(&id, &why).await.map_err(|e| e.to_string())?;
+        if !moved {
+            return Ok(format!("task {id} is already in the sandbox or finished"));
+        }
+        record(s.chef_action(&id, me, TOOL, &why).await);
+        Ok(format!(
+            "task {id} moved into the sandbox; its session goes on there"
+        ))
     }
 
     /// Whether the user is away now (D-079).

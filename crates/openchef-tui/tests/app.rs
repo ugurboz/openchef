@@ -253,6 +253,21 @@ fn quitting_takes_ctrl_c_twice_and_never_cancels() {
     assert!(app.quit, "ctrl+d twice on an empty line leaves too");
 }
 
+/// An error's reasons on lines of their own stay on the one notice line.
+#[test]
+fn a_notice_keeps_the_reasons_on_its_next_lines() {
+    let mut app = connected();
+    app.notice = Some(
+        "not saved: invalid configuration:\n  - chef.spare_below: must not be below chef.reserve"
+            .into(),
+    );
+    let s = screen(&app, 140, 20);
+    assert!(
+        s.contains("invalid configuration: - chef.spare_below: must not be below chef.reserve"),
+        "{s}"
+    );
+}
+
 fn screen(app: &App, w: u16, h: u16) -> String {
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
     t.draw(|f| openchef_tui::view::view(app, f)).unwrap();

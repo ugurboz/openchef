@@ -101,7 +101,7 @@ pub(crate) enum Command {
     Approvals(ApprovalsArgs),
     /// List what was deferred while you were away, then approve or reject each.
     ///
-    /// An unattended task (`--unattended`) never waits for you: critical requests
+    /// While you are away (`openchef away on`) no task waits for you: critical requests
     /// (network, installs, paths outside the workspace, …) are refused to the agent and
     /// kept here. `openchef deferred approve <id>` lets the agent that asked finish that
     /// part once its task has stopped: the step is verified again and the work

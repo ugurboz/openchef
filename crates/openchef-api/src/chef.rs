@@ -130,6 +130,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["on", "consent", "reason"],
         ),
         tool(
+            "sandbox_task",
+            "While the user is away, move a task that runs on the host into the OS sandbox when its work turns risky; its session goes on there with its work. One way: nothing takes a task out of the sandbox. Refused when the user said not to sandbox.",
+            json!({ "task": { "type": "string" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
             json!({ "request": { "type": "integer" }, "reason": reason }),
@@ -228,8 +234,8 @@ fn office_tools() -> Vec<serde_json::Value> {
     vec![
         tool(
             "say",
-            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it.",
-            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" } }),
+            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it. `name` names the conversation, as a chat title: 2-6 words in the user's language, given in your first answer and again only when the work clearly changes.",
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" }, "name": { "type": "string" } }),
             &["conversation", "text"],
         ),
         tool(

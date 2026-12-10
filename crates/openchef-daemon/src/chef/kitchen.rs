@@ -195,7 +195,7 @@ impl Kitchen for DaemonKitchen {
         };
         drop(tokio::spawn(async move {
             // The line is best effort: a conversation deleted meanwhile has no reader.
-            let _said = chat.chef_said(conversation, &text, Vec::new()).await;
+            let _said = chat.chef_said(conversation, &text, Vec::new(), None).await;
         }));
     }
 

@@ -17,9 +17,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::protocol::{
-    ConfigOption, PermissionParams, PromptResult, SessionResult, UpdateParams, add_usage,
-    cancelled, classify_error, find_option, mcp_servers, selected, signature, stop_failure,
-    thought_level, tool_name,
+    ConfigOption, PermissionParams, PromptResult, SessionResult, UpdateParams, account_unverified,
+    add_usage, cancelled, classify_error, find_option, mcp_servers, selected, signature,
+    stop_failure, thought_level, tool_name,
 };
 use super::{AgyOptions, NAME};
 use crate::linerpc::{self, CODE_METHOD_NOT_FOUND, Handler, Notifications, Peer, RpcError};
@@ -843,6 +843,14 @@ impl Actor {
             return self.end_turn(EventBody::TurnFailed(f));
         }
         let final_text = t.text.trim().to_owned();
+        if t.tools.is_empty() && account_unverified(&final_text) {
+            let mut f = Failure::new(
+                FailureKind::Auth,
+                "agy: the Google account needs verification; run `agy` once and finish the check in the browser".to_owned(),
+            );
+            f.usage = t.usage;
+            return self.end_turn(EventBody::TurnFailed(f));
+        }
         let structured = match &t.schema {
             None => None,
             Some(schema) => match validate(schema, &final_text) {

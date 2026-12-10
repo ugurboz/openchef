@@ -65,7 +65,7 @@ impl Service {
         if req.unattended && permissions == PermissionMode::BypassPermissions && !req.sandbox {
             // Nobody watches and nothing asks: only the OS sandbox still bounds it (§9.3).
             return Err(Error::Invalid(
-                "bypassPermissions with --unattended needs --sandbox: nothing would stop or ask about anything".into(),
+                "bypassPermissions in an unattended task needs the sandbox: nothing would stop or ask about anything".into(),
             ));
         }
         Ok(())

@@ -15,8 +15,8 @@ use crate::breakers::Progress;
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
-    chef_prompt, handoff_prompt, loop_prompt, recovery_prompt, resume_prompt, retry_prompt,
-    stall_prompt, step_prompt,
+    chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, resume_prompt,
+    retry_prompt, stall_prompt, step_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
@@ -572,6 +572,29 @@ impl Run<'_> {
                         chef_prompt(&self.task, &self.steps[i], self.total(), &text),
                     );
                 }
+                TurnEnd::Steered(Order::Confine(reason)) => {
+                    seq += 1;
+                    match self.confine(a, agent, live, seq, &reason).await {
+                        Ok(()) => {}
+                        Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                        Err(e) => {
+                            let why = format!(
+                                "agent {} could not resume in the sandbox: {e}",
+                                agent.name
+                            );
+                            return self.give_up(i, a, None, &why).await;
+                        }
+                    }
+                    (kind, msg) = (
+                        TurnKind::Nudge,
+                        chef_prompt(
+                            &self.task,
+                            &self.steps[i],
+                            self.total(),
+                            &confined_note(&reason),
+                        ),
+                    );
+                }
                 TurnEnd::Steered(Order::Restart(reason) | Order::Reassign { reason, .. })
                     if progress.chef_restarts >= MAX_CHEF_RESTARTS =>
                 {
@@ -622,7 +645,10 @@ impl Run<'_> {
                         let Some(old) = live.take() else {
                             return Err(Error::Session("the attempt has no session".into()));
                         };
-                        match self.resume(a, agent, old, seq).await {
+                        match self
+                            .resume(a, agent, old, seq, "resuming the session after a failure")
+                            .await
+                        {
                             Ok(l) => *live = Some(l),
                             Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
                             Err(e) => {
@@ -723,12 +749,43 @@ impl Run<'_> {
     }
 
     /// Closes the crashed session and continues its conversation in a new process.
+    /// Moves the attempt's session into the OS sandbox (D-085): the task row already
+    /// says so; this run follows and the session resumes there with its work.
+    pub(crate) async fn confine(
+        &mut self,
+        a: &Attempt,
+        agent: &Agent,
+        live: &mut Option<Live>,
+        seq: u32,
+        reason: &str,
+    ) -> Result<(), Error> {
+        self.task.backend = openchef_core::Backend::Sandbox;
+        let Some(old) = live.take() else {
+            return Err(Error::Session("the attempt has no session".into()));
+        };
+        let why = format!("continuing the session in the sandbox: {reason}");
+        *live = Some(self.resume(a, agent, old, seq, &why).await?);
+        Ok(())
+    }
+
+    /// `task` with the backend its row has now: a task can move into the sandbox while
+    /// it runs (D-085), and every later session and check follows the row.
+    pub(crate) async fn followed(
+        &self,
+        task: &openchef_core::Task,
+    ) -> Result<openchef_core::Task, Error> {
+        let mut out = task.clone();
+        out.backend = self.store().task(&task.id).await?.backend;
+        Ok(out)
+    }
+
     pub(crate) async fn resume(
         &self,
         a: &Attempt,
         agent: &Agent,
         old: Live,
         seq: u32,
+        why: &str,
     ) -> Result<Live, Error> {
         let reference = old.session.session_ref().clone();
         let from = old.row;
@@ -739,7 +796,7 @@ impl Run<'_> {
         ev.step = Some(a.step_index);
         ev.attempt = Some(a.id);
         ev.agent = Some(agent.name.clone());
-        ev.message = Some("resuming the session after a failure".into());
+        ev.message = Some(why.to_owned());
         self.publish(ev);
         self.open_session(a, agent, Some(reference), Some(from), seq)
             .await
@@ -785,6 +842,7 @@ impl Run<'_> {
         let Some(command) = s.verify.clone() else {
             return Ok(None);
         };
+        let task = &self.followed(task).await?;
         // Every command but those of a plan the user approved on screen (#309) was
         // written by an agent that reads the repository and may be steered by it: the
         // planner's, and since `openchef run` is gone (D-080) a run's and a task's own
