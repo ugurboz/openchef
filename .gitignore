@@ -9,3 +9,7 @@
 *.pending-snap
 *.snap.new
 /spikes/*/report.md
+
+# design and plan scratch (taste-skill, superpowers)
+.superpowers/
+.taste-skill/

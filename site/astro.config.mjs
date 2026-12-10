@@ -1,19 +1,19 @@
-// The OpenChef site. Served from GitHub Pages at /openchef until the project has its own
-// domain (D-043): moving it is a change of `site` and `base` here and nothing else,
-// because every link in the content is relative.
+// The OpenChef site, hosted on Vercel at the domain root (D-086). Moving it is a change
+// of `site` and `base` here and nothing else: content links are relative and the landing
+// page builds its links from `import.meta.env.BASE_URL`.
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 
 export default defineConfig({
-  site: 'https://ugurboz.github.io',
-  base: '/openchef',
+  site: 'https://openchef.vercel.app',
+  base: '/',
   trailingSlash: 'always',
   integrations: [
     starlight({
       title: 'OpenChef',
       description:
-        'A local orchestrator for AI coding agents: plan, verify and review across Claude Code, Codex and Antigravity.',
+        'One lead agent for the Claude Code, Codex and Antigravity you already have: it works until the job is done, spends every token well and never stops.',
       logo: { src: './src/assets/logo.svg', replacesTitle: false },
       favicon: '/favicon.svg',
       social: [
@@ -21,7 +21,14 @@ export default defineConfig({
       ],
       editLink: { baseUrl: 'https://github.com/ugurboz/openchef/edit/main/site/' },
       lastUpdated: true,
-      customCss: ['./src/styles/custom.css'],
+      customCss: ['./src/styles/tokens.css', './src/styles/custom.css'],
+      defaultLocale: 'root',
+      locales: {
+        root: { label: 'English', lang: 'en' },
+        tr: { label: 'Türkçe' },
+        'zh-cn': { label: '简体中文', lang: 'zh-CN' },
+        es: { label: 'Español' },
+      },
       plugins: [starlightLinksValidator({ errorOnRelativeLinks: false })],
       sidebar: [
         {

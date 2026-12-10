@@ -1,0 +1,18 @@
+/* OpenChef's palette and type (docs/plan/2026-12-10-site-redesign.md §8): saffron on a
+   warm near-black, one self-hosted typeface. Shared by the landing page and the docs. */
+@import '@fontsource-variable/inter';
+
+:root {
+  --ground: #0f0e0c;
+  --surface: #1a1814;
+  --surface-2: #24211c;
+  --surface-3: #2e2a23;
+  --ink: #f4f1ea;
+  --ink-2: #d9d4c9;
+  --muted: #8a857b;
+  --accent: #f2b33d;
+  --accent-ink: #16130c;
+  --face: 'Inter Variable', Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
+    'Microsoft YaHei', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}

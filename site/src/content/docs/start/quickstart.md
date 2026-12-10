@@ -3,6 +3,12 @@ title: Quickstart
 description: Configure OpenChef, run one verified step, then a planned and reviewed pipeline.
 ---
 
+:::note[Not released yet]
+OpenChef's first release (v0.1) is on its way. Until it ships there are no packages: build
+it from source with `cargo install --git https://github.com/ugurboz/openchef --locked openchef`
+(you need [Rust](https://rustup.rs) and `git`). The commands below work from the release on.
+:::
+
 ## 1. Create the configuration
 
 ```sh

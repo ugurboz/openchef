@@ -11,6 +11,9 @@ importers:
       '@astrojs/starlight':
         specifier: 0.43.1
         version: 0.43.1(astro@7.4.12(@types/node@26.6.11)(yaml@2.9.1))
+      '@fontsource-variable/inter':
+        specifier: ^5.3.1
+        version: 5.3.1
       astro:
         specifier: 7.4.12
         version: 7.4.12(@types/node@26.6.11)(yaml@2.9.1)
@@ -306,6 +309,9 @@ packages:
 
   '@expressive-code/plugin-text-markers@0.44.4':
     resolution: {integrity: sha512-cfjqsNh4oYikxFeylXKhZ0BxvrwIIztu+g5JFFObYMO3YTmHwv66DrHCh91wTgTGz0q4+Tj/iTIYkngqCpX0Cg==}
+
+  '@fontsource-variable/inter@5.3.1':
+    resolution: {integrity: sha512-McJ04rv2/XRd98ijTMKdCTKTDn3DLEiKQ3ZwZ2/DZ+SZPLDVyBkmECYEOV322SwIljiiUzis+IZ6NxZ7+bUPQQ==}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -2076,6 +2082,8 @@ snapshots:
   '@expressive-code/plugin-text-markers@0.44.4':
     dependencies:
       '@expressive-code/core': 0.44.4
+
+  '@fontsource-variable/inter@5.3.1': {}
 
   '@img/colour@1.1.0': {}
 

@@ -2165,3 +2165,17 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a bypass session that started before the user left keeps its mode
   until its next session. An attempt in review takes no order; its next session is
   confined.
+
+## D-086 — The site is hosted on Vercel and goes public before v0.1
+*2026-12-10 · maintainer decision*
+
+- **Context:** D-043 put the site on GitHub Pages under `/openchef`, and D-083 kept it
+  private until the first release. The redesigned site (docs/plan/2026-12-10-site-redesign.md)
+  is ready before v0.1, and the maintainer wants it public now, on Vercel.
+- **Decision:** the site is deployed with Vercel at the domain root (`base: '/'`); the
+  GitHub Pages workflow (`site.yml`) is removed. It is public before v0.1, so nothing on it
+  promises a release: the landing page's install block shows only building from source
+  until `RELEASED` in `site/src/site.ts` turns true, and the docs' Install and Quickstart
+  pages open with a "not released yet" note.
+- **Consequences:** at launch, `RELEASED = true`, the notes go, the tap and its secret
+  exist; Vercel's Git integration can add previews for pull requests later.
