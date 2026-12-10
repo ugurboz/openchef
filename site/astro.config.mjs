@@ -6,7 +6,7 @@ import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 
 export default defineConfig({
-  site: 'https://openchef-lovat.vercel.app',
+  site: 'https://openchef-agent.vercel.app',
   base: '/',
   trailingSlash: 'always',
   integrations: [
@@ -17,7 +17,7 @@ export default defineConfig({
       logo: { src: './src/assets/logo.svg', replacesTitle: false },
       favicon: '/favicon.svg',
       head: [
-        { tag: 'meta', attrs: { property: 'og:image', content: 'https://openchef-lovat.vercel.app/landing/social.png' } },
+        { tag: 'meta', attrs: { property: 'og:image', content: 'https://openchef-agent.vercel.app/landing/social.png' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
       ],
       social: [
