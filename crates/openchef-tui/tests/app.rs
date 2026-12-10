@@ -1121,6 +1121,30 @@ fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
     assert!(screen(&app, 100, 24).contains("❯ 2."));
 }
 
+/// #395: on a narrow terminal the mode line ends in `…` where it is cut, and a request
+/// answer that wraps goes on under its text, not under its number.
+#[test]
+fn narrow_cuts_end_in_an_ellipsis_and_answers_wrap_under_their_text() {
+    let mut app = connected();
+    app.options.permissions = Some("acceptEdits".into());
+    let s = screen(&app, 56, 20);
+    let mode = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
+    assert!(mode.trim_end().ends_with('…'), "{mode:?}");
+
+    app.update(Msg::Approvals(vec![request(9, "command", "ls", &[])]));
+    let s = screen(&app, 44, 20);
+    let rows: Vec<&str> = s.lines().collect();
+    let at = rows
+        .iter()
+        .position(|l| l.contains("2. No, and tell opus"))
+        .unwrap_or_else(|| panic!("{s}"));
+    let next = rows[at + 1];
+    assert!(
+        next.starts_with("│      ") && !next.contains("3."),
+        "the answer goes on under its text:\n{s}"
+    );
+}
+
 /// #393: pgdn and pgup step by the rows the command gets, so on a small screen no row
 /// is skipped between the first page and the last.
 #[test]
