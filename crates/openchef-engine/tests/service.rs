@@ -4286,8 +4286,12 @@ async fn deferred_approve_is_refused_twice_and_while_active() {
         "an unknown request"
     );
 
-    // Cancelling the deferred turn only stops it: the task is done again.
-    let back = s.cancel(&id).await.unwrap();
+    // Cancelling the deferred turn only stops it: the task is done again. A cancel by
+    // Chef is not reported as the user's (#246, #195).
+    let back = s
+        .cancel_by(&id, "cancelled by Chef: nothing left")
+        .await
+        .unwrap();
     assert_eq!(back.status, TaskStatus::Done);
     wait_for(async || !s.get(&id).await.unwrap().driving).await;
     assert!(e.store.queued_resume(&id).await.unwrap().is_none());
@@ -4295,6 +4299,16 @@ async fn deferred_approve_is_refused_twice_and_while_active() {
     assert!(
         cancelled.len() == 1 && cancelled[0].status.as_deref() == Some("cancelled"),
         "{cancelled:?}"
+    );
+    assert_eq!(
+        cancelled[0].message.as_deref(),
+        Some(
+            format!(
+                "deferred request {} cancelled by Chef: nothing left",
+                deferred.id
+            )
+            .as_str()
+        )
     );
 
     // An active task refuses approval of its own deferred requests.
