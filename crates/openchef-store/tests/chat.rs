@@ -192,3 +192,60 @@ async fn a_conversation_takes_the_name_chef_gives_it() {
     ));
     s.close().await.unwrap();
 }
+
+/// D-089: Chef's own request belongs to a conversation, not a task; it lists, is
+/// settled like a task's and goes with its conversation.
+#[tokio::test]
+async fn a_conversation_holds_chefs_own_requests() {
+    use openchef_core::{ApprovalKind, ApprovalStatus};
+    use openchef_store::{ApprovalFilter, NewApproval};
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let c = s
+        .create_conversation(Path::new("/p/a"), "look at the build")
+        .await
+        .unwrap();
+    let new = |task: Option<openchef_core::TaskId>, conversation: Option<i64>| NewApproval {
+        task_id: task,
+        conversation,
+        agent: "Chef".into(),
+        kind: ApprovalKind::Command,
+        tool: Some("Bash".into()),
+        summary: "cargo publish".into(),
+        options: Vec::new(),
+        request: None,
+        expires_at: None,
+        chef: false,
+    };
+    let asked = s.create_approval(new(None, Some(c.id))).await.unwrap();
+    assert_eq!(
+        (asked.task_id.clone(), asked.conversation),
+        (None, Some(c.id))
+    );
+    let pending = s
+        .approvals(ApprovalFilter {
+            pending: true,
+            ..ApprovalFilter::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(pending, vec![asked.clone()]);
+    let r = s.create_approval(new(None, None)).await;
+    assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    let r = s.create_approval(new(None, Some(c.id + 99))).await;
+    assert!(r.is_err(), "an unknown conversation: {r:?}");
+    let decision = openchef_core::Decision {
+        status: ApprovalStatus::Allowed,
+        answer: None,
+        decided_by: openchef_core::DecidedBy::User,
+    };
+    assert!(
+        s.record_approval(new(None, Some(c.id)), decision.clone(), None)
+            .await
+            .is_err()
+    );
+    let settled = s.decide_approval(asked.id, decision).await.unwrap();
+    assert_eq!(settled.status, ApprovalStatus::Allowed);
+    assert_eq!(settled.conversation, Some(c.id));
+    s.close().await.unwrap();
+}

@@ -146,6 +146,7 @@ impl Actor {
                     Some(Command::Event(ev)) => self.event(&ev),
                     Some(Command::Said(said)) => {
                         self.kitchen.heard(Acting {
+                            conversation: said.conversation,
                             folder: said.folder.clone().into(),
                             permissions: said.choices.permissions,
                         });
@@ -265,7 +266,7 @@ impl Actor {
             EventKind::ApprovalRequested => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.requested(a, Instant::now());
-                    let waits = (a.task_id.to_string(), a.agent.clone(), a.expires_at);
+                    let waits = (a.on(), a.agent.clone(), a.expires_at);
                     self.deciding.insert(a.id, waits);
                 }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {

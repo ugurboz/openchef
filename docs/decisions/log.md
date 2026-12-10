@@ -2217,3 +2217,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   for Chef as for workers. Chef's commands start in its session folder, so it uses
   absolute paths (or `cd`) into the project; moving Chef to the project a request names
   is the next step.
+- **Amended (2026-12-10, lead decision):** like Claude Code, while the user is present
+  what the rules would ask about goes to the user as a request box, asked by Chef, and
+  waits for their answer; only while away do the risk classes apply (routine runs,
+  critical is refused with the start-a-task hint). Chef has no task, so its request
+  belongs to the conversation: `approvals.task_id` became nullable beside a new
+  `conversation_id`, exactly one set (migration 0018). It opens in its conversation in
+  the TUI, `openchef approvals`, `approve` and `deny` work on it, it times out as a
+  worker's does, and it writes no task events: the request row is its record. Chef can
+  never decide it (it is never routed to Chef).

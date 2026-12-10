@@ -137,9 +137,13 @@ impl Kitchen for DaemonKitchen {
                     .iter()
                     .map(|a| {
                         let whose = if a.chef { "yours" } else { "user's" };
+                        let on = a.task_id.as_ref().map_or_else(
+                            || format!("your own, conversation {}", a.conversation.unwrap_or(0)),
+                            |t| format!("task {t}"),
+                        );
                         one_line(&format!(
-                            "{} ({whose}) task {} {}: {}",
-                            a.id, a.task_id, a.kind, a.summary
+                            "{} ({whose}) {on} {}: {}",
+                            a.id, a.kind, a.summary
                         ))
                     })
                     .collect();

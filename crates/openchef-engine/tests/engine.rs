@@ -785,7 +785,8 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     let asked = h
         .store
         .create_approval(openchef_store::NewApproval {
-            task_id: id.clone(),
+            task_id: Some(id.clone()),
+            conversation: None,
             agent: "opus".into(),
             kind: openchef_core::ApprovalKind::Command,
             tool: Some("Bash".into()),

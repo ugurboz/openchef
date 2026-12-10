@@ -787,6 +787,30 @@ fn a_lost_daemon_takes_its_live_state_with_it() {
     );
 }
 
+/// D-089: Chef's own request opens its box in its conversation, asked by Chef, and
+/// stays closed elsewhere.
+#[test]
+fn chefs_own_request_opens_in_its_conversation() {
+    let mut app = connected();
+    let mut own = request(8, "command", "cargo publish", &[]);
+    own.task_id = None;
+    own.conversation = Some(4);
+    own.agent = "Chef".into();
+    app.chat.id = Some(3);
+    app.update(Msg::Approvals(vec![own.clone()]));
+    assert!(app.modal.is_none(), "another conversation: no box");
+    app.chat.id = Some(4);
+    app.update(Msg::Approvals(vec![own]));
+    assert!(app.modal.is_some(), "its conversation: the box opens");
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Chef")
+            && shown.contains("this conversation")
+            && shown.contains("cargo publish"),
+        "{shown}"
+    );
+}
+
 /// D-046: a request Chef decides first does not open a box; once Chef hands it over
 /// (no longer Chef's), it does.
 #[test]

@@ -730,7 +730,9 @@ pub(super) async fn superseded(
         return Err(format!("request {id} is not pending"));
     }
     let note = format!("request {id}: {why}; superseded by the user");
-    record(s.chef_action(&a.task_id, me, tool, &note).await);
+    if let Some(task) = &a.task_id {
+        record(s.chef_action(task, me, tool, &note).await);
+    }
     Ok(format!(
         "request {id} was already {} by the user; their decision stands",
         a.status
@@ -754,15 +756,16 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
     if req.kind == openchef_core::ApprovalKind::Question {
         return Err(format!("request {id} is a question for the user"));
     }
-    if !req.chef {
+    // Chef's own request (D-089) has no task and is never Chef's to decide.
+    let (true, Some(task)) = (req.chef, req.task_id.clone()) else {
         return Err(format!("request {id} is the user's to decide"));
-    }
+    };
     // #246: Chef never refuses the user's own task on its own; the user decides.
-    if tool == "deny" && !chef_started(s, &req.task_id).await? {
+    if tool == "deny" && !chef_started(s, &task).await? {
         s.hand_over(id).await.map_err(|e| e.to_string())?;
         record(
             s.chef_action(
-                &req.task_id,
+                &task,
                 me,
                 tool,
                 &format!("request {id}: handed to the user (their task): {why}"),
@@ -797,7 +800,7 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
         Err(e) => return Err(e.to_string()),
     }
     record(
-        s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"))
+        s.chef_action(&task, me, tool, &format!("request {id}: {why}"))
             .await,
     );
     Ok(format!("request {id} {done}"))

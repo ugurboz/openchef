@@ -275,7 +275,8 @@ fn ask(
     summary: &str,
 ) -> NewApproval {
     NewApproval {
-        task_id: id.clone(),
+        task_id: Some(id.clone()),
+        conversation: None,
         agent: agent.into(),
         kind,
         tool: tool.map(Into::into),
