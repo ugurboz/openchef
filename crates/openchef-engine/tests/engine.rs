@@ -176,7 +176,7 @@ async fn harness() -> Harness {
         cooldown: None,
     });
     let spec_for: openchef_engine::SpecFor =
-        Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _| {
+        Arc::new(|_: &Task, _: &Agent, _: openchef_core::AttemptRole, _, _| {
             Ok(SessionSpec {
                 dir: PathBuf::new(),
                 model: None,

@@ -253,6 +253,21 @@ fn quitting_takes_ctrl_c_twice_and_never_cancels() {
     assert!(app.quit, "ctrl+d twice on an empty line leaves too");
 }
 
+/// An error's reasons on lines of their own stay on the one notice line.
+#[test]
+fn a_notice_keeps_the_reasons_on_its_next_lines() {
+    let mut app = connected();
+    app.notice = Some(
+        "not saved: invalid configuration:\n  - chef.spare_below: must not be below chef.reserve"
+            .into(),
+    );
+    let s = screen(&app, 140, 20);
+    assert!(
+        s.contains("invalid configuration: - chef.spare_below: must not be below chef.reserve"),
+        "{s}"
+    );
+}
+
 fn screen(app: &App, w: u16, h: u16) -> String {
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
     t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
@@ -2520,13 +2535,13 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     app.agent_names = vec!["opus".into(), "gpt".into()];
     assert_eq!(
         app.update(ctrl('s')),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
     assert_eq!(
         typed(&mut app, "/quick"),
-        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        [Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     );
     app.update(Msg::Settings(Box::new(settings())));
     insta::assert_snapshot!("quick_panel", screen(&app, 120, 30));
@@ -2535,6 +2550,7 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     for label in [
         "Away",
         "Sandbox",
+        "Chef",
         "Agent",
         "Permissions",
         "Mode",
@@ -2565,6 +2581,9 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetSandbox(true)]);
     app.update(Msg::SandboxSet(true));
     assert!(quick_row(&app, "Sandbox").contains("new tasks start in the OS sandbox"));
+
+    // Chef: its own test below.
+    app.update(key(KeyCode::Down));
 
     // Agent: auto, then each agent, both ways.
     app.update(key(KeyCode::Down));
@@ -2650,6 +2669,63 @@ fn the_quick_panel_confirms_leaving_the_sandbox_and_follows_chef() {
         sandbox: false,
     }));
     assert!(quick_row(&app, "Away").contains("‹ off ›"));
+}
+
+/// #383: the Chef row chooses the runtime Chef runs on (`chef/set`): `auto` and the
+/// configured runtimes; the value is the choice, the meaning says what Chef runs on now,
+/// since the move happens at its next turn.
+#[test]
+fn the_quick_panel_chooses_chefs_runtime() {
+    let mut app = connected();
+    typed(&mut app, "/quick");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("❯") && row.contains("‹ auto ›"), "{row}");
+    assert!(
+        row.contains("the router picks Chef's agent · now opus"),
+        "{row}"
+    );
+
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("claude".into()))]
+    );
+    assert!(
+        quick_row(&app, "Chef").contains("‹ claude ›"),
+        "shown at once"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "idle".into(),
+        agent: Some("opus".into()),
+        chosen: Some("codex".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    let row = quick_row(&app, "Chef");
+    assert!(row.contains("‹ codex ›"), "{row}");
+    assert!(
+        row.contains("Chef moves to codex at its next turn · now opus"),
+        "{row}"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Right)),
+        [Cmd::SetChef(None)],
+        "wraps to auto"
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Left)),
+        [Cmd::SetChef(Some("codex".into()))]
+    );
 }
 
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
@@ -2750,6 +2826,32 @@ fn the_sandbox_box_fits_80_columns() {
         "as the sandbox policy allows",
         "Chef decides all, in the sandbox",
         "pending requests shown to you",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+}
+
+/// #152, D-067: the `/settings` box fits an 80-column terminal: no value is cut, and a
+/// wide one shows the labels whole.
+#[test]
+fn the_settings_box_fits_80_columns() {
+    let mut app = connected();
+    typed(&mut app, "/settings");
+    app.update(Msg::Config(Box::new(office_config())));
+    let s = screen(&app, 80, 24);
+    for want in [
+        "Chef's reserve ",
+        "set in /model (enter)",
+        "by itself",
+        "normal mode ",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+    assert!(!s.contains("kept for Chef"), "{s}");
+    let s = screen(&app, 140, 24);
+    for want in [
+        "Chef's reserve — the share of Chef's CLI quota kept for Chef",
+        "normal mode — change with /sandbox",
     ] {
         assert!(s.contains(want), "{want:?} cut:\n{s}");
     }

@@ -228,6 +228,9 @@ pub enum Cmd {
     Away,
     /// Set the away switch.
     SetAway(openchef_api::AwayWire),
+    /// Choose the runtime Chef runs on from its next turn (`chef/set`); `None` gives
+    /// the choice back to the router.
+    SetChef(Option<String>),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),

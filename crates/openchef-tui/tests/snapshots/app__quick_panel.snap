@@ -9,10 +9,10 @@ expression: "screen(&app, 120, 30)"
                                                                                     │ Tasks
                                                                                     │ ● aaaaaaaaa1 add rate limiting
                                                                                     │ ✓ bbbbbbbbb2 older but finished
-                                          ○                                         │
          ┌ Quick settings — ←→ change · ↑↓ move · esc close ─────────────────────────────────────────────────┐
          │ ❯ Away         ‹ off ›          you are here: requests come to you                                │
          │   Sandbox      ‹ off ›          new tasks run on the host, as your rules allow                    │
+         │   Chef         ‹ auto ›         the router picks Chef's agent                                     │
          │   Agent        ‹ auto ›         OpenChef routes each step to the best ready agent                 │
          │   Permissions  ‹ manual ›       agents ask before edits and commands                              │
          │   Mode         ‹ isolated ›     one worktree per task, its steps one after another                │

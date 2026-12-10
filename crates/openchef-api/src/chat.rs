@@ -117,6 +117,12 @@ pub struct ConversationWire {
     pub folder: String,
     /// The start of its first message.
     pub title: String,
+    /// The project's short name: its folder's name (a repository's top folder) (#422).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+    /// The name Chef gave it (#422); absent until then, when `title` stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// When it was opened (RFC 3339).
     pub created_at: String,
     /// When its last message was said (RFC 3339).
@@ -142,6 +148,10 @@ pub struct MessageWire {
     pub tasks: Vec<String>,
     /// When (RFC 3339).
     pub at: String,
+    /// The conversation's new name, on the Chef message that named or renamed it
+    /// (#422), so a watcher updates its header at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Tells a client the daemon ended its watch of a conversation.
