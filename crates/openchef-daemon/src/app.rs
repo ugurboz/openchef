@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openchef_config::{Config, Paths, Phase};
-use openchef_core::{APPROVAL_TIMEOUT, AttemptRole, Backend, Task};
+use openchef_core::{APPROVAL_TIMEOUT, AttemptRole, Backend, PermissionMode, Task};
 use openchef_engine::service::{Deps, Service};
 use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Runtimes, SpecFor};
 use openchef_runtime::agy::{AgyOptions, AgyRuntime};
@@ -465,6 +465,19 @@ struct SessionDeps {
     away: Arc<crate::away::Away>,
 }
 
+/// The task as a session sees it. While the user is away a task on the host never runs
+/// in `bypassPermissions` (D-085): nothing would ask and nothing would bound it, so its
+/// session runs in `acceptEdits` and its requests meet the away rules. In the sandbox
+/// it keeps bypass.
+fn away_task(t: &Task, away: bool) -> std::borrow::Cow<'_, Task> {
+    if away && t.backend == Backend::Local && t.permissions == PermissionMode::BypassPermissions {
+        let mut lowered = t.clone();
+        lowered.permissions = PermissionMode::AcceptEdits;
+        return std::borrow::Cow::Owned(lowered);
+    }
+    std::borrow::Cow::Borrowed(t)
+}
+
 impl SessionDeps {
     /// The engine's [`SpecFor`]: every session's settings come from these deps.
     fn spec_for(self: Arc<Self>) -> SpecFor {
@@ -489,6 +502,7 @@ impl SessionDeps {
         granted: Option<&openchef_store::Resume>,
         approved: Option<&str>,
     ) -> Result<SessionSpec, String> {
+        let t = &*away_task(t, self.away.is_on());
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
         let confine = if t.backend == Backend::Sandbox {
@@ -516,6 +530,7 @@ impl SessionDeps {
                 switch: Some(crate::approver::AwaySwitch {
                     away: Arc::clone(&self.away),
                     classes: self.away_classifier(t)?,
+                    sandboxed: t.backend == Backend::Sandbox,
                 }),
                 chef: Some(ChefRoute {
                     classes: self.classifier(t)?,
@@ -771,6 +786,32 @@ mod tests {
             "the queue, not the CLI, ends a wait"
         );
         assert_eq!(spec.mode, openchef_core::PermissionMode::AcceptEdits);
+    }
+
+    /// D-085: while the user is away a host task's session never runs in bypass; in the
+    /// sandbox, and when the user is here, the task's own mode stands.
+    #[test]
+    fn away_lowers_bypass_on_the_host_only() {
+        use openchef_core::{Backend, PermissionMode};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (_policies, ws) = crate::policy::tests::test_policies(dir.path(), "");
+        let host = crate::policy::tests::test_task(&ws, PermissionMode::BypassPermissions);
+        let mut boxed = host.clone();
+        boxed.backend = Backend::Sandbox;
+        let manual = crate::policy::tests::test_task(&ws, PermissionMode::Manual);
+        for (t, away, want) in [
+            (&host, true, PermissionMode::AcceptEdits),
+            (&host, false, PermissionMode::BypassPermissions),
+            (&boxed, true, PermissionMode::BypassPermissions),
+            (&manual, true, PermissionMode::Manual),
+        ] {
+            assert_eq!(
+                super::away_task(t, away).permissions,
+                want,
+                "{} away={away}",
+                t.backend
+            );
+        }
     }
 
     /// D-044: an unattended task settles requests itself only after plan approval. The

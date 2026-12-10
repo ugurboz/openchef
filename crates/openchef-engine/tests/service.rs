@@ -1395,7 +1395,7 @@ async fn unattended_bypass_needs_a_sandbox() {
     req.unattended = true;
     req.permissions = Some(openchef_core::PermissionMode::BypassPermissions);
     let err = s.run(req).await.unwrap_err();
-    assert!(err.to_string().contains("needs --sandbox"), "{err}");
+    assert!(err.to_string().contains("needs the sandbox"), "{err}");
     let mut req = e.run("p");
     req.unattended = true;
     e.claude.push([Turn::editing("", write_file)]);
@@ -4286,8 +4286,12 @@ async fn deferred_approve_is_refused_twice_and_while_active() {
         "an unknown request"
     );
 
-    // Cancelling the deferred turn only stops it: the task is done again.
-    let back = s.cancel(&id).await.unwrap();
+    // Cancelling the deferred turn only stops it: the task is done again. A cancel by
+    // Chef is not reported as the user's (#246, #195).
+    let back = s
+        .cancel_by(&id, "cancelled by Chef: nothing left")
+        .await
+        .unwrap();
     assert_eq!(back.status, TaskStatus::Done);
     wait_for(async || !s.get(&id).await.unwrap().driving).await;
     assert!(e.store.queued_resume(&id).await.unwrap().is_none());
@@ -4295,6 +4299,16 @@ async fn deferred_approve_is_refused_twice_and_while_active() {
     assert!(
         cancelled.len() == 1 && cancelled[0].status.as_deref() == Some("cancelled"),
         "{cancelled:?}"
+    );
+    assert_eq!(
+        cancelled[0].message.as_deref(),
+        Some(
+            format!(
+                "deferred request {} cancelled by Chef: nothing left",
+                deferred.id
+            )
+            .as_str()
+        )
     );
 
     // An active task refuses approval of its own deferred requests.
@@ -4420,4 +4434,71 @@ async fn conversations_belong_to_the_project() {
     assert_eq!(outside.folder, s.project_of(other.path()).await.unwrap());
     assert_ne!(outside.id, conv.id);
     stop(&s).await;
+}
+
+/// D-085: a task on the host moves into the OS sandbox while it runs: the running
+/// attempt resumes its session confined, with its work, and the move is one way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_task_moves_into_the_sandbox_one_way() {
+    use openchef_core::{AttemptRole, Backend};
+    let e = env().await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Backend>::new()));
+    let s = e.service_deps(|d| {
+        d.sandbox_check = Some(Arc::new(|| Ok(())));
+        let (inner, seen) = (Arc::clone(&d.engine.spec_for), Arc::clone(&seen));
+        d.engine.spec_for = Arc::new(
+            move |t: &Task,
+                  a: &Agent,
+                  role: AttemptRole,
+                  granted: Option<&openchef_store::Resume>,
+                  approved: Option<&str>| {
+                seen.lock().unwrap().push(t.backend);
+                inner(t, a, role, granted, approved)
+            },
+        );
+    });
+    let id = running_task(&e, &s).await;
+    let first = implementer(&e, &id).await;
+    assert_eq!(*seen.lock().unwrap(), [Backend::Local]);
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let moved = s
+        .sandbox_task(&id, "a risky request while the user is away")
+        .await
+        .unwrap();
+    assert!(moved);
+    wait_for(async || e.claude.turns().len() == 2).await;
+    assert!(
+        e.claude.turns()[1].contains("sandbox"),
+        "{}",
+        e.claude.turns()[1]
+    );
+    assert_eq!(
+        implementer(&e, &id).await.id,
+        first.id,
+        "same attempt, work kept"
+    );
+    assert!(
+        e.claude
+            .calls()
+            .iter()
+            .any(|c| c.kind == openchef_fake::CallKind::Resume),
+        "the session resumed"
+    );
+    assert_eq!(seen.lock().unwrap().last(), Some(&Backend::Sandbox));
+    assert_eq!(e.store.task(&id).await.unwrap().backend, Backend::Sandbox);
+    assert!(
+        !s.sandbox_task(&id, "again").await.unwrap(),
+        "already in the sandbox"
+    );
+    stop(&s).await;
+
+    let plain = e.service();
+    assert!(
+        plain.sandbox_task(&id, "x").await.is_err(),
+        "no sandbox on this machine: refused, never run unconfined"
+    );
 }
