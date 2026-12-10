@@ -70,7 +70,10 @@ D-036):
   Windows the CLI also cannot create new entries directly in those state folders
   during the session. OpenChef creates the session folders beforehand, and an empty
   `-wal` and `-shm` next to each SQLite database there (#290). A database that a CLI
-  upgrade adds cannot be opened in the sandbox until the CLI has run once outside it.
+  has not made yet (its first run, or an upgrade that adds one) cannot be created in
+  the sandbox. Codex then stops at start, and the session failure says to run Codex
+  once outside the sandbox. `openchef doctor` says the same when Codex has no
+  database at all.
 - **Known gap:** `~/.claude.json` stays writable. Claude Code rewrites this one file
   during a session, and it also holds user-scope MCP servers. A sandboxed Claude
   session could add one, which a later unconfined Claude session would start.
