@@ -336,27 +336,13 @@ fn disconnected_banner() {
 
 /// Types `text` and presses Enter; the daemon calls, without the history write.
 fn typed(app: &mut App, text: &str) -> Vec<Cmd> {
-    answered(app, text, &[])
-}
-
-/// Types `text` and enter; a project search is answered with `dirs`, as the daemon
-/// would (D-053).
-fn answered(app: &mut App, text: &str, dirs: &[&str]) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     for c in text.chars() {
         cmds.extend(app.update(key(KeyCode::Char(c))));
     }
     cmds.extend(app.update(key(KeyCode::Enter)));
     cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
-    cmds.into_iter()
-        .flat_map(|c| match c {
-            Cmd::FindProject { request, .. } => app.update(Msg::Projects {
-                request,
-                dirs: dirs.iter().map(|d| (*d).to_owned()).collect(),
-            }),
-            other => vec![other],
-        })
-        .collect()
+    cmds
 }
 
 /// #318: `/agent` takes only a configured agent (or `auto`), as `/importance` takes
@@ -2150,34 +2136,18 @@ fn welcome_names_the_folder_kind() {
     }
 }
 
-/// D-049 acceptance: a request naming a project offers to move there first; with
-/// several, `tab` shows the next (D-053).
+/// D-089: a message naming a project goes to Chef at once from the home folder; no
+/// question holds it (Chef moves the work there itself).
 #[test]
-fn the_folder_offer() {
+fn a_message_naming_a_project_goes_to_chef_at_once() {
     let mut app = connected();
-    app.cwd = "/work/notes".into();
-    let cmds = typed_only(&mut app, "fix login in sahabook");
+    app.cwd = "/home/u".into();
+    let cmds = typed(&mut app, "openchef'e devam");
     assert!(
-        matches!(&cmds[..], [Cmd::FindProject { text, cwd, .. }] if text == "fix login in sahabook" && cwd == "/work/notes"),
-        "the daemon is asked first: {cmds:?}"
+        matches!(&cmds[..], [Cmd::ChatSend { text, dir, .. }] if text == "openchef'e devam" && dir == "/home/u"),
+        "sent at once: {cmds:?}"
     );
-    answered(
-        &mut app,
-        "fix login in sahabook",
-        &["/work/sahabook", "/old/sahabook"],
-    );
-    insta::assert_snapshot!("folder_offer", screen(&app, 120, 24));
-}
-
-/// Types `text` and enter, without answering a project search.
-fn typed_only(app: &mut App, text: &str) -> Vec<Cmd> {
-    let mut cmds = Vec::new();
-    for c in text.chars() {
-        cmds.extend(app.update(key(KeyCode::Char(c))));
-    }
-    cmds.extend(app.update(key(KeyCode::Enter)));
-    cmds.retain(|c| !matches!(c, Cmd::Remember(_)));
-    cmds
+    assert!(!screen(&app, 120, 24).contains("esc stay"));
 }
 
 #[test]
@@ -2417,69 +2387,48 @@ fn model_picker() {
     insta::assert_snapshot!(screen(&app, 120, 24));
 }
 
-/// D-049, D-053: a request naming projects offers the move; `tab` picks another, enter
-/// runs it there, esc where the TUI is; `/cd` moves without asking.
+/// D-089: when Chef moves the work, the screen follows it to that project and the
+/// conversation it continues in; `/cd` still moves by hand.
 #[test]
-fn a_named_project_is_offered_and_cd_moves() {
-    let root = tempfile::tempdir().unwrap();
-    let canon = |p: &std::path::Path| {
-        openchef_tui::folders::canonical(p)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()
-    };
-    std::fs::create_dir(root.path().join("sahabook")).unwrap();
-    std::fs::create_dir(root.path().join("sahabook-old")).unwrap();
-    let first = canon(&root.path().join("sahabook"));
-    let second = canon(&root.path().join("sahabook-old"));
+fn the_screen_follows_chef_to_the_project_and_cd_moves() {
     let here = tempfile::tempdir().unwrap();
-    let here_dir = here.path().to_string_lossy().into_owned();
     let mut app = connected();
-    app.cwd.clone_from(&here_dir);
-    // Moving also asks for the new folder's kind first, off the input loop (#105).
-    let dir_of = |cmds: &[Cmd]| match cmds {
-        [Cmd::ChatSend { dir, .. }] => dir.clone(),
-        [Cmd::FolderKind(kind_of), Cmd::ChatSend { dir, .. }] if kind_of == dir => dir.clone(),
-        other => panic!("{other:?}"),
-    };
-    let found = [first.as_str(), second.as_str()];
-
-    assert_eq!(
-        answered(&mut app, "fix login in sahabook", &found),
-        Vec::new(),
-        "asks first"
+    app.cwd = "/home/u".into();
+    typed(&mut app, "openchef'e devam");
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "openchef'e devam"),
+        message: said(10, 4, "user", "openchef'e devam"),
+    })));
+    let mut moved = said(
+        11,
+        4,
+        "chef",
+        "Moved to /work/openchef: the work continues there.",
     );
-    assert!(app.offer.is_some());
+    moved.moved_to = Some(openchef_api::MovedWire {
+        conversation: 9,
+        folder: "/work/openchef".into(),
+    });
+    let cmds = app.update(Msg::ChatMessage(Box::new(moved)));
+    assert_eq!(app.cwd, "/work/openchef");
+    assert_eq!(app.chat.id, Some(9));
     assert!(
-        app.update(key(KeyCode::Char('x'))).is_empty(),
-        "other keys wait"
+        cmds.contains(&Cmd::ChatUnwatch(4))
+            && cmds.contains(&Cmd::ChatWatch(9))
+            && cmds.contains(&Cmd::FolderKind("/work/openchef".into())),
+        "{cmds:?}"
     );
-    assert_eq!(
-        dir_of(&app.update(key(KeyCode::Esc))),
-        here_dir,
-        "esc stays"
-    );
-
-    assert_eq!(
-        dir_of(&typed(&mut app, "fix login in sahabook")),
-        here_dir,
-        "nothing found: runs here"
-    );
-
-    answered(&mut app, "fix login in sahabook", &found);
+    let cmds = typed(&mut app, "and the tests");
     assert!(
-        app.update(key(KeyCode::Tab)).is_empty(),
-        "tab shows the next"
+        matches!(&cmds[..], [Cmd::ChatSend { conversation: Some(9), dir, .. }] if dir == "/work/openchef"),
+        "the next message goes to the new conversation: {cmds:?}"
     );
-    assert_eq!(
-        dir_of(&app.update(key(KeyCode::Enter))),
-        second,
-        "enter moves"
-    );
-    assert_eq!(app.cwd, second, "and later tasks follow");
-
-    typed(&mut app, &format!("/cd {here_dir}"));
-    assert_eq!(app.cwd, canon(here.path()));
+    let canon = openchef_tui::folders::canonical(here.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    typed(&mut app, &format!("/cd {}", here.path().display()));
+    assert_eq!(app.cwd, canon);
 }
 
 /// #105: `/cd` never runs git on a key press: the kind is asked for with a command,

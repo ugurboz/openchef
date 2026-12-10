@@ -99,13 +99,6 @@ pub enum Msg {
     },
     /// A daemon call failed; the message is for the user.
     Failed(String),
-    /// The projects a request named (D-053), best first; empty runs it where it is.
-    Projects {
-        /// The request.
-        request: crate::input::Command,
-        /// The projects' folders.
-        dirs: Vec<String>,
-    },
     /// A task action finished; what to tell the user.
     Acted(String),
     /// The pools' quota, for `/quota`.
@@ -127,17 +120,6 @@ pub enum Msg {
         /// The edited JSON, or the error.
         result: Result<String, String>,
     },
-}
-
-/// A request that named another folder: `enter` runs it there, `esc` here (D-049).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Offer {
-    /// The folders the request named, best first.
-    pub dirs: Vec<String>,
-    /// The one `enter` moves to.
-    pub at: usize,
-    /// The request, as parsed.
-    pub request: crate::input::Command,
 }
 
 /// A daemon call to make.
@@ -236,15 +218,6 @@ pub enum Cmd {
     StatusLine(String),
     /// Keep a submitted line in the history file (handled by the session).
     Remember(String),
-    /// Look for the projects a request names before running it (D-053).
-    FindProject {
-        /// The request.
-        request: crate::input::Command,
-        /// Its text.
-        text: String,
-        /// The folder it would run in.
-        cwd: String,
-    },
     /// Find out what kind of folder this is (it runs git; handled by the session off
     /// the input loop, #105).
     FolderKind(String),
@@ -439,8 +412,6 @@ pub struct App {
     pub options: Options,
     /// The directory new tasks run on (the TUI's working directory, or `/cd`).
     pub cwd: String,
-    /// A request waiting for the user to say where it runs (D-049).
-    pub offer: Option<Offer>,
     /// A box over the panes.
     pub popup: Option<Popup>,
     /// The requests waiting for the user.
@@ -561,7 +532,6 @@ impl Default for App {
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
-            offer: None,
             popup: None,
             approvals: Vec::new(),
             modal: None,
@@ -759,7 +729,6 @@ impl App {
                 self.notice = Some(why);
                 Vec::new()
             }
-            Msg::Projects { request, dirs } => self.projects_found(request, dirs),
             Msg::Acted(text) => {
                 self.notice = Some(text);
                 self.refresh()

@@ -294,7 +294,6 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SetChef(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
-        | Cmd::FindProject { .. }
         | Cmd::FolderKind(_)
         | Cmd::WatchApprovals(_) => false,
     }
@@ -482,15 +481,6 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
-        Cmd::FindProject { request, text, cwd } => {
-            let params = openchef_api::FindProjectParams { text, cwd };
-            // Without an answer the request still runs where the user is.
-            let dirs = client.find_projects(&params).await.map_or_else(
-                |_| Vec::new(),
-                |r| r.projects.into_iter().map(|p| p.path).collect(),
-            );
-            Msg::Projects { request, dirs }
-        }
         Cmd::Report(id) => match client.report(&id).await {
             Ok(r) => Msg::Report(Box::new(r)),
             Err(e) => failed(&e),

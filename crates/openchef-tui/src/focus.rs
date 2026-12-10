@@ -38,9 +38,6 @@ impl App {
                 return Vec::new();
             }
         }
-        if self.offer.is_some() {
-            return self.offer_key(k.code);
-        }
         if k.code == KeyCode::BackTab && self.modal.is_none() {
             self.cycle_permissions();
             return Vec::new();

@@ -235,7 +235,7 @@ fn header_place(app: &App, room: usize) -> String {
     format!(" · {project} · {}", first_line(label, left))
 }
 
-fn short_dir(cwd: &str) -> String {
+pub(crate) fn short_dir(cwd: &str) -> String {
     // `home_dir`, as `folders.rs`: Windows usually sets no `HOME`.
     short_dir_in(cwd, std::env::home_dir().as_deref())
 }
@@ -1001,22 +1001,6 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
-    if let Some(o) = &app.offer {
-        let dir = o.dirs.get(o.at).map_or("", String::as_str);
-        let more = if o.dirs.len() > 1 {
-            format!(" · tab other ({}/{})", o.at + 1, o.dirs.len())
-        } else {
-            String::new()
-        };
-        f.render_widget(
-            Paragraph::new(Line::styled(
-                format!(" work in {}? enter yes{more} · esc stay", short_dir(dir)),
-                Style::new().fg(Color::Yellow),
-            )),
-            area,
-        );
-        return;
-    }
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {

@@ -31,15 +31,34 @@ impl Kitchen for DaemonKitchen {
         self.tools.heard(acting);
     }
 
+    fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
+        let service = self.service.get().cloned();
+        Box::pin(async move {
+            let Some(s) = service else {
+                return String::new();
+            };
+            let mut out = String::new();
+            for id in conversations {
+                out.push_str(&left_off(&s, id).await);
+            }
+            out
+        })
+    }
+
     fn agent(&self) -> Result<Agent, String> {
         self.router.chef().map_err(|e| e.reason)
     }
 
-    fn spec(&self, agent: &Agent) -> Result<SessionSpec, String> {
+    fn spec(&self, agent: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("create {}: {e}", self.dir.display()))?;
+        // The project Chef handles (D-089); its own folder when there is none or it is
+        // gone. The raw log and the MCP config with Chef's token stay in its own folder.
+        let work = dir
+            .filter(|d| d.is_dir())
+            .map_or_else(|| self.dir.clone(), std::path::Path::to_path_buf);
         Ok(SessionSpec {
-            dir: self.dir.clone(),
+            dir: work,
             model: agent.model.clone(),
             effort: agent.effort,
             // Manual: every tool comes to `ChefTools`, which applies the user's mode
@@ -252,4 +271,58 @@ pub(super) fn label(a: &Agent) -> String {
         Some(e) => format!("{} ({model}, {e})", a.name),
         None => format!("{} ({model})", a.name),
     }
+}
+
+/// How many of a conversation's last messages a new session reads (D-089).
+const MEMORY_MESSAGES: u32 = 30;
+/// How many characters of each message it reads.
+const MEMORY_CHARS: usize = 400;
+/// How many of the project's latest tasks it reads.
+const MEMORY_TASKS: usize = 10;
+
+/// Where conversation `id` left off (D-089): its last messages and its project's
+/// latest tasks, bounded. Empty when there is nothing to tell or it cannot be read.
+pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> String {
+    let Ok((conv, messages)) = s.conversation(id, MEMORY_MESSAGES).await else {
+        return String::new();
+    };
+    let folder = conv.folder.to_string_lossy();
+    let mut out =
+        format!("Where conversation {id} ({folder}) left off, before this turn (oldest first):\n");
+    for m in &messages {
+        use std::fmt::Write as _;
+        // Writing to a String cannot fail.
+        let _written = writeln!(
+            out,
+            "- {}: {}",
+            m.role,
+            short(&one_line(&m.text), MEMORY_CHARS)
+        );
+    }
+    let filter = openchef_store::TaskFilter {
+        active: false,
+        limit: Some(200),
+    };
+    let tasks: Vec<String> = s
+        .list(filter)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.repo_root == conv.folder)
+        .take(MEMORY_TASKS)
+        .map(|t| {
+            format!(
+                "- {} {}: {}\n",
+                t.id,
+                t.status,
+                openchef_engine::service::title(&t.prompt)
+            )
+        })
+        .collect();
+    if !tasks.is_empty() {
+        out.push_str("Latest tasks in this project, newest first:\n");
+        out.extend(tasks);
+    }
+    out.push('\n');
+    out
 }
