@@ -394,6 +394,7 @@ async fn waiting_for_a_decision_is_not_a_stall() {
         expires_at: now + time::Duration::hours(1),
         decided_at: None,
         held_until: None,
+        about: None,
     };
     let publish = |kind: EventKind, attempt: Option<i64>| {
         let mut ev = Event::new(&r.task, time::OffsetDateTime::now_utc(), kind);
@@ -1064,6 +1065,7 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         expires_at: now,
         decided_at: Some(now),
         held_until: None,
+        about: None,
     };
     let mut view = super::task_view(&d, &[], None, now);
     super::add_deferred(

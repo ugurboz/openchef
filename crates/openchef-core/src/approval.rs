@@ -148,6 +148,11 @@ pub struct Approval {
         skip_serializing_if = "Option::is_none"
     )]
     pub held_until: Option<OffsetDateTime>,
+    /// Chef's own request (D-089): its conversation as people read it, `name (project)`,
+    /// so the box says where Chef is working. Known to the running daemon only, never
+    /// stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
 }
 
 /// How a pending request is settled.

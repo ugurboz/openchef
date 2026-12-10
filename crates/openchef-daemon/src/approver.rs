@@ -770,6 +770,7 @@ pub(crate) mod tests {
                     chef: req.chef,
                     resumed: false,
                     held_until: None,
+                    about: None,
                 }),
             };
             self.asked
@@ -804,6 +805,7 @@ pub(crate) mod tests {
                     chef: false,
                     resumed: false,
                     held_until: None,
+                    about: None,
                 }),
             };
             self.recorded
@@ -1372,6 +1374,7 @@ pub(crate) mod tests {
             chef: false,
             resumed: false,
             held_until: None,
+            about: None,
         }
     }
 

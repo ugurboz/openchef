@@ -107,6 +107,7 @@ pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
         chef: r.get::<_, i64>(13)? != 0,
         resumed: r.get::<_, i64>(14)? != 0,
         held_until: None,
+        about: None,
     })
 }
 
@@ -162,6 +163,7 @@ impl Store {
                 chef: a.chef,
                 resumed: false,
                 held_until: None,
+                about: None,
             })
         })
         .await
@@ -252,6 +254,7 @@ impl Store {
                 chef: false,
                 resumed: false,
                 held_until: None,
+                about: None,
             })
         })
         .await
