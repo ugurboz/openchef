@@ -1137,8 +1137,8 @@ fn cd_and_git_c_are_followed() {
         PermissionMode::Manual,
         &[],
         &[],
-        &["Read(//etc/**)"],
+        &[abs_rule("Read", "/etc/**").as_str()],
     ));
-    let v = d.evaluate(&bash("cd /etc && cat hosts"));
+    let v = d.evaluate(&bash(&format!("cd {ROOT}/etc && cat hosts")));
     assert_eq!(v.decision, Decision::Deny, "{}", v.reason);
 }
