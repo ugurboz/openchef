@@ -1,4 +1,4 @@
-// Install methods: before the first release only building from source shows (D-086).
+// Install methods: before the first release only building from source shows (D-088).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installMethods } from '../src/lib/install.ts';

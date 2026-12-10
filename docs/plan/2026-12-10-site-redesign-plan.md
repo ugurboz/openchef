@@ -18,7 +18,7 @@
 - "sandbox" is never translated; the Turkish text never says "kum havuzu".
 - No provider logos, no star counts, no quotes, no team names, no "help translate" call.
 - No request to another origin on page load (no Google Fonts, no analytics).
-- Hosting is **Vercel** at the domain root (D-086): `base: '/'`; every internal link still goes through `import.meta.env.BASE_URL` so a future base change is one line; `trailingSlash: 'always'`.
+- Hosting is **Vercel** at the domain root (D-088): `base: '/'`; every internal link still goes through `import.meta.env.BASE_URL` so a future base change is one line; `trailingSlash: 'always'`.
 - Until v0.1 ships, nothing public may promise a release: the landing page shows only "from source" (`RELEASED = false`) and the docs' Install and Quickstart pages open with a note that the first release is coming.
 - Commits follow Conventional Commits and carry **no** `Co-Authored-By: Claude` or "Generated with" lines (repo rule).
 - Never stage `.superpowers/`, `.taste-skill/` or `site/.taste-skill/`.
@@ -43,7 +43,7 @@
 - Modify: `site/astro.config.mjs` (`site: 'https://openchef.vercel.app'` until the real Vercel URL is known, `base: '/'`, `customCss: ['./src/styles/tokens.css', './src/styles/custom.css']`, `defaultLocale: 'root'`, `locales: { root: { label: 'English', lang: 'en' }, tr: { label: 'Türkçe' }, 'zh-cn': { label: '简体中文', lang: 'zh-CN' }, es: { label: 'Español' } }`)
 - Modify: `site/package.json` (add `@fontsource-variable/inter`, script `"test": "node --test tests/"`)
 - Delete: `.github/workflows/site.yml` (GitHub Pages deploy; Vercel replaces it)
-- Modify: `docs/decisions/log.md` (D-086: the site is hosted on Vercel at the domain root and goes public before v0.1, with no release promised; supersedes the Pages part of D-043 and the timing in D-083)
+- Modify: `docs/decisions/log.md` (D-088: the site is hosted on Vercel at the domain root and goes public before v0.1, with no release promised; supersedes the Pages part of D-043 and the timing in D-083)
 - Modify: `site/src/content/docs/start/install.md`, `site/src/content/docs/start/quickstart.md` (a `:::note` at the top: not released yet, build from source until v0.1)
 
 **Interfaces:**
@@ -175,6 +175,6 @@
 - [ ] **Step 2:** `npx vercel@latest link --yes --project openchef` from `site/`; root directory `site`, framework Astro.
 - [ ] **Step 3:** `npx vercel@latest deploy --prod`. Expected: a production URL.
 - [ ] **Step 4:** Set `site` in `astro.config.mjs` to that URL, rebuild, redeploy; open `/`, `/tr/`, `/zh-cn/`, `/es/`, `/start/install/` on the live URL and run the inspector once on it.
-- [ ] **Step 5: Commit** `git commit -m "feat(site): publish on Vercel (D-086)"`; tell the maintainer the URL.
+- [ ] **Step 5: Commit** `git commit -m "feat(site): publish on Vercel (D-088)"`; tell the maintainer the URL.
 
 **Later, outside this plan:** new screenshots and footage after #421 and #422 (spec §12); the remaining docs translations; the launch checklist with #62 (spec §15.9, now: `RELEASED = true`, the tap and secret, the repository's Website field, Vercel's Git integration for previews if wanted); the TUI accent decision.

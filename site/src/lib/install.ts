@@ -1,5 +1,5 @@
 // The ways to install OpenChef, as cargo-dist publishes them (dist-workspace.toml). Before
-// the first release only building from source exists (D-086).
+// the first release only building from source exists (D-088).
 export type Method = {
   id: 'brew' | 'script' | 'powershell' | 'source';
   label: string;

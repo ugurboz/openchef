@@ -2166,7 +2166,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   until its next session. An attempt in review takes no order; its next session is
   confined.
 
-## D-086 — The site is hosted on Vercel and goes public before v0.1
+## D-088 — The site is hosted on Vercel and goes public before v0.1
 *2026-12-10 · maintainer decision*
 
 - **Context:** D-043 put the site on GitHub Pages under `/openchef`, and D-083 kept it
