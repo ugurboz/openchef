@@ -24,6 +24,22 @@ const site = Astro.site ?? new URL('https://openchef-lovat.vercel.app');
 const here = LANGS.find((l) => l.lang === lang)!;
 const htmlLang = lang === 'zh-cn' ? 'zh-CN' : lang;
 // Only what the page's script needs, so the bundled script stays language-free.
+// What search engines read about the product (schema.org SoftwareApplication).
+const ld = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'OpenChef',
+  description: s.metaDescription,
+  url: new URL(`${base}${here.path}`, site).href,
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'macOS, Linux, Windows',
+  license: 'https://www.apache.org/licenses/LICENSE-2.0',
+  isAccessibleForFree: true,
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+  codeRepository: 'https://github.com/ugurboz/openchef',
+  sameAs: ['https://github.com/ugurboz/openchef'],
+  inLanguage: htmlLang,
+};
 const live = {
   vPick: s.vPick, whyRoom: s.whyRoom, whyReserve: s.whyReserve, plusReview: s.plusReview,
   vWait: s.vWait, mod_routine: s.mod_routine, mod_important: s.mod_important,
@@ -42,10 +58,19 @@ const live = {
     {LANGS.filter((l) => READY.includes(l.lang)).map((l) => (
       <link rel="alternate" hreflang={l.lang === 'zh-cn' ? 'zh-CN' : l.lang} href={new URL(`${base}${l.path}`, site).href} />
     ))}
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={new URL(`${base}${here.path}`, site).href} />
+    <meta property="og:site_name" content="OpenChef" />
+    <meta property="og:locale" content={htmlLang.replace('-', '_')} />
     <meta property="og:title" content={s.metaTitle} />
     <meta property="og:description" content={s.metaDescription} />
     <meta property="og:image" content={new URL(`${base}landing/social.png`, site).href} />
     <meta name="theme-color" content="#0f0e0c" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={s.metaTitle} />
+    <meta name="twitter:description" content={s.metaDescription} />
+    <meta name="twitter:image" content={new URL(`${base}landing/social.png`, site).href} />
+    <script type="application/ld+json" set:html={JSON.stringify(ld)} />
     <script is:inline>document.documentElement.classList.add('js');</script>
   </head>
   <body>

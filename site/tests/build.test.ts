@@ -75,3 +75,16 @@ test('every ready language has its install and quickstart pages', () => {
     }
   }
 });
+
+test('search engines can find and read the site', () => {
+  const robots = readFileSync(join(dist, 'robots.txt'), 'utf8');
+  assert.match(robots, /^Sitemap: https:\/\/\S+\/sitemap-index\.xml$/m);
+  const html = page('');
+  const ld = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  assert.ok(ld, 'no structured data');
+  const data = JSON.parse(ld);
+  assert.equal(data['@type'], 'SoftwareApplication');
+  assert.equal(data.offers.price, '0');
+  assert.match(html, /<meta property="og:url"/);
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image"/);
+});

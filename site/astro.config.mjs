@@ -16,6 +16,10 @@ export default defineConfig({
         'One lead agent for the Claude Code, Codex and Antigravity you already have: it works until the job is done, spends every token well and never stops.',
       logo: { src: './src/assets/logo.svg', replacesTitle: false },
       favicon: '/favicon.svg',
+      head: [
+        { tag: 'meta', attrs: { property: 'og:image', content: 'https://openchef-lovat.vercel.app/landing/social.png' } },
+        { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
+      ],
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/ugurboz/openchef' },
       ],
