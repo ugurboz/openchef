@@ -14,6 +14,9 @@ pub enum Order {
     Message(String),
     /// Discard the attempt's unverified work and start the step afresh.
     Restart(String),
+    /// The task moved into the OS sandbox (D-085): the session continues there,
+    /// resumed with its work, and this says why.
+    Confine(String),
     /// As [`Order::Restart`], with this agent for the next attempt.
     Reassign {
         /// The configured agent's name.

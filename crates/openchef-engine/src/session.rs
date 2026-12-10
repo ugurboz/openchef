@@ -83,8 +83,9 @@ impl Run<'_> {
             .then(|| self.steps.iter().find(|s| s.index == a.step_index))
             .flatten()
             .and_then(|s| s.verify.as_deref());
+        let task = self.followed(&self.task).await?;
         let mut spec =
-            (self.e.cfg.spec_for)(&self.task, agent, a.role, self.grant.as_ref(), approved)
+            (self.e.cfg.spec_for)(&task, agent, a.role, self.grant.as_ref(), approved)
                 .map_err(|e| Error::Session(format!("session settings for {}: {e}", agent.name)))?;
         let log_dir = self
             .e

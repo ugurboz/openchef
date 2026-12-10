@@ -5,8 +5,8 @@
 <h1 align="center">OpenChef</h1>
 
 <p align="center">
-  <b>Tek mutfak, çok aşçı.</b><br>
-  Zaten parasını ödediğin yapay zekâ kodlama aboneliklerini, hiç uyumayan bir liderin yönettiği tek bir ekibe dönüştür.
+  <b>Yes, Chef.</b><br>
+  Planı onayla ve uyu. OpenChef, zaten kullandığın Claude Code, Codex ve Antigravity'yi iş bitene kadar tek ekip olarak çalıştırır.
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/ugurboz/openchef/actions/workflows/ci.yml"><img src="https://github.com/ugurboz/openchef/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-d97757" alt="Lisans: Apache-2.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-f2b33d" alt="Lisans: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/durum-geli%C5%9Ftiriliyor-e3b55b" alt="Durum: geliştiriliyor">
   <img src="https://img.shields.io/badge/rust-1.100-8d877d" alt="Rust 1.100">
   <a href="#katkıda-bulun"><img src="https://img.shields.io/badge/PR-a%C3%A7%C4%B1k-8fb573" alt="PR'lara açık"></a>
@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>Türkçe</b>
+  <a href="README.md">English</a> · <b>Türkçe</b> · <a href="https://openchef-agent.vercel.app/tr/">Web sitesi</a>
 </p>
 
 > [!WARNING]
@@ -34,16 +34,23 @@
 
 ---
 
-Claude Code'un var, Codex'in var, belki Antigravity de. Her birinin kendi sınırı, kendi
-penceresi ve bir işin ne zaman "bittiği" konusunda kendi fikri var. **OpenChef hepsini tek
-bir ofiste toplar.**
+OpenChef **yeni bir kodlama aracı değil**; senden **API anahtarı, hesap ya da yeni bir
+abonelik istemez**. Zaten kurduğun Claude Code, Codex ve Antigravity'yi kendi hesaplarınla,
+tek bir şefin, **Chef**'in yönettiği tek bir mutfak gibi çalıştırır:
 
-Tek bir liderle konuşursun: **Chef**. Chef işi seninle planlar, her adımı ona en uygun ve
-hâlâ kotası olan CLI'a ve modele verir, senin belirlediğin sınırlar içinde birden çok
-oturumu aynı anda yürütür, her sonucu **gerçek komutlarla doğrulatır** ve **başka bir
-sağlayıcının ajanına inceletir**, geçeni birleştirir ve sana ne olduğunu anlatır. Bir
-abonelik bittiğinde iş diğerine geçer; hepsi bittiğinde sıfırlanmayı bekler ve kaldığı
-yerden devam eder.
+- **İş bitene kadar çalışır.** Planı gece onayla; sabah proje yapılmış, test edilmiş ve
+  birleştirilmiş olsun. Chef senin yerine geçer: işi düşünür, diğer ajanları yönetir ve
+  senin vereceğin onayları verir.
+- **Her token yerinde harcanır.** Chef limitlerini senden daha verimli harcar: zor
+  adımlara en güçlü model, kolaylara en ucuzu, iş de hakkı en çok kalan aboneliğe.
+- **Hiç durmaz.** Bir aboneliğin hakkı bitince diğeri, projeyi baştan okumadan, planla ve
+  kısa bir devir notuyla son kontrol edilen adımdan devam eder. Hepsi bitince Chef
+  sıfırlanmayı bekler ve kaldığı yerden sürdürür.
+- **Yalnızca kontrol edilmiş iş birleşir.** Her adımı OpenChef kendisi test eder ve
+  birleşmeden önce başka bir sağlayıcının ajanı inceler.
+
+Sen bilgisayar başındayken Chef riskli her isteği sana getirir. Sen yokken görevi
+sandbox'a alır ve geliştirmeye orada devam eder.
 
 <p align="center">
   <img src="docs/assets/tui-agents.png" width="900" alt="OpenChef terminal arayüzü: Codex bir adımı uygularken Antigravity inceliyor; Chef Claude Opus'ta; sağda kotalar, görevler ve aşama ağacı">
@@ -56,6 +63,9 @@ yerden devam eder.
   Pro'nun her birinin sınırı var. OpenChef işi önemine ve kalan kotaya göre dağıtır,
   sınıra takılınca başka aboneliğe geçer, sıfırlanınca geri döner. Her CLI'ın aynı anda
   kaç oturum açacağına sen karar verirsin; `init` paketine göre önerir.
+- **Aşçıların, senin yönteminle.** Adımlar sırayla (günlük işler), yan yana (büyük
+  planlar, tek kuyruktan birleşir) ya da birbirini kontrol ederek (önemli işler);
+  `ctrl+t` ya da `/mode` ile değiştir ya da Chef'e sadece "dikkatli yap" de.
 - **Hiç susmayan bir lider.** Chef kendi CLI'ının kotasının son %20'sini kendine ayırır,
   bu pay azaldıkça önce düşünme seviyesini, sonra modelini ucuzlatır, bittiğinde işi
   başka bir ajana devreder; sana cevap verecek biri hep vardır.
@@ -67,8 +77,9 @@ yerden devam eder.
 - **Dosyaların senin.** Git projesinde her görev kendi worktree'sinde ve dalında çalışır.
   Başka her klasörde OpenChef her değişikliği gizli bir gölge depoda tutar; `openchef
   undo` her şeyi geri alır.
-- **Bırak ve git.** Chef'e gittiğini söyle (ya da `/away`): rutin istekleri kurallar
-  onaylar, kritik olanlar seni bekler; döndüğünde neler olduğunu anlatan bir rapor bulursun.
+- **Bırak ve git.** Chef'e gittiğini söyle (ya da `/away`): rutin istekleri Chef karara
+  bağlar, riskli hale gelen bir görev sandbox'a geçer ve orada devam eder; döndüğünde
+  neler olduğunu anlatan bir rapor bulursun.
 
 ## Bugün neler çalışıyor
 
@@ -76,22 +87,22 @@ yerden devam eder.
 |---|---|
 | Ajanlar | Claude Code, Codex, Antigravity (agy): canlı oturumlar, devam ettirme, kesme |
 | Chef | her zaman açık lider: proje başına sohbetler, işleri kayda geçen onayınla başlatır ve birleştirir, rutin istekleri karşılar, takılan ajanları yönlendirir, kendine kota ayırır ve kotası bitince devreder |
-| Akış | `pipeline` (planla → onayla → uygula → incele → birleştir) ve tek adımlık `run` |
+| Akış | Chef'e söylersin; küçük bir isteği tek adımda, büyüğünü planla yürütür (planla → onayla → uygula → incele → birleştir) |
 | Modlar | **izole** (adımlar sırayla) ve **ekip** (bağımsız adımlar paralel, bir kuyrukla birleştirilir) |
 | Kota | havuz başına pencereler ve sıfırlanma, öneme göre yönlendirme, devretme, sıfırlanmayı bekleme, CLI başına eşzamanlı oturum sınırı |
 | İnceleme | plan konseyi, sağlayıcılar arası inceleme ve düzeltme turları, hakemlik, devre kesiciler |
 | İzinler | Claude Code'un modları ve kural sözdizimi, varsayılan `acceptEdits`; sadece okuyan komutlar hiç sormaz, "bir daha sorma" proje bazında hatırlanır, rutin istekleri Chef karşılar, gerisi sana gelir |
-| Gözetimsiz | risk sınıfları, ertelenen istekler (`openchef deferred`), uyanık tutma, `openchef report` |
-| Sandbox | `/sandbox`: ajanları ve kontrolleri işletim sistemi sınırlar (macOS'ta Seatbelt, Linux'ta Landlock) |
+| Away | `/away` ya da `openchef away on`: risk sınıfları, riskli hale gelen görev sandbox'a geçer, ertelenen istekler (`openchef deferred`), uyanık tutma, `openchef report` |
+| Sandbox | `/sandbox`: ajanları ve kontrolleri işletim sistemi sınırlar (macOS'ta Seatbelt, Linux'ta Landlock, Windows'ta AppContainer, tamamlanıyor) |
 | Klasörler | sadece git depoları değil, her klasör; `openchef undo` |
 | Projeler | nerede çalıştığını hatırlar, bir projeyi her yerden adıyla bulur |
-| Arayüzler | terminal arayüzü (`openchef`) ve betiklenebilir CLI; ikisi de yerel bir daemon'un istemcisi |
+| Arayüzler | Chef'le sohbet, hızlı ayar paneli (`ctrl+s`) ve `/settings` içeren terminal arayüzü (`openchef`); `openchef chat` ve betiklenebilir CLI; hepsi yerel bir daemon'un istemcisi |
 
 **Platformlar:** macOS ve Linux. Windows'ta çalışıyor, CI'da test ediliyor ve terminal
 uyumu tamam (konsol karakterleri, yapıştırma, `AltGr`); sandbox'ı hâlâ tamamlanıyor.
 
-**Yapım aşamasında:** ofisin terminal arayüzü (Chef'le sohbet ekranı, `/settings`,
-`openchef chat`) ve gece boyu uçtan uca çalıştırma. Bkz. [yol haritası](#yol-haritası).
+**Yapım aşamasında:** Windows sandbox'ı ve ilk sürüm (Homebrew, hazır derlenmiş dosyalar).
+Bkz. [yol haritası](#yol-haritası).
 
 ## Hızlı başlangıç
 
@@ -110,10 +121,11 @@ openchef doctor    # CLI'ları, girişleri, yapılandırmayı ve sandbox'ı kont
 openchef           # terminal arayüzünü açar
 ```
 
-TUI'de ne istediğini yazıp Enter'a bas: OpenChef işi planlar ve hiçbir şey değişmeden önce
-planı sana gösterir. `/help` bütün komutları listeler; `shift+tab` izin modunu değiştirir,
-`ctrl+t` izole/ekip arasında geçer, `/model` modelleri ve düşünme seviyesini ayarlar,
-`/chef` Chef'in ne yaptığını gösterir.
+TUI'de Chef'e ne istediğini söyleyip Enter'a bas. Chef küçük bir isteği hemen yürütür,
+büyüğünü planlar ve hiçbir şey değişmeden önce planı sana gösterir. `/help` bütün
+komutları listeler; `ctrl+s` hızlı ayarları açar (away, sandbox, Chef'in modeli, mod,
+önem), `/away` gittiğini söyler, `shift+tab` izin modunu değiştirir, `ctrl+t` izole/ekip
+arasında geçer, `/chef` Chef'in ne yaptığını gösterir.
 
 Kabuktan:
 
@@ -161,10 +173,12 @@ yazılı gerekçesi [`docs/decisions/log.md`](docs/decisions/log.md) içinde.
 - [x] macOS ve Linux sandbox'ı, her klasörde görev, proje hafızası
 - [x] Ofisin çekirdeği: Chef'le sohbetler, Chef'in araçları ve kayda geçen onay, Chef hiç kapanmaz, CLI başına oturum sınırı
 - [x] Windows terminal uyumu
-- [ ] Ofis TUI'de: Chef'le sohbet, `/settings`, `openchef chat`
-- [ ] Gece boyu uçtan uca çalıştırma (sandbox varsayılanları)
+- [x] Ofis TUI'de: Chef'le sohbet, `/settings`, hızlı panel, `openchef chat`
+- [x] Away: tek anahtar, Chef senin yerine geçer, riskli görev sandbox'a geçer
+- [x] Gece boyu uçtan uca çalıştırma (sandbox varsayılanları)
+- [x] İngilizce, Türkçe, Çince ve İspanyolca [web sitesi](https://openchef-agent.vercel.app/tr/)
 - [ ] Windows sandbox'ı
-- [ ] Yayın: Homebrew, hazır derlenmiş dosyalar, dokümantasyon sitesi
+- [ ] Yayın: Homebrew, hazır derlenmiş dosyalar
 
 **v0.2**
 - [ ] **Docker desteği:** Docker kuruluysa sandbox'lı görevler, uzun gözetimsiz
@@ -175,7 +189,7 @@ yazılı gerekçesi [`docs/decisions/log.md`](docs/decisions/log.md) içinde.
 **Daha sonra**
 - Görev başına yerleşik hafif sanal makine (Virtualization.framework, KVM, Windows hypervisor)
 - Ağ izin listeleri ve gerçek kimlik bilgilerini sınırlı ortamın dışında tutmak
-- Dördüncü çalışma ortamı olarak OpenCode
+- Dördüncü çalışma ortamı olarak OpenCode; kendi API anahtarlarını da onun üzerinden kullanabileceksin
 - Masaüstü / menü çubuğu uygulaması
 
 Ayrıntılar ve görev kartları: [`docs/plan/roadmap.md`](docs/plan/roadmap.md).
@@ -231,6 +245,7 @@ desteklemediğini `openchef doctor` söyler.
 
 ## Dokümantasyon
 
+- Web sitesi ve belgeler: [openchef-agent.vercel.app/tr/](https://openchef-agent.vercel.app/tr/)
 - Kullanım kılavuzu (İngilizce): [`docs/user-guide.md`](docs/user-guide.md)
 - Mimari: [`docs/architecture.md`](docs/architecture.md)
 - Kararlar ve gerekçeleri: [`docs/decisions/log.md`](docs/decisions/log.md)
