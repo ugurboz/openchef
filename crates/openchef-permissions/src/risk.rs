@@ -856,8 +856,9 @@ mod tests {
         for cmd in [
             "cd src && ls".to_owned(),
             "cd src && cargo test".to_owned(),
-            format!("git -C {w} diff"),
-            format!("cd {w} && git status"),
+            // Quoted: a Windows path's backslashes are escapes to the shell.
+            format!("git -C '{w}' diff"),
+            format!("cd '{w}' && git status"),
         ] {
             assert_eq!(bash(&c, &cmd), Risk::Routine, "{cmd}");
         }
