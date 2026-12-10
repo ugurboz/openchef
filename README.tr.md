@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>Türkçe</b> · <a href="https://openchef-lovat.vercel.app/tr/">Web sitesi</a>
+  <a href="README.md">English</a> · <b>Türkçe</b> · <a href="https://openchef-agent.vercel.app/tr/">Web sitesi</a>
 </p>
 
 > [!WARNING]
@@ -176,7 +176,7 @@ yazılı gerekçesi [`docs/decisions/log.md`](docs/decisions/log.md) içinde.
 - [x] Ofis TUI'de: Chef'le sohbet, `/settings`, hızlı panel, `openchef chat`
 - [x] Away: tek anahtar, Chef senin yerine geçer, riskli görev sandbox'a geçer
 - [x] Gece boyu uçtan uca çalıştırma (sandbox varsayılanları)
-- [x] İngilizce, Türkçe, Çince ve İspanyolca [web sitesi](https://openchef-lovat.vercel.app/tr/)
+- [x] İngilizce, Türkçe, Çince ve İspanyolca [web sitesi](https://openchef-agent.vercel.app/tr/)
 - [ ] Windows sandbox'ı
 - [ ] Yayın: Homebrew, hazır derlenmiş dosyalar
 
@@ -245,7 +245,7 @@ desteklemediğini `openchef doctor` söyler.
 
 ## Dokümantasyon
 
-- Web sitesi ve belgeler: [openchef-lovat.vercel.app/tr/](https://openchef-lovat.vercel.app/tr/)
+- Web sitesi ve belgeler: [openchef-agent.vercel.app/tr/](https://openchef-agent.vercel.app/tr/)
 - Kullanım kılavuzu (İngilizce): [`docs/user-guide.md`](docs/user-guide.md)
 - Mimari: [`docs/architecture.md`](docs/architecture.md)
 - Kararlar ve gerekçeleri: [`docs/decisions/log.md`](docs/decisions/log.md)
