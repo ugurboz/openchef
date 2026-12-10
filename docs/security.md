@@ -90,6 +90,11 @@ waits for a person once a plan is approved. Each request falls in one class:
 | File edits outside the workspace; `git push` and other history changes | **Refused**: the invariants, away or not |
 | Asks you a question | Answered at once with "assume the most reasonable option and say which" |
 
+A task on the host that makes a deferred request moves into the OS sandbox, unless
+you said "no sandbox", and Chef may move one there itself (`sandbox_task`); neither can
+move a task out (D-085). A host task's session never runs in `bypassPermissions` while
+you are away: it runs in `acceptEdits`, so its requests reach these classes.
+
 When you come back, `openchef report <task>` lists what was allowed, deferred and
 assumed. `openchef deferred approve <id>` lets the agent that asked do the deferred
 part then (D-052). The [user guide](user-guide.md#away-let-the-work-finish-while-you-are-gone)
