@@ -1,8 +1,11 @@
-/* The docs take the site's tokens: saffron accent on Starlight's greys (dark), a darker
-   saffron for contrast on white (light). */
+/* The docs take the site's tokens. Starlight's own colours live in a cascade layer, so
+   these unlayered rules win: the dark ground is set for the dark theme only, or the light
+   theme would keep a dark page under dark text. */
 :root {
   --sl-font: var(--face);
   --sl-font-mono: var(--mono);
+}
+:root[data-theme='dark'] {
   --sl-color-accent-low: #3a2a0c;
   --sl-color-accent: #f2b33d;
   --sl-color-accent-high: #fbe3b0;
