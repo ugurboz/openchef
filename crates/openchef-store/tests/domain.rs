@@ -76,6 +76,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         backend: Backend::Local,
         importance: Importance::Normal,
         plan_approved_by_user: false,
+        conversation: None,
         verify: None,
         agent_pin: None,
         unattended: false,
@@ -184,6 +185,7 @@ async fn create_and_read_task() {
     let db = open_domain().await;
     let (mut task, steps) = new_run_task();
     task.agent_pin = Some("opus".to_owned());
+    task.conversation = Some(7);
     let (created, _) = db.create_task(task, steps).await.unwrap();
     assert_ne!(created.created_at, OffsetDateTime::UNIX_EPOCH);
     assert_eq!(created.created_at, created.updated_at);

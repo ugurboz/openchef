@@ -343,6 +343,7 @@ async fn eventful(e: &Env) -> TaskId {
         backend: Backend::Local,
         importance: Importance::High,
         plan_approved_by_user: false,
+        conversation: None,
         verify: None,
         agent_pin: None,
         unattended: true,

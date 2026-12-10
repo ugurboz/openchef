@@ -1862,7 +1862,8 @@ async fn chef_starts_work_with_the_users_choices() {
 }
 
 /// #400: Chef passes the project's test command with `start_task`; a run checks its
-/// one step with it, and without one the step has no check.
+/// one step with it, and without one the step has no check. #446: the task remembers
+/// the conversation it was started from.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_gives_a_run_the_command_that_checks_it() {
     use serde_json::json;
@@ -1892,6 +1893,11 @@ async fn chef_gives_a_run_the_command_that_checks_it() {
         assert!(!started.refused, "{started:?}");
         let detail = d.s.get(&started_id(&started.text)).await.unwrap();
         assert_eq!(detail.steps[0].verify.as_deref(), want);
+        assert_eq!(
+            detail.task.conversation,
+            Some(conv),
+            "#446: the task remembers its conversation"
+        );
     }
     d.close().await;
 }
