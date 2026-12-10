@@ -586,7 +586,15 @@ impl App {
                     self.plan_told = Some(id.clone());
                     self.modal = None;
                     self.notice = Some(format!("sent to Chef · /plan to open {id} again"));
-                    return self.say(format!("About the plan of task {id}: {text}"));
+                    // To the conversation Chef presented it in, when the task says (#446).
+                    let conversation = self
+                        .tasks
+                        .iter()
+                        .find(|t| t.id == id)
+                        .and_then(|t| t.conversation)
+                        .or(self.chat.id);
+                    return self
+                        .say_in(conversation, format!("About the plan of task {id}: {text}"));
                 }
             }
             Some(PLAN_TELL) => choice = PLAN_TELL,

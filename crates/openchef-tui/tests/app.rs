@@ -1478,6 +1478,41 @@ fn a_plan_note_goes_to_chef() {
     assert!(cmds.contains(&Cmd::GetPlan(A.into())), "{cmds:?}");
 }
 
+/// #446: a note on a plan goes to the conversation Chef started its task from, not to
+/// the one open here; a task without one keeps the open conversation.
+#[test]
+fn a_plan_note_goes_to_the_plans_conversation() {
+    let note = |conversation: Option<i64>| {
+        let mut app = connected();
+        app.chat.id = Some(9);
+        let mut t = task(
+            A,
+            "awaiting_approval",
+            "2026-11-30T10:00:00Z",
+            "add rate limiting",
+        );
+        t.conversation = conversation;
+        app.update(Msg::Tasks(vec![t]));
+        app.modal = Some(openchef_tui::app::Modal::Plan {
+            id: A.into(),
+            plan: Some(Box::new(plan_result(A))),
+            scroll: 0,
+            choice: 2,
+            note: openchef_tui::input::Line::default(),
+        });
+        for c in "split it".chars() {
+            app.update(key(KeyCode::Char(c)));
+        }
+        let cmds = app.update(key(KeyCode::Enter));
+        let [Cmd::ChatSend { conversation, .. }] = cmds.as_slice() else {
+            panic!("{cmds:?}");
+        };
+        *conversation
+    };
+    assert_eq!(note(Some(4)), Some(4), "the plan's own conversation");
+    assert_eq!(note(None), Some(9), "the open one when the task names none");
+}
+
 /// #421: a plan taller than the screen scrolls with pgup pgdn; its choices never get
 /// cut.
 #[test]

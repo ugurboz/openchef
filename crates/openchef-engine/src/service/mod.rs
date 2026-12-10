@@ -145,6 +145,8 @@ pub struct RunRequest {
     pub mode: Option<Mode>,
     /// After plan approval nothing waits for a person (D-044).
     pub unattended: bool,
+    /// The conversation Chef starts it from (#446).
+    pub conversation: Option<i64>,
 }
 
 /// Where an admitted request works, before a folder gets its shadow (D-049).
