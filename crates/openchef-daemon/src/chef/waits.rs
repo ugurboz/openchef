@@ -97,6 +97,7 @@ mod tests {
             chef,
             resumed: false,
             held_until: None,
+            about: None,
             created_at: wall,
             expires_at: wall + expires_in,
             decided_at: None,
