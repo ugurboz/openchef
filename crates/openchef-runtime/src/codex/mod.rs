@@ -19,6 +19,12 @@ use crate::{Error, Runtime, Session, SessionRef, SessionSpec, TurnEvents, TurnIn
 /// The runtime identifier.
 pub const NAME: &str = "codex";
 
+/// What to do when Codex cannot create a database it needs inside the sandbox (#290):
+/// the top of its state home is read-only there, so a database that Codex has not made
+/// before (a first run, or an upgrade that adds one) must be made outside it.
+pub const OUTSIDE_SANDBOX_HINT: &str =
+    "run Codex once outside the sandbox (start `codex` in a terminal and quit it), then try again";
+
 /// How to run Codex.
 #[derive(Debug, Clone)]
 pub struct CodexOptions {

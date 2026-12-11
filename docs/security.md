@@ -75,14 +75,17 @@ D-036):
   caches), but not what makes the CLI run a command in later, unconfined sessions:
   Claude Code's `settings.json` and `settings.local.json`, its hooks, agents, commands,
   skills and plugins; Codex's `config.toml`, rules, prompts, skills and plugins; agy's
-  settings (and OpenChef's own agy settings), extensions and binaries. On Linux the
-  CLI also cannot create new entries directly in those state folders during the
-  session; OpenChef creates the session folders beforehand.
+  settings (and OpenChef's own agy settings), extensions and binaries. On Linux and
+  Windows the CLI also cannot create new entries directly in those state folders
+  during the session. OpenChef creates the session folders beforehand, and an empty
+  `-wal` and `-shm` next to each SQLite database there (#290). A database that a CLI
+  has not made yet (its first run, or an upgrade that adds one) cannot be created in
+  the sandbox. Codex then stops at start, and the session failure says to run Codex
+  once outside the sandbox. `openchef doctor` says the same when Codex has no
+  database at all.
 - **Known gap:** `~/.claude.json` stays writable. Claude Code rewrites this one file
   during a session, and it also holds user-scope MCP servers. A sandboxed Claude
   session could add one, which a later unconfined Claude session would start.
-- **Known gap on Windows:** the AppContainer sandbox does not keep the CLI's settings,
-  hooks and rules read-only yet; the whole state folder is writable (#290).
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 

@@ -254,6 +254,14 @@ impl Fake {
 
 fn main() {
     let scenario = std::env::var("OPENCHEF_FAKE_CODEX").unwrap_or_default();
+    if scenario == "no-database" {
+        // What Codex 0.174 does when the sandbox keeps it from creating a database.
+        let _ = writeln!(
+            std::io::stderr(),
+            "Error: failed to initialize sqlite state runtime under /h/.codex: failed to open goals DB at /h/.codex/goals_1.sqlite: error returned from database: (code: 14) unable to open database file"
+        );
+        std::process::exit(1);
+    }
     let mut log = std::env::var("OPENCHEF_FAKE_LOG")
         .ok()
         .and_then(|p| OpenOptions::new().create(true).append(true).open(p).ok());

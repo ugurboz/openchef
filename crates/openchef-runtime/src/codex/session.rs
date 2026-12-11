@@ -267,7 +267,7 @@ impl CodexSession {
             drop(process.close().await);
             return Err(e);
         }
-        copy_stderr(process.take_stderr(), &log);
+        let database_error = copy_stderr(process.take_stderr(), &log);
         let Some(stdout) = process.take_stdout() else {
             drop(process.close().await);
             return Err(start_error("app-server has no stdout"));
@@ -310,7 +310,10 @@ impl CodexSession {
         };
         if let Err(e) = actor.handshake(&options.client_version, thread).await {
             drop(actor.shutdown().await);
-            return Err(e);
+            if actor.spec.confine.is_none() {
+                return Err(e);
+            }
+            return Err(with_database_hint(e, database_error).await);
         }
         let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
@@ -357,19 +360,56 @@ impl CodexSession {
     }
 }
 
-fn copy_stderr(pipe: Option<std::process::ChildStderr>, log: &RawLog) {
-    let Some(pipe) = pipe else { return };
+/// Copies the CLI's stderr into the raw log. The receiver gets the first line that
+/// says Codex could not open one of its databases ([`cannot_open_database`]).
+fn copy_stderr(pipe: Option<std::process::ChildStderr>, log: &RawLog) -> oneshot::Receiver<String> {
+    let (found, database_error) = oneshot::channel();
+    let Some(pipe) = pipe else {
+        return database_error;
+    };
     let writer = log.clone();
     let spawned = thread::Builder::new()
         .name("openchef-codex-stderr".to_owned())
         .spawn(move || {
+            let mut found = Some(found);
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 writer.note(Dir::Stderr, &line);
+                if cannot_open_database(&line)
+                    && let Some(tx) = found.take()
+                {
+                    // A session that started fine dropped the receiver; nothing waits.
+                    drop(tx.send(line));
+                }
             }
         });
     if let Err(e) = spawned {
         // Without the thread the CLI's stderr is lost, not the session.
         log.note(Dir::Note, &format!("codex: cannot read stderr: {e}"));
+    }
+    database_error
+}
+
+/// Whether `line` is Codex saying it could not open one of the SQLite databases it
+/// opens at start, as `codex app-server` 0.174 prints it before it exits (#290).
+fn cannot_open_database(line: &str) -> bool {
+    line.contains("failed to initialize sqlite state runtime")
+        && line.contains("unable to open database file")
+}
+
+/// How long a confined session that failed to start waits for the end of stderr. The
+/// process is gone by then; the bound covers a pipe something else keeps open.
+const STDERR_WAIT: Duration = Duration::from_secs(2);
+
+/// `e`, or, when Codex said it could not open a database, its words and what to do.
+/// In the sandbox the top of the state home is read-only, so a database Codex has not
+/// made before cannot be created there (#290).
+async fn with_database_hint(e: Error, database_error: oneshot::Receiver<String>) -> Error {
+    match tokio::time::timeout(STDERR_WAIT, database_error).await {
+        Ok(Ok(line)) => start_error(format!(
+            "Codex cannot create a database it needs inside the sandbox ({line}); {}",
+            super::OUTSIDE_SANDBOX_HINT
+        )),
+        Ok(Err(_)) | Err(_) => e,
     }
 }
 
@@ -1208,8 +1248,33 @@ mod tests {
     use openchef_core::PermissionMode;
     use serde_json::{Value, json};
 
-    use super::params_for;
+    use super::{cannot_open_database, params_for};
     use crate::{McpServer, SessionSpec};
+
+    /// `codex app-server` 0.174's stderr when one of its databases (here `goals_1`)
+    /// is missing and the top of `.codex` is read-only: a Windows `AppContainer` run
+    /// of #290, with the user's directory shortened.
+    const MISSING_GOALS_DB: &str = r"Error: failed to initialize sqlite state runtime under C:\Users\u\.codex: failed to initialize state runtime at C:\Users\u\.codex: failed to open goals DB at C:\Users\u\.codex\goals_1.sqlite: error returned from database: (code: 14) unable to open database file: error returned from database: (code: 14) unable to open database file: (code: 14) unable to open database file";
+
+    #[test]
+    fn a_database_codex_cannot_open_is_recognised() {
+        assert!(cannot_open_database(MISSING_GOALS_DB));
+        let state = MISSING_GOALS_DB.replace("goals DB", "state DB");
+        assert!(cannot_open_database(&state.replace("goals_1", "state_5")));
+    }
+
+    #[test]
+    fn other_stderr_lines_are_not_a_missing_database() {
+        for line in [
+            "",
+            "WARN codex_core::shell_snapshot: Failed to create shell snapshot for powershell",
+            // `codex exec` only warns about the state database and carries on.
+            r"WARN codex_state::runtime: failed to open state db at C:\Users\u\.codex\state_5.sqlite: failed to open state DB at C:\Users\u\.codex\state_5.sqlite: error returned from database: (code: 14) unable to open database file",
+            "Error: failed to initialize sqlite state runtime under /h/.codex: database is locked",
+        ] {
+            assert!(!cannot_open_database(line), "{line}");
+        }
+    }
 
     fn windows_sandbox(spec: &SessionSpec, windows: bool) -> Value {
         params_for(spec, &[], windows)["config"]["windows"]["sandbox"].clone()

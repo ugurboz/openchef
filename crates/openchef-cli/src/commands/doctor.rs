@@ -2,10 +2,11 @@
 //! quota probes, the sandbox and keep-awake.
 
 use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 
 use openchef_api::{Client, ProbeStatus, QuotaParams};
-use openchef_config::{Config, Error as ConfigError, Login, Paths, RuntimeStatus};
+use openchef_config::{Config, Error as ConfigError, Login, Paths, Runtime, RuntimeStatus};
 use openchef_procs::AwakeCheck;
 use serde::Serialize;
 
@@ -56,6 +57,9 @@ pub(crate) struct Report {
 pub(crate) struct SandboxReport {
     pub(crate) available: bool,
     pub(crate) detail: String,
+    /// Why Codex cannot start inside the sandbox yet, and what to do (#290).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) codex: Option<String>,
 }
 
 fn sandbox(deps: &Deps) -> SandboxReport {
@@ -69,12 +73,31 @@ fn sandbox(deps: &Deps) -> SandboxReport {
         Ok(detail) => SandboxReport {
             available: true,
             detail,
+            codex: None,
         },
         Err(detail) => SandboxReport {
             available: false,
             detail,
+            codex: None,
         },
     }
+}
+
+/// What `doctor` can see of #290 before Codex runs: a Codex state home without any
+/// SQLite database means Codex never ran outside the sandbox, and inside it Codex
+/// cannot create them, so it exits at start. A database that a newer Codex adds is
+/// only known once Codex starts; the session failure says so then.
+fn codex_without_databases(state: &Path) -> Option<String> {
+    let any = std::fs::read_dir(state)
+        .ok()?
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().is_some_and(|x| x == "sqlite"));
+    (!any).then(|| {
+        format!(
+            "Codex has no databases yet, so it cannot start inside the sandbox: {}",
+            openchef_runtime::codex::OUTSIDE_SANDBOX_HINT
+        )
+    })
 }
 
 pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
@@ -104,11 +127,21 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
     let healthy =
         runtimes.iter().any(RuntimeStatus::usable) && config.status != ConfigStatus::Invalid;
     let daemon = daemon_probes(paths);
+    let mut sandbox = sandbox(deps);
+    if sandbox.available
+        && runtimes
+            .iter()
+            .any(|r| r.runtime == Runtime::Codex && r.found)
+    {
+        // The daemon confines Codex's state home under the user's home, not CODEX_HOME.
+        sandbox.codex =
+            std::env::home_dir().and_then(|h| codex_without_databases(&h.join(".codex")));
+    }
     Report {
         paths: paths.clone(),
         config,
         runtimes,
-        sandbox: sandbox(deps),
+        sandbox,
         keep_awake: deps
             .awake
             .as_ref()
@@ -269,6 +302,9 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
     }
     if r.sandbox.available {
         writeln!(out, "\nSandbox: available ({})", r.sandbox.detail)?;
+        if let Some(codex) = &r.sandbox.codex {
+            writeln!(out, "  - {codex}")?;
+        }
     } else {
         writeln!(
             out,
@@ -359,6 +395,7 @@ mod tests {
             sandbox: SandboxReport {
                 available: true,
                 detail: "test".to_owned(),
+                codex: None,
             },
             keep_awake: AwakeCheck {
                 available: true,
@@ -508,5 +545,32 @@ Keep-awake: unavailable (systemd-inhibit --what=idle:sleep)"
             out.contains("changed shape") && out.contains("chatgpt"),
             "doctor:\n{out}"
         );
+    }
+
+    /// #290: Codex without any database cannot start in the sandbox; `doctor` says what
+    /// to do, and says nothing once Codex has made them or when there is no state home.
+    #[test]
+    fn doctor_says_when_codex_has_no_databases() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join(".codex");
+        assert_eq!(codex_without_databases(&state), None, "no state home");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::write(state.join("auth.json"), "{}").unwrap();
+        let hint = codex_without_databases(&state).unwrap();
+        assert!(
+            hint.contains("run Codex once outside the sandbox"),
+            "{hint}"
+        );
+        let mut r = report_in(home.path());
+        r.sandbox.codex = Some(hint.clone());
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains(&format!("Sandbox: available (test)\n  - {hint}\n")),
+            "{out}"
+        );
+        std::fs::write(state.join("state_5.sqlite"), "").unwrap();
+        assert_eq!(codex_without_databases(&state), None);
     }
 }

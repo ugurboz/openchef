@@ -22,8 +22,7 @@ pub struct Policy {
     /// Never readable or writable: OpenChef's own state and secrets.
     pub private: Vec<PathBuf>,
     /// Read-only even inside a writable path, and never created there: the files of an
-    /// agent CLI's state home that make it run a command (see [`agent_state`]). Linux
-    /// and macOS only: the `AppContainer` backend does not enforce it yet (#290).
+    /// agent CLI's state home that make it run a command (see [`agent_state`]).
     #[serde(default)]
     pub protected: Vec<PathBuf>,
 }
@@ -127,6 +126,40 @@ fn resolve(p: &Path) -> PathBuf {
     }
 }
 
+/// Grants `p` read-write, unless it is or holds a protected path. Landlock cannot deny
+/// a path inside a granted one, and an `AppContainer` grant is inherited by everything
+/// below it (#290), so a directory holding a protected path is only readable, and each
+/// of its entries is granted on its own (the same way down to the protected path, which
+/// stays read-only). The cost: no new entry can be made in such a directory itself,
+/// only inside its writable entries ([`AgentState::prepare`] makes the ones a session
+/// needs). Symbolic links and junctions among the entries are not followed: Landlock
+/// would grant their target.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn split(
+    p: PathBuf,
+    protected: &[PathBuf],
+    ro: &mut Vec<PathBuf>,
+    rw: &mut Vec<PathBuf>,
+) {
+    if protected.iter().any(|q| p.starts_with(q)) {
+        ro.push(p);
+        return;
+    }
+    if !protected.iter().any(|q| q.starts_with(&p)) {
+        rw.push(p);
+        return;
+    }
+    // An unreadable directory is left out (nothing in it is granted): fail closed.
+    let entries: Vec<std::fs::DirEntry> =
+        std::fs::read_dir(&p).map_or_else(|_| Vec::new(), |d| d.filter_map(Result::ok).collect());
+    ro.push(p);
+    for e in entries {
+        if e.file_type().is_ok_and(|t| !t.is_symlink()) {
+            split(e.path(), protected, ro, rw);
+        }
+    }
+}
+
 /// An agent CLI whose own state must stay writable inside the sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentCli {
@@ -149,10 +182,75 @@ pub struct AgentState {
     /// without `--sandbox`, the user's own terminal). An agent that could edit these
     /// would escape the sandbox the next time the CLI starts outside it.
     pub protected: Vec<PathBuf>,
-    /// The session-state directories, created before the session starts: on Linux a
-    /// directory that holds a protected path is split into its existing entries, so
-    /// the CLI could not create these there.
+    /// The session-state directories, created before the session starts: a directory
+    /// that holds a protected path is split into its existing entries, so the CLI could
+    /// not create these there.
     pub dirs: Vec<PathBuf>,
+}
+
+impl AgentState {
+    /// Makes what the session will need in the read-only directories of the state home,
+    /// before it starts (#290): the session directories, and an empty `-wal` and `-shm`
+    /// next to every SQLite database there (`*.sqlite`), which SQLite creates when it
+    /// opens one. A database that appears later (a CLI upgrade) cannot be opened in the
+    /// sandbox until the CLI ran once outside it. Existing files are left as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when a directory or file cannot be made.
+    pub fn prepare(&self) -> Result<(), Error> {
+        let fail = |p: &Path, e: std::io::Error| {
+            Error::Unavailable(format!("prepare {}: {e}", p.display()))
+        };
+        for dir in &self.dirs {
+            std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
+        }
+        for dir in self.read_only_dirs() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for db in entries.filter_map(Result::ok).map(|e| e.path()) {
+                if db.extension().is_none_or(|x| x != "sqlite") || !db.is_file() {
+                    continue;
+                }
+                for suffix in ["-wal", "-shm"] {
+                    let mut name = db.as_os_str().to_os_string();
+                    name.push(suffix);
+                    let journal = PathBuf::from(name);
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&journal)
+                    {
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(fail(&journal, e)),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The directories of the state home the sandbox leaves read-only: each writable
+    /// path that holds a protected one, and the directories between them.
+    fn read_only_dirs(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for w in &self.writable {
+            for q in self
+                .protected
+                .iter()
+                .filter(|q| q.starts_with(w) && *q != w)
+            {
+                for a in q.ancestors().skip(1).take_while(|a| a.starts_with(w)) {
+                    if !out.iter().any(|o| o == a) {
+                        out.push(a.to_path_buf());
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Claude Code: its settings (hooks, status line, permissions), instructions, and the
@@ -455,6 +553,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #290: before a session the state home gets its session directories and an empty
+    /// `-wal` and `-shm` next to each database in a read-only directory; existing
+    /// journals and databases in writable entries are left alone.
+    #[test]
+    fn prepare_makes_dirs_and_sqlite_journals() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path();
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(codex.join("cache")).unwrap_or_else(|e| panic!("{e}"));
+        for (f, text) in [
+            ("state_5.sqlite", "db"),
+            ("state_5.sqlite-wal", "kept"),
+            ("goals_1.sqlite", "db"),
+            ("notes.txt", "x"),
+            ("cache/inner.sqlite", "db"),
+        ] {
+            std::fs::write(codex.join(f), text).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let s = agent_state(AgentCli::Codex, home, 0);
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        for d in &s.dirs {
+            assert!(d.is_dir(), "{} not made", d.display());
+        }
+        let read = |f: &str| std::fs::read_to_string(codex.join(f)).ok();
+        assert_eq!(read("state_5.sqlite-wal").as_deref(), Some("kept"));
+        for made in [
+            "state_5.sqlite-shm",
+            "goals_1.sqlite-wal",
+            "goals_1.sqlite-shm",
+        ] {
+            assert_eq!(read(made).as_deref(), Some(""), "{made}");
+        }
+        for not in ["notes.txt-wal", "cache/inner.sqlite-wal"] {
+            assert!(read(not).is_none(), "{not} made");
+        }
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read("state_5.sqlite-wal").as_deref(), Some("kept"), "again");
     }
 
     /// A protected symbolic link stays protected as a link and through its target.
