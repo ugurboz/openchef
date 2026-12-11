@@ -47,11 +47,15 @@ with your own logins, as one kitchen under one lead, **Chef**:
 - **It never stops.** When one subscription runs out, the next carries on from the last
   checked step with the plan and a short handover note, not by re-reading the project.
   When all are out, Chef waits for the reset and resumes.
-- **Only checked work lands.** Every step is tested by OpenChef itself and reviewed by an
-  agent from a different provider before it is merged.
+- **Only checked work lands.** Every step of a task is tested by OpenChef itself and
+  reviewed by an agent from a different provider before it is merged.
 
-At your desk, Chef brings every risky request to you. When you are away, it moves the
-task into the sandbox and keeps building there.
+Chef is a full agent itself, like Claude Code: it finds the project you name, looks
+things up, explains code and makes small fixes there directly. Larger work it hands to
+the other agents as tasks, which OpenChef checks, and it tells you why.
+
+At your desk, Chef brings every risky request to you, its own included. When you are
+away, it moves the task into the sandbox and keeps building there.
 
 <p align="center">
   <img src="docs/assets/tui-agents.png" width="900" alt="The OpenChef terminal UI: Codex implements a step while Antigravity reviews it; Chef on Claude Opus; quotas, tasks and the stage tree on the right">

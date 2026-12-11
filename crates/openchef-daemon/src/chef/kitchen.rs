@@ -22,21 +22,47 @@ pub(crate) struct DaemonKitchen {
     pub(crate) home: std::path::PathBuf,
     /// Chef's tool-only token (D-048).
     pub(crate) token: String,
+    /// Decides Chef's tool requests, in the project the user spoke about last (D-089).
+    pub(crate) tools: Arc<ChefTools>,
 }
 
 impl Kitchen for DaemonKitchen {
+    fn heard(&self, acting: Acting) {
+        self.tools.heard(acting);
+    }
+
+    fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
+        let service = self.service.get().cloned();
+        Box::pin(async move {
+            let Some(s) = service else {
+                return String::new();
+            };
+            let mut out = String::new();
+            for id in conversations {
+                out.push_str(&left_off(&s, id).await);
+            }
+            out
+        })
+    }
+
     fn agent(&self) -> Result<Agent, String> {
         self.router.chef().map_err(|e| e.reason)
     }
 
-    fn spec(&self, agent: &Agent) -> Result<SessionSpec, String> {
+    fn spec(&self, agent: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("create {}: {e}", self.dir.display()))?;
+        // The project Chef handles (D-089); its own folder when there is none or it is
+        // gone. The raw log and the MCP config with Chef's token stay in its own folder.
+        let work = dir
+            .filter(|d| d.is_dir())
+            .map_or_else(|| self.dir.clone(), std::path::Path::to_path_buf);
         Ok(SessionSpec {
-            dir: self.dir.clone(),
+            dir: work,
             model: agent.model.clone(),
             effort: agent.effort,
-            // Manual: every tool comes to `NoTools`, which lets only Chef's own run.
+            // Manual: every tool comes to `ChefTools`, which applies the user's mode
+            // and the worker's rules in the project (D-089).
             mode: openchef_core::PermissionMode::Manual,
             deny_rules: openchef_runtime::INVARIANT_DENY_RULES
                 .iter()
@@ -45,7 +71,7 @@ impl Kitchen for DaemonKitchen {
             ask_rules: Vec::new(),
             web_access: false,
             env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
-            approver: Arc::new(NoTools),
+            approver: Arc::clone(&self.tools) as Arc<dyn openchef_runtime::Approver>,
             ask_user: Some(openchef_runtime::McpServer {
                 name: openchef_api::mcp::SERVER_NAME.to_owned(),
                 command: self.exe.clone(),
@@ -130,9 +156,13 @@ impl Kitchen for DaemonKitchen {
                     .iter()
                     .map(|a| {
                         let whose = if a.chef { "yours" } else { "user's" };
+                        let on = a.task_id.as_ref().map_or_else(
+                            || format!("your own, conversation {}", a.conversation.unwrap_or(0)),
+                            |t| format!("task {t}"),
+                        );
                         one_line(&format!(
-                            "{} ({whose}) task {} {}: {}",
-                            a.id, a.task_id, a.kind, a.summary
+                            "{} ({whose}) {on} {}: {}",
+                            a.id, a.kind, a.summary
                         ))
                     })
                     .collect();
@@ -241,4 +271,58 @@ pub(super) fn label(a: &Agent) -> String {
         Some(e) => format!("{} ({model}, {e})", a.name),
         None => format!("{} ({model})", a.name),
     }
+}
+
+/// How many of a conversation's last messages a new session reads (D-089).
+const MEMORY_MESSAGES: u32 = 30;
+/// How many characters of each message it reads.
+const MEMORY_CHARS: usize = 400;
+/// How many of the project's latest tasks it reads.
+const MEMORY_TASKS: usize = 10;
+
+/// Where conversation `id` left off (D-089): its last messages and its project's
+/// latest tasks, bounded. Empty when there is nothing to tell or it cannot be read.
+pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> String {
+    let Ok((conv, messages)) = s.conversation(id, MEMORY_MESSAGES).await else {
+        return String::new();
+    };
+    let folder = conv.folder.to_string_lossy();
+    let mut out =
+        format!("Where conversation {id} ({folder}) left off, before this turn (oldest first):\n");
+    for m in &messages {
+        use std::fmt::Write as _;
+        // Writing to a String cannot fail.
+        let _written = writeln!(
+            out,
+            "- {}: {}",
+            m.role,
+            short(&one_line(&m.text), MEMORY_CHARS)
+        );
+    }
+    let filter = openchef_store::TaskFilter {
+        active: false,
+        limit: Some(200),
+    };
+    let tasks: Vec<String> = s
+        .list(filter)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.repo_root == conv.folder)
+        .take(MEMORY_TASKS)
+        .map(|t| {
+            format!(
+                "- {} {}: {}\n",
+                t.id,
+                t.status,
+                openchef_engine::service::title(&t.prompt)
+            )
+        })
+        .collect();
+    if !tasks.is_empty() {
+        out.push_str("Latest tasks in this project, newest first:\n");
+        out.extend(tasks);
+    }
+    out.push('\n');
+    out
 }

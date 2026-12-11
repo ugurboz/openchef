@@ -89,6 +89,7 @@ fn on_off(on: bool) -> &'static str {
 pub fn value(app: &App, row: Row, settings: Option<&SettingsWire>) -> String {
     match row {
         Row::Away => on_off(app.away.is_some_and(|w| w.on)).to_owned(),
+        Row::Sandbox if !app.sandbox && app.away_sandbox() => "on (away)".to_owned(),
         Row::Sandbox => on_off(app.sandbox).to_owned(),
         Row::Chef => app
             .chef
@@ -127,6 +128,7 @@ pub fn about(app: &App, row: Row, value: &str) -> String {
         (Row::Away, "on") => "you are away: Chef answers routine requests, critical ones wait",
         (Row::Away, _) => "you are here: requests come to you",
         (Row::Sandbox, "on") => "new tasks start in the OS sandbox",
+        (Row::Sandbox, "on (away)") => "new tasks start in the OS sandbox while you are away",
         (Row::Sandbox, _) => "new tasks run on the host, as your rules allow",
         (Row::Agent, "auto") => "OpenChef routes each step to the best ready agent",
         (Row::Agent, name) => return format!("new tasks go to {name}"),

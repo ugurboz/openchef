@@ -120,7 +120,12 @@ async fn services(
         quota.clone(),
         Arc::new(move |pool| reserve_of.chef_reserve(pool)),
     ));
+    let finder = Arc::new(crate::projects::Finder::new(
+        service.clone(),
+        &cfg.workspace.roots,
+    ));
     let hands = crate::chef::Hands {
+        finder: Some(Arc::clone(&finder)),
         chat: Some(chat.clone()),
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
@@ -148,10 +153,7 @@ async fn services(
         })
     };
     methods.extend(crate::chat::chat_methods(chat, on_said));
-    methods.extend(crate::projects::project_methods(
-        service.clone(),
-        &cfg.workspace.roots,
-    ));
+    methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::settings::settings_methods(
         router,
         chef.clone(),
@@ -241,6 +243,22 @@ fn runtimes(version: &str) -> Runtimes {
     runtimes
 }
 
+/// Chef's agent tools (D-089): the workers' policies and risk classes, the approval
+/// queue for asking the user, and the away switch.
+fn chef_tools(
+    policies: &Policies,
+    classes: &openchef_permissions::Classes,
+    queue: &LateQueue,
+    away: &Arc<crate::away::Away>,
+) -> crate::chef::ChefTools {
+    crate::chef::ChefTools::new(
+        policies.clone(),
+        classes.clone(),
+        Arc::new(queue.clone()),
+        Arc::clone(away),
+    )
+}
+
 /// Chef over the daemon's agents (D-046); the service is connected through `cell`
 /// once it exists.
 fn start_chef(
@@ -249,7 +267,7 @@ fn start_chef(
     router: &Arc<QuotaRouter>,
     quota: &Quota,
     runtimes: Runtimes,
-    (exe, token): (PathBuf, String),
+    (exe, token, tools): (PathBuf, String, crate::chef::ChefTools),
     (cell, chat): (
         &Arc<std::sync::OnceLock<Service>>,
         &Arc<std::sync::OnceLock<crate::chat::Chat>>,
@@ -267,6 +285,7 @@ fn start_chef(
             exe,
             home: paths.home.clone(),
             token,
+            tools: Arc::new(tools),
         }),
         runtimes,
         (&cfg.chef).into(),
@@ -353,7 +372,11 @@ fn build(
         &router,
         quota,
         chef_runtimes,
-        (exe.clone(), tokens.chef()),
+        (
+            exe.clone(),
+            tokens.chef(),
+            chef_tools(&policies, &classes, &queue, &away),
+        ),
         (&cell, &chat_cell),
     );
     let check_verify = verify_check(&policies, &classes);

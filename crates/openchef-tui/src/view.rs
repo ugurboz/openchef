@@ -189,12 +189,7 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     };
     let right_len = right.chars().count() + away.chars().count();
     let room = usize::from(area.width).saturating_sub(name.chars().count() + right_len + 6);
-    let dir = short_dir(&app.cwd);
-    let place = if dir.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", first_line(&dir, room))
-    };
+    let place = header_place(app, room);
     let pad = usize::from(area.width)
         .saturating_sub(name.chars().count() + place.chars().count() + right_len + 2);
     f.render_widget(
@@ -218,7 +213,29 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
 }
 
 /// The working directory with the home directory as `~`.
-fn short_dir(cwd: &str) -> String {
+/// ` · <project> · <conversation>` in `room` characters (#422): the conversation's
+/// name is cut first, then the project's.
+fn header_place(app: &App, room: usize) -> String {
+    let project = if app.chat.project.is_empty() {
+        std::path::Path::new(&app.cwd)
+            .file_name()
+            .map_or_else(|| app.cwd.clone(), |n| n.to_string_lossy().into_owned())
+    } else {
+        app.chat.project.clone()
+    };
+    if project.is_empty() {
+        return String::new();
+    }
+    let project = first_line(&project, room.saturating_sub(3));
+    let left = room.saturating_sub(project.chars().count() + 6);
+    let label = app.chat.label();
+    if label.is_empty() || left < 4 {
+        return format!(" · {project}");
+    }
+    format!(" · {project} · {}", first_line(label, left))
+}
+
+pub(crate) fn short_dir(cwd: &str) -> String {
     // `home_dir`, as `folders.rs`: Windows usually sets no `HOME`.
     short_dir_in(cwd, std::env::home_dir().as_deref())
 }
@@ -569,9 +586,12 @@ fn agent_list(
 fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let since = &elapsed(app, &a.attempt.started_at);
     // A request of this agent waits: a warn stripe and the question at the bottom.
-    let asks = app
-        .waiting_for_user()
-        .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
+    let asks = app.waiting_for_user().find(|r| {
+        r.task_id
+            .as_ref()
+            .is_some_and(|t| t.as_str() == a.task.task.id)
+            && r.agent == a.attempt.agent
+    });
     let area = if asks.is_some() {
         let block = Block::new()
             .borders(Borders::LEFT)
@@ -861,7 +881,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
-            crate::chat::resume_lines(list, *at, app.local_offset),
+            crate::chat::resume_lines(list, *at, app.now, app.local_offset, &app.cwd),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
@@ -981,22 +1001,6 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
-    if let Some(o) = &app.offer {
-        let dir = o.dirs.get(o.at).map_or("", String::as_str);
-        let more = if o.dirs.len() > 1 {
-            format!(" · tab other ({}/{})", o.at + 1, o.dirs.len())
-        } else {
-            String::new()
-        };
-        f.render_widget(
-            Paragraph::new(Line::styled(
-                format!(" work in {}? enter yes{more} · esc stay", short_dir(dir)),
-                Style::new().fg(Color::Yellow),
-            )),
-            area,
-        );
-        return;
-    }
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {

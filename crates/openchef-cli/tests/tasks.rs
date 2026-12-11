@@ -59,7 +59,8 @@ impl Queued {
 
     fn request(&self, kind: ApprovalKind, summary: String) -> AskRequest {
         AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind,
             tool: None,
@@ -722,7 +723,8 @@ fn deferred_lists_and_rejects() {
         let a = store
             .record_approval(
                 openchef_store::NewApproval {
-                    task_id: id.parse().unwrap(),
+                    task_id: Some(id.parse().unwrap()),
+                    conversation: None,
                     agent: "opus".into(),
                     kind: ApprovalKind::Command,
                     tool: Some("Bash".into()),
@@ -1263,7 +1265,7 @@ fn ask_user_through_the_daemon() {
         });
         let p = e.wait_pending();
         assert_eq!(
-            (p.summary.as_str(), p.agent.as_str(), p.task_id.as_str()),
+            (p.summary.as_str(), p.agent.as_str(), p.on().as_str()),
             ("Which port?", "opus", id.as_str()),
             "pending {p:?}"
         );

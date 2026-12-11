@@ -68,9 +68,13 @@ pub fn mode_line(app: &App, width: u16) -> Line<'static> {
         ),
         Span::styled(" (ctrl+t)", dim),
         Span::styled(" · ", dim),
-        if app.sandbox {
+        if app.sandbox || app.away_sandbox() {
             Span::styled(
-                "▣ sandbox",
+                if app.sandbox {
+                    "▣ sandbox"
+                } else {
+                    "▣ sandbox (away)"
+                },
                 Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
             )
         } else {
