@@ -46,6 +46,12 @@ OpenChef about every file edit. There, "no writes outside the workspace" relies 
 Claude Code's own working-directory boundary (D-007, D-008). `bypassPermissions` is
 allowed only in a worktree or the sandbox for that reason.
 
+**Known gap on Windows:** Codex's own sandbox does not keep the writes of an approved
+command in the workspace (D-003, D-086). OpenChef's permission rules are the only bound
+there: a command that names a path outside the workspace asks, but a program that
+writes elsewhere on its own is not stopped. The OS sandbox (`--sandbox`) bounds it;
+while you are away, a task that turns risky moves into it (D-085).
+
 ## The OS sandbox (`--sandbox`)
 
 `--sandbox` runs each agent session confined by the operating system (D-028, D-032,
@@ -86,6 +92,11 @@ D-036):
 - **Known gap:** `~/.claude.json` stays writable. Claude Code rewrites this one file
   during a session, and it also holds user-scope MCP servers. A sandboxed Claude
   session could add one, which a later unconfined Claude session would start.
+- **Known gap on Windows:** a sandboxed process cannot open what it creates with an
+  owner-only DACL (`OWNER RIGHTS`): the AppContainer check does not count it as the
+  owner. Codex's stdio MCP servers do not start, so OpenChef's `ask_user` is missing
+  for Codex in the sandbox (#407), and Python 3.13+ `tempfile.mkdtemp` (pip, pytest's
+  `tmp_path`) fails with `PermissionError` (#432). Run such tasks without the sandbox.
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 
