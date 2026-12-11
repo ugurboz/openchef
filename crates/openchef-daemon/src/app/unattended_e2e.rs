@@ -171,7 +171,7 @@ async fn pending(store: &Store, task: &TaskId) -> openchef_core::Approval {
             })
             .await
             .unwrap_or_else(|e| panic!("{e}"));
-        if let Some(a) = open.into_iter().find(|a| &a.task_id == task) {
+        if let Some(a) = open.into_iter().find(|a| a.task_id.as_ref() == Some(task)) {
             return a;
         }
         if Instant::now() >= deadline {
