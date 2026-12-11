@@ -489,7 +489,8 @@ impl Service {
         Ok(self.inner.store.tasks(filter).await?)
     }
 
-    /// The folders tasks ran in, most recently used first (D-053).
+    /// The folders tasks ran in or the user talked to Chef about, most recently used
+    /// first (D-053, #458).
     ///
     /// # Errors
     ///
