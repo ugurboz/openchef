@@ -880,6 +880,30 @@ impl App {
     }
 
     fn event(&mut self, ev: &Event) -> Vec<Cmd> {
+        let mut cmds = self.plan_edited(ev);
+        cmds.extend(self.task_event(ev));
+        cmds
+    }
+
+    /// The open plan box reads its plan again once the plan changes (#462): Chef's
+    /// answer may reopen the box before its edit lands, and the CLI edits it too.
+    fn plan_edited(&self, ev: &Event) -> Vec<Cmd> {
+        // shortcut: matches the engine's notice text; a dedicated event kind would be
+        // sturdier if more clients need it.
+        let edited = ev.kind == EventKind::Notice
+            && ev
+                .message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("plan edited by "));
+        match &self.modal {
+            Some(Modal::Plan { id, .. }) if edited && id == ev.task.as_str() => {
+                vec![Cmd::GetPlan(id.clone())]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
         if let Some(line) = crate::footer::happening(ev, self.local_offset) {
             self.happenings.push(line);
             let over = self.happenings.len().saturating_sub(HAPPENINGS);
