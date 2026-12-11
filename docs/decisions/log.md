@@ -2243,8 +2243,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   waits for their answer; only while away do the risk classes apply (routine runs,
   critical is refused with the start-a-task hint). Chef has no task, so its request
   belongs to the conversation: `approvals.task_id` became nullable beside a new
-  `conversation_id`, exactly one set (migration 0018). It opens in its conversation in
-  the TUI, `openchef approvals`, `approve` and `deny` work on it, it times out as a
+  `conversation_id`, exactly one set (migration 0018). It opens in the TUI wherever the user
+  is, since Chef waits for it (from another conversation the box names its conversation
+  and project), `openchef approvals`, `approve` and `deny` work on it, it times out as a
   worker's does, and it writes no task events: the request row is its record. Chef can
   never decide it (it is never routed to Chef).
 - **Amended (2026-12-10, lead decision): projects and memory.** Chef finds and moves to

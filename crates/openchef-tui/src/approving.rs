@@ -80,12 +80,10 @@ impl App {
     /// Whether `a` opens its box by itself: the user's requests, and those Chef decides
     /// first (D-046) only when the user may step in: one of a sandboxed task, or one
     /// Chef allowed and holds for the user to stop (D-068). Chef's own request (D-089)
-    /// opens in its conversation only; `/approvals` lists it everywhere.
+    /// opens wherever the user is: Chef is one agent and waits for it meanwhile.
     fn opens_itself(&self, a: &Approval) -> bool {
-        if let Some(c) = a.conversation {
-            return self.chat.id == Some(c);
-        }
-        !a.chef
+        a.conversation.is_some()
+            || !a.chef
             || a.held_until.is_some()
             || a.task_id
                 .as_ref()
@@ -709,8 +707,9 @@ fn covers(rule: &str) -> String {
     }
 }
 
-/// The question a permission request's box asks, by what it wants.
-fn heading(a: &Approval) -> String {
+/// The question a permission request's box asks, by what it wants, and whose it is:
+/// a task's, or Chef's own in this conversation or another (`name (project)`).
+fn heading(a: &Approval, here: Option<i64>) -> String {
     let what = match a.kind {
         ApprovalKind::Command => "Bash command".to_owned(),
         ApprovalKind::FileChange => "Edit file".to_owned(),
@@ -723,10 +722,11 @@ fn heading(a: &Approval) -> String {
     } else {
         ""
     };
-    let on = a
-        .task_id
-        .as_ref()
-        .map_or_else(|| "this conversation".to_owned(), |t| format!("task {t}"));
+    let on = match (&a.task_id, a.conversation) {
+        (Some(t), _) => format!("task {t}"),
+        (None, Some(c)) if Some(c) == here => "this conversation".to_owned(),
+        (None, _) => a.about.clone().unwrap_or_else(|| a.on()),
+    };
     format!("{what} · {} · {on}{deciding}", a.agent)
 }
 
@@ -745,8 +745,9 @@ fn held_lines(
         let ms = (until - now).whole_milliseconds().max(0);
         format!(" ({}s)", (ms + 999) / 1000)
     });
+    // Chef holds only a task's request (D-068).
     let mut out = vec![
-        heading(a),
+        heading(a, None),
         String::new(),
         format!("Chef allowed: {} — {why}", what.join(" ")),
         String::new(),
@@ -767,18 +768,19 @@ fn held_lines(
 /// and holds counts down from `now` (D-068).
 ///
 /// The lines from the third up to the next empty one are what it asks for; a box too
-/// short for all of them scrolls only those (#370).
+/// short for all of them scrolls only those (#370). `here` is the conversation the user
+/// sees: Chef's own request from another one names where it belongs (D-089).
 #[must_use]
 pub fn request_lines(
     a: &Approval,
     choice: usize,
     answer: &str,
-    now: Option<OffsetDateTime>,
+    (now, here): (Option<OffsetDateTime>, Option<i64>),
 ) -> Vec<String> {
     if let Some(until) = a.held_until {
         return held_lines(a, until, choice, now);
     }
-    let mut out = vec![heading(a), String::new()];
+    let mut out = vec![heading(a, here), String::new()];
     out.extend(
         a.summary
             .lines()
