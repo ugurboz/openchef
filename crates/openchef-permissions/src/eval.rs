@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use openchef_core::PermissionMode;
 use openchef_runtime::INVARIANT_DENY_RULES;
 
+use crate::risk::{after_cd, at_root, cd_target, git_c, is_git};
 use crate::rule::{is_edit, is_read, within};
 use crate::shell::{Simple, split};
 use crate::{Error, Policy, Rule, pathguard};
@@ -261,8 +262,16 @@ impl Evaluator {
         let mut worst = Verdict::allow();
         let mut allowed_by_rule = true;
         let mut only_reads = true;
+        let mut dirs = vec![self.workspace.clone()];
         for s in &cmds {
-            match self.simple(s) {
+            let step = self.in_dirs(s, &dirs);
+            if let Some(dir) = cd_target(s) {
+                let Some(next) = after_cd(&dirs, dir, &self.home) else {
+                    return Verdict::new(Decision::Ask, "the command changes folders too often");
+                };
+                dirs = next;
+            }
+            match step {
                 Step::Deny(v) => return v,
                 Step::Weigh { verdict, by_rule } => {
                     allowed_by_rule &= by_rule;
@@ -285,8 +294,34 @@ impl Evaluator {
         worst
     }
 
-    /// One simple command of a line.
-    fn simple(&self, s: &Simple) -> Step {
+    /// `s` checked from every folder it may run in (D-084); `git -C dir` as `cd dir`
+    /// followed by the git command, with the rules also seeing it as written.
+    fn in_dirs(&self, s: &Simple, dirs: &[PathBuf]) -> Step {
+        let all = |s: &Simple, dirs: &[PathBuf]| {
+            dirs.iter()
+                .map(|d| self.simple(s, d))
+                .reduce(combine)
+                .unwrap_or(Step::Reads(Verdict::allow()))
+        };
+        let Some((dir, inner)) = git_c(s) else {
+            return all(s, dirs);
+        };
+        if let written @ Step::Deny(_) = self.simple(s, &self.workspace) {
+            return written;
+        }
+        let cd = Simple {
+            args: vec!["cd".to_owned(), dir.to_owned()],
+            ..Simple::default()
+        };
+        let targets: Vec<PathBuf> = dirs
+            .iter()
+            .map(|d| pathguard::absolute(dir, d, &self.home))
+            .collect();
+        combine(all(&cd, dirs), all(&inner, &targets))
+    }
+
+    /// One simple command of a line, run in `dir`.
+    fn simple(&self, s: &Simple, dir: &Path) -> Step {
         let matches = |r: &Rule| r.matches_tool("Bash") && r.matches_command(s);
         // Refusing and asking rules also see the command as the system runs it.
         let guards = |r: &Rule| r.matches_tool("Bash") && r.guards_command(s);
@@ -308,15 +343,16 @@ impl Evaluator {
             ));
         }
         let mut worst = Verdict::allow();
+        let abs = |p: &str| pathguard::absolute(p, dir, &self.home);
         for w in &s.writes {
-            let v = self.files("Write", &[self.abs(w)]);
+            let v = self.files("Write", &[abs(w)]);
             if v.decision == Decision::Deny {
                 return Step::Deny(v);
             }
             worst = worse(worst, v);
         }
         for r in &s.reads {
-            let v = self.files("Read", &[self.abs(r)]);
+            let v = self.files("Read", &[abs(r)]);
             if v.decision == Decision::Deny {
                 return Step::Deny(v);
             }
@@ -348,11 +384,13 @@ impl Evaluator {
             };
         }
         if first(&self.policy.allow, matches).is_none() {
-            if let Some(reads) = crate::risk::read_only(s) {
+            let reads =
+                crate::risk::read_only(s).filter(|_| !is_git(s) || at_root(&self.workspace, dir));
+            if let Some(reads) = reads {
                 // Reading and printing never asks (D-056); the files it names still do
                 // when they are outside the workspace or denied.
                 for r in &reads {
-                    let v = self.files("Read", &[self.abs(r)]);
+                    let v = self.files("Read", &[abs(r)]);
                     if v.decision == Decision::Deny {
                         return Step::Deny(v);
                     }
@@ -541,6 +579,32 @@ impl Evaluator {
 }
 
 /// The outcome of one simple command.
+/// The stricter of one command's steps in two folders (D-084).
+fn combine(first: Step, second: Step) -> Step {
+    match (first, second) {
+        (Step::Deny(v), _) | (_, Step::Deny(v)) => Step::Deny(v),
+        (Step::Reads(one), Step::Reads(other)) => Step::Reads(worse(one, other)),
+        (
+            Step::Weigh {
+                verdict: one,
+                by_rule: one_by_rule,
+            },
+            Step::Weigh {
+                verdict: other,
+                by_rule: other_by_rule,
+            },
+        ) => Step::Weigh {
+            verdict: worse(one, other),
+            by_rule: one_by_rule && other_by_rule,
+        },
+        (Step::Weigh { verdict, by_rule }, Step::Reads(read))
+        | (Step::Reads(read), Step::Weigh { verdict, by_rule }) => Step::Weigh {
+            verdict: worse(verdict, read),
+            by_rule,
+        },
+    }
+}
+
 enum Step {
     /// Denies the whole line.
     Deny(Verdict),
