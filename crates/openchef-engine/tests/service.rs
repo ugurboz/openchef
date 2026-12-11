@@ -1101,6 +1101,14 @@ async fn chefs_own_request_waits_for_the_user_on_its_conversation() {
     .await;
     let p = pending.remove(0);
     assert_eq!((p.task_id.clone(), p.conversation), (None, Some(conv.id)));
+    assert!(
+        p.about
+            .as_deref()
+            .is_some_and(|about| about.contains("publish it")
+                && about.contains(&*conv.folder.to_string_lossy())),
+        "the request names its conversation and project: {:?}",
+        p.about
+    );
     // The user is told (no task to watch); deciding first would settle it before.
     wait_for(async || {
         notes

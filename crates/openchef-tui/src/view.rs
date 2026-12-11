@@ -733,7 +733,7 @@ fn request_box(
     area: Rect,
 ) -> Option<(String, Vec<Line<'static>>)> {
     let a = app.approvals.get(index)?;
-    let lines = crate::approving::request_lines(a, choice, answer, app.now);
+    let lines = crate::approving::request_lines(a, choice, answer, (app.now, app.chat.id));
     let mut title = if app.approvals.len() > 1 {
         format!(
             "request {} of {} · tab next",

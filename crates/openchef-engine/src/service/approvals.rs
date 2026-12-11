@@ -533,11 +533,23 @@ impl Service {
     /// When the store fails.
     pub async fn approvals(&self, f: ApprovalFilter) -> Result<Vec<Approval>, Error> {
         let mut list = self.inner.store.approvals(f).await?;
-        let state = self.inner.state();
+        {
+            let state = self.inner.state();
+            for a in &mut list {
+                if let Some(h) = state.held.get(&a.id) {
+                    a.held_until = Some(h.until);
+                    a.answer.clone_from(&h.answer);
+                }
+            }
+        }
+        // Chef's own request names its conversation (D-089): its box opens wherever the
+        // user is, since Chef waits for it.
         for a in &mut list {
-            if let Some(h) = state.held.get(&a.id) {
-                a.held_until = Some(h.until);
-                a.answer.clone_from(&h.answer);
+            if let Some(c) = a.conversation
+                && let Ok(row) = self.inner.store.conversation(c).await
+            {
+                let name = row.name.unwrap_or(row.title);
+                a.about = Some(format!("{name} ({})", row.folder.display()));
             }
         }
         Ok(list)
