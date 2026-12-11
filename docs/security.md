@@ -15,6 +15,15 @@ where each choice and its reason are written down.
   data out.
 - Chef, the supervising agent, reads text that other agents wrote. Treat it as an
   agent that can be talked into things. Its powers are limited for that reason.
+- Chef also reads, edits and runs commands itself, in the project of the conversation
+  it is handling; its commands start in that folder (D-089). It moves a conversation
+  to the project you name (`set_project`); its tools then act there. It meets a worker's rules there: the invariants below, your
+  deny, ask and allow rules and your permission mode. What those rules would ask you
+  about comes to you as a request box from Chef, in that conversation, and waits for
+  your answer, as a worker's request does. While you are away it runs only when it is
+  routine (see Away); anything critical is refused and Chef starts a task for it.
+  Chef never decides its own request. Chef's own edits land directly, like Claude
+  Code's: no task checks them. Chef runs on the host, never in the sandbox.
 
 ## Built-in invariants
 
@@ -89,6 +98,11 @@ waits for a person once a plan is approved. Each request falls in one class:
 | A command naming a file outside the workspace | **Deferred** on the host; **allowed** in the sandbox, which refuses what the task may not touch (D-081) |
 | File edits outside the workspace; `git push` and other history changes | **Refused**: the invariants, away or not |
 | Asks you a question | Answered at once with "assume the most reasonable option and say which" |
+
+A task on the host that makes a deferred request moves into the OS sandbox, unless
+you said "no sandbox", and Chef may move one there itself (`sandbox_task`); neither can
+move a task out (D-085). A host task's session never runs in `bypassPermissions` while
+you are away: it runs in `acceptEdits`, so its requests reach these classes.
 
 When you come back, `openchef report <task>` lists what was allowed, deferred and
 assumed. `openchef deferred approve <id>` lets the agent that asked do the deferred

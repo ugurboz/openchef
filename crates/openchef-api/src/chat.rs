@@ -152,6 +152,19 @@ pub struct MessageWire {
     /// (#422), so a watcher updates its header at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Where Chef moved the work, on the Chef message that says so (D-089): a watcher
+    /// follows it to that project and conversation. Live only, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<MovedWire>,
+}
+
+/// The project and conversation Chef moved the work to (D-089).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedWire {
+    /// The conversation the work continues in.
+    pub conversation: i64,
+    /// Its project folder.
+    pub folder: String,
 }
 
 /// Tells a client the daemon ended its watch of a conversation.

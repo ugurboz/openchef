@@ -130,6 +130,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["on", "consent", "reason"],
         ),
         tool(
+            "sandbox_task",
+            "While the user is away, move a task that runs on the host into the OS sandbox when its work turns risky; its session goes on there with its work. One way: nothing takes a task out of the sandbox. Refused when the user said not to sandbox.",
+            json!({ "task": { "type": "string" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
             json!({ "request": { "type": "integer" }, "reason": reason }),
@@ -246,6 +252,18 @@ fn office_tools() -> Vec<serde_json::Value> {
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
+        ),
+        tool(
+            "find_project",
+            "The projects a request names, best first: folders OpenChef worked in and projects under the user's project folders. Any case, Turkish letters and suffixes (openchef'e, sahabookta) match. An empty text lists the projects worked in, most recent first.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
+        tool(
+            "set_project",
+            "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
+            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
+            &["conversation", "path", "reason"],
         ),
         tool(
             "task_status",

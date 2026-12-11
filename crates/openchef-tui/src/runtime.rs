@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
-    ApprovalListParams, Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
-    QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
+    ApprovalListParams, ChefSetParams, Client, ListParams, MergeResult, NOTIFY_EVENT,
+    NOTIFY_WATCH_ENDED, QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
 };
 use openchef_engine::Event;
 use openchef_runtime::BoxFuture;
@@ -291,9 +291,9 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
         | Cmd::SetAway(_)
+        | Cmd::SetChef(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
-        | Cmd::FindProject { .. }
         | Cmd::FolderKind(_)
         | Cmd::WatchApprovals(_) => false,
     }
@@ -481,15 +481,6 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
-        Cmd::FindProject { request, text, cwd } => {
-            let params = openchef_api::FindProjectParams { text, cwd };
-            // Without an answer the request still runs where the user is.
-            let dirs = client.find_projects(&params).await.map_or_else(
-                |_| Vec::new(),
-                |r| r.projects.into_iter().map(|p| p.path).collect(),
-            );
-            Msg::Projects { request, dirs }
-        }
         Cmd::Report(id) => match client.report(&id).await {
             Ok(r) => Msg::Report(Box::new(r)),
             Err(e) => failed(&e),
@@ -569,6 +560,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::SetAway(w) => match client.set_away(w).await {
             Ok(w) => Msg::AwaySet(w),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetChef(runtime) => match client.set_chef(&ChefSetParams { runtime }).await {
+            Ok(c) => Msg::Chef(Box::new(c)),
             Err(e) => failed(&e),
         },
         Cmd::SetSandbox(on) => match set_sandbox(client, on).await {

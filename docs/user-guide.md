@@ -13,15 +13,19 @@ trimmed but not edited.
 
 ### 1. Ask Chef
 
-Run `openchef` inside the repository and tell Chef what you want:
+Run `openchef` inside the repository, or anywhere and name the project ("in shop, add a
+discount code…"): Chef finds it and moves there, and picks up that project's last
+conversation. Tell Chef what you want:
 
 ```text
 add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused
 ```
 
-Chef decides how to run it. A small, clear change like this one becomes a single-step
-task; a larger one, or one you ask to see first, gets a plan (step 2). Chef says what it
-started:
+Chef decides how to run it. A quick look, an explanation or a small fix in a file or two
+it does itself, like Claude Code: its own edits land directly, with no task's checks,
+and what its rules would ask about comes to you in a box first. A change like this one
+becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
+first, gets a plan (step 2). Chef says what it started and why:
 
 ```text
 chef › I started this as a single-step task (eh1zc7rfar). It will add the SAVE10 code, which
@@ -84,16 +88,25 @@ chef › I started planning the shipping change as task 7yerregphb. No work will
        4.99 shipping is added after the discount. Tell me if you want it the other way.
 ```
 
-The plan then opens in a box: `1` approves, `2` rejects, `3` opens it in your editor,
-`esc` keeps it for later (`/approvals` brings it back).
+The plan then opens in a box. `↑↓` move `❯` and `enter` chooses; `1` `2` `3` are
+shortcuts. `1` starts the work, `2` opens the plan in your editor, and `3` opens a field
+under it: what you type goes to Chef, which changes the plan or answers (an empty field
+and `enter` go back to the choices). A long plan scrolls with `pgup` `pgdn`. `esc` keeps
+it for later (`/plan` brings it back). To drop the plan, tell Chef ("cancel it") or run
+`openchef plan reject`.
 
 ```text
-┌ plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later ──────────────┐
+┌ plan · 7yerregphb — ↑↓ enter · esc later ──────────────────────────────────┐
 │ Add shipping to the cart (cart.py): orders with a subtotal of 50 or mor…   │
 │                                                                            │
 │ 1. Add shipping charge to total() with tests  [high]                       │
 │    files   cart.py, tests/test_cart.py                                     │
 │    verify  python3 -m unittest discover -s tests -t . -v                   │
+│                                                                            │
+│ Would you like to proceed?                                                 │
+│ ❯ 1. Yes, start the work                                                   │
+│   2. Edit the plan in your editor                                          │
+│   3. No, tell Chef what to change                                          │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -192,7 +205,12 @@ AppContainer on Windows): the agents and every verification command can write on
 the task's worktree and cannot read your private files (`~/.ssh`, `~/.aws`, browser
 profiles, other repositories). The network stays open. Say "no sandbox" to Chef, use
 `/away nosandbox`, or run `openchef away on --no-sandbox` to keep new tasks on the host.
-Tasks that were already running keep how they started.
+A task that was already running on the host moves into the sandbox the first time
+it does something risky (the request itself still waits for you), and Chef may move
+one there when its work turns risky. The move is one way, its session goes on with
+its work, and it never happens when you said "no sandbox". While you are away, a task
+on the host that runs in `bypassPermissions` works in `acceptEdits` instead, so its
+requests meet the rules below.
 
 ### What OpenChef decides while you are away
 

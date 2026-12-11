@@ -236,6 +236,9 @@ pub struct TaskWire {
     /// `git`, `folder` or `plain` (D-049).
     #[serde(default = "git_workspace")]
     pub workspace: String,
+    /// The conversation Chef started it from (#446); older daemons send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<i64>,
 }
 
 fn git_workspace() -> String {
@@ -267,6 +270,7 @@ impl From<&Task> for TaskWire {
             unattended: t.unattended,
             sandbox: t.backend == openchef_core::Backend::Sandbox,
             workspace: t.workspace.to_string(),
+            conversation: t.conversation,
         }
     }
 }

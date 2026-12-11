@@ -145,6 +145,8 @@ pub struct RunRequest {
     pub mode: Option<Mode>,
     /// After plan approval nothing waits for a person (D-044).
     pub unattended: bool,
+    /// The conversation Chef starts it from (#446).
+    pub conversation: Option<i64>,
 }
 
 /// Where an admitted request works, before a folder gets its shadow (D-049).
@@ -674,6 +676,42 @@ impl Service {
             )));
         }
         Ok(())
+    }
+
+    /// Moves a task that runs on the host into the OS sandbox (D-085), from its running
+    /// sessions on: each running implementer resumes its session confined, and every
+    /// later session and check of the task is confined too. One way: nothing moves a
+    /// task back. `false` when the task already was in the sandbox or is finished.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when this machine cannot sandbox (a sandboxed task is never
+    /// run unconfined), or the store's error.
+    pub async fn sandbox_task(&self, task: &TaskId, reason: &str) -> Result<bool, Error> {
+        let Some(check) = &self.inner.sandbox_check else {
+            return Err(Error::Invalid("this daemon cannot sandbox tasks".into()));
+        };
+        check()
+            .map_err(|why| Error::Invalid(format!("the sandbox is not available here: {why}")))?;
+        if !self.inner.store.sandbox_task(task).await? {
+            return Ok(false);
+        }
+        let attempts = self.inner.store.attempts(task).await?;
+        for a in attempts.iter().filter(|a| {
+            a.status == openchef_core::AttemptStatus::Running
+                && a.role == openchef_core::AttemptRole::Implement
+        }) {
+            // An attempt in review takes no order; its next session follows the row.
+            let _posted = self
+                .inner
+                .engine
+                .board
+                .post(a.id, crate::steer::Order::Confine(reason.to_owned()));
+        }
+        let mut ev = Event::new(task, self.inner.now(), EventKind::Notice);
+        ev.message = Some(format!("moved into the sandbox: {reason}"));
+        self.inner.sink.publish(ev);
+        Ok(true)
     }
 
     /// The agent of `runtime` the router picks now for `attempt`'s step, for Chef's

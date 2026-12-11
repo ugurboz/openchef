@@ -2,7 +2,7 @@
 //! Claude Code's model picker works: ↑↓ move between rows, ←→ change the value, and the
 //! value applies at once. Each row explains its current value (architecture §7.4).
 //! The commands (`/away`, `/sandbox`, `/agent`, shift+tab, `ctrl+t`, `/importance`,
-//! `/model`) stay as shortcuts. Chef's row waits for the daemon call that switches it.
+//! `/model`) stay as shortcuts; Chef's row has no command of its own (`chef/set`).
 
 use crossterm::event::KeyCode;
 use openchef_api::{AwayWire, SettingsWire};
@@ -18,6 +18,8 @@ pub enum Row {
     Away,
     /// Sandbox mode for new tasks (D-067).
     Sandbox,
+    /// The runtime Chef runs on, or `auto` (`chef/set`).
+    Chef,
     /// The agent new tasks are pinned to, or `auto`.
     Agent,
     /// The permission mode of new tasks.
@@ -31,9 +33,10 @@ pub enum Row {
 }
 
 /// The rows, top to bottom.
-pub const ROWS: [Row; 7] = [
+pub const ROWS: [Row; 8] = [
     Row::Away,
     Row::Sandbox,
+    Row::Chef,
     Row::Agent,
     Row::Permissions,
     Row::Mode,
@@ -55,6 +58,7 @@ impl Row {
         match self {
             Self::Away => "Away",
             Self::Sandbox => "Sandbox",
+            Self::Chef => "Chef",
             Self::Agent => "Agent",
             Self::Permissions => "Permissions",
             Self::Mode => "Mode",
@@ -85,7 +89,13 @@ fn on_off(on: bool) -> &'static str {
 pub fn value(app: &App, row: Row, settings: Option<&SettingsWire>) -> String {
     match row {
         Row::Away => on_off(app.away.is_some_and(|w| w.on)).to_owned(),
+        Row::Sandbox if !app.sandbox && app.away_sandbox() => "on (away)".to_owned(),
         Row::Sandbox => on_off(app.sandbox).to_owned(),
+        Row::Chef => app
+            .chef
+            .as_ref()
+            .and_then(|c| c.chosen.clone())
+            .unwrap_or_else(|| "auto".into()),
         Row::Agent => app.options.agent.clone().unwrap_or_else(|| "auto".into()),
         Row::Permissions => app.permissions().to_owned(),
         Row::Mode => app.mode().to_owned(),
@@ -103,11 +113,22 @@ pub fn value(app: &App, row: Row, settings: Option<&SettingsWire>) -> String {
 
 /// What a row's value means, from the tables of architecture §7.4 and §8.1.
 #[must_use]
-pub fn about(row: Row, value: &str) -> String {
+pub fn about(app: &App, row: Row, value: &str) -> String {
     let text = match (row, value) {
+        (Row::Chef, chosen) => {
+            // The move happens at Chef's next turn, so say what it runs on now.
+            let now = app.chef.as_ref().and_then(|c| c.agent.as_deref());
+            let now = now.map_or_else(String::new, |a| format!(" · now {a}"));
+            return if chosen == "auto" {
+                format!("the router picks Chef's agent{now}")
+            } else {
+                format!("Chef moves to {chosen} at its next turn{now}")
+            };
+        }
         (Row::Away, "on") => "you are away: Chef answers routine requests, critical ones wait",
         (Row::Away, _) => "you are here: requests come to you",
         (Row::Sandbox, "on") => "new tasks start in the OS sandbox",
+        (Row::Sandbox, "on (away)") => "new tasks start in the OS sandbox while you are away",
         (Row::Sandbox, _) => "new tasks run on the host, as your rules allow",
         (Row::Agent, "auto") => "OpenChef routes each step to the best ready agent",
         (Row::Agent, name) => return format!("new tasks go to {name}"),
@@ -146,7 +167,7 @@ impl App {
             row: 0,
             settings: None,
         });
-        vec![Cmd::GetSettings, Cmd::GetConfig, Cmd::Away]
+        vec![Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]
     }
 
     #[allow(
@@ -196,6 +217,27 @@ impl App {
                 sandbox: true,
             })],
             Row::Sandbox => vec![Cmd::SetSandbox(true)],
+            Row::Chef => {
+                // The runtimes are the matrix's rows after `chef`; until it is read
+                // there is nothing to choose from.
+                let Some(s) = settings else {
+                    return Vec::new();
+                };
+                let mut cycle = vec!["auto"];
+                cycle.extend(
+                    s.targets
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|t| *t != "chef"),
+                );
+                let next = step(&cycle, &now, forward);
+                let runtime = (next != "auto").then(|| next.to_owned());
+                // Shown at once; the daemon's answer replaces it.
+                if let Some(c) = &mut self.chef {
+                    c.chosen.clone_from(&runtime);
+                }
+                vec![Cmd::SetChef(runtime)]
+            }
             Row::Agent => {
                 let mut cycle = vec!["auto"];
                 cycle.extend(self.agent_names.iter().map(String::as_str));
@@ -247,7 +289,7 @@ pub fn lines(
     let mut out = Vec::new();
     for (i, row) in ROWS.iter().enumerate() {
         let v = value(app, *row, settings);
-        let text = about(*row, &v);
+        let text = about(app, *row, &v);
         let chosen = i == selected;
         let (mark, label_style) = if chosen {
             (

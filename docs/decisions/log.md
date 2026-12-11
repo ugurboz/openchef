@@ -43,7 +43,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   events, `Close` must return).
 
 ## D-003 — Codex: one sandbox/approval setting for all modes except `plan`
-*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions*
+*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions, by D-086 on Windows*
 
 - **Context:** Codex has `approvalPolicy` × `sandbox`, not Claude's six modes.
 - **Decision:** every mode except `plan` uses `approvalPolicy: "untrusted"` +
@@ -2103,3 +2103,165 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   A refused command does not run; the task waits for a person, as for the planner's.
 - **Consequences:** test and build commands Chef passes run as before; anything else
   needs the user. The trust of #287 is gone with the flag it served.
+
+## D-084 — `cd <dir>` and `git -C <dir>` are followed; git is read-only only in the workspace's own folder
+*2026-12-10 · lead decision (#435)*
+
+- **Context:** agents start most commands with `cd <dir> &&`, and Codex runs
+  `git -C <dir> diff`. Neither was read-only, so plain reads asked all session (#195).
+  Making `cd` read-only by itself would let `cd /etc && cat passwd` check `passwd`
+  against the workspace.
+- **Decision:** the evaluator and the risk classifier follow a `cd` that names one
+  literal folder (no option, no `-`, nothing known only at run time). The `cd` itself is
+  a read of that folder. Each later command of the line is checked from every folder it
+  may run in: the workspace and each `cd` target so far, because a `cd` that fails
+  leaves the shell where it was. More than eight folders asks. `git -C <dir> …` is
+  checked as `cd <dir>` followed by the git command; the rules also see it as written.
+  Read-only git counts only in the workspace's own folder: git elsewhere may read a
+  repository the agent made there, whose config can run programs (`diff.external`,
+  `core.fsmonitor`). With `CDPATH` set in the daemon's environment, a bare `cd name` is
+  not followed.
+- **Consequences:** `cd src && ls`, `git -C <worktree> diff` and `cd <worktree> && git
+  status` run without asking; `cd src && git diff` still asks; `cd ..` and paths that
+  leave the workspace still ask. PowerShell's `Set-Location` is not followed yet.
+
+## D-085 — While away, a risky host task moves into the sandbox; bypass never runs unbounded
+*2026-12-10 · maintainer decision*
+
+- **Context:** D-080 removed `--unattended`, and with it the only place that refused
+  `bypassPermissions` without the sandbox while nobody watched: Chef's tasks never set
+  the flag, so away + no sandbox + bypass ran with nothing asking and nothing bounding.
+  Tasks that started on the host before the user left also kept running there.
+- **Decision:** while the away switch is on, a host task's session starts in
+  `acceptEdits` instead of `bypassPermissions`, so its requests meet the away classes;
+  in the sandbox it keeps bypass. A host task's critical request, deferred as before,
+  also moves the task into the OS sandbox, and Chef gets `sandbox_task` to do the same
+  when it sees work turn risky. The move is one way (nothing takes a task out), keeps
+  the worktree, and the running implementer resumes its session confined; every later
+  session and check follows the task's row. It never happens when the user said "no
+  sandbox" while away, or on a machine that cannot sandbox (refused, never run
+  unconfined).
+- **Consequences:** a bypass session that started before the user left keeps its mode
+  until its next session. An attempt in review takes no order; its next session is
+  confined.
+
+## D-086 — Codex on Windows: the host sandbox is `unelevated`
+*2026-12-10 · maintainer decision (#403) · amends D-003*
+
+- **Context:** on Windows, Codex applies its own sandbox to D-003's `workspace-write`.
+  Its `elevated` mode, the one Codex's setup offers, runs commands as a separate
+  sandbox account. That account cannot read the user's profile, so tools installed per
+  user (Python in `%LOCALAPPDATA%`, `py`, often node and uv) are "not recognized", and
+  Codex steps cannot run their tests.
+- **Options:** (a) pass `windows.sandbox = "unelevated"` in the thread's `config`;
+  (b) keep the user's choice and explain it in `doctor`; (c) `danger-full-access` on
+  Windows, which leaves OpenChef's approver as the only write boundary.
+- **Challenge:** does `unelevated` let more writes through? Checked live: a command
+  OpenChef approved wrote a file outside the workspace under `elevated` and under
+  `unelevated` alike. For approved commands the approver is the write boundary in both
+  modes, as D-003 already relies on.
+  What the switch changes is what commands can read.
+- **Decision:** (a). `thread/start` and `thread/resume` carry
+  `config: {"windows": {"sandbox": "unelevated"}}` on Windows, next to `mcp_servers`.
+  `unelevated` is a restricted token of the same user, and every request still
+  reaches the approver, which is D-003's point. Sessions inside OpenChef's sandbox run
+  `danger-full-access` (D-032) and get no Windows setting.
+- **Consequences:** the thread's `config` wins over the user's `config.toml` (checked
+  live with Codex 0.174.0: `elevated` in `config.toml`, `python --version` works), so
+  `doctor` needs no line for it. Only an administrator's `requirements.toml` can still
+  forbid `unelevated`; OpenChef does not handle that case until one is seen.
+
+## D-087 — Windows sandbox: the directories above a writable path open their attributes only
+*2026-12-10 · maintainer decision (#406, option A)*
+
+- **Context:** in the AppContainer, PowerShell started in `C:\`, not in the worktree,
+  so every relative path Codex used acted on `C:\`. PowerShell reads each directory
+  above its location to set it, and the profile directories above a worktree are
+  closed to every AppContainer. `cmd.exe` was not affected.
+- **Measured** (Windows 11 26300, `powershell.exe` 5.1, `(Get-Location).Path` in a
+  confined `-Command`, one non-inherited ACE per directory above the worktree):
+
+  | Rights on each directory above the worktree | `Get-Location` |
+  |---|---|
+  | none (today) | `C:\` |
+  | `FILE_TRAVERSE` | `C:\` |
+  | `FILE_LIST_DIRECTORY` | `C:\` |
+  | `FILE_READ_ATTRIBUTES` | the worktree |
+  | `FILE_READ_ATTRIBUTES \| FILE_TRAVERSE` | the worktree |
+  | `FILE_LIST_DIRECTORY \| FILE_READ_ATTRIBUTES (\| FILE_TRAVERSE)` | the worktree |
+
+  `SYNCHRONIZE` made no difference. With `FILE_READ_ATTRIBUTES` alone,
+  `Get-ChildItem ..` is still denied, so no names are revealed. `C:\Users` needs
+  nothing: the user may not change its DACL, and the volume root's list right
+  (D-051) already shows its attributes. The volume root is not touched.
+- **Decision:** every directory above a writable path, below its volume root and not
+  inside a grant, gets one ACE for `FILE_READ_ATTRIBUTES`, on that directory alone (not
+  inherited). Its capability is derived from the policy's home and the directory, so
+  directories shared by several writable paths get one ACE. The ACE is set with
+  `SetFileSecurityW`, which does not walk the tree below (a profile holds a lot). A
+  directory whose DACL the user may not change is left as it is. `release` removes
+  these ACEs with the others.
+- **Consequences:** a confined process can read the attributes (times, size, flags) of
+  the home and the directories between it and the worktree, never their contents or
+  names. `release` of one policy removes the ACEs another policy of the same home still
+  uses; that policy's next run grants them again (nothing calls `release` yet).
+
+## D-089 — Chef uses every agent tool, under a worker's rules in the project
+*2026-12-10 · maintainer decision · amends D-046, D-060*
+
+- **Context:** the maintainer wants Chef to have all the abilities of the agent CLI it
+  runs on (Claude Code, Codex, agy), whether the user is at the desk or away. Until now
+  Chef's session let only Chef's own OpenChef tools run (`NoTools`): it could not read a
+  file, look at a repository or make a one-line fix, and every look became a task.
+- **Options:** (a) keep Chef tool-less; (b) give Chef its CLI's tools with no OpenChef
+  checks; (c) give Chef its CLI's tools, each request decided by the rules a worker in
+  the same project meets.
+- **Challenge:** (a) is what the maintainer rejected. (b) lets an agent that reads
+  other agents' text (D-046) write anywhere. In (c) Chef must not settle its own
+  request: Chef's request cannot reach the approval queue, which belongs to tasks, and
+  Chef deciding a request it made itself is no decision. Chef's session also serves
+  every conversation, so it has no single workspace.
+- **Decision:** (c). Chef's session keeps `manual`, so every request reaches the daemon.
+  Chef's OpenChef tools run. Any other request is evaluated in the project of the
+  conversation the user spoke in last, with the user's settings, rules and the mode they
+  chose there (none is `acceptEdits`, D-057; `bypassPermissions` is `acceptEdits`, since
+  Chef works on the host); a repository is bound like a git task, another folder like a
+  folder task (D-049). Deny and allow stand. What the rules would ask about meets the
+  unattended risk classes, the way Chef settles a worker's request: routine runs,
+  critical is refused (allowed only under full responsibility, D-055), present or away;
+  in `manual` mode nothing that asks runs. A refusal tells Chef to start a task, whose
+  requests reach the user. A mode change and Chef's own questions are never settled by
+  Chef. Before the user speaks, Chef's agent tools act nowhere.
+- **Consequences:** Chef's edits land directly in the project, like Claude Code's, and
+  no task checks them; "only checked work lands" now holds for tasks. Larger work still
+  goes to tasks; Chef's own work is paid from Chef's quota reserve. Web tools stay off
+  for Chef as for workers. Chef's commands start in its session folder, so it uses
+  absolute paths (or `cd`) into the project; moving Chef to the project a request names
+  is the next step.
+- **Amended (2026-12-10, lead decision):** like Claude Code, while the user is present
+  what the rules would ask about goes to the user as a request box, asked by Chef, and
+  waits for their answer; only while away do the risk classes apply (routine runs,
+  critical is refused with the start-a-task hint). Chef has no task, so its request
+  belongs to the conversation: `approvals.task_id` became nullable beside a new
+  `conversation_id`, exactly one set (migration 0018). It opens in its conversation in
+  the TUI, `openchef approvals`, `approve` and `deny` work on it, it times out as a
+  worker's does, and it writes no task events: the request row is its record. Chef can
+  never decide it (it is never routed to Chef).
+- **Amended (2026-12-10, lead decision): projects and memory.** Chef finds and moves to
+  the project the user names, as Claude Code does: `find_project(text)` ranks the
+  remembered folders and the projects under `[workspace] roots` (D-053's matcher), and
+  `set_project(conversation, path)` moves the work to that project's latest
+  conversation (a new one when it has none), so "openchef'e devam" said in the home
+  folder continues where the user left off there. The user's last message comes along;
+  the old conversation gets a Chef line whose live `moved_to` makes the TUI follow
+  (folder, header, conversation). With one clear match Chef moves without asking;
+  with several it asks. The TUI no longer holds a message to offer a folder: every
+  message goes to Chef at once. Chef's tools act in the conversation of the turn's
+  newest user message (or the one `set_project` named), not the last one spoken in
+  anywhere. Chef's session works in that project's folder: a turn for another project
+  closes the session and opens one there (its raw log and MCP config, which holds
+  Chef's token, stay in Chef's own folder). A session is told, once per conversation
+  it handles, where that conversation left off: its last 30 messages (400 characters
+  each) and the project's 10 latest tasks. Codex as Chef gets the project as its
+  working directory, so its `workspace-write` sandbox covers it; agy runs there too.
+  Two people talking to Chef from two projects at once cost a new session per switch.

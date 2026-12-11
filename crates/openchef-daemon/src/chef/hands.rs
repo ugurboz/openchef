@@ -26,6 +26,9 @@ pub(crate) struct Hands {
     /// The user's away switch (D-079): while it is on with its sandbox, Chef's new
     /// tasks start in the sandbox where this machine has one.
     pub(crate) away: Option<Arc<crate::away::Away>>,
+    /// Finds the project a request names, for `find_project` (D-089); `None` where the
+    /// daemon serves none.
+    pub(crate) finder: Option<Arc<crate::projects::Finder>>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -61,6 +64,8 @@ pub(super) struct Args {
     pub(super) sandbox: Option<bool>,
     /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
     pub(super) commits: Option<Vec<CommitArg>>,
+    /// `set_project`: the project folder the conversation moves to (D-089).
+    pub(super) path: Option<String>,
 }
 
 /// One commit of `merge_task` (D-078).
@@ -84,7 +89,7 @@ pub(super) fn text_of(tool: &str, what: &str, field: Option<&str>) -> Result<Str
 /// What a call is known by across a failed turn and its retry (#206): the tool and its
 /// arguments without the reason, which a retry words anew. `None` for a read.
 pub(super) fn repeat_key(tool: &str, args: &serde_json::Value) -> Option<String> {
-    if tool == "task_status" {
+    if tool == "task_status" || tool == "find_project" {
         return None;
     }
     let mut args = args.clone();
@@ -221,7 +226,10 @@ impl Hands {
                 Ok("the user was notified".to_owned())
             }
             "say" => self.say(&s, &me, &a).await,
+            "find_project" => self.find_project(&a).await,
+            "set_project" => self.set_project(&a).await,
             "set_away" => self.set_away(&s, &a).await,
+            "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
             "start_task" => {
                 let chosen = self
                     .chat
@@ -245,6 +253,60 @@ impl Hands {
             }
             other => Err(format!("unknown tool {other}")),
         }
+    }
+}
+
+impl Hands {
+    /// `find_project`: the projects a text names, best first, as Chef sees them from
+    /// the user's home folder (D-089).
+    pub(super) async fn find_project(&self, a: &Args) -> Result<String, String> {
+        let finder = self
+            .finder
+            .as_ref()
+            .ok_or("projects cannot be searched here")?;
+        let text = a.text.clone().unwrap_or_default();
+        let home = std::env::home_dir().unwrap_or_default();
+        let found = finder.find(text, home).await.map_err(|e| e.message)?;
+        if found.is_empty() {
+            return Ok("no project matches".to_owned());
+        }
+        serde_json::to_string(&found).map_err(|e| e.to_string())
+    }
+
+    /// `set_project`: moves a conversation's work to a project (D-089): it continues
+    /// in that project's latest conversation with the user's last message, the user's
+    /// screen follows, and Chef's tools act there from now on.
+    pub(super) async fn set_project(&self, a: &Args) -> Result<String, String> {
+        text_of("set_project", "reason", a.reason.as_deref())?;
+        let chat = self
+            .chat
+            .as_ref()
+            .ok_or("there are no conversations here")?;
+        let from = a.conversation.ok_or("set_project needs a conversation")?;
+        let path = a.path.as_deref().map_or("", str::trim);
+        if path.is_empty() {
+            return Err("set_project needs a path".to_owned());
+        }
+        let dir = crate::projects::expand(path, std::env::home_dir().as_deref());
+        if !dir.is_dir() {
+            return Err(format!("{} is not a folder", dir.display()));
+        }
+        let (to, folder) = chat.moved(from, &dir).await.map_err(|e| e.to_string())?;
+        self.chef
+            .moved(Acting {
+                conversation: to,
+                folder: folder.clone(),
+                permissions: chat.choices(to).permissions,
+            })
+            .await;
+        Ok(if to == from {
+            format!("conversation {from} already works in {}", folder.display())
+        } else {
+            format!(
+                "moved to {}: answer in conversation {to} from now on; your tools act there",
+                folder.display()
+            )
+        })
     }
 }
 
@@ -334,6 +396,40 @@ impl Hands {
             (true, true) => "away on, new tasks in the sandbox".to_owned(),
             (true, false) => "away on, new tasks without the sandbox".to_owned(),
         })
+    }
+
+    /// `sandbox_task` (D-085): while the user is away, a task on the host moves into
+    /// the OS sandbox. Chef can only tighten: nothing takes a task out, and the user's
+    /// "no sandbox" stands.
+    pub(super) async fn sandbox_task(
+        &self,
+        s: &Service,
+        me: &str,
+        a: &Args,
+    ) -> Result<String, String> {
+        const TOOL: &str = "sandbox_task";
+        let (id, why) = (
+            task_of(TOOL, a)?,
+            text_of(TOOL, "reason", a.reason.as_deref())?,
+        );
+        let away = self.away.as_ref().map(|a| a.state());
+        match away {
+            Some(state) if state.on && state.sandbox => {}
+            Some(state) if state.on => {
+                return Err("the user said not to use the sandbox while away".to_owned());
+            }
+            Some(_) | None => {
+                return Err("only while the user is away; ask them with say".to_owned());
+            }
+        }
+        let moved = s.sandbox_task(&id, &why).await.map_err(|e| e.to_string())?;
+        if !moved {
+            return Ok(format!("task {id} is already in the sandbox or finished"));
+        }
+        record(s.chef_action(&id, me, TOOL, &why).await);
+        Ok(format!(
+            "task {id} moved into the sandbox; its session goes on there"
+        ))
     }
 
     /// Whether the user is away now (D-079).
@@ -579,6 +675,7 @@ pub(super) async fn start_task(
         permissions: chosen.permissions,
         sandbox,
         verify: a.verify.clone(),
+        conversation: Some(conversation),
         ..openchef_engine::service::RunRequest::default()
     };
     let task = if pipeline {
@@ -694,7 +791,9 @@ pub(super) async fn superseded(
         return Err(format!("request {id} is not pending"));
     }
     let note = format!("request {id}: {why}; superseded by the user");
-    record(s.chef_action(&a.task_id, me, tool, &note).await);
+    if let Some(task) = &a.task_id {
+        record(s.chef_action(task, me, tool, &note).await);
+    }
     Ok(format!(
         "request {id} was already {} by the user; their decision stands",
         a.status
@@ -718,15 +817,16 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
     if req.kind == openchef_core::ApprovalKind::Question {
         return Err(format!("request {id} is a question for the user"));
     }
-    if !req.chef {
+    // Chef's own request (D-089) has no task and is never Chef's to decide.
+    let (true, Some(task)) = (req.chef, req.task_id.clone()) else {
         return Err(format!("request {id} is the user's to decide"));
-    }
+    };
     // #246: Chef never refuses the user's own task on its own; the user decides.
-    if tool == "deny" && !chef_started(s, &req.task_id).await? {
+    if tool == "deny" && !chef_started(s, &task).await? {
         s.hand_over(id).await.map_err(|e| e.to_string())?;
         record(
             s.chef_action(
-                &req.task_id,
+                &task,
                 me,
                 tool,
                 &format!("request {id}: handed to the user (their task): {why}"),
@@ -761,7 +861,7 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
         Err(e) => return Err(e.to_string()),
     }
     record(
-        s.chef_action(&req.task_id, me, tool, &format!("request {id}: {why}"))
+        s.chef_action(&task, me, tool, &format!("request {id}: {why}"))
             .await,
     );
     Ok(format!("request {id} {done}"))

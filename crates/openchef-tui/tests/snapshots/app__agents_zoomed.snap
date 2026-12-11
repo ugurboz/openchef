@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 140, 24)"
 ---
- ◉ OpenChef · /work/repo                                                                                                ● 1 task · 3 agents
+ ◉ OpenChef · repo                                                                                                      ● 1 task · 3 agents
 ›◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review                                                       │ Quota
     Blocker: the migration adds a NOT NULL column.                                                      │ reading…
                                                                                                         │

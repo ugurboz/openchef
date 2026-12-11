@@ -290,6 +290,8 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
         permissions,
         sandbox: p.sandbox,
         unattended: p.unattended,
+        // A task the user starts from the CLI or the TUI belongs to no conversation.
+        conversation: None,
     };
     Ok(req)
 }

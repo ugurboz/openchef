@@ -58,7 +58,7 @@ pub struct StepChange {
 }
 
 const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user";
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -87,6 +87,7 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
         workspace: parse_enum("tasks.workspace", &text(18)?)?,
         verify: opt(19)?,
         plan_approved_by_user: r.get::<_, i64>(20)? != 0,
+        conversation: r.get(21)?,
     })
 }
 
@@ -213,7 +214,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -235,7 +236,8 @@ impl Store {
                     i64::from(task.unattended),
                     task.workspace.as_str(),
                     task.verify.as_deref().and_then(non_empty),
-                    i64::from(task.plan_approved_by_user)
+                    i64::from(task.plan_approved_by_user),
+                    task.conversation
                 ],
             )?;
             for s in &steps {
@@ -460,6 +462,26 @@ impl Store {
             } else {
                 Err(cas_failed(tx, "task", id.as_str(), "not terminal", "SELECT status FROM tasks WHERE id = ?1", [id.as_str()]))
             }
+        })
+        .await
+    }
+
+    /// Moves a task that runs on the host into the OS sandbox (D-085). One way: nothing
+    /// moves a task out of the sandbox. `false` when it already was there or is
+    /// finished.
+    pub async fn sandbox_task(&self, id: &TaskId) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                &format!(
+                    "UPDATE tasks SET backend = 'sandbox', updated_at = ?1 \
+                     WHERE id = ?2 AND backend = 'local' AND status NOT IN {}",
+                    terminal_sql()
+                ),
+                params![now, id.as_str()],
+            )
         })
         .await
     }

@@ -15,8 +15,11 @@ use crate::{Error, Store};
 /// A request to queue with [`Store::create_approval`].
 #[derive(Debug, Clone)]
 pub struct NewApproval {
-    /// The task asking; it must be active.
-    pub task_id: TaskId,
+    /// The task asking; it must be active. `None` for Chef's own request (D-089).
+    pub task_id: Option<TaskId>,
+    /// The conversation Chef's own request belongs to (D-089); exactly one of this and
+    /// `task_id` is set.
+    pub conversation: Option<i64>,
     /// The agent asking.
     pub agent: String,
     /// What is asked.
@@ -35,6 +38,28 @@ pub struct NewApproval {
     pub chef: bool,
 }
 
+impl NewApproval {
+    /// A summary and an agent, and exactly one of a task and a conversation.
+    fn check(&self) -> Result<(), Error> {
+        let who = match (&self.task_id, self.conversation) {
+            (Some(t), None) => format!("task {t}"),
+            (None, Some(c)) => format!("conversation {c}"),
+            (Some(_), Some(_)) | (None, None) => {
+                return Err(Error::Invalid(
+                    "an approval belongs to a task or a conversation, not both or neither"
+                        .to_owned(),
+                ));
+            }
+        };
+        if self.summary.is_empty() || self.agent.is_empty() {
+            return Err(Error::Invalid(format!(
+                "approval for {who}: summary and agent are required"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Selects requests for [`Store::approvals`].
 #[derive(Debug, Clone, Default)]
 pub struct ApprovalFilter {
@@ -49,7 +74,7 @@ pub struct ApprovalFilter {
 }
 
 pub(crate) const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
-     decided_by, created_at, expires_at, decided_at, chef, resume IS NOT NULL";
+     decided_by, created_at, expires_at, decided_at, chef, resume IS NOT NULL, conversation_id";
 
 pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
     let options: String = r.get(7)?;
@@ -57,7 +82,11 @@ pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
         .map_err(|e| Error::Invalid(format!("approvals.options: {e}")))?;
     Ok(Approval {
         id: r.get(0)?,
-        task_id: parse_enum("approvals.task_id", &r.get::<_, String>(1)?)?,
+        task_id: r
+            .get::<_, Option<String>>(1)?
+            .map(|t| parse_enum::<TaskId>("approvals.task_id", &t))
+            .transpose()?,
+        conversation: r.get(15)?,
         agent: r.get(2)?,
         kind: parse_enum("approvals.kind", &r.get::<_, String>(3)?)?,
         status: parse_enum("approvals.status", &r.get::<_, String>(4)?)?,
@@ -89,23 +118,20 @@ impl Store {
     /// [`Error::Invalid`] without a summary or agent; [`Error::Conflict`] when the task
     /// is no longer active.
     pub async fn create_approval(&self, a: NewApproval) -> Result<Approval, Error> {
-        if a.summary.is_empty() || a.agent.is_empty() {
-            return Err(Error::Invalid(format!(
-                "approval for task {}: summary and agent are required",
-                a.task_id
-            )));
-        }
+        a.check()?;
         let options = serde_json::to_string(&a.options)
             .map_err(|e| Error::Invalid(format!("approval options: {e}")))?;
         let now = self.now();
         let expires = a.expires_at.unwrap_or(now + APPROVAL_TIMEOUT);
         self.write(move |tx| {
-            require_active(tx, a.task_id.as_str())?;
+            if let Some(t) = &a.task_id {
+                require_active(tx, t.as_str())?;
+            }
             let _ = tx.execute(
-                "INSERT INTO approvals (task_id, agent, kind, status, tool, summary, options, request, created_at, expires_at, chef) \
-                 VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO approvals (task_id, conversation_id, agent, kind, status, tool, summary, options, request, created_at, expires_at, chef) \
+                 VALUES (?1, ?11, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
-                    a.task_id.as_str(),
+                    a.task_id.as_ref().map(TaskId::as_str),
                     a.agent,
                     a.kind.as_str(),
                     a.tool.as_deref().and_then(non_empty),
@@ -115,11 +141,13 @@ impl Store {
                     format_time(now),
                     format_time(expires),
                     i64::from(a.chef),
+                    a.conversation,
                 ],
             )?;
             Ok(Approval {
                 id: tx.last_insert_rowid(),
                 task_id: a.task_id,
+                conversation: a.conversation,
                 agent: a.agent,
                 kind: a.kind,
                 status: ApprovalStatus::Pending,
@@ -172,12 +200,12 @@ impl Store {
         d: Decision,
         attempt: Option<i64>,
     ) -> Result<Approval, Error> {
-        if a.summary.is_empty() || a.agent.is_empty() {
-            return Err(Error::Invalid(format!(
-                "approval for task {}: summary and agent are required",
-                a.task_id
-            )));
-        }
+        a.check()?;
+        let Some(task) = a.task_id.clone() else {
+            return Err(Error::Invalid(
+                "only a task's request is recorded settled".to_owned(),
+            ));
+        };
         d.validate(a.kind)?;
         if d.status == ApprovalStatus::Pending {
             return Err(Error::Invalid("a recorded request is settled".to_owned()));
@@ -186,13 +214,13 @@ impl Store {
             .map_err(|e| Error::Invalid(format!("approval options: {e}")))?;
         let now = self.now();
         self.write(move |tx| {
-            require_active(tx, a.task_id.as_str())?;
+            require_active(tx, task.as_str())?;
             let _ = tx.execute(
                 "INSERT INTO approvals (task_id, attempt_id, agent, kind, status, tool, summary, options, request, \
                  answer, decided_by, created_at, expires_at, decided_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?12)",
                 params![
-                    a.task_id.as_str(),
+                    task.as_str(),
                     attempt,
                     a.agent,
                     a.kind.as_str(),
@@ -208,7 +236,8 @@ impl Store {
             )?;
             Ok(Approval {
                 id: tx.last_insert_rowid(),
-                task_id: a.task_id,
+                task_id: Some(task),
+                conversation: None,
                 agent: a.agent,
                 kind: a.kind,
                 status: d.status,

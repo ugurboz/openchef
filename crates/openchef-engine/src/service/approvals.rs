@@ -38,8 +38,10 @@ pub(super) struct Held {
 /// One thing an agent wants from the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskRequest {
-    /// The task asking.
-    pub task: TaskId,
+    /// The task asking; `None` for Chef's own request (D-089).
+    pub task: Option<TaskId>,
+    /// The conversation Chef's own request belongs to (D-089); `None` for a task's.
+    pub conversation: Option<i64>,
     /// The agent asking.
     pub agent: String,
     /// What is asked.
@@ -91,6 +93,7 @@ impl Service {
             .store
             .create_approval(NewApproval {
                 task_id: req.task,
+                conversation: req.conversation,
                 agent: req.agent,
                 kind: req.kind,
                 tool: req.tool,
@@ -228,8 +231,10 @@ impl Service {
                 status: ApprovalStatus::Allowed,
             });
         }
-        if status == ApprovalStatus::Allowed {
-            let window = self.overrule_window(&a.task_id).await?;
+        if status == ApprovalStatus::Allowed
+            && let Some(task) = &a.task_id
+        {
+            let window = self.overrule_window(task).await?;
             if !window.is_zero() {
                 return Ok(self.hold(a, d.answer, window));
             }
@@ -317,13 +322,16 @@ impl Service {
         let got = self.settle_locked(id, overruled, announcing).await?;
         let why = h.answer.as_deref().unwrap_or_default();
         let why = why.strip_prefix("Chef: ").unwrap_or(why);
-        self.chef_action(
-            &got.task_id,
-            "chef",
-            "approve",
-            &format!("request {id}: {why}; overruled by the user"),
-        )
-        .await?;
+        // Chef only ever holds a task's request (D-068).
+        if let Some(task) = &got.task_id {
+            self.chef_action(
+                task,
+                "chef",
+                "approve",
+                &format!("request {id}: {why}; overruled by the user"),
+            )
+            .await?;
+        }
         Ok(got)
     }
 
@@ -395,10 +403,15 @@ impl Service {
     /// [`Error::Invalid`] when the decision does not fit the request; store failures.
     pub async fn record(&self, req: AskRequest, decision: Decision) -> Result<Approval, Error> {
         let inner = &self.inner;
+        let Some(task) = req.task.clone() else {
+            return Err(Error::Invalid(
+                "only a task's request is settled without the user".to_owned(),
+            ));
+        };
         let attempt = if decision.status == ApprovalStatus::Deferred {
             inner
                 .store
-                .attempts(&req.task)
+                .attempts(&task)
                 .await?
                 .into_iter()
                 .rev()
@@ -409,7 +422,8 @@ impl Service {
         };
         let _announcing = inner.announce.lock().await;
         let new = NewApproval {
-            task_id: req.task,
+            task_id: Some(task),
+            conversation: None,
             agent: req.agent,
             kind: req.kind,
             tool: req.tool,
@@ -500,7 +514,9 @@ impl Service {
         self.inner
             .approval_event(EventKind::ApprovalDecided, &r.approval);
         drop(announcing);
-        let task = r.approval.task_id.clone();
+        let Some(task) = r.approval.task_id.clone() else {
+            return Err(Error::Invalid(format!("request {id} has no task")));
+        };
         self.inner.status_event(
             &task,
             openchef_core::TaskStatus::Running,
@@ -538,17 +554,23 @@ impl Service {
 }
 
 impl Inner {
-    /// Tells the user a request waits, unless they watch its task.
+    /// Tells the user a request waits, unless they watch its task. Chef's own request
+    /// is always told: it has no task to watch.
     fn call_user(&self, a: &Approval) {
         if let Some(notify) = &self.notify
-            && !self.events.watched(&a.task_id)
+            && a.task_id.as_ref().is_none_or(|t| !self.events.watched(t))
         {
             notify("OpenChef needs you", &notification(a));
         }
     }
 
+    /// A task's request goes to its event log; Chef's own request has none: its record
+    /// is the request itself, on its conversation (D-089).
     fn approval_event(&self, kind: EventKind, a: &Approval) {
-        let mut ev = Event::new(&a.task_id, self.now(), kind);
+        let Some(task) = &a.task_id else {
+            return;
+        };
+        let mut ev = Event::new(task, self.now(), kind);
         ev.agent = Some(a.agent.clone());
         ev.approval = Some(a.clone());
         self.sink.publish(ev);

@@ -35,6 +35,10 @@ struct TestKitchen {
     moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
     /// What Chef's sessions reported for quota tracking, by pool.
     metered: Arc<Mutex<Vec<(String, openchef_runtime::EventBody)>>>,
+    /// The folder each session was opened for (D-089).
+    specs: Arc<Mutex<Vec<Option<std::path::PathBuf>>>>,
+    /// The conversations each turn was briefed on, when any (D-089).
+    briefs: Arc<Mutex<Vec<Vec<i64>>>>,
 }
 
 fn chef_agent(name: &str, pool: &str) -> Agent {
@@ -83,7 +87,11 @@ impl Kitchen for TestKitchen {
         })
     }
 
-    fn spec(&self, a: &Agent) -> Result<SessionSpec, String> {
+    fn spec(&self, a: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String> {
+        self.specs
+            .lock()
+            .unwrap()
+            .push(dir.map(std::path::Path::to_path_buf));
         Ok(SessionSpec {
             dir: self.dir.path().to_path_buf(),
             model: a.model.clone(),
@@ -129,6 +137,13 @@ impl Kitchen for TestKitchen {
 
     fn release(&self) {}
 
+    fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
+        if !conversations.is_empty() {
+            self.briefs.lock().unwrap().push(conversations);
+        }
+        Box::pin(async { String::new() })
+    }
+
     fn metered(&self, pool: &str, ev: &openchef_runtime::Event) {
         self.metered
             .lock()
@@ -149,6 +164,8 @@ struct Rig {
     empty: Arc<Mutex<Option<String>>>,
     moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
     metered: Arc<Mutex<Vec<(String, openchef_runtime::EventBody)>>>,
+    specs: Arc<Mutex<Vec<Option<std::path::PathBuf>>>>,
+    briefs: Arc<Mutex<Vec<Vec<i64>>>>,
     task: TaskId,
 }
 
@@ -168,7 +185,11 @@ fn rig(settings: Settings) -> Rig {
     let empty = Arc::new(Mutex::new(None));
     let moves = Arc::new(Mutex::new(Vec::new()));
     let metered = Arc::new(Mutex::new(Vec::new()));
+    let specs = Arc::new(Mutex::new(Vec::new()));
+    let briefs = Arc::new(Mutex::new(Vec::new()));
     let kitchen = TestKitchen {
+        specs: Arc::clone(&specs),
+        briefs: Arc::clone(&briefs),
         dir: tempfile::tempdir().unwrap(),
         whys: Arc::clone(&whys),
         agent: Arc::clone(&agent),
@@ -192,6 +213,8 @@ fn rig(settings: Settings) -> Rig {
         empty,
         moves,
         metered,
+        specs,
+        briefs,
         task: TaskId::generate().unwrap(),
     }
 }
@@ -355,7 +378,8 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     let now = time::OffsetDateTime::now_utc();
     let request = openchef_core::Approval {
         id: 1,
-        task_id: r.task.clone(),
+        task_id: Some(r.task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind: openchef_core::ApprovalKind::Command,
         status: openchef_core::ApprovalStatus::Pending,
@@ -397,6 +421,55 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     publish(EventKind::ApprovalDecided, None);
     r.until("a stall after the decision", |_| stalls() == 1)
         .await;
+    r.chef.stop().await;
+}
+
+/// D-089: Chef works in the project of the conversation it handles: a message from
+/// another project, or `set_project`, opens a session there; each session is told
+/// where a conversation left off the first time it handles it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_follows_the_project_and_is_briefed_once_per_session() {
+    let r = rig(settings(60, 60));
+    r.fake.push([
+        Turn::completed("a"),
+        Turn::completed("b"),
+        Turn::completed("c"),
+        Turn::completed("d"),
+    ]);
+    let said = |conversation: i64, folder: &str| crate::chat::Said {
+        conversation,
+        folder: folder.into(),
+        text: "hi".into(),
+        choices: crate::chat::Choices::default(),
+        name: None,
+    };
+    r.chef.said(said(1, "/p/a")).await;
+    r.until("first turn", |s| s.turns == 1).await;
+    r.chef.said(said(1, "/p/a")).await;
+    r.until("second turn", |s| s.turns == 2).await;
+    r.chef.said(said(2, "/p/b")).await;
+    r.until("third turn", |s| s.turns == 3).await;
+    r.chef
+        .moved(super::Acting {
+            conversation: 3,
+            folder: "/p/c".into(),
+            permissions: None,
+        })
+        .await;
+    // The move arrives before the next trigger.
+    r.chef.status().await;
+    r.publish(EventKind::StepStarted, None);
+    r.until("fourth turn", |s| s.turns == 4).await;
+    let dirs: Vec<Option<std::path::PathBuf>> = ["/p/a", "/p/b", "/p/c"]
+        .iter()
+        .map(|d| Some(std::path::PathBuf::from(d)))
+        .collect();
+    assert_eq!(*r.specs.lock().unwrap(), dirs, "one session per project");
+    assert_eq!(
+        *r.briefs.lock().unwrap(),
+        vec![vec![1], vec![2], vec![3]],
+        "briefed once per session and conversation"
+    );
     r.chef.stop().await;
 }
 
@@ -975,7 +1048,8 @@ fn task_view_names_the_plan_approver_and_the_merge() {
     // Live test 2026-12-08: a deferred request shows on its own task only.
     let away = |task: &openchef_core::TaskId| openchef_core::Approval {
         id: 9,
-        task_id: task.clone(),
+        task_id: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind: openchef_core::ApprovalKind::Command,
         status: openchef_core::ApprovalStatus::Deferred,
@@ -1071,6 +1145,7 @@ async fn task_status_shows_what_the_agent_said() {
         chat: None,
         config_file: None,
         away: None,
+        finder: None,
     };
     let out = hands
         .act(
@@ -1191,6 +1266,7 @@ impl Desk {
             chat: Some(crate::chat::Chat::new(s.clone())),
             config_file: None,
             away: None,
+            finder: Some(Arc::new(crate::projects::Finder::new(s.clone(), &[]))),
         };
         Self {
             dir,
@@ -1211,7 +1287,8 @@ impl Desk {
         let (s, req) = (
             self.s.clone(),
             openchef_engine::service::AskRequest {
-                task: self.task.id.clone(),
+                task: Some(self.task.id.clone()),
+                conversation: None,
                 agent: "opus".into(),
                 kind,
                 tool: Some("Bash".into()),
@@ -1862,7 +1939,8 @@ async fn chef_starts_work_with_the_users_choices() {
 }
 
 /// #400: Chef passes the project's test command with `start_task`; a run checks its
-/// one step with it, and without one the step has no check.
+/// one step with it, and without one the step has no check. #446: the task remembers
+/// the conversation it was started from.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_gives_a_run_the_command_that_checks_it() {
     use serde_json::json;
@@ -1892,6 +1970,11 @@ async fn chef_gives_a_run_the_command_that_checks_it() {
         assert!(!started.refused, "{started:?}");
         let detail = d.s.get(&started_id(&started.text)).await.unwrap();
         assert_eq!(detail.steps[0].verify.as_deref(), want);
+        assert_eq!(
+            detail.task.conversation,
+            Some(conv),
+            "#446: the task remembers its conversation"
+        );
     }
     d.close().await;
 }
@@ -2672,10 +2755,147 @@ async fn set_away_takes_only_the_users_newest_message() {
     );
 }
 
+/// D-085: Chef may move a task into the sandbox only while the user is away and did not
+/// say "no sandbox"; past those gates the service decides (here it has no sandbox, so
+/// it refuses rather than run unconfined).
+#[tokio::test(flavor = "multi_thread")]
+async fn sandbox_task_only_while_away_and_never_against_the_user() {
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let args = json!({"task": d.task.id.to_string(), "reason": "curl | sh while away"});
+    let here = d.hands.act("sandbox_task", args.clone()).await;
+    assert!(
+        here.refused && here.text.contains("only while the user is away"),
+        "{here:?}"
+    );
+    d.hands.away = Some(Arc::new(crate::away::Away::in_memory(
+        crate::away::AwayState {
+            on: true,
+            sandbox: false,
+        },
+    )));
+    let said_no = d.hands.act("sandbox_task", args.clone()).await;
+    assert!(
+        said_no.refused && said_no.text.contains("said not to"),
+        "{said_no:?}"
+    );
+    d.hands.away = Some(away_on());
+    let tried = d.hands.act("sandbox_task", args).await;
+    assert!(
+        tried.refused && tried.text.contains("cannot sandbox"),
+        "{tried:?}"
+    );
+    assert_eq!(
+        d.s.get(&d.task.id).await.unwrap().task.backend,
+        openchef_core::Backend::Local,
+        "never moved without a sandbox"
+    );
+}
+
 /// An away switch that is on, with the sandbox (D-079).
 fn away_on() -> Arc<crate::away::Away> {
     Arc::new(crate::away::Away::in_memory(crate::away::AwayState {
         on: true,
         sandbox: true,
     }))
+}
+
+/// D-089: `set_project` moves the work to the project's latest conversation with the
+/// user's message, leaves a line where it came from, and a new session there is told
+/// where that conversation left off, with the project's tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_project_continues_the_projects_last_conversation() {
+    let d = Desk::open().await;
+    let home = d.dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let work = d.dir.path().join("work");
+    let (earlier, _) = d.s.user_said(&work, None, "earlier talk").await.unwrap();
+    let (here, _) =
+        d.s.user_said(&home, None, "openchef'e devam")
+            .await
+            .unwrap();
+    let out = d
+        .hands
+        .act(
+            "set_project",
+            serde_json::json!({
+                "conversation": here.id,
+                "path": work.to_string_lossy(),
+                "reason": "the user named it",
+            }),
+        )
+        .await;
+    assert!(!out.refused, "{out:?}");
+    assert!(
+        out.text.contains(&format!("conversation {}", earlier.id)),
+        "{out:?}"
+    );
+    let (_, there) = d.s.conversation(earlier.id, 10).await.unwrap();
+    let last = there.last().unwrap();
+    assert_eq!(
+        (last.role.to_string(), last.text.as_str()),
+        ("user".to_owned(), "openchef'e devam")
+    );
+    let (_, left) = d.s.conversation(here.id, 10).await.unwrap();
+    assert!(
+        left.last().unwrap().text.starts_with("Moved to "),
+        "{left:?}"
+    );
+
+    let again = d
+        .hands
+        .act(
+            "set_project",
+            serde_json::json!({
+                "conversation": earlier.id,
+                "path": work.to_string_lossy(),
+                "reason": "again",
+            }),
+        )
+        .await;
+    assert!(again.text.contains("already works"), "{again:?}");
+    let nowhere = d
+        .hands
+        .act(
+            "set_project",
+            serde_json::json!({ "conversation": here.id, "path": "/no/such/dir", "reason": "x" }),
+        )
+        .await;
+    assert!(nowhere.refused, "{nowhere:?}");
+
+    let memory = super::left_off(&d.s, earlier.id).await;
+    assert!(
+        memory.contains("earlier talk")
+            && memory.contains("openchef'e devam")
+            && memory.contains("Latest tasks in this project")
+            && memory.contains(d.task.id.as_str()),
+        "{memory}"
+    );
+    d.rig.chef.stop().await;
+}
+
+/// D-089: Chef's role makes it a full agent: small work itself, larger work as tasks
+/// with the reason, its own work light on its reserve, the box for the user, and the
+/// project tools; nothing says it never touches files.
+#[test]
+fn the_role_is_a_full_agent_that_delegates_large_work() {
+    let role = super::SYSTEM;
+    for want in [
+        "You are a full agent, like Claude Code",
+        "Do small, quick work yourself",
+        "Start larger or multi-step work as a task with start_task and say in a few words why",
+        "Your own work spends your quota reserve, so keep it light",
+        "your request waits for them in a box",
+        "call find_project",
+        "set_project at once, without asking",
+    ] {
+        assert!(role.contains(want), "the role lacks {want:?}");
+    }
+    for gone in [
+        "never do the coding",
+        "only tasks change code",
+        "never touch",
+    ] {
+        assert!(!role.contains(gone), "the role still says {gone:?}");
+    }
 }

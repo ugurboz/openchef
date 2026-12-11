@@ -903,7 +903,8 @@ async fn running_task(e: &Env, s: &Service) -> TaskId {
 
 fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str) -> AskRequest {
     AskRequest {
-        task: task.clone(),
+        task: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind,
         tool: tool.map(str::to_owned),
@@ -1056,6 +1057,63 @@ async fn chef_off_hands_its_requests_to_the_user_at_once() {
     assert!(!now[0].chef, "the user's now");
     s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
     assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
+}
+
+/// D-089: Chef's own request belongs to a conversation: the user is told, decides it
+/// as a task's, and no task's event log hears of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chefs_own_request_waits_for_the_user_on_its_conversation() {
+    let e = env().await;
+    let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = {
+        let notes = Arc::clone(&notes);
+        e.service_deps(move |d| {
+            d.notify = Some(Arc::new(move |_: &str, body: &str| {
+                notes.lock().unwrap().push(body.to_owned());
+            }));
+        })
+    };
+    let (conv, _) = s.user_said(&e.repo, None, "publish it").await.unwrap();
+    let req = AskRequest {
+        task: None,
+        conversation: Some(conv.id),
+        agent: "Chef".into(),
+        kind: ApprovalKind::Command,
+        tool: Some("Bash".into()),
+        summary: "cargo publish".into(),
+        options: Vec::new(),
+        raw: None,
+        chef: false,
+    };
+    let res = ask(&s, req, CancellationToken::new());
+    let mut pending = Vec::new();
+    wait_for(async || {
+        pending = s
+            .approvals(ApprovalFilter {
+                pending: true,
+                ..ApprovalFilter::default()
+            })
+            .await
+            .unwrap();
+        pending.len() == 1
+    })
+    .await;
+    let p = pending.remove(0);
+    assert_eq!((p.task_id.clone(), p.conversation), (None, Some(conv.id)));
+    // The user is told (no task to watch); deciding first would settle it before.
+    wait_for(async || {
+        notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("cargo publish"))
+    })
+    .await;
+    s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
+    let got = asked(res).await;
+    assert_eq!(got.status, ApprovalStatus::Allowed);
+    assert_eq!(got.decided_by, Some(DecidedBy::User));
     stop(&s).await;
 }
 
@@ -1395,7 +1453,7 @@ async fn unattended_bypass_needs_a_sandbox() {
     req.unattended = true;
     req.permissions = Some(openchef_core::PermissionMode::BypassPermissions);
     let err = s.run(req).await.unwrap_err();
-    assert!(err.to_string().contains("needs --sandbox"), "{err}");
+    assert!(err.to_string().contains("needs the sandbox"), "{err}");
     let mut req = e.run("p");
     req.unattended = true;
     e.claude.push([Turn::editing("", write_file)]);
@@ -3963,7 +4021,8 @@ impl Approver for Deferring {
             return Box::pin(async { Ok(Decision::allow()) });
         }
         let ask = AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: req.kind.into(),
             tool: Some(req.tool),
@@ -4434,4 +4493,71 @@ async fn conversations_belong_to_the_project() {
     assert_eq!(outside.folder, s.project_of(other.path()).await.unwrap());
     assert_ne!(outside.id, conv.id);
     stop(&s).await;
+}
+
+/// D-085: a task on the host moves into the OS sandbox while it runs: the running
+/// attempt resumes its session confined, with its work, and the move is one way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_task_moves_into_the_sandbox_one_way() {
+    use openchef_core::{AttemptRole, Backend};
+    let e = env().await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Backend>::new()));
+    let s = e.service_deps(|d| {
+        d.sandbox_check = Some(Arc::new(|| Ok(())));
+        let (inner, seen) = (Arc::clone(&d.engine.spec_for), Arc::clone(&seen));
+        d.engine.spec_for = Arc::new(
+            move |t: &Task,
+                  a: &Agent,
+                  role: AttemptRole,
+                  granted: Option<&openchef_store::Resume>,
+                  approved: Option<&str>| {
+                seen.lock().unwrap().push(t.backend);
+                inner(t, a, role, granted, approved)
+            },
+        );
+    });
+    let id = running_task(&e, &s).await;
+    let first = implementer(&e, &id).await;
+    assert_eq!(*seen.lock().unwrap(), [Backend::Local]);
+
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let moved = s
+        .sandbox_task(&id, "a risky request while the user is away")
+        .await
+        .unwrap();
+    assert!(moved);
+    wait_for(async || e.claude.turns().len() == 2).await;
+    assert!(
+        e.claude.turns()[1].contains("sandbox"),
+        "{}",
+        e.claude.turns()[1]
+    );
+    assert_eq!(
+        implementer(&e, &id).await.id,
+        first.id,
+        "same attempt, work kept"
+    );
+    assert!(
+        e.claude
+            .calls()
+            .iter()
+            .any(|c| c.kind == openchef_fake::CallKind::Resume),
+        "the session resumed"
+    );
+    assert_eq!(seen.lock().unwrap().last(), Some(&Backend::Sandbox));
+    assert_eq!(e.store.task(&id).await.unwrap().backend, Backend::Sandbox);
+    assert!(
+        !s.sandbox_task(&id, "again").await.unwrap(),
+        "already in the sandbox"
+    );
+    stop(&s).await;
+
+    let plain = e.service();
+    assert!(
+        plain.sandbox_task(&id, "x").await.is_err(),
+        "no sandbox on this machine: refused, never run unconfined"
+    );
 }
