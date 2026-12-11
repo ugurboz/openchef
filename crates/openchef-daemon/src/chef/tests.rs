@@ -2476,6 +2476,61 @@ async fn reassign_takes_an_agent_or_a_runtime() {
     d.close().await;
 }
 
+/// #460: `edit_plan` takes the plan as an object (or a JSON text) and can replace the
+/// task's own verification with it, so a note like "pytest is not installed" reaches
+/// the final check; `""` drops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_plan_replaces_the_tasks_verification() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let _running = d.running_attempt().await;
+    let step = |title: &str| {
+        json!({"title": title, "prompt": format!("Do: {title}"), "files": ["out.txt"],
+            "verify": "python3 -c 1", "size": "small", "importance": "normal", "reason": "needed"})
+    };
+    let id = d.planned(vec![step("a")]).await;
+    let task = id.to_string();
+    let verify = || async { d.s.get(&id).await.unwrap().task.verify };
+    let plan = json!({"title": "t", "steps": [step("b")]});
+    let edited = d
+        .hands
+        .act(
+            "edit_plan",
+            json!({"task": task, "plan": plan, "verify": "python3 -c 1", "reason": "no pytest"}),
+        )
+        .await;
+    assert!(
+        !edited.refused && edited.text.contains("now `python3 -c 1`"),
+        "{edited:?}"
+    );
+    assert_eq!(verify().await.as_deref(), Some("python3 -c 1"));
+    assert_eq!(d.step_titles(&id).await, ["b"]);
+    let as_text = d
+        .hands
+        .act(
+            "edit_plan",
+            json!({"task": task, "plan": plan.to_string(), "verify": "", "reason": "r"}),
+        )
+        .await;
+    assert!(
+        !as_text.refused && as_text.text.contains("dropped"),
+        "{as_text:?}"
+    );
+    assert_eq!(verify().await, None);
+    let kept = d
+        .hands
+        .act(
+            "edit_plan",
+            json!({"task": task, "plan": plan, "reason": "r"}),
+        )
+        .await;
+    assert!(
+        !kept.refused && !kept.text.contains("verification"),
+        "{kept:?}"
+    );
+    d.close().await;
+}
+
 /// #107 (R7.C2): `add_step` and `remove_step` change a plan awaiting approval with
 /// `edit_plan`'s validation, and are recorded with their reasons.
 #[tokio::test(flavor = "multi_thread")]

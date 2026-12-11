@@ -1586,7 +1586,7 @@ async fn pipeline_runs_the_users_verify_after_the_last_step() {
             let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
             let reason = t.reason.unwrap_or_default();
             assert!(
-                reason.contains("your verification `exit 1` fails"),
+                reason.contains("the task's verification `exit 1` fails"),
                 "{reason}"
             );
         }

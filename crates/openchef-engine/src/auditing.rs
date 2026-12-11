@@ -113,7 +113,7 @@ impl Run<'_> {
         match self.verify_in(&self.task, &probe, &dir).await? {
             Some(o) if !o.passed => {
                 let reason = format!(
-                    "your verification `{command}` fails on the finished work; its output \
+                    "the task's verification `{command}` fails on the finished work; its output \
                      is in `openchef logs {}`",
                     self.task.id
                 );
