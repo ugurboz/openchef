@@ -306,6 +306,10 @@ pub fn parse(line: &str) -> Result<Command, String> {
     let (name, arg) = rest
         .split_once(char::is_whitespace)
         .map_or((rest, ""), |(n, a)| (n, a.trim()));
+    // No command has a `/` in its name: `/Users/me/shop` is a path for Chef (#461).
+    if name.contains('/') {
+        return Ok(Command::Say(line.to_owned()));
+    }
     let need = |what: &str| -> Result<(), String> {
         if arg.is_empty() {
             Err(format!("/{name} needs {what}"))
@@ -442,6 +446,11 @@ mod tests {
             "D-080: no /run"
         );
         assert!(parse("/nope").unwrap_err().contains("/help"));
+        // #461: a path is a message to Chef, not an unknown command.
+        assert_eq!(
+            parse("/Users/me/shop is the project"),
+            Ok(Command::Say("/Users/me/shop is the project".into()))
+        );
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert_eq!(parse("/report"), Ok(Command::Report));
         let names: Vec<&str> = completions("/m").iter().map(|c| c.0).collect();

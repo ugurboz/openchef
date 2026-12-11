@@ -1528,6 +1528,32 @@ fn a_plan_note_goes_to_the_plans_conversation() {
     assert_eq!(note(None), Some(9), "the open one when the task names none");
 }
 
+/// #462: the box Chef's first answer reopened shows the plan Chef edits after it.
+#[test]
+fn an_open_plan_box_reads_an_edited_plan_again() {
+    let mut app = connected();
+    app.modal = Some(openchef_tui::app::Modal::Plan {
+        id: A.into(),
+        plan: Some(Box::new(plan_result(A))),
+        scroll: 0,
+        choice: 0,
+        note: openchef_tui::input::Line::default(),
+    });
+    let cmds = app.update(Msg::Event(Box::new(notice(
+        A,
+        "plan edited by Chef: 1 steps",
+    ))));
+    assert!(cmds.contains(&Cmd::GetPlan(A.into())), "{cmds:?}");
+    let cmds = app.update(Msg::Event(Box::new(notice(
+        B,
+        "plan edited by Chef: 1 steps",
+    ))));
+    assert!(
+        !cmds.contains(&Cmd::GetPlan(B.into())),
+        "no box for B: {cmds:?}"
+    );
+}
+
 /// #421: a plan taller than the screen scrolls with pgup pgdn; its choices never get
 /// cut.
 #[test]
