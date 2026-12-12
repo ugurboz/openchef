@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use openchef_core::{ChefMoveKind, StateMachine, TaskStatus};
+use openchef_core::{ChefMoveKind, StateMachine, TaskId, TaskStatus};
 use openchef_engine::{Agent, DynSession, Event, EventKind, Runtimes, Sink};
 use openchef_quota::Health;
 use openchef_runtime::{BoxFuture, EventBody, SessionSpec, TurnInput};
@@ -182,6 +182,13 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// Says `text` in the conversation task `task` was started from (#465); a task
+    /// without one (CLI, TUI) is announced in each of `otherwise`.
+    fn announce_task(&self, _task: TaskId, otherwise: Vec<i64>, text: String) {
+        for c in otherwise {
+            self.announce(c, text.clone());
+        }
+    }
     /// Records what Chef's session on `pool` reported for quota tracking: quota signals,
     /// a turn's cost, a quota failure (#206).
     fn metered(&self, pool: &str, ev: &openchef_runtime::Event);

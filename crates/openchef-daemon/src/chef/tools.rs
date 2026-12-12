@@ -170,7 +170,12 @@ fn ask_request(req: &ApprovalRequest, conversation: i64) -> AskRequest {
         kind: req.kind.into(),
         tool: Some(req.tool.clone()).filter(|t| !t.is_empty()),
         summary: summary(req),
-        options: Vec::new(),
+        // The rules "don't ask again in this project" would add, as a worker's box (D-056).
+        options: if req.kind == RequestKind::ModeChange {
+            Vec::new()
+        } else {
+            openchef_permissions::remember::rules_for(&permission_request(req))
+        },
         // Serializing plain data cannot fail; without the audit copy the user still
         // sees the summary they decide on.
         raw: serde_json::to_string(req).ok(),
@@ -393,6 +398,29 @@ mod tests {
             .allow
         );
         assert_eq!(mq.asked().len(), 1, "manual asks the user for each edit");
+    }
+
+    /// #457: Chef's request box offers "don't ask again in this project" for a
+    /// command, as a worker's does (D-056).
+    #[tokio::test]
+    async fn chefs_request_offers_the_rules_to_remember() {
+        let dir = tempfile::tempdir().unwrap();
+        let (t, q, _) = tools(
+            dir.path(),
+            "",
+            Some(PermissionMode::Manual),
+            false,
+            ApprovalStatus::Allowed,
+        );
+        let cmd = "python3 -m pytest -q";
+        assert!(
+            decide(&t, req("Bash", RequestKind::Command, Some(cmd), None))
+                .await
+                .allow
+        );
+        let asked = q.asked();
+        assert_eq!(asked.len(), 1);
+        assert!(!asked[0].options.is_empty(), "{:?}", asked[0].options);
     }
 
     /// D-089: with the user away, routine runs and critical is refused with the task
