@@ -2268,3 +2268,32 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   each) and the project's 10 latest tasks. Codex as Chef gets the project as its
   working directory, so its `workspace-write` sandbox covers it; agy runs there too.
   Two people talking to Chef from two projects at once cost a new session per switch.
+
+## D-090 — OpenCode is a runtime: always in OpenChef's sandbox, every tool asks
+*2026-12-12 · maintainer decision*
+
+- **Context:** users want to bring what they have: OpenCode reaches many providers
+  (subscriptions through its plugins, GitHub Copilot, free and paid API keys, its own
+  free models, local models). Cursor's CLI comes next. Both speak ACP, like agy.
+- **Decision:** OpenCode joins as runtime `opencode` on the ACP session agy uses
+  (`acp::Cli`). `init` gives it one free pool (`provider = "opencode"`, `billing =
+  "free"`) for OpenCode's own models; the providers inside OpenCode become pools of
+  their own once setup scans them (next step), paid API keys as a fallback with a USD
+  budget, off while away.
+- **How it is held:** OpenCode has no sandbox of its own and asks nothing by default.
+  (1) Its sessions always run in OpenChef's sandbox, whatever the task's backend; a
+  platform without it fails the attempt, and the router moves on. `opencode acp`
+  starts a private server as its child, so the sandbox covers the commands it runs.
+  (2) `OPENCODE_CONFIG_CONTENT` sets `permission: "ask"`: every read, command and edit
+  reaches OpenChef's approver. (3) `OPENCODE_DISABLE_PROJECT_CONFIG=1`: a repository's
+  `opencode.json` could start an MCP server (a command, as OpenCode starts) or name one
+  so that its tools read as OpenChef's own; the user's global configuration and
+  `AGENTS.md` still apply. (4) OpenChef's MCP server is given in a private config file
+  (`OPENCODE_CONFIG`, like Claude's `--mcp-config`) with `codemode: false`: in Code
+  Mode its tools would be called from an `execute` script OpenChef cannot read.
+- **Refusals:** OpenCode ends the turn when a request is refused, and ACP carries no
+  reason. The session goes on in the same turn with the reason ("OpenChef refused
+  your last tool call (…)"), at most 5 times a turn, as a refusal does in Claude Code.
+- **Measured (OpenCode 2.5.1, macOS):** Chef answered and edited a file; a worker task
+  ran confined (the sandbox's TMPDIR held OpenCode's files) and finished; turns report
+  tokens, and `usage_update` reports cost in USD, which the API budgets will use.

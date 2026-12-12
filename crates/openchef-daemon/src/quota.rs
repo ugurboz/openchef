@@ -880,7 +880,8 @@ pub fn probes_for(cfg: &openchef_config::Config, home: &std::path::Path) -> Vec<
                 name.clone(),
                 Box::new(openchef_quota::codex_credentials(home, env)),
             ),
-            Provider::Google => continue, // no usage endpoint known (§10.1)
+            // no usage endpoint known (§10.1)
+            Provider::Google | Provider::OpenCode => continue,
         };
         match probe {
             Ok(p) => out.push(p),

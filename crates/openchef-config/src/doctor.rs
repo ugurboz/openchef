@@ -181,6 +181,11 @@ impl Detector {
                 st.version = match runtime {
                     Runtime::Codex => text.split_whitespace().last(),
                     Runtime::Claude | Runtime::Agy => text.split_whitespace().next(),
+                    // "opencode v2.5.1"
+                    Runtime::OpenCode => text
+                        .split_whitespace()
+                        .last()
+                        .map(|v| v.trim_start_matches('v')),
                 }
                 .map(str::to_owned);
                 let (login, detail) = self.login(runtime, &path);
@@ -223,7 +228,31 @@ impl Detector {
                 Login::Unknown,
                 Some("agy has no login status command".to_owned()),
             ),
+            // OpenCode's own free models need no login; the providers it is signed in
+            // to are listed by `opencode auth list`.
+            Runtime::OpenCode => match self.runner.run(path, &["auth", "list"], self.timeout) {
+                Err(e) => (Login::Unknown, Some(format!("opencode auth list: {e}"))),
+                Ok(out) => opencode_login(&out),
+            },
         }
+    }
+}
+
+/// `opencode auth list` prints one line per stored credential ("Gemini API key  …
+/// stored"); none still leaves OpenCode's own free models.
+fn opencode_login(out: &CommandOutput) -> (Login, Option<String>) {
+    let text = String::from_utf8_lossy(&out.stdout);
+    let stored = text
+        .lines()
+        .filter(|l| l.trim_end().ends_with("stored"))
+        .count();
+    match stored {
+        0 => (
+            Login::LoggedIn,
+            Some("no providers; OpenCode's free models only".to_owned()),
+        ),
+        1 => (Login::LoggedIn, Some("1 provider".to_owned())),
+        n => (Login::LoggedIn, Some(format!("{n} providers"))),
     }
 }
 

@@ -59,6 +59,7 @@ impl Default for AgyOptions {
 /// agy as a [`Runtime`].
 #[derive(Debug, Clone)]
 pub struct AgyRuntime {
+    options: AgyOptions,
     cli: Arc<Cli>,
 }
 
@@ -73,7 +74,8 @@ impl AgyRuntime {
     #[must_use]
     pub fn new(options: AgyOptions) -> Self {
         Self {
-            cli: Arc::new(Cli::Agy(options)),
+            cli: Arc::new(Cli::Agy(options.clone())),
+            options,
         }
     }
 
@@ -81,7 +83,7 @@ impl AgyRuntime {
         if spec.dir.as_os_str().is_empty() {
             return Err(start_error("the session needs a working directory"));
         }
-        let Cli::Agy(options) = &*self.cli;
+        let options = &self.options;
         if !options.allow_temp_dir {
             refuse_temp_dir(&spec.dir)?;
         }

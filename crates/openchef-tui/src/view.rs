@@ -60,6 +60,7 @@ pub(crate) fn runtime_mark(runtime: &str) -> (&'static str, Style) {
         "claude" => ("✻", Style::new().fg(ACCENT)),
         "codex" => ("◆", Style::new().fg(Color::Indexed(110))),
         "agy" => ("●", Style::new().fg(Color::Indexed(108))),
+        "opencode" => ("▲", Style::new().fg(Color::Indexed(180))),
         _ => ("•", dim()),
     }
 }

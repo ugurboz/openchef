@@ -23,6 +23,7 @@ use super::protocol::{
 };
 use super::{Cli, start_error};
 use crate::linerpc::{self, CODE_METHOD_NOT_FOUND, Handler, Notifications, Peer, RpcError};
+use crate::mcpfile::{McpFile, mcp_dir};
 use crate::rawlog::{Dir, RawLog};
 use crate::schema::{self, Schema};
 use crate::{
@@ -35,6 +36,25 @@ const BARRIER_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 const STDERR_TAIL: usize = 2 << 10;
 const CODE_INVALID_PARAMS: i64 = -32602;
+
+/// How often one turn goes on after a refusal ended it, before it fails.
+const MAX_RESUMES_AFTER_REFUSAL: u32 = 5;
+
+/// The prompt that continues a turn a refusal ended.
+fn after_refusal(reason: &str) -> String {
+    let reason = if reason.trim().is_empty() {
+        "no reason given"
+    } else {
+        reason.trim()
+    };
+    format!(
+        "OpenChef refused your last tool call ({reason}). Continue the task without it; \
+         do not repeat the same call."
+    )
+}
+
+/// Numbers the MCP config files this process writes, so sessions never share one.
+static NEXT_CONFIG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 enum Cmd {
     Turn {
@@ -76,6 +96,8 @@ pub(crate) enum Internal {
     },
     Denied {
         turn: u64,
+        /// What OpenChef told the agent.
+        message: String,
     },
     PromptDone {
         turn: u64,
@@ -117,6 +139,11 @@ pub(crate) struct TurnState {
     tools: HashSet<String>,
     results: HashSet<String>,
     denials: u32,
+    /// The reason of the last request OpenChef refused in this turn, until the turn
+    /// goes on after it.
+    refused: Option<String>,
+    /// How often this turn went on after a refusal ended it.
+    resumed_after_refusal: u32,
     usage: Usage,
     schema: Option<Schema>,
     repaired: bool,
@@ -129,6 +156,8 @@ pub(crate) struct TurnState {
 
 pub(crate) struct Actor {
     cli: Arc<Cli>,
+    /// OpenChef's MCP server for a CLI that reads it from a config file (OpenCode).
+    mcp_config: Option<McpFile>,
     spec: SessionSpec,
     log: RawLog,
     pub(crate) session: SessionRef,
@@ -178,6 +207,10 @@ impl AcpSession {
             id: id.unwrap_or_default(),
         };
         let mut actor = Actor::new(cli, spec, log, session);
+        if let Err(e) = actor.write_mcp_config() {
+            drop(actor.shutdown().await);
+            return Err(e);
+        }
         if let Err(e) = actor.start().await {
             drop(actor.shutdown().await);
             return Err(e);
@@ -334,6 +367,7 @@ impl Actor {
         let (internal_tx, internal_rx) = mpsc::unbounded_channel();
         Self {
             cli,
+            mcp_config: None,
             spec,
             log,
             session,
@@ -349,6 +383,29 @@ impl Actor {
             internal_tx,
             internal_rx,
         }
+    }
+
+    /// Writes OpenChef's MCP server to a private config file, for a CLI that takes it
+    /// there rather than in `session/new` (OpenCode: only its config can keep the tools
+    /// out of its code mode, D-090).
+    fn write_mcp_config(&mut self) -> Result<(), Error> {
+        let name = self.cli.name();
+        let Some(content) = self
+            .spec
+            .ask_user
+            .as_ref()
+            .and_then(|server| self.cli.mcp_config(server))
+        else {
+            return Ok(());
+        };
+        let file = format!(
+            "{name}-mcp-{}-{}.json",
+            std::process::id(),
+            NEXT_CONFIG.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = mcp_dir(name, &self.spec)?.join(file);
+        self.mcp_config = Some(McpFile::write(name, path, &content)?);
+        Ok(())
     }
 
     fn ask_user_name(&self) -> Option<&str> {
@@ -369,6 +426,14 @@ impl Actor {
                 .spec
                 .env
                 .iter()
+                .cloned()
+                .chain(self.cli.env())
+                .chain(self.mcp_config.as_ref().map(|f| {
+                    (
+                        self.cli.mcp_config_var().to_owned(),
+                        f.path().to_string_lossy().into_owned(),
+                    )
+                }))
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
             stderr: Stderr::Piped,
@@ -444,7 +509,12 @@ impl Actor {
         call::<Value>(name, peer, "initialize", init)
             .await
             .map_err(|e| start_error(name, format!("initialize: {e}")))?;
-        let servers = mcp_servers(self.spec.ask_user.as_ref());
+        // A CLI that reads OpenChef's server from its config file is not given it again.
+        let servers = if self.mcp_config.is_some() {
+            mcp_servers(None)
+        } else {
+            mcp_servers(self.spec.ask_user.as_ref())
+        };
         let cwd = self.spec.dir.to_string_lossy().into_owned();
         let opts = if self.session.id.is_empty() {
             let res: SessionResult = call(
@@ -521,13 +591,14 @@ impl Actor {
                 opts = got;
             }
         }
-        if let Some(level) = thought_level(self.spec.effort, &opts) {
-            let got = set("thought_level", level).await?;
+        let effort = self.cli.effort_option();
+        if let Some(level) = thought_level(effort, self.spec.effort, &opts) {
+            let got = set(effort, level).await?;
             if !got.is_empty() {
                 opts = got;
             }
         }
-        let got = set("mode", "default".to_owned()).await?;
+        let got = set("mode", self.cli.work_mode().to_owned()).await?;
         if !got.is_empty() {
             opts = got;
         }
@@ -600,9 +671,10 @@ impl Actor {
                 cancel,
                 reply,
             } => self.on_permission(generation, &params, &cancel, reply),
-            Internal::Denied { turn } => {
+            Internal::Denied { turn, message } => {
                 if let Some(t) = self.turn.as_mut().filter(|t| t.id == turn) {
                     t.denials += 1;
+                    t.refused = Some(message);
                 }
             }
             Internal::PromptDone { turn, prompted } => self.prompt_done(turn, prompted),
@@ -726,6 +798,8 @@ impl Actor {
             tools: HashSet::new(),
             results: HashSet::new(),
             denials: 0,
+            refused: None,
+            resumed_after_refusal: 0,
             usage: Usage::default(),
             schema,
             repaired: false,
@@ -821,6 +895,18 @@ impl Actor {
             }
         };
         t.usage = add_usage(&t.usage, &result.usage());
+        // A CLI that ends the turn when a request is refused (OpenCode) never shows the
+        // agent why: tell it, and let it go on, as a refusal does in Claude Code.
+        if result.stop_reason == "cancelled"
+            && stop.is_none()
+            && !t.interrupting
+            && t.resumed_after_refusal < MAX_RESUMES_AFTER_REFUSAL
+            && let Some(reason) = t.refused.take()
+        {
+            t.resumed_after_refusal += 1;
+            t.text.clear();
+            return self.send_prompt(turn, generation, &after_refusal(&reason));
+        }
         if let Some(kind) = stop_failure(&result.stop_reason, stop) {
             let mut f = Failure::new(kind, format!("{name} stopped: {}", result.stop_reason));
             f.usage = t.usage;
@@ -976,6 +1062,12 @@ impl Actor {
             }
         }
         self.life.cancel();
+        if let Some(file) = self.mcp_config.take()
+            && let Err(e) = file.remove()
+        {
+            self.log
+                .note(Dir::Note, &format!("{name}: remove mcp config: {e}"));
+        }
         if let Some(e) = self.log.error() {
             result = result.and(Err(start_error(name, format!("raw log: {e}"))));
         }
@@ -1085,6 +1177,7 @@ impl Actor {
             let d = Decision::deny(
                 "plan mode is read-only: OpenChef refuses edits and commands outside the sandbox",
             );
+            t.refused = Some(d.message.clone());
             drop(reply.send(Ok(answer(&p, &d, &log))));
             return;
         }
@@ -1114,7 +1207,10 @@ impl Actor {
                 Decision::deny(format!("OpenChef could not decide this request: {e}"))
             });
             if !d.allow {
-                drop(internal.send(Internal::Denied { turn }));
+                drop(internal.send(Internal::Denied {
+                    turn,
+                    message: d.message.clone(),
+                }));
             }
             drop(reply.send(Ok(answer(&p, &d, &log))));
         }));

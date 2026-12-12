@@ -49,10 +49,14 @@ fn thought_effort(value: &str) -> Option<Effort> {
     }
 }
 
-/// The `thought_level` for `effort` among the values the current model offers; `None`
-/// leaves agy's default.
-pub(crate) fn thought_level(effort: Option<Effort>, opts: &[ConfigOption]) -> Option<String> {
-    let option = find_option(opts, "thought_level")?;
+/// The value of the effort option `key` for `effort` among the values the current
+/// model offers; `None` leaves the CLI's default.
+pub(crate) fn thought_level(
+    key: &str,
+    effort: Option<Effort>,
+    opts: &[ConfigOption],
+) -> Option<String> {
+    let option = find_option(opts, key)?;
     effort?;
     let mut offered: Vec<(Effort, &str)> = Vec::new();
     for v in &option.options {
@@ -279,6 +283,14 @@ pub(crate) fn tool_name(name: &str, kind: &str, input: &Value, ask_user: Option<
     {
         return format!("mcp__{server}__{tool}");
     }
+    // OpenCode: `<server>_<tool>` for OpenChef's own server (no other server can take
+    // that name: OpenChef sessions read no project configuration, D-090).
+    if let Some(server) = ask_user
+        && let Some(tool) = name.strip_prefix(&format!("{server}_"))
+        && !tool.is_empty()
+    {
+        return format!("mcp__{server}__{tool}");
+    }
     if let Some(rest) = name.strip_prefix("mcp_") {
         if let Some(server) = ask_user
             && let Some(tool) = rest.strip_prefix(&format!("{server}_"))
@@ -339,7 +351,11 @@ impl PermissionParams {
         let field = |k: &str| input[k].as_str().unwrap_or("").to_owned();
         let mut description = field("toolSummary");
         let (kind, command) = if tool == "Bash" {
+            // agy names it `CommandLine`, OpenCode `command`.
             let mut command = field("CommandLine");
+            if command.is_empty() {
+                command = field("command");
+            }
             if command.is_empty() {
                 command.clone_from(&tc.title);
             }
@@ -357,9 +373,14 @@ impl PermissionParams {
         };
         let mut paths: Vec<String> = Vec::new();
         let locations = tc.locations.iter().flatten().map(|l| l.path.clone());
-        for p in [field("Path"), field("TargetFile"), field("AbsolutePath")]
-            .into_iter()
-            .chain(locations)
+        for p in [
+            field("Path"),
+            field("TargetFile"),
+            field("AbsolutePath"),
+            field("path"),
+        ]
+        .into_iter()
+        .chain(locations)
         {
             if !p.is_empty() && !paths.contains(&p) {
                 paths.push(p);
@@ -456,19 +477,28 @@ mod tests {
             (None, &full, None),
         ];
         for (e, o, want) in cases {
-            assert_eq!(thought_level(e, o).as_deref(), want, "{e:?}");
+            assert_eq!(
+                thought_level("thought_level", e, o).as_deref(),
+                want,
+                "{e:?}"
+            );
         }
         let model_only = vec![ConfigOption {
             id: "model".into(),
             ..ConfigOption::default()
         }];
         assert_eq!(
-            thought_level(Some(Effort::Low), &model_only),
+            thought_level("thought_level", Some(Effort::Low), &model_only),
             None,
             "no thinking option"
         );
         assert_eq!(
-            thought_level(Some(Effort::Low), &opts(&["medium", "high"])).as_deref(),
+            thought_level(
+                "thought_level",
+                Some(Effort::Low),
+                &opts(&["medium", "high"])
+            )
+            .as_deref(),
             Some("medium"),
             "lowest offered"
         );
@@ -554,6 +584,13 @@ mod tests {
                 Some("openchef"),
                 "mcp__github__list_prs",
             ),
+            (
+                "openchef_say",
+                "other",
+                Some("openchef"),
+                "mcp__openchef__say",
+            ),
+            ("openchef_", "other", Some("openchef"), "openchef_"),
             ("brand_new_exec", "execute", None, "Bash"),
             ("brand_new", "other", None, "brand_new"),
             ("", "think", None, "think"),

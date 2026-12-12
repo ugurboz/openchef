@@ -229,7 +229,7 @@ pub(crate) fn run(
         .partition(RuntimeStatus::usable);
     if usable.is_empty() {
         bail!(
-            "no usable agent CLI found: install and log in to at least one of claude, codex or agy, then run `openchef doctor`"
+            "no usable agent CLI found: install and log in to at least one of claude, codex, agy or opencode, then run `openchef doctor`"
         );
     }
     let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
@@ -322,7 +322,7 @@ pub(crate) fn offer(
     write!(
         out,
         "OpenChef is not set up yet: no configuration at {}.\n\
-         It finds your agent CLIs (claude, codex, agy) and writes one.\n\
+         It finds your agent CLIs (claude, codex, agy, opencode) and writes one.\n\
          Create it now? [Y/n] ",
         paths.config.display()
     )?;
