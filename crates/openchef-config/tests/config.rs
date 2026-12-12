@@ -669,7 +669,7 @@ fn models_pins_parse_validate_and_round_trip() {
         [
             "models.economy.codex.effort: \"huge\" is not one of low, medium, high, max",
             "models.economy.codex.model: no agent of codex has model \"opus\"",
-            "models.economy.gemini: not chef or a runtime (claude, codex, agy)",
+            "models.economy.gemini: not chef or a runtime (claude, codex, agy, opencode)",
         ]
     );
 }

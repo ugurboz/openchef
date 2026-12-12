@@ -15,6 +15,7 @@ use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Runtimes, SpecF
 use openchef_runtime::agy::{AgyOptions, AgyRuntime};
 use openchef_runtime::claude::{ClaudeOptions, ClaudeRuntime};
 use openchef_runtime::codex::{CodexOptions, CodexRuntime};
+use openchef_runtime::opencode::{OpenCodeOptions, OpenCodeRuntime};
 use openchef_runtime::{McpServer, SessionSpec};
 use openchef_store::Store;
 use time::{OffsetDateTime, UtcOffset};
@@ -236,10 +237,15 @@ fn runtimes(version: &str) -> Runtimes {
         client_version: version.to_owned(),
         ..AgyOptions::default()
     });
+    let opencode = OpenCodeRuntime::new(OpenCodeOptions {
+        client_version: version.to_owned(),
+        ..OpenCodeOptions::default()
+    });
     let mut runtimes: Runtimes = HashMap::new();
     runtimes.insert("claude".into(), Arc::new(claude) as Arc<dyn DynRuntime>);
     runtimes.insert("codex".into(), Arc::new(codex) as Arc<dyn DynRuntime>);
     runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
+    runtimes.insert("opencode".into(), Arc::new(opencode) as Arc<dyn DynRuntime>);
     runtimes
 }
 
@@ -528,13 +534,15 @@ impl SessionDeps {
         let t = &*away_task(t, self.away.is_on());
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
-        let confine = if t.backend == Backend::Sandbox {
-            let c = self.sandboxes.session(t, &a.runtime)?;
-            env = with_env(env, c.env);
-            Some(c.confine)
-        } else {
-            None
-        };
+        // OpenCode has no sandbox of its own: its sessions are always confined (D-090).
+        let confine =
+            if t.backend == Backend::Sandbox || crate::sandbox::always_confined(&a.runtime) {
+                let c = self.sandboxes.session(t, &a.runtime)?;
+                env = with_env(env, c.env);
+                Some(c.confine)
+            } else {
+                None
+            };
         Ok(SessionSpec {
             dir: t.worktree.clone().unwrap_or_default(),
             model: None,

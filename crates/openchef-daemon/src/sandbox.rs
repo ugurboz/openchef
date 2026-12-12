@@ -39,7 +39,17 @@ fn cli(runtime: &str) -> Option<AgentCli> {
         "claude" => Some(AgentCli::Claude),
         "codex" => Some(AgentCli::Codex),
         "agy" => Some(AgentCli::Agy),
+        "opencode" => Some(AgentCli::OpenCode),
         _ => None,
+    }
+}
+
+/// Whether `runtime`'s sessions run in OpenChef's sandbox whatever the task's backend:
+/// a CLI with no sandbox of its own (OpenCode, D-090).
+pub(crate) fn always_confined(runtime: &str) -> bool {
+    match cli(runtime) {
+        Some(AgentCli::OpenCode) => true,
+        Some(AgentCli::Claude | AgentCli::Codex | AgentCli::Agy) | None => false,
     }
 }
 
@@ -195,7 +205,7 @@ pub fn check_methods(
 mod tests {
     use openchef_config::Paths;
 
-    use super::{Sandboxes, with_env};
+    use super::{Sandboxes, always_confined, with_env};
     use crate::policy::tests::test_task;
 
     /// The git directories come from the task's repository: a worktree whose `.git`
@@ -279,6 +289,16 @@ mod tests {
         let mut none = t.clone();
         none.worktree = None;
         assert!(s.verify(&none).is_err());
+    }
+
+    /// OpenCode has no sandbox of its own: only its sessions are confined on a host
+    /// task (D-090).
+    #[test]
+    fn opencode_is_always_confined() {
+        assert!(always_confined("opencode"));
+        for runtime in ["claude", "codex", "agy", "unknown"] {
+            assert!(!always_confined(runtime), "{runtime}");
+        }
     }
 
     #[test]

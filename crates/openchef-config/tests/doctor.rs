@@ -73,6 +73,7 @@ fn detect_all_installed_and_logged_in() {
             ("claude", "/bin/claude"),
             ("codex", "/bin/codex"),
             ("agy", "/bin/agy"),
+            ("opencode", "/bin/opencode"),
         ],
         &[
             ("/bin/claude --version", out("2.1.325 (Claude Code)\n")),
@@ -90,6 +91,11 @@ fn detect_all_installed_and_logged_in() {
                 }),
             ),
             ("/bin/agy --version", out("1.5.16\n")),
+            ("/bin/opencode --version", out("opencode v2.5.1\n")),
+            (
+                "/bin/opencode auth list",
+                out("Gemini API key  someone@example.com  stored\nGitHub Copilot  OAuth  stored\n"),
+            ),
         ],
     );
     let got = by_runtime(d.detect());
@@ -134,6 +140,17 @@ fn detect_all_installed_and_logged_in() {
             "1.5.16",
             Login::Unknown,
             "agy has no login status command"
+        )
+    );
+    assert_eq!(
+        got[&Runtime::OpenCode],
+        status(
+            Runtime::OpenCode,
+            "opencode",
+            "/bin/opencode",
+            "2.5.1",
+            Login::LoggedIn,
+            "2 providers"
         )
     );
     assert!(got.values().all(RuntimeStatus::usable));

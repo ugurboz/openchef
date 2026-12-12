@@ -17,6 +17,8 @@ pub mod codex;
 mod error;
 mod event;
 pub mod linerpc;
+mod mcpfile;
+pub mod opencode;
 mod program;
 pub mod rawlog;
 pub mod schema;

@@ -169,6 +169,8 @@ pub enum AgentCli {
     Codex,
     /// Antigravity.
     Agy,
+    /// OpenCode.
+    OpenCode,
 }
 
 /// What a sandboxed agent CLI may write of its own state (S1 §4).
@@ -321,6 +323,15 @@ const AGY_PROTECTED: &[&str] = &[
 ];
 /// agy's session state: plans and artifacts (`brain`, m1-findings `m18-plan`) and
 /// conversations.
+/// OpenCode's data, state and cache (its sessions, logins, logs and snapshots). Its
+/// configuration (`~/.config/opencode`: settings, plugins and their packages, which run
+/// in every later session) stays read-only, outside `writable`.
+const OPENCODE_STATE: &[&str] = &[
+    ".local/share/opencode",
+    ".local/state/opencode",
+    ".cache/opencode",
+];
+
 const AGY_DIRS: &[&str] = &[
     ".gemini/antigravity-cli/brain",
     ".gemini/antigravity-cli/conversations",
@@ -379,6 +390,11 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
             protected: under(home, AGY_PROTECTED),
             dirs: under(home, AGY_DIRS),
         },
+        AgentCli::OpenCode => AgentState {
+            writable: under(home, OPENCODE_STATE),
+            protected: Vec::new(),
+            dirs: under(home, OPENCODE_STATE),
+        },
     }
 }
 
@@ -395,7 +411,7 @@ pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
             ),
             ("HOME".to_owned(), home.to_string_lossy().into_owned()),
         ],
-        AgentCli::Claude | AgentCli::Codex | AgentCli::Agy => Vec::new(),
+        AgentCli::Claude | AgentCli::Codex | AgentCli::Agy | AgentCli::OpenCode => Vec::new(),
     }
 }
 

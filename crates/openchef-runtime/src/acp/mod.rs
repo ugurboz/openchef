@@ -16,13 +16,16 @@ pub use session::AcpSession;
 use tokio_util::sync::CancellationToken;
 
 use crate::agy::{self, AgyOptions};
-use crate::{Error, Session, SessionRef, TurnEvents, TurnInput};
+use crate::opencode::{self, OpenCodeOptions};
+use crate::{Error, McpServer, Session, SessionRef, TurnEvents, TurnInput};
 
 /// An agent CLI that speaks ACP, with its options.
 #[derive(Debug, Clone)]
 pub(crate) enum Cli {
     /// The Antigravity CLI (`agy acp`).
     Agy(AgyOptions),
+    /// OpenCode (`opencode acp`, D-090).
+    OpenCode(OpenCodeOptions),
 }
 
 impl Cli {
@@ -30,6 +33,7 @@ impl Cli {
     pub(crate) const fn name(&self) -> &'static str {
         match self {
             Self::Agy(_) => agy::NAME,
+            Self::OpenCode(_) => opencode::NAME,
         }
     }
 
@@ -37,6 +41,7 @@ impl Cli {
     pub(crate) fn binary(&self) -> &Path {
         match self {
             Self::Agy(o) => &o.binary,
+            Self::OpenCode(o) => &o.binary,
         }
     }
 
@@ -45,6 +50,8 @@ impl Cli {
     pub(crate) fn args(&self, confined: bool) -> Vec<String> {
         match self {
             Self::Agy(o) => agy::args(o, confined),
+            // OpenCode has no sandbox of its own to switch off when confined.
+            Self::OpenCode(o) => o.args.clone(),
         }
     }
 
@@ -52,6 +59,7 @@ impl Cli {
     pub(crate) fn client_version(&self) -> &str {
         match self {
             Self::Agy(o) => &o.client_version,
+            Self::OpenCode(o) => &o.client_version,
         }
     }
 
@@ -59,6 +67,7 @@ impl Cli {
     pub(crate) const fn interrupt_wait(&self) -> Duration {
         match self {
             Self::Agy(o) => o.interrupt_wait,
+            Self::OpenCode(o) => o.interrupt_wait,
         }
     }
 
@@ -66,6 +75,48 @@ impl Cli {
     pub(crate) const fn close_wait(&self) -> Duration {
         match self {
             Self::Agy(o) => o.close_wait,
+            Self::OpenCode(o) => o.close_wait,
+        }
+    }
+
+    /// The session config option that sets the reasoning effort.
+    pub(crate) const fn effort_option(&self) -> &'static str {
+        match self {
+            Self::Agy(_) => "thought_level",
+            Self::OpenCode(_) => "effort",
+        }
+    }
+
+    /// The session mode that does the work (not planning or asking).
+    pub(crate) const fn work_mode(&self) -> &'static str {
+        match self {
+            Self::Agy(_) => "default",
+            Self::OpenCode(_) => "build",
+        }
+    }
+
+    /// The config file content that gives the CLI OpenChef's MCP server, for a CLI that
+    /// reads it from a file rather than from `session/new`.
+    pub(crate) fn mcp_config(&self, server: &McpServer) -> Option<String> {
+        match self {
+            Self::Agy(_) => None,
+            Self::OpenCode(_) => Some(opencode::mcp_config(server)),
+        }
+    }
+
+    /// The variable that names [`Cli::mcp_config`]'s file.
+    pub(crate) const fn mcp_config_var(&self) -> &'static str {
+        match self {
+            Self::Agy(_) => "",
+            Self::OpenCode(_) => "OPENCODE_CONFIG",
+        }
+    }
+
+    /// Variables the CLI starts with, after the session's own.
+    pub(crate) fn env(&self) -> Vec<(String, String)> {
+        match self {
+            Self::Agy(_) => Vec::new(),
+            Self::OpenCode(_) => opencode::env(),
         }
     }
 
@@ -74,6 +125,7 @@ impl Cli {
     pub(crate) fn account_problem(&self, text: &str) -> Option<String> {
         match self {
             Self::Agy(_) => agy::account_problem(text),
+            Self::OpenCode(_) => None,
         }
     }
 }

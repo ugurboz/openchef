@@ -20,6 +20,8 @@ openchef_core::string_enum! {
         OpenAi => "openai",
         /// Antigravity.
         Google => "google",
+        /// OpenCode's own models (OpenCode Zen), free or paid.
+        OpenCode => "opencode",
     }
 }
 
@@ -95,6 +97,8 @@ openchef_core::string_enum! {
         Codex => "codex",
         /// Antigravity.
         Agy => "agy",
+        /// OpenCode.
+        OpenCode => "opencode",
     }
 }
 

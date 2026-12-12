@@ -19,8 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::Cli;
 use super::protocol::{PromptResult, SessionResult};
-use super::session::{Actor, Prompted};
+use super::session::{Actor, Internal, Prompted};
 use crate::agy::{AgyOptions, NAME};
+use crate::opencode::OpenCodeOptions;
 use crate::rawlog::{Dir, RawLog, read_file};
 use crate::{
     ApprovalRequest, Approver, ApproverError, BoxFuture, Decision, Event, EventBody, FailureKind,
@@ -86,9 +87,8 @@ async fn collect(rx: &mut TurnEvents) -> Vec<Event> {
     }
 }
 
-async fn replay(mode: PermissionMode, files: &[&str]) -> Replayed {
-    let approver = Arc::new(ReplayApprover::default());
-    let spec = SessionSpec {
+fn fixture_spec(mode: PermissionMode, approver: Arc<ReplayApprover>) -> SessionSpec {
+    SessionSpec {
         dir: PathBuf::from("/fixture"),
         model: None,
         effort: None,
@@ -97,7 +97,7 @@ async fn replay(mode: PermissionMode, files: &[&str]) -> Replayed {
         ask_rules: Vec::new(),
         web_access: false,
         env: Vec::new(),
-        approver: approver.clone(),
+        approver,
         ask_user: Some(McpServer {
             name: "openchef".into(),
             command: "openchef".into(),
@@ -108,7 +108,12 @@ async fn replay(mode: PermissionMode, files: &[&str]) -> Replayed {
         log_path: None,
         on_spawn: None,
         confine: None,
-    };
+    }
+}
+
+async fn replay(mode: PermissionMode, files: &[&str]) -> Replayed {
+    let approver = Arc::new(ReplayApprover::default());
+    let spec = fixture_spec(mode, approver.clone());
     let session = SessionRef {
         runtime: NAME.into(),
         id: String::new(),
@@ -365,4 +370,60 @@ async fn replay_final_text_is_the_last_message() {
         streamed(&rp.turns[0]).ends_with(&text),
         "final text is not the tail of the stream"
     );
+}
+
+/// OpenCode ends the turn when a request is refused (`cancelled`) and never shows the
+/// agent why: the turn goes on with the reason, up to a limit, then fails (D-090).
+#[tokio::test]
+async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
+    let approver = Arc::new(ReplayApprover::default());
+    let mut actor = Actor::new(
+        Arc::new(Cli::OpenCode(OpenCodeOptions::default())),
+        fixture_spec(PermissionMode::AcceptEdits, approver),
+        RawLog::discard(),
+        SessionRef {
+            runtime: crate::opencode::NAME.into(),
+            id: "ses".into(),
+        },
+    );
+    let generation = actor.attach_detached();
+    let mut rx = actor.open_turn(generation, None);
+    let turn = actor.turn_id().unwrap();
+    let cancelled = || -> PromptResult {
+        serde_json::from_value(serde_json::json!({"stopReason": "cancelled"})).unwrap()
+    };
+    for _ in 0..5 {
+        actor.handle(Internal::Denied {
+            turn,
+            message: "outside the workspace".into(),
+        });
+        actor.prompt_done(turn, Prompted::Answered(cancelled()));
+        assert_eq!(actor.turn_id(), Some(turn), "the turn ended on a refusal");
+    }
+    // Past the limit a refusal ends the turn.
+    actor.handle(Internal::Denied {
+        turn,
+        message: "outside the workspace".into(),
+    });
+    actor.prompt_done(turn, Prompted::Answered(cancelled()));
+    assert_eq!(actor.turn_id(), None);
+    let events = collect(&mut rx).await;
+    match terminal(&events) {
+        EventBody::TurnFailed(f) => assert_eq!(f.kind, FailureKind::Interrupted),
+        other => panic!("{other:?}"),
+    }
+    // A turn the agent ends normally after a refusal completes.
+    let mut rx = actor.open_turn(generation, None);
+    let turn = actor.turn_id().unwrap();
+    actor.handle(Internal::Denied {
+        turn,
+        message: String::new(),
+    });
+    let done: PromptResult =
+        serde_json::from_value(serde_json::json!({"stopReason": "end_turn"})).unwrap();
+    actor.prompt_done(turn, Prompted::Answered(done));
+    assert!(matches!(
+        terminal(&collect(&mut rx).await),
+        EventBody::TurnCompleted(_)
+    ));
 }

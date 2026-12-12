@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead as _, BufReader, Read};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +23,7 @@ use super::protocol::{
     text_delta, tool_result_text, user_message,
 };
 use super::{ClaudeOptions, NAME};
+use crate::mcpfile::{McpFile, mcp_dir};
 use crate::rawlog::{Dir, RawLog};
 use crate::{
     Decision, Error, EventBody, Failure, FailureKind, QuotaSignal, SessionRef, SessionSpec,
@@ -172,8 +172,8 @@ impl ClaudeSession {
             resume,
         );
         if let Some(server) = actor.spec.ask_user.clone() {
-            let path = mcp_dir(&actor.spec)?.join(format!("mcp-{}.json", actor.session.id));
-            actor.mcp_config = Some(McpFile::write(path, &mcp_config_json(&server))?);
+            let path = mcp_dir(NAME, &actor.spec)?.join(format!("mcp-{}.json", actor.session.id));
+            actor.mcp_config = Some(McpFile::write(NAME, path, &mcp_config_json(&server))?);
         }
         actor.spawn(None, false).await?;
         let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
@@ -218,73 +218,6 @@ impl ClaudeSession {
             return Ok(()); // the actor is already gone
         }
         result.await.unwrap_or(Ok(()))
-    }
-}
-
-/// The directory for the session's MCP config, which holds a daemon token (Chef's, or
-/// the task's ask-only one), so only this session may read it. A confined CLI reads it
-/// inside its sandbox: the sandbox's private `TMPDIR`. Otherwise OpenChef's private
-/// session directory, beside the raw log; never the shared system temp directory.
-fn mcp_dir(spec: &SessionSpec) -> Result<PathBuf, Error> {
-    let dir = if spec.confine.is_some() {
-        spec.env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "TMPDIR")
-            .map(|(_, v)| PathBuf::from(v))
-    } else {
-        spec.log_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(std::path::Path::to_path_buf)
-    };
-    dir.ok_or_else(|| {
-        start_error(
-            "no private directory for the MCP config (a log path, or TMPDIR when confined)"
-                .to_owned(),
-        )
-    })
-}
-
-/// The MCP config file: owner-only on Unix, removed when the session ends.
-struct McpFile(PathBuf);
-
-impl McpFile {
-    fn write(path: PathBuf, content: &str) -> Result<Self, Error> {
-        let fail = |e: std::io::Error| start_error(format!("write {}: {e}", path.display()));
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(fail)?;
-        }
-        // A file left by a crashed run of the same session may have other permissions:
-        // replace it rather than reuse it.
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
-            Ok(()) | Err(_) => {}
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&path).map_err(fail)?;
-        std::io::Write::write_all(&mut file, content.as_bytes()).map_err(fail)?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-
-    /// Removes the file now, to report a failure; `Drop` then finds nothing to do.
-    fn remove(self) -> std::io::Result<()> {
-        std::fs::remove_file(&self.0)
-    }
-}
-
-impl Drop for McpFile {
-    fn drop(&mut self) {
-        // The actor ended without shutdown (a panic, a dropped runtime): there is no
-        // one left to report to, and a missing file is the goal.
-        std::fs::remove_file(&self.0).ok();
     }
 }
 

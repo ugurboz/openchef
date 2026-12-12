@@ -40,6 +40,13 @@ expression: report
       "login": "unknown",
       "problem": "not installed (not found on PATH)",
       "runtime": "agy"
+    },
+    {
+      "binary": "opencode",
+      "found": false,
+      "login": "unknown",
+      "problem": "not installed (not found on PATH)",
+      "runtime": "opencode"
     }
   ],
   "sandbox": {
