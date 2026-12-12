@@ -67,6 +67,7 @@ fn by_runtime(statuses: Vec<RuntimeStatus>) -> BTreeMap<Runtime, RuntimeStatus> 
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one case per runtime")]
 fn detect_all_installed_and_logged_in() {
     let d = fake(
         &[
