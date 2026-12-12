@@ -171,6 +171,13 @@ impl Actor {
                     }
                     Some(Command::Moved(acting)) => {
                         self.heard_in(acting.conversation);
+                        // The moving turn's session stays confined to the old folder
+                        // (#459): the next turn opens one in the project and goes on.
+                        self.want(format!(
+                            "moved conversation {} to {}: continue the user's request there",
+                            acting.conversation,
+                            acting.folder.display()
+                        ));
                         self.act_in(acting);
                     }
                     Some(Command::Nominate(agent, reason)) => {

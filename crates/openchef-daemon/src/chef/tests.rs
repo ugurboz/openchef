@@ -457,9 +457,7 @@ async fn chef_follows_the_project_and_is_briefed_once_per_session() {
             permissions: None,
         })
         .await;
-    // The move arrives before the next trigger.
-    r.chef.status().await;
-    r.publish(EventKind::StepStarted, None);
+    // The move itself starts the fourth turn (#459).
     r.until("fourth turn", |s| s.turns == 4).await;
     let dirs: Vec<Option<std::path::PathBuf>> = ["/p/a", "/p/b", "/p/c"]
         .iter()
@@ -2855,6 +2853,47 @@ fn away_on() -> Arc<crate::away::Away> {
         on: true,
         sandbox: true,
     }))
+}
+
+/// #459: `set_project` ends the moving turn's reach; Chef's next turn starts by itself
+/// in the new project's session and is told to continue the user's request there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_continues_in_a_turn_in_the_new_project() {
+    let r = rig(settings(60, 60));
+    r.fake.push([Turn::completed("a"), Turn::completed("b")]);
+    r.chef
+        .said(crate::chat::Said {
+            conversation: 1,
+            folder: "/p/a".into(),
+            text: "continue b".into(),
+            choices: crate::chat::Choices::default(),
+            name: None,
+        })
+        .await;
+    r.until("first turn", |s| s.turns == 1).await;
+    r.chef
+        .moved(super::Acting {
+            conversation: 2,
+            folder: "/p/b".into(),
+            permissions: None,
+        })
+        .await;
+    r.until("the turn after the move", |s| s.turns == 2).await;
+    assert_eq!(
+        r.specs.lock().unwrap().last().cloned().flatten(),
+        Some(std::path::PathBuf::from("/p/b"))
+    );
+    assert!(
+        r.whys
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .any(|w| w.starts_with("moved conversation 2 to /p/b")),
+        "{:?}",
+        r.whys.lock().unwrap()
+    );
+    r.chef.stop().await;
 }
 
 /// D-089: `set_project` moves the work to the project's latest conversation with the
