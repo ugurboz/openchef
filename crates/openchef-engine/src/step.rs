@@ -43,7 +43,7 @@ pub(crate) enum AttemptEnd {
     /// A carried-over attempt could not resume: start afresh.
     Restart,
     /// Chef restarted the step, on this agent when it named one (D-046).
-    Steered(Option<String>),
+    Steered(Option<(String, Option<String>)>),
     /// The routed agent could not start (its CLI or environment, not the task): route
     /// again without its pool (#320).
     CouldNotStart {
@@ -105,11 +105,9 @@ impl Run<'_> {
             let (c, k, m) = self.carry_over(i, a).await?;
             (carry, kind, msg) = (c, k, m);
         }
-        let mut chosen: Option<String> = None;
+        let mut chosen: Option<(String, Option<String>)> = None;
         loop {
-            let named = chosen
-                .take()
-                .and_then(|n| self.e.cfg.router.agent_named(&n));
+            let named = chosen.take().and_then(|c| self.reassigned(c));
             let agent = match (&carry, named) {
                 (Some(c), _) => c.agent.clone(),
                 (None, Some(a)) => a,
@@ -613,10 +611,14 @@ impl Run<'_> {
                     progress.chef_restarts += 1;
                     return self.steered(i, a, agent, live.take(), &reason, None).await;
                 }
-                TurnEnd::Steered(Order::Reassign { agent: to, reason }) => {
+                TurnEnd::Steered(Order::Reassign {
+                    agent: to,
+                    reason,
+                    model,
+                }) => {
                     progress.chef_restarts += 1;
                     return self
-                        .steered(i, a, agent, live.take(), &reason, Some(to))
+                        .steered(i, a, agent, live.take(), &reason, Some((to, model)))
                         .await;
                 }
                 TurnEnd::Failed(f) => match f.kind {
@@ -690,6 +692,18 @@ impl Run<'_> {
 
     /// Chef restarts the step (D-046): the attempt ends, its unverified work is
     /// discarded, and the step routes again — to `to` when Chef named an agent.
+    /// Chef's reassign: its agent, with the model it chose where allowed (D-092).
+    fn reassigned(&self, (name, model): (String, Option<String>)) -> Option<Agent> {
+        let a = self.e.cfg.router.agent_named(&name)?;
+        Some(match model {
+            Some(m) => Agent {
+                model: Some(m),
+                ..a
+            },
+            None => a,
+        })
+    }
+
     async fn steered(
         &mut self,
         i: usize,
@@ -697,7 +711,7 @@ impl Run<'_> {
         agent: &Agent,
         live: Option<Live>,
         reason: &str,
-        to: Option<String>,
+        to: Option<(String, Option<String>)>,
     ) -> Result<AttemptEnd, Error> {
         let index = self.steps[i].index;
         self.close_quietly(live, index, a.id).await;

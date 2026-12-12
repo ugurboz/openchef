@@ -133,6 +133,8 @@ pub struct RunRequest {
     pub verify: Option<String>,
     /// Pins an agent; `None` lets the router choose.
     pub agent: Option<String>,
+    /// The model Chef chose, as `runtime:model` (D-092); `None` keeps the agent's.
+    pub model: Option<String>,
     /// Defaults to normal.
     pub importance: Option<Importance>,
     /// The task's permission mode; `None` uses the repository's default.
@@ -662,14 +664,23 @@ impl Service {
                 a.role, a.status
             )));
         }
-        if let crate::steer::Order::Reassign { agent, .. } = &order {
-            let t = self.inner.store.task(task).await?;
-            self.inner
+        let mut order = order;
+        if let crate::steer::Order::Reassign { agent, model, .. } = &mut order {
+            let mut t = self.inner.store.task(task).await?;
+            t.model_pin.clone_from(model);
+            let admitted = self
+                .inner
                 .engine
                 .cfg
                 .router
                 .admit_named(&t, agent)
                 .map_err(|why| Error::Invalid(format!("cannot reassign to {agent}: {why}")))?;
+            // The router applied Chef's model where it may (D-092): the agent's model now.
+            let chosen = model
+                .as_deref()
+                .and_then(|m| m.split_once(':'))
+                .map(|(_, m)| m.to_owned());
+            *model = chosen.filter(|m| admitted.model.as_deref() == Some(m.as_str()));
         }
         if !self.inner.engine.board.post(attempt, order) {
             return Err(Error::Invalid(format!(

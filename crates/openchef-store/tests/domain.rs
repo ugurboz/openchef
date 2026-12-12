@@ -79,6 +79,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         conversation: None,
         verify: None,
         agent_pin: None,
+        model_pin: None,
         unattended: false,
         workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,

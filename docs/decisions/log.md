@@ -2323,3 +2323,28 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the quota source for a later probe.
 - **Measured (macOS):** Chef answered in 15 s with no request; a worker task ran in
   OpenChef's sandbox and finished. Two short live runs used 31 % of a Free plan.
+
+## D-092 — Chef picks the model on every CLI; never an older one by default
+*2026-12-12 · maintainer decision*
+
+- **Context:** the maintainer: "old models should not be picked by default; the user
+  picks one if they want; Chef may pick the fitting new model, on every CLI".
+  Until now a task ran with its agent's configured model, and Chef chose only agents.
+- **Decision:** a catalog lists each configured CLI's **current** models, asked from
+  the CLI itself at most once an hour (`codex debug models` visibility `list`,
+  `opencode models`, `cursor-agent models`, `agy models`; Claude Code's aliases
+  `opus`, `sonnet`, `haiku`, which always name its newest). Within a family (the id
+  without its version numbers, provider kept) only the newest version is current:
+  `gpt-6-luna` leaves out `gpt-5.6-luna`, `google/gemini-3.8-flash` leaves out
+  `google/gemini-3.6-flash`; ids without a version (`…-latest`) stay. Chef reads it
+  with `list_models` and passes `model` to `start_task` or `reassign`: the task runs
+  on that CLI's agent with that model (`tasks.model_pin` = `runtime:model`, migration
+  0019; a reassign carries it in its order). Chef picks among current models; a model
+  the user names in the conversation runs even when it is an older one, as long as a
+  configured CLI lists it. A model no configured CLI lists is refused; a CLI that
+  could not list takes the model as given.
+- **The user wins:** a model the user pinned in `/model` for that CLI and profile
+  always applies over Chef's; the user's agent choice in the TUI wins over the agent
+  Chef's model names. The user may pin any model, older ones too.
+- **Later:** the setup scan (providers inside OpenCode as pools) uses the same catalog,
+  near distribution.
