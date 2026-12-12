@@ -2999,7 +2999,8 @@ fn the_role_is_a_full_agent_that_delegates_large_work() {
 }
 
 /// D-092: Chef picks a current model of a configured CLI; the task runs on that CLI's
-/// agent with it. An older model, or one no CLI here lists, is refused.
+/// agent with it; `list_models` shows only current ones, and one no CLI here lists is
+/// refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_picks_a_current_model_for_a_task() {
     use openchef_config::Runtime;
@@ -3012,7 +3013,7 @@ async fn chef_picks_a_current_model_for_a_task() {
     d.hands.catalog = Some(Arc::new(crate::catalog::Catalog::new(
         &cfg,
         Arc::new(|r: Runtime| match r {
-            Runtime::Codex => Ok(vec!["gpt-6-luna".into()]),
+            Runtime::Codex => Ok(vec!["gpt-6-luna".into(), "gpt-5.6-luna".into()]),
             Runtime::Claude | Runtime::Agy | Runtime::OpenCode | Runtime::Cursor => {
                 Ok(vec!["opus".into(), "sonnet".into(), "haiku".into()])
             }
@@ -3041,6 +3042,10 @@ async fn chef_picks_a_current_model_for_a_task() {
         (t.agent_pin.as_deref(), t.model_pin.as_deref()),
         (Some("gpt"), Some("codex:gpt-6-luna"))
     );
-    let old = d.hands.act("start_task", start("gpt-5.6-luna")).await;
-    assert!(old.refused && old.text.contains("list_models"), "{old:?}");
+    assert!(!listed.text.contains("gpt-5.6-luna"), "{listed:?}");
+    let unknown = d.hands.act("start_task", start("gpt-1")).await;
+    assert!(
+        unknown.refused && unknown.text.contains("list_models"),
+        "{unknown:?}"
+    );
 }

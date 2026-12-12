@@ -7,17 +7,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use openchef_config::Runtime;
-use openchef_config::catalog::current_models;
+use openchef_config::catalog::{current, listed_models};
 
 /// How long a CLI's listing is reused.
 const FRESH: Duration = Duration::from_hours(1);
 /// How long one CLI may take to list its models.
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Lists a CLI's current models: `runtime`'s, from its executable.
+/// Lists every model of a CLI: `runtime`'s, from its executable.
 pub(crate) type Lister = Arc<dyn Fn(Runtime) -> Result<Vec<String>, String> + Send + Sync>;
 
-/// One CLI with its agents and its current models (or why it could not list them).
+/// One CLI with its agents and every model it lists (or why it could not list them).
 pub(crate) type Listed = (Runtime, Vec<String>, Result<Vec<String>, String>);
 
 /// Each CLI's listing, as of when it was made.
@@ -44,7 +44,7 @@ pub(crate) fn system_lister() -> Lister {
     Arc::new(|runtime: Runtime| {
         let path = openchef_runtime::resolve_program(Path::new(runtime.binary()))
             .map_err(|e| e.to_string())?;
-        current_models(runtime, &path, &openchef_config::SystemRunner, LIST_TIMEOUT)
+        listed_models(runtime, &path, &openchef_config::SystemRunner, LIST_TIMEOUT)
     })
 }
 
@@ -75,7 +75,7 @@ impl Catalog {
             .map(|(r, _)| *r)
     }
 
-    /// Each configured CLI's agents and current models (or why it could not list them).
+    /// Each configured CLI's agents and listed models (or why it could not list them).
     pub(crate) async fn current(self: &Arc<Self>) -> Vec<Listed> {
         let mut out = Vec::new();
         for (runtime, agents) in &self.agents {
@@ -107,7 +107,8 @@ impl Catalog {
     }
 
     /// Checks Chef's model for a task: on `agent`'s CLI when Chef names one, else on the
-    /// CLI that lists it. Returns the agent and the pin (`runtime:model`). A CLI that
+    /// CLI that lists it. An older model is allowed: the user may ask for one; Chef's own
+    /// picks come from the current ones `list_models` shows. Returns the agent and the pin (`runtime:model`). A CLI that
     /// cannot list its models takes the model as given.
     ///
     /// # Errors
@@ -140,22 +141,20 @@ impl Catalog {
                 .and_then(|(r, agents, _)| agents.first().map(|a| (a.clone(), *r))),
         };
         let (agent, runtime) = found.ok_or_else(|| {
-            format!(
-                "{model} is not a current model of a configured CLI here; list_models shows them"
-            )
+            format!("{model} is not a model of a configured CLI here; list_models shows them")
         })?;
         Ok((agent, format!("{}:{model}", runtime.as_str())))
     }
 }
 
 /// `list_models`: what Chef may choose.
-pub(crate) fn describe(current: &[Listed]) -> String {
+pub(crate) fn describe(listed: &[Listed]) -> String {
     let mut out = String::from(
-        "Current models per CLI (older versions are left out). Pass one as model to start_task or reassign.\n",
+        "Current models per CLI. Pass one as model to start_task or reassign; an older version only when the user names it.\n",
     );
-    for (runtime, agents, models) in current {
-        let listed = match models {
-            Ok(m) => m.join(", "),
+    for (runtime, agents, models) in listed {
+        let shown = match models {
+            Ok(m) => current(m).join(", "),
             Err(e) => format!("(could not list: {e}; its agents' own models apply)"),
         };
         for part in [
@@ -163,7 +162,7 @@ pub(crate) fn describe(current: &[Listed]) -> String {
             " (agents ",
             &agents.join(", "),
             "): ",
-            &listed,
+            &shown,
             "\n",
         ] {
             out.push_str(part);
@@ -191,7 +190,7 @@ mod tests {
             Arc::new(move |r: Runtime| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 match r {
-                    Runtime::Codex => Ok(vec!["gpt-6-luna".into()]),
+                    Runtime::Codex => Ok(vec!["gpt-6-luna".into(), "gpt-5.6-luna".into()]),
                     Runtime::Agy => Err("timed out".into()),
                     Runtime::Claude | Runtime::OpenCode | Runtime::Cursor => {
                         Ok(vec!["opus".into(), "sonnet".into(), "haiku".into()])
@@ -213,7 +212,12 @@ mod tests {
             c.choose("sonnet", Some("opus")).await.unwrap(),
             ("opus".to_owned(), "claude:sonnet".to_owned())
         );
-        assert!(c.choose("gpt-5.6-luna", None).await.is_err(), "not current");
+        assert_eq!(
+            c.choose("gpt-5.6-luna", None).await.unwrap().1,
+            "codex:gpt-5.6-luna",
+            "an older model when the user names it"
+        );
+        assert!(c.choose("gpt-1", None).await.is_err(), "not listed");
         assert!(
             c.choose("gpt-6-luna", Some("opus")).await.is_err(),
             "not claude's"

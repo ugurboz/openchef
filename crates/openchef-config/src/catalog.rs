@@ -22,12 +22,13 @@ pub const fn list_args(runtime: Runtime) -> Option<&'static [&'static str]> {
     }
 }
 
-/// The current models of `runtime`, asking its CLI at `path`.
+/// Every model `runtime`'s CLI at `path` lists, older versions too: a user may ask
+/// for any of them; [`current`] leaves out the older ones.
 ///
 /// # Errors
 ///
 /// The CLI could not be run, failed, or listed nothing.
-pub fn current_models(
+pub fn listed_models(
     runtime: Runtime,
     path: &Path,
     runner: &dyn Runner,
@@ -53,7 +54,7 @@ pub fn current_models(
             args.join(" ")
         ));
     }
-    Ok(current(&listed))
+    Ok(listed)
 }
 
 /// The model ids in a CLI's listing.

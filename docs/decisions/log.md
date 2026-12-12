@@ -2339,8 +2339,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   `google/gemini-3.6-flash`; ids without a version (`â€¦-latest`) stay. Chef reads it
   with `list_models` and passes `model` to `start_task` or `reassign`: the task runs
   on that CLI's agent with that model (`tasks.model_pin` = `runtime:model`, migration
-  0019; a reassign carries it in its order). A model that is not current on a
-  configured CLI is refused; a CLI that could not list takes the model as given.
+  0019; a reassign carries it in its order). Chef picks among current models; a model
+  the user names in the conversation runs even when it is an older one, as long as a
+  configured CLI lists it. A model no configured CLI lists is refused; a CLI that
+  could not list takes the model as given.
 - **The user wins:** a model the user pinned in `/model` for that CLI and profile
   always applies over Chef's; the user's agent choice in the TUI wins over the agent
   Chef's model names. The user may pin any model, older ones too.
