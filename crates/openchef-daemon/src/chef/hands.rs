@@ -303,7 +303,9 @@ impl Hands {
             format!("conversation {from} already works in {}", folder.display())
         } else {
             format!(
-                "moved to {}: answer in conversation {to} from now on; your tools act there",
+                "moved to {}: end this turn now, without reading or running anything; \
+                 your next turn runs in that project, in conversation {to}, and continues \
+                 the user's request there",
                 folder.display()
             )
         })
