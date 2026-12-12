@@ -1,7 +1,7 @@
 //! Drives an agent CLI over the Agent Client Protocol (ACP, JSON-RPC over stdio). The
 //! session actor and the protocol are shared; what differs between the CLIs that speak
 //! ACP (how each starts, where its settings live, which hints its failures get) is
-//! [`Cli`]'s.
+//! `Cli`'s.
 
 mod protocol;
 #[cfg(test)]
