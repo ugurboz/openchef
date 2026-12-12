@@ -202,12 +202,19 @@ fn config_changes(
 }
 
 /// Writes the changed `/settings` values into the config file; answers the file's
-/// values after it. A value the configuration refuses writes nothing.
-fn save_config(path: &std::path::Path, w: &ConfigWire) -> Result<ConfigWire, RpcError> {
+/// values after it. A field `params` leaves out keeps the file's value, so an older or
+/// partial client does not turn a setting off (#328). A value the configuration
+/// refuses writes nothing.
+fn save_config(path: &std::path::Path, params: &serde_json::Value) -> Result<ConfigWire, RpcError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| RpcError::server(format!("read {}: {e}", path.display())))?;
     let cfg = Config::parse(&text).map_err(|e| RpcError::server(e.to_string()))?;
-    let changes = config_changes(w, &cfg)?;
+    let mut merged = encode(&config_wire(&cfg))?;
+    if let (Some(into), Some(given)) = (merged.as_object_mut(), params.as_object()) {
+        into.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let w: ConfigWire = decode_required(merged)?;
+    let changes = config_changes(&w, &cfg)?;
     if changes.is_empty() {
         return Ok(config_wire(&cfg));
     }
@@ -340,8 +347,7 @@ pub(crate) fn settings_methods(
         Arc::new(move |_conn, params, _cancel| {
             let path = path.clone();
             Box::pin(async move {
-                let w: ConfigWire = decode_required(params)?;
-                let saved = tokio::task::spawn_blocking(move || save_config(&path, &w))
+                let saved = tokio::task::spawn_blocking(move || save_config(&path, &params))
                     .await
                     .map_err(|e| RpcError::server(format!("write task: {e}")))??;
                 encode(&saved)
@@ -493,7 +499,11 @@ mod tests {
             CFG,
             "a read writes nothing"
         );
-        assert_eq!(save_config(&path, &w).unwrap(), w, "nothing changed");
+        assert_eq!(
+            save_config(&path, &serde_json::to_value(&w).unwrap()).unwrap(),
+            w,
+            "nothing changed"
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), CFG);
 
         w.pools[0].max_concurrent = 3;
@@ -501,7 +511,7 @@ mod tests {
         w.merge = "ask".into();
         w.sandbox = true;
         w.overrule_window = 5;
-        let saved = save_config(&path, &w).unwrap();
+        let saved = save_config(&path, &serde_json::to_value(&w).unwrap()).unwrap();
         assert_eq!(saved, w);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# keep this comment\n"), "{text}");
@@ -516,6 +526,31 @@ mod tests {
         assert_eq!(cfg.chef.overrule_window, 5, "D-068's window is written");
     }
 
+    /// #328 review: a client that leaves fields out keeps them as the file has them;
+    /// a missing `overrule_window` (or `merge`, `pools`, …) is not 0, empty or none.
+    #[test]
+    fn a_config_set_keeps_the_fields_it_leaves_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let text = format!("{CFG}[chef]\noverrule_window = 30\nmerge = \"ask\"\n");
+        std::fs::write(&path, &text).unwrap();
+        let saved = save_config(&path, &serde_json::json!({ "reserve_percent": 25 })).unwrap();
+        assert_eq!(saved.reserve_percent, 25);
+        assert_eq!(saved.overrule_window, 30, "{saved:?}");
+        assert_eq!(saved.merge, "ask");
+        assert_eq!(saved.pools.len(), 1);
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.chef.overrule_window, 30);
+        assert_eq!(cfg.chef.merge.as_str(), "ask");
+        assert!(
+            save_config(&path, &serde_json::json!({ "reserve_percent": "x" }))
+                .unwrap_err()
+                .message
+                .contains("invalid params"),
+            "a wrong type is still refused"
+        );
+    }
+
     #[test]
     fn a_refused_config_value_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -523,12 +558,14 @@ mod tests {
         std::fs::write(&path, CFG).unwrap();
         let mut w = load_config(&path).unwrap();
         w.reserve_percent = 50;
-        let err = save_config(&path, &w).unwrap_err();
+        let err = save_config(&path, &serde_json::to_value(&w).unwrap()).unwrap_err();
         assert!(err.message.contains("chef.reserve"), "{}", err.message);
         w.reserve_percent = 20;
         w.pools[0].pool = "nope".into();
         assert_eq!(
-            save_config(&path, &w).unwrap_err().message,
+            save_config(&path, &serde_json::to_value(&w).unwrap())
+                .unwrap_err()
+                .message,
             "no pool \"nope\""
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), CFG);
