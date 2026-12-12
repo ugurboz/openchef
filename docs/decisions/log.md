@@ -52,7 +52,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Why:** deny rules must hold in every mode (architecture §9.3); letting Codex
   auto-approve in permissive modes would bypass them, exactly the hole found in Claude.
 - **Consequences:** more approval round-trips in permissive modes; the approver answers
-  them automatically, so no human is involved.
+  them automatically, so no human is involved. On Windows, Codex's sandbox does not
+  bound the writes of a command the approver allowed (D-086's Challenge): there the
+  approver is the only write boundary for approved commands (#449).
 
 ## D-004 — Codex usage = difference of thread totals, never sums of parts
 *2026-11-25 · M2.2*
