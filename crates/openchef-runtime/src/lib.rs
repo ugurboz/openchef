@@ -9,6 +9,7 @@
 /// the caller wait, never grows memory.
 pub(crate) const SESSION_COMMANDS: usize = 8;
 
+pub mod acp;
 pub mod agy;
 mod approval;
 pub mod claude;

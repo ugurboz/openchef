@@ -155,17 +155,6 @@ pub(crate) fn classify_error(message: &str) -> FailureKind {
     }
 }
 
-/// Whether a turn's whole answer is agy's account check (`⚠ Verification Required`):
-/// agy ends such a turn normally, but the Google account must be verified in the
-/// browser before any prompt runs (`agy -p` prints "Eligibility check failed").
-pub(crate) fn account_unverified(answer: &str) -> bool {
-    answer
-        .trim()
-        .trim_start_matches('⚠')
-        .trim()
-        .eq_ignore_ascii_case("verification required")
-}
-
 #[derive(Debug, Default, Clone, Deserialize)]
 pub(crate) struct Location {
     #[serde(default)]
@@ -428,8 +417,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ConfigOption, OptionValue, PermissionParams, PromptResult, Update, account_unverified,
-        add_usage, classify_error, mcp_servers, signature, stop_failure, thought_level, tool_name,
+        ConfigOption, OptionValue, PermissionParams, PromptResult, Update, add_usage,
+        classify_error, mcp_servers, signature, stop_failure, thought_level, tool_name,
     };
     use crate::{FailureKind, McpServer, RequestKind, SessionRef, Usage};
 
@@ -537,17 +526,6 @@ mod tests {
         for (msg, want) in cases {
             assert_eq!(classify_error(msg), want, "{msg}");
         }
-    }
-
-    #[test]
-    fn unverified_account_answer() {
-        // The exact text agy 1.5.23 sends when the account needs verification (#195).
-        assert!(account_unverified("\n⚠ Verification Required\n"));
-        assert!(account_unverified("Verification required"));
-        assert!(!account_unverified(
-            "Verification required for step 2: run the tests"
-        ));
-        assert!(!account_unverified("{\"findings\": []}"));
     }
 
     #[test]

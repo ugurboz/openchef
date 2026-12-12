@@ -1013,7 +1013,7 @@ crates/
   openchef-permissions/     rule parser, shell parsing, evaluator, risk classes
   openchef-sandbox/         OS sandbox: Seatbelt, Landlock+seccomp, Windows tokens (unsafe ok)
   openchef-runtime/         Runtime/Session contract, events, linerpc, rawlog, turn queue
-    src/claude/ src/codex/ src/agy/   adapters
+    src/claude/ src/codex/ src/acp/ src/agy/   adapters (acp: the shared ACP session)
   openchef-fake/            scriptable in-process fake runtime used by tests (a library)
   openchef-gitws/           worktrees, commits, patches, merge queue
   openchef-quota/           sources (L1/L2/L3), normalization, health, admission, probes
