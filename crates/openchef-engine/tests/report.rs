@@ -347,6 +347,7 @@ async fn eventful(e: &Env) -> TaskId {
         conversation: None,
         verify: None,
         agent_pin: None,
+        model_pin: None,
         unattended: true,
         permissions: PermissionMode::Manual,
         branch: None,

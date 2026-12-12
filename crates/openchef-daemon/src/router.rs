@@ -721,7 +721,26 @@ impl QuotaRouter {
                 false,
             ));
         };
-        Ok(self.effort(a, importance, &view, now))
+        Ok(self.with_task_model(task, self.effort(a, importance, &view, now)))
+    }
+
+    /// `a` with the model Chef chose for `task` when `a` runs on that model's CLI and
+    /// the user pinned no model there (D-092).
+    fn with_task_model(&self, task: &Task, a: Agent) -> Agent {
+        let Some((runtime, model)) = task.model_pin.as_deref().and_then(|p| p.split_once(':'))
+        else {
+            return a;
+        };
+        let user_pinned = self
+            .pin_of(&a, &self.models())
+            .is_some_and(|p| p.model.is_some());
+        if a.runtime != runtime || model.is_empty() || user_pinned {
+            return a;
+        }
+        Agent {
+            model: Some(model.to_owned()),
+            ..a
+        }
     }
 }
 
@@ -769,7 +788,7 @@ impl Router for QuotaRouter {
         let (_, refused) = self.candidate(&a, &self.quota.view(), self.quota.now(), &[], false);
         match refused {
             Some(r) => Err(r.reason),
-            None => Ok(a),
+            None => Ok(self.with_task_model(task, a)),
         }
     }
 
@@ -1031,6 +1050,46 @@ mod tests {
         assert_eq!(
             r.route_runtime(&pinned, &step, "claude").unwrap().name,
             "opus"
+        );
+    }
+
+    /// D-092: Chef's model runs on its CLI's agent, not another CLI's, and never over
+    /// the user's `/model` pin.
+    #[test]
+    fn chefs_model_runs_on_its_cli_unless_the_user_pinned_one() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(
+            &config(Strategy::Ordered),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        );
+        let (mut task, step) = work(Importance::Normal, None);
+        task.model_pin = Some("codex:gpt-6-luna".into());
+        let gpt = r.route_runtime(&task, &step, "codex").unwrap();
+        assert_eq!(gpt.model.as_deref(), Some("gpt-6-luna"));
+        let claude = r.route_runtime(&task, &step, "claude").unwrap();
+        assert_ne!(claude.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(
+            r.admit_named(&task, "gpt").unwrap().model.as_deref(),
+            Some("gpt-6-luna")
+        );
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Codex)),
+                Pin {
+                    model: Some("gpt".into()),
+                    effort: None,
+                },
+            );
+        }
+        r.set_models(models);
+        assert_ne!(
+            r.admit_named(&task, "gpt").unwrap().model.as_deref(),
+            Some("gpt-6-luna"),
+            "the user's pin wins"
         );
     }
 

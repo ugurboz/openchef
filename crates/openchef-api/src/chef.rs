@@ -161,8 +161,8 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "reassign",
-            "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime.",
-            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string", "enum": ["claude", "codex", "agy", "opencode", "cursor"] }, "reason": reason }),
+            "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string", "enum": ["claude", "codex", "agy", "opencode", "cursor"] }, "model": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "reason"],
         ),
         tool(
@@ -240,12 +240,13 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "start_task",
-            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI/model you chose; the router may refuse it. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes.",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI you chose; the router may refuse it. model (from list_models) runs it with that model on its CLI. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes.",
             json!({
                 "conversation": { "type": "integer" },
                 "prompt": { "type": "string" },
                 "kind": { "type": "string", "enum": ["run", "pipeline"] },
                 "agent": { "type": "string" },
+                "model": { "type": "string" },
                 "importance": { "type": "string" },
                 "mode": { "type": "string" },
                 "verify": { "type": "string" },
@@ -264,6 +265,12 @@ fn office_tools() -> Vec<serde_json::Value> {
             "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
             json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
             &["conversation", "path", "reason"],
+        ),
+        tool(
+            "list_models",
+            "Each configured CLI's agents and current models (older versions are left out), for model on start_task or reassign.",
+            json!({}),
+            &[],
         ),
         tool(
             "task_status",

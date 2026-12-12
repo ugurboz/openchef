@@ -285,6 +285,8 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
         dir,
         verify: p.verify,
         agent: p.agent,
+        // Only Chef chooses a model per task (D-092); the user pins one in `/model`.
+        model: None,
         importance: parse_opt(p.importance.as_deref())?,
         mode: parse_opt(p.mode.as_deref())?,
         permissions,

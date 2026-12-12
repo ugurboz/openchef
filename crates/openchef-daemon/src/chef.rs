@@ -87,7 +87,12 @@ worker's does; while they are away it is refused: start a task for it. Answer th
 plan or a result with `about` set to its task. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
 pipeline when it needs a plan; pick the agent by difficulty and \
-quota, or leave it to the router. When a run changes code and the project shows how \
+quota, or leave it to the router. You may also pick the model on any CLI: list_models \
+shows each CLI's current models (older versions are left out), and model on \
+start_task or reassign runs the task with it on its CLI; choose a strong one for hard \
+work and a fast one for small work, never an older model unless the user names it \
+(then use exactly the model they named), and leave it out when the agent's own is \
+fine. A model the user pinned with /model always wins. When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
 so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. A \

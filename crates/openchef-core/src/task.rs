@@ -48,6 +48,9 @@ pub struct Task {
     pub importance: Importance,
     /// If set, disables routing for this task (§7.3).
     pub agent_pin: Option<String>,
+    /// The model Chef chose, as `runtime:model` (D-092): an agent of that runtime runs
+    /// with it, unless the user pinned a model there.
+    pub model_pin: Option<String>,
     /// After plan approval nothing waits for a person (D-044).
     pub unattended: bool,
     /// The task's permission mode (§9.1).

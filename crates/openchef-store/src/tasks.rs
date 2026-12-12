@@ -58,7 +58,7 @@ pub struct StepChange {
 }
 
 const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id";
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -88,6 +88,7 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
         verify: opt(19)?,
         plan_approved_by_user: r.get::<_, i64>(20)? != 0,
         conversation: r.get(21)?,
+        model_pin: opt(22)?,
     })
 }
 
@@ -214,7 +215,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -237,7 +238,8 @@ impl Store {
                     task.workspace.as_str(),
                     task.verify.as_deref().and_then(non_empty),
                     i64::from(task.plan_approved_by_user),
-                    task.conversation
+                    task.conversation,
+                    task.model_pin.as_deref().and_then(non_empty)
                 ],
             )?;
             for s in &steps {
@@ -504,6 +506,20 @@ impl Store {
                 tx,
                 "UPDATE tasks SET verify = ?1, updated_at = ?2 WHERE id = ?3",
                 params![verify.as_deref().and_then(non_empty), now, id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// Sets the model Chef chose (`runtime:model`, D-092); `None` clears it.
+    pub async fn set_model(&self, id: &TaskId, model: Option<String>) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET model_pin = ?1, updated_at = ?2 WHERE id = ?3",
+                params![model.as_deref().and_then(non_empty), now, id.as_str()],
             )
         })
         .await
