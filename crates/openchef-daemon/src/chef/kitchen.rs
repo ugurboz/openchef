@@ -229,6 +229,24 @@ impl Kitchen for DaemonKitchen {
         }));
     }
 
+    fn announce_task(&self, task: TaskId, otherwise: Vec<i64>, text: String) {
+        let (Some(chat), Some(service)) = (self.chat.get().cloned(), self.service.get().cloned())
+        else {
+            return;
+        };
+        drop(tokio::spawn(async move {
+            let own = service
+                .get(&task)
+                .await
+                .ok()
+                .and_then(|d| d.task.conversation);
+            for c in own.map_or(otherwise, |c| vec![c]) {
+                // Best effort, as `announce`: a deleted conversation has no reader.
+                let _said = chat.chef_said(c, &text, Vec::new(), None).await;
+            }
+        }));
+    }
+
     fn release(&self) {
         if let Some(s) = self.service.get() {
             s.release_chef_all();

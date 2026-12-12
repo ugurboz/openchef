@@ -354,11 +354,15 @@ impl Actor {
 
     /// Stalls and the heartbeat; nothing while no attempt runs.
     pub(super) fn tick(&mut self) {
-        for line in self
+        for due in self
             .user_waits
             .due(Instant::now(), time::OffsetDateTime::now_utc())
         {
-            self.tell(&line);
+            match (due.conversation, due.task) {
+                (Some(c), _) => self.kitchen.announce(c, due.line),
+                (None, Some(t)) => self.kitchen.announce_task(t, self.talked.clone(), due.line),
+                (None, None) => self.tell(&due.line),
+            }
         }
         if self.attempts.is_empty() {
             return;
