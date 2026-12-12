@@ -144,6 +144,7 @@ impl Sandboxes {
         state.prepare().map_err(|e| e.to_string())?;
         policy.writable.extend(state.writable);
         policy.protected.extend(state.protected);
+        policy.readable.extend(state.readable);
         self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))
     }
 
