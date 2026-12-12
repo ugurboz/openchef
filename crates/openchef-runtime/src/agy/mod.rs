@@ -1,21 +1,18 @@
-//! Drives the Antigravity CLI over the Agent Client Protocol (`agy acp`), per
-//! `docs/architecture.md` §6.4 and D-015…D-017.
-
-mod protocol;
-#[cfg(test)]
-mod replay_tests;
-mod session;
+//! The Antigravity CLI over the Agent Client Protocol (`agy acp`), per
+//! `docs/architecture.md` §6.4 and D-015…D-017: its options, launch arguments and
+//! settings. The session itself is the shared ACP one ([`crate::acp`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
-pub use session::AgySession;
+use crate::acp::{AcpSession, Cli};
+use crate::{Error, Runtime, SessionRef, SessionSpec};
 
-use crate::{Error, Runtime, Session, SessionRef, SessionSpec, TurnEvents, TurnInput};
+/// An agy session: the shared ACP session.
+pub type AgySession = AcpSession;
 
 /// The runtime identifier.
 pub const NAME: &str = "agy";
@@ -60,9 +57,15 @@ impl Default for AgyOptions {
 }
 
 /// agy as a [`Runtime`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AgyRuntime {
-    options: Arc<AgyOptions>,
+    cli: Arc<Cli>,
+}
+
+impl Default for AgyRuntime {
+    fn default() -> Self {
+        Self::new(AgyOptions::default())
+    }
 }
 
 impl AgyRuntime {
@@ -70,7 +73,7 @@ impl AgyRuntime {
     #[must_use]
     pub fn new(options: AgyOptions) -> Self {
         Self {
-            options: Arc::new(options),
+            cli: Arc::new(Cli::Agy(options)),
         }
     }
 
@@ -78,12 +81,13 @@ impl AgyRuntime {
         if spec.dir.as_os_str().is_empty() {
             return Err(start_error("the session needs a working directory"));
         }
-        if !self.options.allow_temp_dir {
+        let Cli::Agy(options) = &*self.cli;
+        if !options.allow_temp_dir {
             refuse_temp_dir(&spec.dir)?;
         }
         let confined = spec.confine.is_some();
-        write_settings(&settings_dir(&self.options, &spec.env, confined)?, confined)?;
-        AgySession::begin(Arc::clone(&self.options), spec, id).await
+        write_settings(&settings_dir(options, &spec.env, confined)?, confined)?;
+        AcpSession::begin(Arc::clone(&self.cli), spec, id).await
     }
 }
 
@@ -115,26 +119,39 @@ impl Runtime for AgyRuntime {
     }
 }
 
-impl Session for AgySession {
-    fn session_ref(&self) -> &SessionRef {
-        AgySession::session_ref(self)
+/// The arguments that start `agy acp` for a session. agy's sandbox cannot run inside
+/// OpenChef's (D-032); there OpenChef's is the sandbox and every command asks OpenChef
+/// instead (`write_settings`).
+pub(crate) fn args(options: &AgyOptions, confined: bool) -> Vec<String> {
+    let mut args = options.args.clone();
+    if !confined {
+        args.push("--sandbox".to_owned());
     }
+    args.extend(
+        [
+            "--disable-telemetry",
+            "--include-default-customizations=false",
+            "--cli_dir_name",
+        ]
+        .map(str::to_owned),
+    );
+    args.push(cli_dir_name(options, confined));
+    args
+}
 
-    async fn turn(
-        &mut self,
-        input: TurnInput,
-        cancel: CancellationToken,
-    ) -> Result<TurnEvents, Error> {
-        AgySession::turn(self, input, cancel).await
-    }
-
-    async fn interrupt(&mut self) -> Result<(), Error> {
-        AgySession::interrupt(self).await
-    }
-
-    async fn close(self) -> Result<(), Error> {
-        AgySession::close(self).await
-    }
+/// Whether a turn's whole answer is agy's account check (`⚠ Verification Required`):
+/// agy ends such a turn normally, but the Google account must be verified in the
+/// browser before any prompt runs (`agy -p` prints "Eligibility check failed").
+pub(crate) fn account_problem(answer: &str) -> Option<String> {
+    answer
+        .trim()
+        .trim_start_matches('⚠')
+        .trim()
+        .eq_ignore_ascii_case("verification required")
+        .then(|| {
+            "agy: the Google account needs verification; run `agy` once and finish the check in the browser"
+                .to_owned()
+        })
 }
 
 /// agy's `--cli_dir_name` for a session. A confined session gets a directory of its
@@ -237,7 +254,10 @@ fn refuse_temp_dir(dir: &Path) -> Result<(), Error> {
 mod tests {
     use std::path::Path;
 
-    use super::{AgyOptions, AgyRuntime, NAME, refuse_temp_dir, settings_dir, write_settings};
+    use super::{
+        AgyOptions, AgyRuntime, NAME, account_problem, refuse_temp_dir, settings_dir,
+        write_settings,
+    };
     use crate::Runtime as _;
 
     #[test]
@@ -315,6 +335,15 @@ mod tests {
             got,
             serde_json::json!({"toolPermission": "request-review", "enableTerminalSandbox": false})
         );
+    }
+
+    #[test]
+    fn unverified_account_answer() {
+        // The exact text agy 1.5.23 sends when the account needs verification (#195).
+        assert!(account_problem("\n⚠ Verification Required\n").is_some());
+        assert!(account_problem("Verification required").is_some());
+        assert!(account_problem("Verification required for step 2: run the tests").is_none());
+        assert!(account_problem("{\"findings\": []}").is_none());
     }
 
     #[test]

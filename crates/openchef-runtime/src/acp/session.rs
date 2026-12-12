@@ -1,4 +1,4 @@
-//! The agy session actor (D-030). One Tokio task owns the session: its process
+//! The ACP session actor (D-030). One Tokio task owns the session: its process
 //! generations, the running turn and its pending permission requests. Notifications,
 //! permission requests, prompt results and timers reach it as messages; every protocol
 //! call that waits runs on its own task.
@@ -17,11 +17,11 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::protocol::{
-    ConfigOption, PermissionParams, PromptResult, SessionResult, UpdateParams, account_unverified,
-    add_usage, cancelled, classify_error, find_option, mcp_servers, selected, signature,
-    stop_failure, thought_level, tool_name,
+    ConfigOption, PermissionParams, PromptResult, SessionResult, UpdateParams, add_usage,
+    cancelled, classify_error, find_option, mcp_servers, selected, signature, stop_failure,
+    thought_level, tool_name,
 };
-use super::{AgyOptions, NAME};
+use super::{Cli, start_error};
 use crate::linerpc::{self, CODE_METHOD_NOT_FOUND, Handler, Notifications, Peer, RpcError};
 use crate::rawlog::{Dir, RawLog};
 use crate::schema::{self, Schema};
@@ -53,7 +53,7 @@ enum Cmd {
 /// How a `session/prompt` call ended.
 pub(crate) enum Prompted {
     Answered(PromptResult),
-    /// The process went away (`closed`), or agy answered with an error.
+    /// The process went away (`closed`), or the CLI answered with an error.
     Failed {
         message: String,
         closed: bool,
@@ -92,7 +92,7 @@ pub(crate) enum Internal {
     },
 }
 
-/// One `agy acp` process. A session replaces it after a crash or a kill and continues
+/// One ACP server process. A session replaces it after a crash or a kill and continues
 /// with `session/load`.
 pub(crate) struct Generation {
     peer: Peer,
@@ -128,7 +128,7 @@ pub(crate) struct TurnState {
 }
 
 pub(crate) struct Actor {
-    options: Arc<AgyOptions>,
+    cli: Arc<Cli>,
     spec: SessionSpec,
     log: RawLog,
     pub(crate) session: SessionRef,
@@ -146,23 +146,16 @@ pub(crate) struct Actor {
 }
 
 /// The handle the engine holds.
-pub struct AgySession {
+pub struct AcpSession {
     session: SessionRef,
     tx: mpsc::Sender<Cmd>,
 }
 
-impl std::fmt::Debug for AgySession {
+impl std::fmt::Debug for AcpSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgySession")
+        f.debug_struct("AcpSession")
             .field("session", &self.session)
             .finish_non_exhaustive()
-    }
-}
-
-fn start_error(message: impl Into<String>) -> Error {
-    Error::Start {
-        runtime: NAME,
-        message: message.into(),
     }
 }
 
@@ -170,9 +163,9 @@ fn lock(m: &Mutex<String>) -> std::sync::MutexGuard<'_, String> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl AgySession {
+impl AcpSession {
     pub(crate) async fn begin(
-        options: Arc<AgyOptions>,
+        cli: Arc<Cli>,
         spec: SessionSpec,
         id: Option<String>,
     ) -> Result<Self, Error> {
@@ -181,10 +174,10 @@ impl AgySession {
             None => RawLog::discard(),
         };
         let session = SessionRef {
-            runtime: NAME.to_owned(),
+            runtime: cli.name().to_owned(),
             id: id.unwrap_or_default(),
         };
-        let mut actor = Actor::new(options, spec, log, session);
+        let mut actor = Actor::new(cli, spec, log, session);
         if let Err(e) = actor.start().await {
             drop(actor.shutdown().await);
             return Err(e);
@@ -283,6 +276,7 @@ fn permission_handler(generation: u64, tx: mpsc::UnboundedSender<Internal>) -> H
 }
 
 fn copy_stderr(
+    name: &'static str,
     pipe: Option<std::process::ChildStderr>,
     log: &RawLog,
     tail: Arc<Mutex<String>>,
@@ -295,7 +289,7 @@ fn copy_stderr(
     let writer = log.clone();
     let finished = done.clone();
     let spawned = thread::Builder::new()
-        .name("openchef-agy-stderr".to_owned())
+        .name("openchef-acp-stderr".to_owned())
         .spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 writer.note(Dir::Stderr, &line);
@@ -312,13 +306,14 @@ fn copy_stderr(
             finished.cancel();
         });
     if let Err(e) = spawned {
-        log.note(Dir::Note, &format!("agy: cannot read stderr: {e}"));
+        log.note(Dir::Note, &format!("{name}: cannot read stderr: {e}"));
         done.cancel();
     }
     done
 }
 
 async fn call<R: serde::de::DeserializeOwned>(
+    name: &'static str,
     peer: &Peer,
     method: &str,
     params: Value,
@@ -326,23 +321,19 @@ async fn call<R: serde::de::DeserializeOwned>(
     let none = CancellationToken::new();
     match tokio::time::timeout(CALL_TIMEOUT, peer.call(method, params, &none)).await {
         Ok(Ok(r)) => Ok(r),
-        Ok(Err(e)) => Err(start_error(e.to_string())),
-        Err(_) => Err(start_error(format!(
-            "{method}: no response within {CALL_TIMEOUT:?}"
-        ))),
+        Ok(Err(e)) => Err(start_error(name, e.to_string())),
+        Err(_) => Err(start_error(
+            name,
+            format!("{method}: no response within {CALL_TIMEOUT:?}"),
+        )),
     }
 }
 
 impl Actor {
-    pub(crate) fn new(
-        options: Arc<AgyOptions>,
-        spec: SessionSpec,
-        log: RawLog,
-        session: SessionRef,
-    ) -> Self {
+    pub(crate) fn new(cli: Arc<Cli>, spec: SessionSpec, log: RawLog, session: SessionRef) -> Self {
         let (internal_tx, internal_rx) = mpsc::unbounded_channel();
         Self {
-            options,
+            cli,
             spec,
             log,
             session,
@@ -368,24 +359,10 @@ impl Actor {
 
     /// Launches a process, then creates the session (or loads it) and configures it.
     async fn start(&mut self) -> Result<(), Error> {
-        let mut args: Vec<String> = self.options.args.clone();
-        let confined = self.spec.confine.is_some();
-        // agy's sandbox cannot run inside OpenChef's (D-032); there OpenChef's is the
-        // sandbox and every command asks OpenChef instead (`write_settings`).
-        if !confined {
-            args.push("--sandbox".to_owned());
-        }
-        args.extend(
-            [
-                "--disable-telemetry",
-                "--include-default-customizations=false",
-                "--cli_dir_name",
-            ]
-            .map(str::to_owned),
-        );
-        args.push(super::cli_dir_name(&self.options, confined));
+        let name = self.cli.name();
+        let args = self.cli.args(self.spec.confine.is_some());
         let spec = Spec {
-            program: crate::program::start_program(super::NAME, &self.options.binary)?,
+            program: crate::program::start_program(name, self.cli.binary())?,
             args: args.into_iter().map(Into::into).collect(),
             dir: Some(self.spec.dir.clone()),
             env: self
@@ -396,19 +373,19 @@ impl Actor {
                 .collect(),
             stderr: Stderr::Piped,
         };
-        let spec = self.spec.confined(spec).map_err(start_error)?;
+        let spec = self.spec.confined(spec).map_err(|e| start_error(name, e))?;
         let mut process = tokio::task::spawn_blocking(move || Process::start(spec))
             .await
-            .map_err(|e| start_error(format!("start task: {e}")))??;
+            .map_err(|e| start_error(name, format!("start task: {e}")))??;
         if let Err(e) = self.spec.spawned(process.identity()).await {
             drop(process.close().await);
             return Err(e);
         }
         let tail = Arc::new(Mutex::new(String::new()));
-        let stderr_done = copy_stderr(process.take_stderr(), &self.log, Arc::clone(&tail));
+        let stderr_done = copy_stderr(name, process.take_stderr(), &self.log, Arc::clone(&tail));
         let Some(stdout) = process.take_stdout() else {
             drop(process.close().await);
-            return Err(start_error("agy has no stdout"));
+            return Err(start_error(name, format!("{name} has no stdout")));
         };
         let generation = self.next_generation;
         self.next_generation += 1;
@@ -418,7 +395,7 @@ impl Actor {
             handler: Some(permission_handler(generation, self.internal_tx.clone())),
             max_line: None,
             on_protocol_error: Some(Arc::new(move |_line: &[u8], err: &str| {
-                log.note(Dir::Note, &format!("agy: protocol error: {err}"));
+                log.note(Dir::Note, &format!("{name}: protocol error: {err}"));
             })),
         };
         let (peer, notifications) = Peer::new(stdout, Arc::new(process.stdin()), options);
@@ -449,36 +426,38 @@ impl Actor {
             return Err(if tail.is_empty() {
                 e
             } else {
-                start_error(format!("{e} (stderr: {tail})"))
+                start_error(name, format!("{e} (stderr: {tail})"))
             });
         }
         Ok(())
     }
 
     async fn handshake(&mut self, generation: u64, peer: &Peer) -> Result<(), Error> {
-        // OpenChef offers no client file system or terminal: agy uses its own tools,
+        let name = self.cli.name();
+        // OpenChef offers no client file system or terminal: the CLI uses its own tools,
         // which run in its sandbox and ask OpenChef before leaving it.
         let init = json!({
             "protocolVersion": 1,
             "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-            "clientInfo": { "name": "openchef", "title": "OpenChef", "version": self.options.client_version },
+            "clientInfo": { "name": "openchef", "title": "OpenChef", "version": self.cli.client_version() },
         });
-        call::<Value>(peer, "initialize", init)
+        call::<Value>(name, peer, "initialize", init)
             .await
-            .map_err(|e| start_error(format!("initialize: {e}")))?;
+            .map_err(|e| start_error(name, format!("initialize: {e}")))?;
         let servers = mcp_servers(self.spec.ask_user.as_ref());
         let cwd = self.spec.dir.to_string_lossy().into_owned();
         let opts = if self.session.id.is_empty() {
             let res: SessionResult = call(
+                name,
                 peer,
                 "session/new",
                 json!({ "cwd": cwd, "mcpServers": servers }),
             )
             .await
-            .map_err(|e| start_error(format!("session/new: {e}")))?;
+            .map_err(|e| start_error(name, format!("session/new: {e}")))?;
             if res.session_id.is_empty() {
                 return Err(Error::Protocol {
-                    runtime: NAME,
+                    runtime: name,
                     reason: "session/new returned no session id".into(),
                     line: String::new(),
                 });
@@ -491,7 +470,7 @@ impl Actor {
         self.configure(peer, opts).await
     }
 
-    /// Resumes the session; the history agy replays meanwhile is dropped (D-016).
+    /// Resumes the session; the history the CLI replays meanwhile is dropped (D-016).
     async fn load(
         &self,
         generation: u64,
@@ -499,6 +478,7 @@ impl Actor {
         cwd: &str,
         servers: Value,
     ) -> Result<Vec<ConfigOption>, Error> {
+        let name = self.cli.name();
         let Some(loading) = self
             .generations
             .get(&generation)
@@ -508,29 +488,30 @@ impl Actor {
         };
         loading.store(true, Ordering::SeqCst);
         let params = json!({ "sessionId": self.session.id, "cwd": cwd, "mcpServers": servers });
-        let result: Result<SessionResult, Error> = call(peer, "session/load", params).await;
+        let result: Result<SessionResult, Error> = call(name, peer, "session/load", params).await;
         let barrier =
             tokio::time::timeout(CALL_TIMEOUT, peer.barrier(&CancellationToken::new())).await;
         loading.store(false, Ordering::SeqCst);
-        let res = result.map_err(|e| start_error(format!("session/load: {e}")))?;
+        let res = result.map_err(|e| start_error(name, format!("session/load: {e}")))?;
         match barrier {
             Ok(Ok(())) => Ok(res.config_options),
-            Ok(Err(e)) => Err(start_error(format!("session/load: {e}"))),
-            Err(_) => Err(start_error("session/load: updates did not drain")),
+            Ok(Err(e)) => Err(start_error(name, format!("session/load: {e}"))),
+            Err(_) => Err(start_error(name, "session/load: updates did not drain")),
         }
     }
 
     /// Sets model, thinking level and ACP mode `default` (D-015). The levels on offer
     /// depend on the model, so they are read after the model is set.
     async fn configure(&mut self, peer: &Peer, mut opts: Vec<ConfigOption>) -> Result<(), Error> {
+        let name = self.cli.name();
         let id = self.session.id.clone();
         let set = |key: &'static str, value: String| {
             let peer = peer.clone();
             let params = json!({ "sessionId": id, "configId": key, "value": value });
             async move {
-                let res: SessionResult = call(&peer, "session/set_config_option", params)
+                let res: SessionResult = call(name, &peer, "session/set_config_option", params)
                     .await
-                    .map_err(|e| start_error(format!("set {key}: {e}")))?;
+                    .map_err(|e| start_error(name, format!("set {key}: {e}")))?;
                 Ok::<_, Error>(res.config_options)
             }
         };
@@ -558,6 +539,7 @@ impl Actor {
 
     /// Stops a generation at once; the next turn starts a new one.
     fn kill(&mut self, generation: u64) {
+        let name = self.cli.name();
         if self.current == Some(generation) {
             self.respawn = true;
         }
@@ -569,7 +551,7 @@ impl Actor {
             let log = self.log.clone();
             drop(tokio::spawn(async move {
                 if let Err(e) = p.terminate(Duration::ZERO, &CancellationToken::new()).await {
-                    log.note(Dir::Note, &format!("agy: kill: {e}"));
+                    log.note(Dir::Note, &format!("{name}: kill: {e}"));
                 }
             }));
         }
@@ -627,7 +609,7 @@ impl Actor {
             Internal::TurnCancelled { turn } => {
                 if let Some(t) = self.turn.as_mut().filter(|t| t.id == turn) {
                     t.stop.get_or_insert(FailureKind::Timeout);
-                    self.begin_interrupt(self.options.interrupt_wait);
+                    self.begin_interrupt(self.cli.interrupt_wait());
                 }
             }
             Internal::InterruptExpired { turn } => {
@@ -640,7 +622,7 @@ impl Actor {
                     // The pending prompt then fails with "closed" and ends the turn; if
                     // even that does not happen, KillExpired does.
                     self.kill(generation);
-                    self.after(self.options.close_wait, Internal::KillExpired { turn });
+                    self.after(self.cli.close_wait(), Internal::KillExpired { turn });
                 }
             }
             Internal::KillExpired { turn } => {
@@ -758,6 +740,7 @@ impl Actor {
     /// Sends one `session/prompt` and reports once every update that preceded the
     /// response has been forwarded (the barrier, D-017).
     fn send_prompt(&self, turn: u64, generation: u64, text: &str) {
+        let name = self.cli.name();
         let Some(g) = self.generations.get(&generation) else {
             return;
         };
@@ -778,7 +761,7 @@ impl Actor {
             if let Ok(Err(e)) = tokio::time::timeout(BARRIER_TIMEOUT, peer.barrier(&life)).await
                 && result.is_ok()
             {
-                log.note(Dir::Note, &format!("agy: barrier: {e}"));
+                log.note(Dir::Note, &format!("{name}: barrier: {e}"));
             }
             let prompted = match result {
                 Ok(r) => Prompted::Answered(r),
@@ -804,6 +787,7 @@ impl Actor {
     }
 
     pub(crate) fn prompt_done(&mut self, turn: u64, prompted: Prompted) {
+        let name = self.cli.name();
         let Some(t) = self.turn.as_mut().filter(|t| t.id == turn) else {
             return;
         };
@@ -838,16 +822,15 @@ impl Actor {
         };
         t.usage = add_usage(&t.usage, &result.usage());
         if let Some(kind) = stop_failure(&result.stop_reason, stop) {
-            let mut f = Failure::new(kind, format!("agy stopped: {}", result.stop_reason));
+            let mut f = Failure::new(kind, format!("{name} stopped: {}", result.stop_reason));
             f.usage = t.usage;
             return self.end_turn(EventBody::TurnFailed(f));
         }
         let final_text = t.text.trim().to_owned();
-        if t.tools.is_empty() && account_unverified(&final_text) {
-            let mut f = Failure::new(
-                FailureKind::Auth,
-                "agy: the Google account needs verification; run `agy` once and finish the check in the browser".to_owned(),
-            );
+        if t.tools.is_empty()
+            && let Some(problem) = self.cli.account_problem(&final_text)
+        {
+            let mut f = Failure::new(FailureKind::Auth, problem);
             f.usage = t.usage;
             return self.end_turn(EventBody::TurnFailed(f));
         }
@@ -906,12 +889,13 @@ impl Actor {
         };
         t.stop.get_or_insert(FailureKind::Interrupted);
         t.waiters.push(reply);
-        self.begin_interrupt(self.options.interrupt_wait);
+        self.begin_interrupt(self.cli.interrupt_wait());
     }
 
     /// Sends `session/cancel`, answers pending approvals "cancelled" and waits `wait` for
     /// the prompt to return; then the process is killed and the next turn reloads.
     fn begin_interrupt(&mut self, wait: Duration) {
+        let name = self.cli.name();
         let Some(t) = self.turn.as_mut() else { return };
         if t.interrupting {
             return;
@@ -927,7 +911,7 @@ impl Actor {
                     .await
                     && !matches!(e, linerpc::Error::Closed { .. })
                 {
-                    log.note(Dir::Note, &format!("agy: cancel: {e}"));
+                    log.note(Dir::Note, &format!("{name}: cancel: {e}"));
                 }
             }));
         }
@@ -935,11 +919,12 @@ impl Actor {
     }
 
     async fn shutdown(&mut self) -> Result<(), Error> {
+        let name = self.cli.name();
         if self.closed {
             return Ok(());
         }
         self.closed = true;
-        let close_wait = self.options.close_wait;
+        let close_wait = self.cli.close_wait();
         let mut result = Ok(());
         if let Some(t) = self.turn.as_mut() {
             t.stop.get_or_insert(FailureKind::Interrupted);
@@ -970,7 +955,7 @@ impl Actor {
                 })
                 .await
             {
-                result = result.and(Err(start_error("notifications did not drain")));
+                result = result.and(Err(start_error(name, "notifications did not drain")));
             }
         }
         self.end_turn(EventBody::TurnFailed(Failure::new(
@@ -992,7 +977,7 @@ impl Actor {
         }
         self.life.cancel();
         if let Some(e) = self.log.error() {
-            result = result.and(Err(start_error(format!("raw log: {e}"))));
+            result = result.and(Err(start_error(name, format!("raw log: {e}"))));
         }
         result
     }
@@ -1004,12 +989,13 @@ impl Actor {
     }
 
     pub(crate) fn on_update(&mut self, generation: u64, raw: &Value) {
+        let name = self.cli.name();
         let p: UpdateParams = match serde_json::from_value(raw.clone()) {
             Ok(p) => p,
             Err(e) => {
                 return self
                     .log
-                    .note(Dir::Note, &format!("agy: undecodable update: {e}"));
+                    .note(Dir::Note, &format!("{name}: undecodable update: {e}"));
             }
         };
         if !p.session_id.is_empty() && p.session_id != self.session.id {
@@ -1182,7 +1168,7 @@ fn answer(p: &PermissionParams, d: &Decision, log: &RawLog) -> Value {
     }
     log.note(
         Dir::Note,
-        &format!("agy: no {kind} option; cancelling the request"),
+        &format!("no {kind} option; cancelling the request"),
     );
     cancelled()
 }

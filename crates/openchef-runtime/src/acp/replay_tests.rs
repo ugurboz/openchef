@@ -17,9 +17,10 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use super::Cli;
 use super::protocol::{PromptResult, SessionResult};
 use super::session::{Actor, Prompted};
-use super::{AgyOptions, NAME};
+use crate::agy::{AgyOptions, NAME};
 use crate::rawlog::{Dir, RawLog, read_file};
 use crate::{
     ApprovalRequest, Approver, ApproverError, BoxFuture, Decision, Event, EventBody, FailureKind,
@@ -113,7 +114,7 @@ async fn replay(mode: PermissionMode, files: &[&str]) -> Replayed {
         id: String::new(),
     };
     let mut actor = Actor::new(
-        Arc::new(AgyOptions::default()),
+        Arc::new(Cli::Agy(AgyOptions::default())),
         spec,
         RawLog::discard(),
         session,
