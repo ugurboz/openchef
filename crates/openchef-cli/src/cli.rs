@@ -122,7 +122,7 @@ pub(crate) enum Command {
     Quota(QuotaArgs),
     /// The projects OpenChef knows, or the ones a text names.
     ///
-    /// Without TEXT, lists the folders tasks ran in, most recent first. With TEXT, shows
+    /// Without TEXT, lists the folders tasks ran in or you talked to Chef about, most recent first. With TEXT, shows
     /// the projects it names, from that memory and from the project folders on disk
     /// ([workspace] roots in config.toml), best first.
     Projects(ProjectsArgs),
