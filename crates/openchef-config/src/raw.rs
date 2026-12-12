@@ -198,6 +198,8 @@ struct RawPool {
     daily_budget_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     monthly_budget_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    use_while_away: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -311,6 +313,7 @@ const POOL: Schema = Schema::Keys(&[
     ("api_key_env", Schema::Leaf),
     ("daily_budget_usd", Schema::Leaf),
     ("monthly_budget_usd", Schema::Leaf),
+    ("use_while_away", Schema::Leaf),
 ]);
 const AGENT: Schema = Schema::Keys(&[
     ("runtime", Schema::Leaf),
@@ -575,7 +578,9 @@ fn validate_pools(raw: &BTreeMap<String, RawPool>, p: &mut Problems) -> BTreeMap
         };
         let is_api = billing == Some(Billing::Api);
         let api_key_env = rp.api_key_env.clone().filter(|s| !s.is_empty());
-        match (is_api, &api_key_env) {
+        // OpenCode keeps its providers' keys itself (D-090).
+        let own_keys = provider == Some(Provider::OpenCode);
+        match (is_api && !own_keys, &api_key_env) {
             (true, None) => p.add(format!(
                 "{key}.api_key_env: required for api billing (subscription keys are never used implicitly)"
             )),
@@ -589,6 +594,18 @@ fn validate_pools(raw: &BTreeMap<String, RawPool>, p: &mut Problems) -> BTreeMap
         }
         if !is_api && (daily > 0.0 || monthly > 0.0) {
             p.add(format!("{key}: USD budgets apply to billing = \"api\" pools; subscriptions have quota windows"));
+        }
+        // D-093: a pay-per-use pool always has a ceiling.
+        if is_api && daily <= 0.0 && monthly <= 0.0 {
+            p.add(format!(
+                "{key}: an api pool needs daily_budget_usd or monthly_budget_usd (D-093)"
+            ));
+        }
+        let use_while_away = rp.use_while_away.unwrap_or(false);
+        if use_while_away && !is_api {
+            p.add(format!(
+                "{key}.use_while_away: only for billing = \"api\" pools"
+            ));
         }
         if let (
             Some(provider),
@@ -607,6 +624,7 @@ fn validate_pools(raw: &BTreeMap<String, RawPool>, p: &mut Problems) -> BTreeMap
                 api_key_env,
                 daily_budget_usd: Some(daily).filter(|d| *d > 0.0),
                 monthly_budget_usd: Some(monthly).filter(|m| *m > 0.0),
+                use_while_away,
             };
             let _previous = out.insert(name.clone(), pool);
         }
@@ -1034,24 +1052,26 @@ fn encode_debate(debate: &Debate) -> RawDebate {
     raw
 }
 
+fn raw_pool(pool: &Pool) -> RawPool {
+    RawPool {
+        provider: pool.provider.to_string(),
+        billing: pool.billing.to_string(),
+        plan_tier: pool.plan_tier.map(|t| t.to_string()),
+        max_concurrent: Some(i64::from(pool.max_concurrent)),
+        effort_profile: Some(pool.effort_profile.to_string()),
+        api_key_env: pool.api_key_env.clone(),
+        daily_budget_usd: pool.daily_budget_usd,
+        monthly_budget_usd: pool.monthly_budget_usd,
+        use_while_away: Some(pool.use_while_away).filter(|b| *b),
+    }
+}
+
 pub(crate) fn encode(config: &Config) -> Result<String, Error> {
     let raw = RawConfig {
         pools: config
             .pools
             .iter()
-            .map(|(name, pool)| {
-                let raw = RawPool {
-                    provider: pool.provider.to_string(),
-                    billing: pool.billing.to_string(),
-                    plan_tier: pool.plan_tier.map(|t| t.to_string()),
-                    max_concurrent: Some(i64::from(pool.max_concurrent)),
-                    effort_profile: Some(pool.effort_profile.to_string()),
-                    api_key_env: pool.api_key_env.clone(),
-                    daily_budget_usd: pool.daily_budget_usd,
-                    monthly_budget_usd: pool.monthly_budget_usd,
-                };
-                (name.clone(), raw)
-            })
+            .map(|(name, pool)| (name.clone(), raw_pool(pool)))
             .collect(),
         agents: config
             .agents

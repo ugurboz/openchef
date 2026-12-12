@@ -108,10 +108,15 @@ pub fn choose(
 }
 
 fn filter<'a>(cands: &'a [Candidate], tiers: &[Tier]) -> Vec<&'a Candidate> {
-    cands
+    let mut eligible: Vec<&Candidate> = cands
         .iter()
         .filter(|c| !c.excluded && c.health != Health::Exhausted && tiers.contains(&c.tier))
-        .collect()
+        .collect();
+    // D-093: pay-per-use pools are a fallback, used only when nothing else can work.
+    if eligible.iter().any(|c| !c.api) {
+        eligible.retain(|c| !c.api);
+    }
+    eligible
 }
 
 /// Smooth weighted round-robin: deterministic, and exact shares over time. Agents
@@ -343,5 +348,33 @@ mod tests {
         );
         c[2].api = true;
         assert_eq!(pick(&c), "gpt", "API pools rank below subscriptions");
+        // D-093: a fallback only; it works when nothing else can, whatever the strategy.
+        c[2].headroom = 1.0;
+        let all_but = |api: &str| {
+            let mut c = c.clone();
+            for x in &mut c {
+                x.excluded = x.agent != api;
+            }
+            c
+        };
+        for strategy in [Strategy::Ordered, Strategy::Weighted, Strategy::Auto] {
+            let req = Request {
+                strategy,
+                importance: Importance::Normal,
+            };
+            let mut counters = Counters::default();
+            assert_ne!(
+                choose(req, &c, &mut counters).unwrap().agent,
+                "gemini",
+                "{strategy:?}"
+            );
+            assert_eq!(
+                choose(req, &all_but("gemini"), &mut counters)
+                    .unwrap()
+                    .agent,
+                "gemini",
+                "{strategy:?}: the API pool when it is all there is"
+            );
+        }
     }
 }
