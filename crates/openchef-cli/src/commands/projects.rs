@@ -26,7 +26,7 @@ pub(crate) fn run(out: &mut dyn Write, paths: &Paths, args: &ProjectsArgs) -> an
         let found = found.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
         let text = if found.projects.is_empty() {
             if args.text.is_empty() {
-                "no projects yet: OpenChef remembers the folders tasks run in\n".to_owned()
+                "no projects yet: OpenChef remembers the folders you work in with Chef\n".to_owned()
             } else {
                 "no project matches\n".to_owned()
             }

@@ -28,7 +28,7 @@ pub struct TaskFilter {
 /// A folder tasks ran in: OpenChef's memory of the user's projects (D-053).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRow {
-    /// The folder (a task's `repo_root`).
+    /// The folder (a task's `repo_root`, or a conversation's folder).
     pub path: std::path::PathBuf,
     /// How many tasks ran there.
     pub tasks: u32,
@@ -283,7 +283,9 @@ impl Store {
         .await
     }
 
-    /// The folders tasks ran in, most recently used first, at most `limit`.
+    /// The folders tasks ran in or the user talked to Chef about (#458: Chef does small
+    /// work itself, D-089), most recently used first, at most `limit`. Times share one
+    /// fixed-width format, so the newest is the largest text.
     ///
     /// # Errors
     ///
@@ -291,8 +293,14 @@ impl Store {
     pub async fn folders(&self, limit: u32) -> Result<Vec<FolderRow>, Error> {
         self.read(move |c| {
             let mut stmt = c.prepare(
-                "SELECT repo_root, COUNT(*), MAX(created_at) FROM tasks \
-                 GROUP BY repo_root ORDER BY MAX(created_at) DESC, repo_root LIMIT ?1",
+                "SELECT path, SUM(n), MAX(last) FROM ( \
+                   SELECT repo_root AS path, COUNT(*) AS n, MAX(created_at) AS last \
+                   FROM tasks GROUP BY repo_root \
+                   UNION ALL \
+                   SELECT c.folder, 0, MAX(m.at) FROM conversations c \
+                   JOIN messages m ON m.conversation_id = c.id AND m.role = 'user' \
+                   GROUP BY c.folder \
+                 ) GROUP BY path ORDER BY MAX(last) DESC, path LIMIT ?1",
             )?;
             let rows = stmt.query_map([limit], |r| {
                 Ok((
@@ -306,7 +314,7 @@ impl Store {
                 Ok(FolderRow {
                     path: path.into(),
                     tasks,
-                    last_used: parse_time("tasks.created_at", &last)?,
+                    last_used: parse_time("folders.last_used", &last)?,
                 })
             })
             .collect()

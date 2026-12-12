@@ -15,7 +15,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -25,8 +25,8 @@ use openchef_core::{
     TaskStatus, TurnKind, TurnStatus,
 };
 use openchef_store::{
-    ApprovalFilter, Error, NewApproval, NewAttempt, NewSession, OpenOptions, StepChange, Store,
-    TaskChange, TaskFilter,
+    ApprovalFilter, Error, NewApproval, NewAttempt, NewSession, OpenOptions, Role, StepChange,
+    Store, TaskChange, TaskFilter,
 };
 use time::OffsetDateTime;
 use time::macros::datetime;
@@ -216,6 +216,32 @@ async fn folders_are_remembered_by_last_use() {
     );
     assert!(got[0].last_used > got[1].last_used);
     assert_eq!(db.folders(1).await.unwrap().len(), 1, "the limit holds");
+}
+
+/// #458: a folder the user only talked to Chef about is remembered, with no tasks; a
+/// conversation with no user message is not.
+#[tokio::test]
+async fn folders_include_conversations_the_user_spoke_in() {
+    let db = open_domain().await;
+    let (mut task, steps) = new_run_task();
+    task.repo_root = PathBuf::from("/a");
+    db.create_task(task, steps).await.unwrap();
+    let talked = db.create_conversation(Path::new("/c"), "t").await.unwrap();
+    db.add_message(talked.id, Role::User, "fix the readme", Vec::new())
+        .await
+        .unwrap();
+    let silent = db.create_conversation(Path::new("/s"), "t").await.unwrap();
+    db.add_message(silent.id, Role::Chef, "hello", Vec::new())
+        .await
+        .unwrap();
+    let seen: Vec<(PathBuf, u32)> = db
+        .folders(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.path, f.tasks))
+        .collect();
+    assert_eq!(seen, [(PathBuf::from("/c"), 0), (PathBuf::from("/a"), 1)]);
 }
 
 /// A named change that makes a valid new task invalid.
