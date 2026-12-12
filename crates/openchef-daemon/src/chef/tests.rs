@@ -457,9 +457,7 @@ async fn chef_follows_the_project_and_is_briefed_once_per_session() {
             permissions: None,
         })
         .await;
-    // The move arrives before the next trigger.
-    r.chef.status().await;
-    r.publish(EventKind::StepStarted, None);
+    // The move itself starts the fourth turn (#459).
     r.until("fourth turn", |s| s.turns == 4).await;
     let dirs: Vec<Option<std::path::PathBuf>> = ["/p/a", "/p/b", "/p/c"]
         .iter()
