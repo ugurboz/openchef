@@ -1142,6 +1142,7 @@ async fn task_status_shows_what_the_agent_said() {
         service: Arc::new(std::sync::OnceLock::from(s.clone())),
         notify: None,
         agents: vec!["opus".into()],
+        catalog: None,
         chat: None,
         config_file: None,
         away: None,
@@ -1263,6 +1264,7 @@ impl Desk {
             service: Arc::new(std::sync::OnceLock::from(s.clone())),
             notify: None,
             agents: vec!["opus".into(), "gpt".into()],
+            catalog: None,
             chat: Some(crate::chat::Chat::new(s.clone())),
             config_file: None,
             away: None,
@@ -2994,4 +2996,51 @@ fn the_role_is_a_full_agent_that_delegates_large_work() {
     ] {
         assert!(!role.contains(gone), "the role still says {gone:?}");
     }
+}
+
+/// D-092: Chef picks a current model of a configured CLI; the task runs on that CLI's
+/// agent with it. An older model, or one no CLI here lists, is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_picks_a_current_model_for_a_task() {
+    use openchef_config::Runtime;
+    use serde_json::json;
+    let mut d = Desk::open().await;
+    let cfg = openchef_config::default_config(
+        &[Runtime::Claude, Runtime::Codex],
+        &std::collections::BTreeMap::new(),
+    );
+    d.hands.catalog = Some(Arc::new(crate::catalog::Catalog::new(
+        &cfg,
+        Arc::new(|r: Runtime| match r {
+            Runtime::Codex => Ok(vec!["gpt-6-luna".into()]),
+            Runtime::Claude | Runtime::Agy | Runtime::OpenCode | Runtime::Cursor => {
+                Ok(vec!["opus".into(), "sonnet".into(), "haiku".into()])
+            }
+        }),
+    )));
+    let listed = d.hands.act("list_models", json!({})).await;
+    assert!(
+        listed.text.contains("codex (agents gpt): gpt-6-luna"),
+        "{listed:?}"
+    );
+    let dir = d.dir.path().join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (conv, _) = send_choosing(
+        &d,
+        json!({"dir": dir.display().to_string(), "text": "fix it"}),
+    )
+    .await;
+    let start = |model: &str| {
+        json!({"conversation": conv, "prompt": "fix it", "kind": "run", "model": model,
+               "reason": "hard bug"})
+    };
+    let started = d.hands.act("start_task", start("gpt-6-luna")).await;
+    assert!(!started.refused, "{started:?}");
+    let t = d.s.get(&started_id(&started.text)).await.unwrap().task;
+    assert_eq!(
+        (t.agent_pin.as_deref(), t.model_pin.as_deref()),
+        (Some("gpt"), Some("codex:gpt-6-luna"))
+    );
+    let old = d.hands.act("start_task", start("gpt-5.6-luna")).await;
+    assert!(old.refused && old.text.contains("list_models"), "{old:?}");
 }

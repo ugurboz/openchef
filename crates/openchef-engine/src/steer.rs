@@ -23,6 +23,9 @@ pub enum Order {
         agent: String,
         /// Why.
         reason: String,
+        /// The model Chef chose for it (D-092), as `runtime:model`; the service keeps
+        /// it only where the user pinned no model, and passes on the model alone.
+        model: Option<String>,
     },
 }
 

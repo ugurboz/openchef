@@ -212,6 +212,7 @@ pub(crate) mod tests {
             conversation: None,
             verify: None,
             agent_pin: None,
+            model_pin: None,
             unattended: false,
             workspace: openchef_core::Workspace::Git,
             permissions,

@@ -108,6 +108,7 @@ impl Service {
             },
             importance,
             agent_pin: req.agent.filter(|a| !a.is_empty()),
+            model_pin: req.model.filter(|m| !m.is_empty()),
             unattended: req.unattended,
             permissions,
             branch: None,
