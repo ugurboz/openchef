@@ -481,27 +481,61 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
 /// running (§3), but only on the first dial. A redial after the daemon went away does
 /// not start it again, so `openchef daemon stop` is not undone by an open TUI; the TUI
 /// keeps redialing and reconnects once the daemon is started. Errors are the
-/// user-facing text.
+/// user-facing text; a start that failed stays the reason while the daemon is not
+/// running (#483), so "not running" does not hide why.
 pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
     let (start, paths) = (deps.start_daemon.clone(), paths.clone());
     let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let failed: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::default();
     std::sync::Arc::new(move || {
-        let (start, paths) = (start.clone(), paths.clone());
+        let (start, paths, failed) = (start.clone(), paths.clone(), failed.clone());
         let first = first.swap(false, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
             match Client::dial(&paths.socket, CLIENT_NAME).await {
                 Err(openchef_api::Error::NotRunning) if first => {}
+                Err(openchef_api::Error::NotRunning) => {
+                    let why = failed.lock().ok().and_then(|f| f.clone());
+                    return Err(why.unwrap_or_else(|| friendly(&openchef_api::Error::NotRunning)));
+                }
                 other => return other.map_err(|e| friendly(&e)),
             }
-            match start {
-                Some(start) => start(&paths).map_err(|e| format!("{e:#}"))?,
-                None => drop(launch(&paths).await.map_err(|e| format!("{e:#}"))?),
+            let started = match start {
+                Some(start) => start(&paths),
+                None => launch(&paths).await.map(drop),
+            };
+            if let Err(e) = started {
+                let why = format!("{}{}", openchef_tui::NOT_STARTED, not_started(&paths, &e));
+                if let Ok(mut f) = failed.lock() {
+                    *f = Some(why.clone());
+                }
+                return Err(why);
             }
             Client::dial(&paths.socket, CLIENT_NAME)
                 .await
                 .map_err(|e| friendly(&e))
         })
     })
+}
+
+/// Why the daemon did not start, in a line the TUI can show: the configuration's
+/// problems when it does not load (what `openchef doctor` lists), else the start error.
+fn not_started(paths: &Paths, e: &anyhow::Error) -> String {
+    match openchef_config::Config::load(&paths.config) {
+        Err(openchef_config::Error::Invalid { problems, .. }) => {
+            format!("config.toml is invalid: {}", problems.join(" · "))
+        }
+        Err(
+            bad @ (openchef_config::Error::Read { .. }
+            | openchef_config::Error::Write { .. }
+            | openchef_config::Error::Syntax { .. }),
+        ) => bad.to_string(),
+        Err(
+            openchef_config::Error::NotFound { .. }
+            | openchef_config::Error::Encode(_)
+            | openchef_config::Error::NoHome,
+        )
+        | Ok(_) => format!("{e:#}"),
+    }
 }
 
 #[cfg(test)]
@@ -534,5 +568,36 @@ mod tests {
         let again = connect().await.err().unwrap_or_default();
         assert_eq!(starts.load(Ordering::SeqCst), 1, "not started on a redial");
         assert!(again.contains("not running"), "{again}");
+    }
+
+    /// #483: a start that failed over an invalid `config.toml` says which problem, and
+    /// stays the reason on every redial instead of "not running".
+    #[tokio::test]
+    async fn a_failed_start_stays_the_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::in_home(home.path()).unwrap();
+        std::fs::write(
+            &paths.config,
+            "[pools.paid]\nprovider = \"anthropic\"\nbilling = \"api\"\n\
+             api_key_env = \"ANTHROPIC_API_KEY\"\n",
+        )
+        .unwrap();
+        let mut deps = Deps::system();
+        deps.start_daemon = Some(Arc::new(|_: &Paths| {
+            Err(anyhow::anyhow!(
+                "daemon: exited during start (exit status: 1)"
+            ))
+        }));
+        let connect = tui_connect(&deps, &paths);
+        let first = connect().await.err().unwrap_or_default();
+        let why = first
+            .strip_prefix(openchef_tui::NOT_STARTED)
+            .unwrap_or_else(|| panic!("{first}"));
+        assert!(
+            why.starts_with("config.toml is invalid: pools.paid: an api pool needs"),
+            "{why}"
+        );
+        let again = connect().await.err().unwrap_or_default();
+        assert_eq!(again, first, "the reason stays on a redial");
     }
 }
