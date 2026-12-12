@@ -171,6 +171,8 @@ pub enum AgentCli {
     Agy,
     /// OpenCode.
     OpenCode,
+    /// Cursor's CLI.
+    Cursor,
 }
 
 /// What a sandboxed agent CLI may write of its own state (S1 §4).
@@ -332,6 +334,31 @@ const OPENCODE_STATE: &[&str] = &[
     ".cache/opencode",
 ];
 
+/// What runs as code, or decides what does, in every later Cursor session: its
+/// settings, folder trust, policies, hooks, bundled skills and its own install. Cursor's
+/// own sandbox write-denies the same files (`~/.grok/docs/user-guide/18-sandbox.md`).
+const CURSOR_PROTECTED: &[&str] = &[
+    ".grok/config.toml",
+    ".grok/trusted_folders.toml",
+    ".grok/managed_config.toml",
+    ".grok/requirements.toml",
+    ".grok/sandbox.toml",
+    ".grok/hooks",
+    ".grok/hooks-paths",
+    ".grok/bundled",
+    ".grok/bundles",
+    ".grok/managed-skills",
+    ".grok/skills",
+    ".grok/agents",
+    ".grok/plugins",
+    ".grok/marketplace-cache",
+    ".grok/bin",
+    ".grok/downloads",
+    ".grok/runtime",
+];
+
+const CURSOR_DIRS: &[&str] = &[".grok/sessions", ".grok/logs"];
+
 const AGY_DIRS: &[&str] = &[
     ".gemini/antigravity-cli/brain",
     ".gemini/antigravity-cli/conversations",
@@ -390,6 +417,11 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
             protected: under(home, AGY_PROTECTED),
             dirs: under(home, AGY_DIRS),
         },
+        AgentCli::Cursor => AgentState {
+            writable: vec![home.join(".grok")],
+            protected: under(home, CURSOR_PROTECTED),
+            dirs: under(home, CURSOR_DIRS),
+        },
         AgentCli::OpenCode => AgentState {
             writable: under(home, OPENCODE_STATE),
             protected: Vec::new(),
@@ -411,7 +443,11 @@ pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
             ),
             ("HOME".to_owned(), home.to_string_lossy().into_owned()),
         ],
-        AgentCli::Claude | AgentCli::Codex | AgentCli::Agy | AgentCli::OpenCode => Vec::new(),
+        AgentCli::Claude
+        | AgentCli::Codex
+        | AgentCli::Agy
+        | AgentCli::OpenCode
+        | AgentCli::Cursor => Vec::new(),
     }
 }
 

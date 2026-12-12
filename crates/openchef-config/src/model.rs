@@ -22,6 +22,8 @@ openchef_core::string_enum! {
         Google => "google",
         /// OpenCode's own models (OpenCode Zen), free or paid.
         OpenCode => "opencode",
+        /// Cursor.
+        Cursor => "cursor",
     }
 }
 
@@ -99,6 +101,22 @@ openchef_core::string_enum! {
         Agy => "agy",
         /// OpenCode.
         OpenCode => "opencode",
+        /// Cursor's CLI (`cursor-agent`).
+        Cursor => "cursor",
+    }
+}
+
+impl Runtime {
+    /// The executable `doctor` and `init` look for.
+    #[must_use]
+    pub const fn binary(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+            Self::OpenCode => "opencode",
+            Self::Cursor => "cursor-agent",
+        }
     }
 }
 

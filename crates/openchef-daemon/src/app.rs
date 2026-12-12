@@ -15,6 +15,7 @@ use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Runtimes, SpecF
 use openchef_runtime::agy::{AgyOptions, AgyRuntime};
 use openchef_runtime::claude::{ClaudeOptions, ClaudeRuntime};
 use openchef_runtime::codex::{CodexOptions, CodexRuntime};
+use openchef_runtime::cursor::{CursorOptions, CursorRuntime};
 use openchef_runtime::opencode::{OpenCodeOptions, OpenCodeRuntime};
 use openchef_runtime::{McpServer, SessionSpec};
 use openchef_store::Store;
@@ -241,11 +242,16 @@ fn runtimes(version: &str) -> Runtimes {
         client_version: version.to_owned(),
         ..OpenCodeOptions::default()
     });
+    let cursor = CursorRuntime::new(CursorOptions {
+        client_version: version.to_owned(),
+        ..CursorOptions::default()
+    });
     let mut runtimes: Runtimes = HashMap::new();
     runtimes.insert("claude".into(), Arc::new(claude) as Arc<dyn DynRuntime>);
     runtimes.insert("codex".into(), Arc::new(codex) as Arc<dyn DynRuntime>);
     runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
     runtimes.insert("opencode".into(), Arc::new(opencode) as Arc<dyn DynRuntime>);
+    runtimes.insert("cursor".into(), Arc::new(cursor) as Arc<dyn DynRuntime>);
     runtimes
 }
 

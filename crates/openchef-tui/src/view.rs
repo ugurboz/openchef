@@ -61,6 +61,7 @@ pub(crate) fn runtime_mark(runtime: &str) -> (&'static str, Style) {
         "codex" => ("◆", Style::new().fg(Color::Indexed(110))),
         "agy" => ("●", Style::new().fg(Color::Indexed(108))),
         "opencode" => ("▲", Style::new().fg(Color::Indexed(180))),
+        "cursor" => ("◇", Style::new().fg(Color::Indexed(146))),
         _ => ("•", dim()),
     }
 }

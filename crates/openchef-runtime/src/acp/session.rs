@@ -598,9 +598,11 @@ impl Actor {
                 opts = got;
             }
         }
-        let got = set("mode", self.cli.work_mode().to_owned()).await?;
-        if !got.is_empty() {
-            opts = got;
+        if let Some(mode) = self.cli.work_mode() {
+            let got = set("mode", mode.to_owned()).await?;
+            if !got.is_empty() {
+                opts = got;
+            }
         }
         self.model = find_option(&opts, "model")
             .map(|m| m.current_value.clone())
@@ -1110,7 +1112,7 @@ impl Actor {
                 // A tool call is reported once; agent text before it is not the answer.
                 if !u.tool_call_id.is_empty() && t.tools.insert(u.tool_call_id.clone()) {
                     t.text.clear();
-                    let name = tool_name(&u.name, &u.tool_kind, &u.raw_input, ask_user.as_deref());
+                    let name = tool_name(u.tool(), &u.tool_kind, &u.raw_input, ask_user.as_deref());
                     let signature = signature(&name, &u.raw_input);
                     t.tx.emit(EventBody::ToolCall(ToolCall {
                         id: u.tool_call_id.clone(),

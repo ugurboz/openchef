@@ -40,7 +40,7 @@ pub(crate) enum Command {
     },
     /// Check installed agent CLIs, logins and configuration.
     ///
-    /// Reports which agent CLIs (claude, codex, agy, opencode) are installed, their versions and
+    /// Reports which agent CLIs (claude, codex, agy, opencode, cursor-agent) are installed, their versions and
     /// login state, and whether the configuration is valid. Exits non-zero when no
     /// agent CLI is usable or the configuration is invalid.
     Doctor {

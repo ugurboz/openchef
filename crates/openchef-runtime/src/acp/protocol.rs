@@ -185,6 +185,9 @@ pub(crate) struct Update {
     pub(crate) raw_input: Value,
     #[serde(default, rename = "rawOutput")]
     pub(crate) raw_output: Value,
+    /// Cursor names its tool here (`x.ai/tool.name`), not in `name`.
+    #[serde(default, rename = "_meta")]
+    pub(crate) meta: Value,
     #[serde(default)]
     pub(crate) locations: Option<Vec<Location>>,
 }
@@ -198,6 +201,15 @@ pub(crate) struct UpdateParams {
 }
 
 impl Update {
+    /// The CLI's own name of the tool: `name`, or Cursor's `_meta["x.ai/tool"].name`.
+    pub(crate) fn tool(&self) -> &str {
+        if self.name.is_empty() {
+            self.meta["x.ai/tool"]["name"].as_str().unwrap_or("")
+        } else {
+            &self.name
+        }
+    }
+
     /// The text of an `agent_message_chunk`.
     pub(crate) fn chunk_text(&self) -> &str {
         if self.content["type"] == "text" {
@@ -275,6 +287,14 @@ pub(crate) fn tool_name(name: &str, kind: &str, input: &Value, ask_user: Option<
     if let Some(n) = known_tool(name) {
         return n.to_owned();
     }
+    // Cursor: `use_tool` (and its request, `variant: "MCPTool"`) with `server__tool`.
+    if (name == "use_tool" || input["variant"] == "MCPTool")
+        && let Some((server, tool)) = input["tool_name"].as_str().and_then(|t| t.split_once("__"))
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("mcp__{server}__{tool}");
+    }
     if name == "call_mcp_tool"
         && let (Some(server), Some(tool)) =
             (input["ServerName"].as_str(), input["ToolName"].as_str())
@@ -346,7 +366,7 @@ impl PermissionParams {
         ask_user: Option<&str>,
     ) -> ApprovalRequest {
         let tc = &self.tool_call;
-        let tool = tool_name(&tc.name, &tc.tool_kind, &tc.raw_input, ask_user);
+        let tool = tool_name(tc.tool(), &tc.tool_kind, &tc.raw_input, ask_user);
         let input = &tc.raw_input;
         let field = |k: &str| input[k].as_str().unwrap_or("").to_owned();
         let mut description = field("toolSummary");
@@ -378,6 +398,7 @@ impl PermissionParams {
             field("TargetFile"),
             field("AbsolutePath"),
             field("path"),
+            field("file_path"),
         ]
         .into_iter()
         .chain(locations)
@@ -672,6 +693,39 @@ mod tests {
         let r = call.approval_request(session(), &Value::Null, Some("openchef"));
         assert!(
             r.kind == RequestKind::Tool && r.tool == "mcp__openchef__say" && r.command.is_none(),
+            "{r:?}"
+        );
+        // Cursor (grok 2.0.15): no `name`, the tool in `_meta`, the input under `variant`.
+        let cursor_mcp = parse(
+            json!({"toolCall": {"kind": "other", "title": "openchef__say",
+            "rawInput": {"variant": "MCPTool", "tool_name": "openchef__say", "tool_input": {"text": "hi"}},
+            "_meta": {"x.ai/tool": {"name": "use_tool", "kind": "use_tool"}}}}),
+        );
+        let r = cursor_mcp.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::Tool && r.tool == "mcp__openchef__say",
+            "{r:?}"
+        );
+        let cursor_bash = parse(
+            json!({"toolCall": {"kind": "execute", "title": "Execute `echo hi > out.txt`",
+            "rawInput": {"variant": "Bash", "command": "echo hi > out.txt", "is_background": false},
+            "_meta": {"x.ai/tool": {"name": "run_terminal_command", "kind": "execute"}}}}),
+        );
+        let r = cursor_bash.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::Command
+                && r.tool == "Bash"
+                && r.command.as_deref() == Some("echo hi > out.txt"),
+            "{r:?}"
+        );
+        let cursor_edit = parse(
+            json!({"toolCall": {"kind": "edit", "title": "Edit `/w/calc.py`",
+            "rawInput": {"file_path": "/w/calc.py"},
+            "_meta": {"x.ai/tool": {"name": "search_replace", "kind": "edit"}}}}),
+        );
+        let r = cursor_edit.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::FileChange && r.tool == "Edit" && r.paths == ["/w/calc.py"],
             "{r:?}"
         );
         let plain = parse(

@@ -162,7 +162,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         tool(
             "reassign",
             "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime.",
-            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string", "enum": ["claude", "codex", "agy", "opencode"] }, "reason": reason }),
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string", "enum": ["claude", "codex", "agy", "opencode", "cursor"] }, "reason": reason }),
             &["task", "attempt", "reason"],
         ),
         tool(

@@ -147,7 +147,7 @@ impl Detector {
     }
 
     fn inspect(&self, runtime: Runtime) -> RuntimeStatus {
-        let binary = runtime.as_str();
+        let binary = runtime.binary();
         let mut st = RuntimeStatus {
             runtime,
             binary,
@@ -181,6 +181,8 @@ impl Detector {
                 st.version = match runtime {
                     Runtime::Codex => text.split_whitespace().last(),
                     Runtime::Claude | Runtime::Agy => text.split_whitespace().next(),
+                    // "grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]"
+                    Runtime::Cursor => text.split_whitespace().nth(1),
                     // "opencode v2.5.1"
                     Runtime::OpenCode => text
                         .split_whitespace()
@@ -228,6 +230,10 @@ impl Detector {
                 Login::Unknown,
                 Some("agy has no login status command".to_owned()),
             ),
+            Runtime::Cursor => match self.runner.run(path, &["usage"], self.timeout) {
+                Err(e) => (Login::Unknown, Some(format!("cursor-agent usage: {e}"))),
+                Ok(out) => cursor_login(&out),
+            },
             // OpenCode's own free models need no login; the providers it is signed in
             // to are listed by `opencode auth list`.
             Runtime::OpenCode => match self.runner.run(path, &["auth", "list"], self.timeout) {
@@ -235,6 +241,18 @@ impl Detector {
                 Ok(out) => opencode_login(&out),
             },
         }
+    }
+}
+
+/// `cursor-agent usage` prints the account's plan ("Plan: Free") only when signed in.
+fn cursor_login(out: &CommandOutput) -> (Login, Option<String>) {
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text.lines().find_map(|l| l.trim().strip_prefix("Plan:")) {
+        Some(plan) if out.code == 0 => (Login::LoggedIn, Some(format!("{} plan", plan.trim()))),
+        Some(_) | None => (
+            Login::LoggedOut,
+            Some("run `cursor-agent login`".to_owned()),
+        ),
     }
 }
 

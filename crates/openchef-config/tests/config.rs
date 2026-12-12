@@ -121,7 +121,7 @@ billing  = "subscription"
 api_key_env = "X"
 
 [agents.a]
-runtime = "cursor"
+runtime = "windsurf"
 pool    = "missing"
 tier    = "ultra"
 effort  = "xhigh"
@@ -145,7 +145,7 @@ weights = { a = 1 }
         r#"pools.p.plan_tier: "gold""#,
         r#"pools.p.effort_profile: "turbo""#,
         "pools.q.api_key_env: only allowed",
-        r#"agents.a.runtime: "cursor""#,
+        r#"agents.a.runtime: "windsurf""#,
         r#"agents.a.tier: "ultra""#,
         r#"agents.a.effort: "xhigh""#,
         r#"agents.a.pool: unknown pool "missing""#,
@@ -669,7 +669,7 @@ fn models_pins_parse_validate_and_round_trip() {
         [
             "models.economy.codex.effort: \"huge\" is not one of low, medium, high, max",
             "models.economy.codex.model: no agent of codex has model \"opus\"",
-            "models.economy.gemini: not chef or a runtime (claude, codex, agy, opencode)",
+            "models.economy.gemini: not chef or a runtime (claude, codex, agy, opencode, cursor)",
         ]
     );
 }
