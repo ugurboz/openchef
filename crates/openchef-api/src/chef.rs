@@ -173,8 +173,8 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "edit_plan",
-            "Replace the plan of a task awaiting approval (JSON plan, same rules as the planner's).",
-            json!({ "task": { "type": "string" }, "plan": { "type": "string" }, "reason": reason }),
+            "Replace the plan of a task awaiting approval (same rules as the planner's). task_status shows the current plan; change what the note asks and keep the rest. verify replaces the task's own final check (\"\" drops it): give it when the note changes how the work is proven.",
+            json!({ "task": { "type": "string" }, "plan": openchef_engine::plan::schema(), "verify": { "type": "string" }, "reason": reason }),
             &["task", "plan", "reason"],
         ),
         tool(

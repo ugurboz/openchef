@@ -494,6 +494,21 @@ impl Store {
         .await
     }
 
+    /// Replaces a task's own verification command (#460: Chef edits it with the plan);
+    /// `None` or an empty command drops it. `false` for an unknown task.
+    pub async fn set_verify(&self, id: &TaskId, verify: Option<String>) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET verify = ?1, updated_at = ?2 WHERE id = ?3",
+                params![verify.as_deref().and_then(non_empty), now, id.as_str()],
+            )
+        })
+        .await
+    }
+
     /// A task's steps in order.
     pub async fn steps(&self, id: &TaskId) -> Result<Vec<Step>, Error> {
         let id = id.clone();

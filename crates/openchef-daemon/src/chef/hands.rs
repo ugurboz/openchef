@@ -37,7 +37,8 @@ pub(super) struct Args {
     pub(super) request: Option<i64>,
     pub(super) attempt: Option<i64>,
     pub(super) task: Option<String>,
-    pub(super) plan: Option<String>,
+    /// `edit_plan`: the plan, as an object (a JSON text is accepted too).
+    pub(super) plan: Option<serde_json::Value>,
     pub(super) agent: Option<String>,
     pub(super) runtime: Option<String>,
     pub(super) text: Option<String>,
@@ -947,18 +948,45 @@ pub(super) async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String,
         task_of(tool, a)?,
         text_of(tool, "reason", a.reason.as_deref())?,
     );
-    let text = a.plan.as_deref().ok_or("edit_plan needs a plan")?;
-    let plan = openchef_engine::plan::parse(None, text)
+    let given = a.plan.as_ref().ok_or("edit_plan needs a plan")?;
+    let plan = given
+        .as_str()
+        .map_or_else(
+            || openchef_engine::plan::parse(Some(given), ""),
+            |text| openchef_engine::plan::parse(None, text),
+        )
         .map_err(|problems| format!("the plan is not valid: {}", problems.join("; ")))?;
     let steps = s
         .edit_plan_by_chef(&id, &plan)
         .await
         .map_err(|e| e.to_string())?;
+    // #460: the task's own check follows the note, or it fails the finished work.
+    let verify = match a.verify.as_deref().map(str::trim) {
+        None => String::new(),
+        Some(v) => {
+            let v = Some(v.to_owned()).filter(|v| !v.is_empty());
+            let said = v
+                .as_deref()
+                .map_or_else(|| "dropped".to_owned(), |v| format!("now `{v}`"));
+            s.set_verify_by_chef(&id, v)
+                .await
+                .map_err(|e| e.to_string())?;
+            format!("; the task's verification is {said}")
+        }
+    };
     record(
-        s.chef_action(&id, me, tool, &format!("{} steps: {why}", steps.len()))
-            .await,
+        s.chef_action(
+            &id,
+            me,
+            tool,
+            &format!("{} steps{verify}: {why}", steps.len()),
+        )
+        .await,
     );
-    Ok(format!("task {id}: plan replaced, {} steps", steps.len()))
+    Ok(format!(
+        "task {id}: plan replaced, {} steps{verify}",
+        steps.len()
+    ))
 }
 
 /// `add_step` / `remove_step`: one step of a plan awaiting approval, through

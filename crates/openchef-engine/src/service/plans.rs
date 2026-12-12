@@ -76,6 +76,23 @@ impl Service {
         self.replan(id, p, "Chef").await
     }
 
+    /// Chef replaces the task's own verification command while its plan waits (#460),
+    /// so a user's note like "pytest is not installed" reaches the final check too;
+    /// `None` drops it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the task's plan does not wait for approval.
+    pub async fn set_verify_by_chef(
+        &self,
+        id: &TaskId,
+        verify: Option<String>,
+    ) -> Result<(), Error> {
+        let _t = self.inner.awaiting(id).await?;
+        let _changed = self.inner.store.set_verify(id, verify).await?;
+        Ok(())
+    }
+
     /// The branch a done task's work is in, when it was merged by anyone (#312), so
     /// Chef does not offer a merge the user made. `None` for a folder task, a task that
     /// is not done, or a branch not merged yet.
