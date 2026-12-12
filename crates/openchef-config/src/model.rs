@@ -354,6 +354,9 @@ pub struct Pool {
     pub daily_budget_usd: Option<f64>,
     /// Monthly USD budget (API pools only).
     pub monthly_budget_usd: Option<f64>,
+    /// An API pool works while the user is away too (D-093); off by default, so a
+    /// night away never runs up a bill nobody watched.
+    pub use_while_away: bool,
 }
 
 /// A named (runtime, model, pool) triple.

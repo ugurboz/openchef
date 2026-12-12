@@ -144,6 +144,8 @@ pub(crate) struct TurnState {
     refused: Option<String>,
     /// How often this turn went on after a refusal ended it.
     resumed_after_refusal: u32,
+    /// The session's cost (USD) when the turn started (D-093).
+    cost_base: f64,
     usage: Usage,
     schema: Option<Schema>,
     repaired: bool,
@@ -169,6 +171,9 @@ pub(crate) struct Actor {
     model: Option<String>,
     pub(crate) turn: Option<TurnState>,
     next_turn: u64,
+    /// The session's cost so far in USD, from `usage_update` (OpenCode); ACP reports
+    /// it for the whole session, so a turn's cost is the change over the turn.
+    cost: f64,
     life: CancellationToken,
     internal_tx: mpsc::UnboundedSender<Internal>,
     pub(crate) internal_rx: mpsc::UnboundedReceiver<Internal>,
@@ -379,6 +384,7 @@ impl Actor {
             model: None,
             turn: None,
             next_turn: 0,
+            cost: 0.0,
             life: CancellationToken::new(),
             internal_tx,
             internal_rx,
@@ -802,6 +808,7 @@ impl Actor {
             denials: 0,
             refused: None,
             resumed_after_refusal: 0,
+            cost_base: self.cost,
             usage: Usage::default(),
             schema,
             repaired: false,
@@ -897,6 +904,11 @@ impl Actor {
             }
         };
         t.usage = add_usage(&t.usage, &result.usage());
+        let spent = self.cost - t.cost_base;
+        if spent > 0.0 {
+            t.usage.cost_usd = Some(t.usage.cost_usd.unwrap_or(0.0) + spent);
+            t.cost_base = self.cost;
+        }
         // A CLI that ends the turn when a request is refused (OpenCode) never shows the
         // agent why: tell it, and let it go on, as a refusal does in Claude Code.
         if result.stop_reason == "cancelled"
@@ -1096,6 +1108,18 @@ impl Actor {
             return; // another session
         }
         let ask_user = self.ask_user_name().map(str::to_owned);
+        if p.update.kind == "usage_update"
+            && let Some(usd) = p.update.cost_usd()
+        {
+            // A new process (after a crash) counts from zero again.
+            if usd < self.cost
+                && let Some(t) = self.turn.as_mut()
+            {
+                t.cost_base = 0.0;
+            }
+            self.cost = usd;
+            return;
+        }
         let Some(t) = self.active(generation) else {
             return;
         }; // outside any turn

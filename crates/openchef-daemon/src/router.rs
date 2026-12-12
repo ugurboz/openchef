@@ -494,6 +494,14 @@ impl QuotaRouter {
         out
     }
 
+    /// Whether `pool` is paid per use and kept for when the user is at the desk (D-093).
+    fn paid_and_kept_home(&self, pool: &str) -> bool {
+        self.config()
+            .pools
+            .get(pool)
+            .is_some_and(|p| p.billing == openchef_config::Billing::Api && !p.use_while_away)
+    }
+
     /// Whether a model pin rules agent `a` out: its cell pins another model.
     fn pinned_away(&self, a: &Agent, models: &openchef_config::Models) -> bool {
         self.pin_of(a, models)
@@ -654,9 +662,19 @@ impl QuotaRouter {
             if task.agent_pin.is_none() && self.pinned_away(a, &models) {
                 continue;
             }
-            let (c, r) = self.candidate(a, &view, now, exclude, false);
-            cands.push(c);
+            let (mut c, r) = self.candidate(a, &view, now, exclude, false);
             refused.extend(r);
+            if task.unattended && !c.excluded && self.paid_and_kept_home(&a.pool) {
+                c.excluded = true;
+                refused.push(Refusal {
+                    reason: format!(
+                        "{}: pool {} is paid per use and not used while you are away (use_while_away)",
+                        a.name, a.pool
+                    ),
+                    reset: None,
+                });
+            }
+            cands.push(c);
         }
         let pick = if let Some(pin) = &task.agent_pin {
             // A pin disables selection (§7.3), not admission.
@@ -904,6 +922,7 @@ mod tests {
             api_key_env: None,
             daily_budget_usd: None,
             monthly_budget_usd: None,
+            use_while_away: false,
         }
     }
 
@@ -1013,6 +1032,45 @@ mod tests {
             r.route_runtime(&pinned, &step, "claude").unwrap().name,
             "opus"
         );
+    }
+
+    /// D-093: a paid pool is a fallback, and while the user is away it is not used
+    /// unless `use_while_away` says so.
+    #[test]
+    fn a_paid_pool_is_a_fallback_and_kept_home_while_away() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools.insert(
+            "paid".into(),
+            Pool {
+                billing: Billing::Api,
+                api_key_env: Some("KEY".into()),
+                daily_budget_usd: Some(5.0),
+                ..pool(Provider::OpenAi, PlanTier::Api)
+            },
+        );
+        cfg.agents
+            .insert("metered".into(), agent(Runtime::Codex, "paid"));
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let (mut task, step) = work(Importance::Normal, None);
+        assert_ne!(r.route(&task, &step, &[]).unwrap().name, "metered");
+        let others = ["claude-max".to_owned(), "chatgpt".to_owned()];
+        assert_eq!(
+            r.route(&task, &step, &others).unwrap().name,
+            "metered",
+            "the paid pool when nothing else can work"
+        );
+        task.unattended = true;
+        let away = r.route(&task, &step, &others).unwrap_err();
+        assert!(
+            away.reason.contains("not used while you are away"),
+            "{away}"
+        );
+        cfg.pools.get_mut("paid").unwrap().use_while_away = true;
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        assert_eq!(r.route(&task, &step, &others).unwrap().name, "metered");
     }
 
     const H4: Duration = Duration::from_hours(4);

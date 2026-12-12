@@ -1433,6 +1433,7 @@ mod tests {
             api_key_env: None,
             daily_budget_usd: Some(5.0),
             monthly_budget_usd: None,
+            use_while_away: false,
         };
         let mut cfg = Config {
             pools: BTreeMap::from([

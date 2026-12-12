@@ -2323,3 +2323,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the quota source for a later probe.
 - **Measured (macOS):** Chef answered in 15 s with no request; a worker task ran in
   OpenChef's sandbox and finished. Two short live runs used 31 % of a Free plan.
+
+## D-093 — Paid API pools: a fallback, always with a budget, kept home while away
+*2026-12-12 · maintainer decision · follows D-090*
+
+- **Context:** users may bring API keys (through OpenCode, or an `api` pool of a CLI).
+  Every call costs money; the maintainer wants such keys used deliberately.
+- **Decision:** (1) a `billing = "api"` pool is a fallback: the selector drops it while
+  any subscription, free or local pool can take the step, whatever the strategy (it
+  already ranked lower in `auto`). (2) An api pool needs `daily_budget_usd` or
+  `monthly_budget_usd`; the existing budget windows close it when spent. (3) While the
+  user is away (an unattended task) an api pool is not used unless it sets
+  `use_while_away = true`. (4) An OpenCode api pool needs no `api_key_env`: OpenCode
+  keeps its providers' keys.
+- **Cost:** a turn's `cost_usd` feeds the budgets. Claude Code reports it; OpenCode
+  reports the session's cost in ACP `usage_update`, so a turn costs what it added.
+  Codex, agy and Cursor report no cost: an api pool on them spends nothing visible, so
+  their keys belong in OpenCode until they do.

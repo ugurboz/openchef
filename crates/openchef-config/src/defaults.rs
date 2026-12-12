@@ -105,6 +105,7 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
             api_key_env: None,
             daily_budget_usd: None,
             monthly_budget_usd: None,
+            use_while_away: false,
         };
         let _previous = pools.insert(pool_name.to_owned(), pool);
         for &(name, model, tier) in generated {
