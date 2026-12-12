@@ -53,7 +53,7 @@ pub struct ChefWire {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChefRuntimeWire {
-    /// `claude`, `codex`, `agy`.
+    /// `claude`, `codex`, `agy`, `opencode`, `cursor`.
     pub runtime: String,
     /// The pool it would work on.
     pub pool: String,
