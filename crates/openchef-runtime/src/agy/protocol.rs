@@ -276,10 +276,19 @@ fn known_tool(name: &str) -> Option<&'static str> {
 }
 
 /// Maps an agy tool to OpenChef's vocabulary; `ask_user` names OpenChef's MCP server.
-/// MCP tools appear as `mcp_<server>_<tool>`.
-pub(crate) fn tool_name(name: &str, kind: &str, ask_user: Option<&str>) -> String {
+/// MCP tools appear as `mcp_<server>_<tool>`, or since agy 1.5 as `call_mcp_tool`
+/// whose input names the server and tool.
+pub(crate) fn tool_name(name: &str, kind: &str, input: &Value, ask_user: Option<&str>) -> String {
     if let Some(n) = known_tool(name) {
         return n.to_owned();
+    }
+    if name == "call_mcp_tool"
+        && let (Some(server), Some(tool)) =
+            (input["ServerName"].as_str(), input["ToolName"].as_str())
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("mcp__{server}__{tool}");
     }
     if let Some(rest) = name.strip_prefix("mcp_") {
         if let Some(server) = ask_user
@@ -336,11 +345,11 @@ impl PermissionParams {
         ask_user: Option<&str>,
     ) -> ApprovalRequest {
         let tc = &self.tool_call;
-        let tool = tool_name(&tc.name, &tc.tool_kind, ask_user);
+        let tool = tool_name(&tc.name, &tc.tool_kind, &tc.raw_input, ask_user);
         let input = &tc.raw_input;
         let field = |k: &str| input[k].as_str().unwrap_or("").to_owned();
         let mut description = field("toolSummary");
-        let (kind, command) = if tc.tool_kind == "execute" || tool == "Bash" {
+        let (kind, command) = if tool == "Bash" {
             let mut command = field("CommandLine");
             if command.is_empty() {
                 command.clone_from(&tc.title);
@@ -572,7 +581,23 @@ mod tests {
             ("", "think", None, "think"),
         ];
         for (name, kind, ask, want) in cases {
-            assert_eq!(tool_name(name, kind, ask), want, "{name}/{kind}");
+            assert_eq!(
+                tool_name(name, kind, &Value::Null, ask),
+                want,
+                "{name}/{kind}"
+            );
+        }
+        let call = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool, "Arguments": {}});
+        for (input, want) in [
+            (call("openchef", "ask_user"), "mcp__openchef__ask_user"),
+            (call("github", "list_prs"), "mcp__github__list_prs"),
+            (json!({"ServerName": "github"}), "Bash"),
+        ] {
+            assert_eq!(
+                tool_name("call_mcp_tool", "execute", &input, Some("openchef")),
+                want,
+                "{input}"
+            );
         }
     }
 
@@ -621,6 +646,17 @@ mod tests {
         let r = mcp.approval_request(session(), &Value::Null, Some("openchef"));
         assert!(
             r.kind == RequestKind::Tool && r.tool == "mcp__openchef__ask_user",
+            "{r:?}"
+        );
+        // agy 1.5.28: an MCP call is `call_mcp_tool` of kind execute, naming the server
+        // and tool in its input; it is that MCP tool, not a command.
+        let call = parse(
+            json!({"toolCall": {"name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool say", "status": "pending",
+            "toolCallId": "call_1", "rawInput": {"Arguments": {"conversation": 1, "text": "Hi"}, "ServerName": "openchef", "ToolName": "say"}}}),
+        );
+        let r = call.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::Tool && r.tool == "mcp__openchef__say" && r.command.is_none(),
             "{r:?}"
         );
         let plain = parse(
