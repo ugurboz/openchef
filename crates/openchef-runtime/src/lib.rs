@@ -14,6 +14,7 @@ pub mod agy;
 mod approval;
 pub mod claude;
 pub mod codex;
+pub mod cursor;
 mod error;
 mod event;
 pub mod linerpc;

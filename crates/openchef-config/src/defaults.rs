@@ -54,6 +54,13 @@ fn runtime_defaults(runtime: Runtime) -> RuntimeDefaults {
         },
         // OpenCode's own free models need no account; the providers the user added to
         // OpenCode become pools of their own when setup scans them (D-090).
+        Runtime::Cursor => RuntimeDefaults {
+            pool: "cursor",
+            provider: Provider::Cursor,
+            billing: Billing::Subscription,
+            plan_tier: PlanTier::Pro,
+            agents: &[("grok", None, Tier::Frontier)],
+        },
         Runtime::OpenCode => RuntimeDefaults {
             pool: "opencode",
             provider: Provider::OpenCode,
@@ -67,10 +74,10 @@ fn runtime_defaults(runtime: Runtime) -> RuntimeDefaults {
 /// Preferred agent order per phase; agents that were not generated are skipped.
 fn phase_order(phase: Phase) -> &'static [&'static str] {
     match phase {
-        Phase::Plan => &["opus", "gpt", "gemini", "opencode"],
-        Phase::Implement => &["opus", "gpt", "gemini", "sonnet", "opencode"],
-        Phase::Review => &["gpt", "gemini", "opus", "opencode"],
-        Phase::Helper => &["haiku", "gemini", "gpt", "opencode"],
+        Phase::Plan => &["opus", "gpt", "gemini", "grok", "opencode"],
+        Phase::Implement => &["opus", "gpt", "gemini", "grok", "sonnet", "opencode"],
+        Phase::Review => &["gpt", "gemini", "grok", "opus", "opencode"],
+        Phase::Helper => &["haiku", "gemini", "gpt", "grok", "opencode"],
     }
 }
 

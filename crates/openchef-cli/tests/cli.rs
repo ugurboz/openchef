@@ -321,7 +321,7 @@ fn init_errors() {
     assert_eq!(code, exit::FAILURE);
     assert!(err.contains("no usable agent CLI"), "{err}");
     let env = fake_env(&["claude"], &["claude"]);
-    for bad in ["cursor=pro", "claude=gold", "claude"] {
+    for bad in ["windsurf=pro", "claude=gold", "claude"] {
         assert_eq!(
             run_with(&env, &["init", "--plan", bad]).0,
             exit::FAILURE,

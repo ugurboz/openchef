@@ -2297,3 +2297,29 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Measured (OpenCode 2.5.1, macOS):** Chef answered and edited a file; a worker task
   ran confined (the sandbox's TMPDIR held OpenCode's files) and finished; turns report
   tokens, and `usage_update` reports cost in USD, which the API budgets will use.
+
+## D-091 — Cursor's CLI is a runtime, confined like OpenCode
+*2026-12-12 · maintainer decision · follows D-090*
+
+- **Context:** the maintainer installed Cursor's CLI; the build that installs is xAI's
+  Grok Build 2.0.15 (`~/.grok`, aliases `cursor-agent`, `grok`, `agent`), signed in
+  with cursor.com, model `grok-4.7`. It speaks ACP (`cursor-agent agent stdio`).
+- **Decision:** runtime `cursor` (renamed only if the coding tool itself is renamed),
+  binary `cursor-agent`, pool `cursor` (subscription), agent `grok`, after `gemini` in
+  each phase. `doctor` reads the version from `--version` and the plan from
+  `cursor-agent usage` (it prints `Plan:` only when signed in).
+- **How it is held:** the CLI's own sandbox is Seatbelt too and cannot nest, so it
+  stays off and the session always runs in OpenChef's (as D-090); its commands are its
+  children. An agent session starts in Cursor's ask mode: read-only tools and commands
+  run, the rest reach OpenChef's approver. Project MCP servers, hooks, instructions and
+  skills wait for folder trust; `~/.grok/trusted_folders.toml`, its settings, hooks,
+  bundles and its own install stay read-only in the sandbox, the files Cursor's own
+  sandbox write-denies, so an agent cannot trust a folder for the next session.
+  `GROK_DISABLE_AUTOUPDATER=1`.
+- **Protocol:** tool names come in `_meta["x.ai/tool"].name`; MCP calls are `use_tool`
+  with `tool_name: "<server>__<tool>"` (requests: `variant: "MCPTool"`); commands carry
+  `command`, edits `file_path`. No `mode` config option: the session starts in
+  `default` (Agent). The usage limit from `cursor-agent usage` (percent and reset) is
+  the quota source for a later probe.
+- **Measured (macOS):** Chef answered in 15 s with no request; a worker task ran in
+  OpenChef's sandbox and finished. Two short live runs used 31 % of a Free plan.

@@ -74,6 +74,7 @@ fn detect_all_installed_and_logged_in() {
             ("codex", "/bin/codex"),
             ("agy", "/bin/agy"),
             ("opencode", "/bin/opencode"),
+            ("cursor-agent", "/bin/cursor-agent"),
         ],
         &[
             ("/bin/claude --version", out("2.1.325 (Claude Code)\n")),
@@ -92,6 +93,16 @@ fn detect_all_installed_and_logged_in() {
             ),
             ("/bin/agy --version", out("1.5.16\n")),
             ("/bin/opencode --version", out("opencode v2.5.1\n")),
+            (
+                "/bin/cursor-agent --version",
+                out("grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]\n"),
+            ),
+            (
+                "/bin/cursor-agent usage",
+                out(
+                    "Plan: Free\nUsage: 0%\nNext reset: January 11, 01:51\nYou are logged in with cursor.com.\n",
+                ),
+            ),
             (
                 "/bin/opencode auth list",
                 out("Gemini API key  someone@example.com  stored\nGitHub Copilot  OAuth  stored\n"),
@@ -151,6 +162,17 @@ fn detect_all_installed_and_logged_in() {
             "2.5.1",
             Login::LoggedIn,
             "2 providers"
+        )
+    );
+    assert_eq!(
+        got[&Runtime::Cursor],
+        status(
+            Runtime::Cursor,
+            "cursor-agent",
+            "/bin/cursor-agent",
+            "2.0.15",
+            Login::LoggedIn,
+            "Free plan"
         )
     );
     assert!(got.values().all(RuntimeStatus::usable));

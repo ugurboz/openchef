@@ -40,15 +40,17 @@ fn cli(runtime: &str) -> Option<AgentCli> {
         "codex" => Some(AgentCli::Codex),
         "agy" => Some(AgentCli::Agy),
         "opencode" => Some(AgentCli::OpenCode),
+        "cursor" => Some(AgentCli::Cursor),
         _ => None,
     }
 }
 
 /// Whether `runtime`'s sessions run in OpenChef's sandbox whatever the task's backend:
-/// a CLI with no sandbox of its own (OpenCode, D-090).
+/// a CLI with no sandbox of its own (OpenCode, D-090) or whose own one is off (Cursor,
+/// D-091).
 pub(crate) fn always_confined(runtime: &str) -> bool {
     match cli(runtime) {
-        Some(AgentCli::OpenCode) => true,
+        Some(AgentCli::OpenCode | AgentCli::Cursor) => true,
         Some(AgentCli::Claude | AgentCli::Codex | AgentCli::Agy) | None => false,
     }
 }
@@ -296,6 +298,7 @@ mod tests {
     #[test]
     fn opencode_is_always_confined() {
         assert!(always_confined("opencode"));
+        assert!(always_confined("cursor"));
         for runtime in ["claude", "codex", "agy", "unknown"] {
             assert!(!always_confined(runtime), "{runtime}");
         }

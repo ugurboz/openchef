@@ -325,7 +325,7 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         } else {
             writeln!(
                 out,
-                "\nOpenChef cannot run yet: install and log in to at least one of claude, codex, agy or opencode."
+                "\nOpenChef cannot run yet: install and log in to at least one of claude, codex, agy, opencode or cursor-agent."
             )?;
         }
     }

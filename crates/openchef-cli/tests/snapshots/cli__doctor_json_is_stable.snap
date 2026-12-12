@@ -47,6 +47,13 @@ expression: report
       "login": "unknown",
       "problem": "not installed (not found on PATH)",
       "runtime": "opencode"
+    },
+    {
+      "binary": "cursor-agent",
+      "found": false,
+      "login": "unknown",
+      "problem": "not installed (not found on PATH)",
+      "runtime": "cursor"
     }
   ],
   "sandbox": {

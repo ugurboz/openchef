@@ -156,7 +156,11 @@ pub fn runtime_support(cli: AgentCli) -> Result<(), Error> {
              cannot reach; run agy tasks without --sandbox"
                 .into(),
         )),
-        AgentCli::Agy | AgentCli::Claude | AgentCli::Codex | AgentCli::OpenCode => Ok(()),
+        AgentCli::Agy
+        | AgentCli::Claude
+        | AgentCli::Codex
+        | AgentCli::OpenCode
+        | AgentCli::Cursor => Ok(()),
     }
 }
 

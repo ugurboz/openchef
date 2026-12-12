@@ -16,6 +16,7 @@ pub use session::AcpSession;
 use tokio_util::sync::CancellationToken;
 
 use crate::agy::{self, AgyOptions};
+use crate::cursor::{self, CursorOptions};
 use crate::opencode::{self, OpenCodeOptions};
 use crate::{Error, McpServer, Session, SessionRef, TurnEvents, TurnInput};
 
@@ -26,6 +27,8 @@ pub(crate) enum Cli {
     Agy(AgyOptions),
     /// OpenCode (`opencode acp`, D-090).
     OpenCode(OpenCodeOptions),
+    /// Cursor's CLI (`cursor-agent agent stdio`, D-091).
+    Cursor(CursorOptions),
 }
 
 impl Cli {
@@ -34,6 +37,7 @@ impl Cli {
         match self {
             Self::Agy(_) => agy::NAME,
             Self::OpenCode(_) => opencode::NAME,
+            Self::Cursor(_) => cursor::NAME,
         }
     }
 
@@ -42,6 +46,7 @@ impl Cli {
         match self {
             Self::Agy(o) => &o.binary,
             Self::OpenCode(o) => &o.binary,
+            Self::Cursor(o) => &o.binary,
         }
     }
 
@@ -52,6 +57,8 @@ impl Cli {
             Self::Agy(o) => agy::args(o, confined),
             // OpenCode has no sandbox of its own to switch off when confined.
             Self::OpenCode(o) => o.args.clone(),
+            // Its own sandbox is off by default and never turned on: OpenChef confines it.
+            Self::Cursor(o) => o.args.clone(),
         }
     }
 
@@ -60,6 +67,7 @@ impl Cli {
         match self {
             Self::Agy(o) => &o.client_version,
             Self::OpenCode(o) => &o.client_version,
+            Self::Cursor(o) => &o.client_version,
         }
     }
 
@@ -68,6 +76,7 @@ impl Cli {
         match self {
             Self::Agy(o) => o.interrupt_wait,
             Self::OpenCode(o) => o.interrupt_wait,
+            Self::Cursor(o) => o.interrupt_wait,
         }
     }
 
@@ -76,6 +85,7 @@ impl Cli {
         match self {
             Self::Agy(o) => o.close_wait,
             Self::OpenCode(o) => o.close_wait,
+            Self::Cursor(o) => o.close_wait,
         }
     }
 
@@ -83,15 +93,17 @@ impl Cli {
     pub(crate) const fn effort_option(&self) -> &'static str {
         match self {
             Self::Agy(_) => "thought_level",
-            Self::OpenCode(_) => "effort",
+            Self::OpenCode(_) | Self::Cursor(_) => "effort",
         }
     }
 
     /// The session mode that does the work (not planning or asking).
-    pub(crate) const fn work_mode(&self) -> &'static str {
+    /// `None`: the CLI has no `mode` config option and starts in its working mode.
+    pub(crate) const fn work_mode(&self) -> Option<&'static str> {
         match self {
-            Self::Agy(_) => "default",
-            Self::OpenCode(_) => "build",
+            Self::Agy(_) => Some("default"),
+            Self::OpenCode(_) => Some("build"),
+            Self::Cursor(_) => None,
         }
     }
 
@@ -99,7 +111,7 @@ impl Cli {
     /// reads it from a file rather than from `session/new`.
     pub(crate) fn mcp_config(&self, server: &McpServer) -> Option<String> {
         match self {
-            Self::Agy(_) => None,
+            Self::Agy(_) | Self::Cursor(_) => None,
             Self::OpenCode(_) => Some(opencode::mcp_config(server)),
         }
     }
@@ -107,7 +119,7 @@ impl Cli {
     /// The variable that names [`Cli::mcp_config`]'s file.
     pub(crate) const fn mcp_config_var(&self) -> &'static str {
         match self {
-            Self::Agy(_) => "",
+            Self::Agy(_) | Self::Cursor(_) => "",
             Self::OpenCode(_) => "OPENCODE_CONFIG",
         }
     }
@@ -117,6 +129,7 @@ impl Cli {
         match self {
             Self::Agy(_) => Vec::new(),
             Self::OpenCode(_) => opencode::env(),
+            Self::Cursor(_) => cursor::env(),
         }
     }
 
@@ -125,7 +138,7 @@ impl Cli {
     pub(crate) fn account_problem(&self, text: &str) -> Option<String> {
         match self {
             Self::Agy(_) => agy::account_problem(text),
-            Self::OpenCode(_) => None,
+            Self::OpenCode(_) | Self::Cursor(_) => None,
         }
     }
 }
