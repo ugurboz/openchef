@@ -239,6 +239,7 @@ async fn env() -> Env {
         home: home.clone(),
         paths: paths.clone(),
         private: vec![paths.state.clone()],
+        acp: std::sync::Arc::default(),
     };
     let queue = LateQueue::default();
     let session = Arc::new(session_deps(

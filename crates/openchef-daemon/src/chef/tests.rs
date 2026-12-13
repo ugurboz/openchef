@@ -3008,11 +3008,7 @@ async fn chef_picks_a_current_model_for_a_task() {
         &cfg,
         Arc::new(|r: Runtime| match r {
             Runtime::Codex => Ok(vec!["gpt-6-luna".into(), "gpt-5.6-luna".into()]),
-            Runtime::Claude
-            | Runtime::Agy
-            | Runtime::OpenCode
-            | Runtime::Cursor
-            | Runtime::Acp => {
+            Runtime::Claude | Runtime::Agy | Runtime::OpenCode | Runtime::Cursor | Runtime::Acp => {
                 Ok(vec!["opus".into(), "sonnet".into(), "haiku".into()])
             }
         }),

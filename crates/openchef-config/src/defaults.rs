@@ -193,8 +193,94 @@ pub fn with_acp_agents(config: &mut Config, found: &[crate::acp_registry::Found]
             }),
         };
         let _previous = config.agents.insert(id.clone(), agent);
-        for routing in config.routing.values_mut() {
-            routing.agents.push(id.clone());
+        // With no native CLI there are no phases yet: each gets one.
+        for &phase in Phase::ALL {
+            config
+                .routing
+                .entry(phase)
+                .or_insert_with(|| PhaseRouting {
+                    strategy: Strategy::Auto,
+                    agents: Vec::new(),
+                    weights: BTreeMap::new(),
+                })
+                .agents
+                .push(id.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod acp_tests {
+    use std::collections::BTreeMap;
+
+    use super::{default_config, with_acp_agents};
+    use crate::acp_registry::{Agent as RegistryAgent, Found};
+    use crate::{Config, Runtime};
+
+    fn found(id: &str, command: &str, args: &[&str]) -> Found {
+        Found {
+            agent: RegistryAgent {
+                id: id.into(),
+                name: id.into(),
+                version: "1".into(),
+                commands: vec![command.into()],
+                args: args.iter().map(|a| (*a).to_owned()).collect(),
+            },
+            path: format!("/bin/{command}").into(),
+        }
+    }
+
+    /// D-095: a found ACP agent gets its own pool and comes last in every phase; the
+    /// result parses back, alone too.
+    #[test]
+    fn acp_agents_join_the_config() {
+        let mut cfg = default_config(&[Runtime::Claude], &BTreeMap::new());
+        with_acp_agents(&mut cfg, &[found("qwen-code", "qwen", &["--acp"])]);
+        let qwen = &cfg.agents["qwen-code"];
+        assert_eq!(
+            (
+                qwen.runtime,
+                qwen.runtime_name().as_str(),
+                qwen.pool.as_str()
+            ),
+            (Runtime::Acp, "qwen-code", "qwen-code")
+        );
+        for routing in cfg.routing.values() {
+            assert_eq!(routing.agents.last().map(String::as_str), Some("qwen-code"));
+        }
+        let back = Config::parse(&cfg.to_toml().unwrap()).unwrap();
+        assert_eq!(back.agents["qwen-code"], *qwen);
+
+        let mut alone = default_config(&[], &BTreeMap::new());
+        with_acp_agents(&mut alone, &[found("goose", "goose", &["acp"])]);
+        assert!(Config::parse(&alone.to_toml().unwrap()).is_ok());
+    }
+
+    /// An `acp` agent needs its table; another runtime may not have one; an id may not
+    /// take a native runtime's name.
+    #[test]
+    fn acp_tables_are_validated() {
+        let base = "[pools.p]\nprovider = \"acp\"\nbilling = \"subscription\"\n\
+                    [routing.implement]\nagents = [\"a\"]\n[agents.a]\npool = \"p\"\ntier = \"standard\"\n";
+        let bad = |rest: &str| {
+            Config::parse(&format!("{base}{rest}"))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(bad("runtime = \"acp\"\n").contains("an acp agent needs id and command"));
+        assert!(
+            bad("runtime = \"claude\"\n[agents.a.acp]\nid = \"x\"\ncommand = \"x\"\n")
+                .contains("only an agent with runtime")
+        );
+        assert!(
+            bad("runtime = \"acp\"\n[agents.a.acp]\nid = \"codex\"\ncommand = \"codex\"\n")
+                .contains("cannot name an acp agent")
+        );
+        assert!(
+            Config::parse(&format!(
+                "{base}runtime = \"acp\"\n[agents.a.acp]\nid = \"kiro\"\ncommand = \"/bin/kiro-cli\"\nargs = [\"acp\"]\n"
+            ))
+            .is_ok()
+        );
     }
 }

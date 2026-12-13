@@ -227,8 +227,36 @@ async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Q
     .await
 }
 
-/// The agent CLIs OpenChef drives.
-fn runtimes(version: &str) -> Runtimes {
+/// The sandbox policies of this daemon's sessions.
+fn sandboxes(
+    cfg: &Config,
+    paths: &Paths,
+    policies: &Policies,
+    exe: &std::path::Path,
+) -> Result<Sandboxes, String> {
+    Ok(Sandboxes {
+        exe: exe.to_path_buf(),
+        home: std::env::home_dir().ok_or("cannot locate the user's home directory")?,
+        paths: paths.clone(),
+        private: policies.private.clone(),
+        acp: acp_commands(cfg),
+    })
+}
+
+/// The ACP agents `cfg` configures (D-095): registry id → the executable it starts.
+fn acp_commands(cfg: &Config) -> Arc<std::collections::BTreeMap<String, std::path::PathBuf>> {
+    Arc::new(
+        cfg.agents
+            .values()
+            .filter_map(|a| a.acp.as_ref())
+            .map(|a| (a.id.clone(), a.command.clone()))
+            .collect(),
+    )
+}
+
+/// The agent CLIs OpenChef drives: the native ones, and each ACP agent `cfg`
+/// configures under its registry id (D-095).
+fn runtimes(version: &str, cfg: &Config) -> Runtimes {
     let claude = ClaudeRuntime::new(ClaudeOptions::default());
     let codex = CodexRuntime::new(CodexOptions {
         client_version: version.to_owned(),
@@ -252,6 +280,15 @@ fn runtimes(version: &str) -> Runtimes {
     runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
     runtimes.insert("opencode".into(), Arc::new(opencode) as Arc<dyn DynRuntime>);
     runtimes.insert("cursor".into(), Arc::new(cursor) as Arc<dyn DynRuntime>);
+    for a in cfg.agents.values().filter_map(|a| a.acp.as_ref()) {
+        let options = openchef_runtime::generic::GenericOptions::new(
+            a.command.clone(),
+            a.args.clone(),
+            version.to_owned(),
+        );
+        let runtime = openchef_runtime::generic::GenericRuntime::new(options);
+        runtimes.insert(a.id.clone(), Arc::new(runtime) as Arc<dyn DynRuntime>);
+    }
     runtimes
 }
 
@@ -361,7 +398,7 @@ fn build(
 ) -> Result<Built, String> {
     // The user's away switch (D-079), one for every session and method.
     let away = Arc::new(crate::away::Away::load(&paths.home.join("away.json")));
-    let runtimes = runtimes(version);
+    let runtimes = runtimes(version, cfg);
     let chef_runtimes = runtimes.clone();
 
     let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
@@ -370,12 +407,7 @@ fn build(
     let queue = LateQueue::default();
     let exe =
         std::env::current_exe().map_err(|e| format!("locate the openchef executable: {e}"))?;
-    let sandboxes = Sandboxes {
-        exe: exe.clone(),
-        home: std::env::home_dir().ok_or("cannot locate the user's home directory")?,
-        paths: paths.clone(),
-        private: policies.private.clone(),
-    };
+    let sandboxes = sandboxes(cfg, paths, &policies, &exe)?;
     let cell = Arc::new(std::sync::OnceLock::new());
     let chat_cell = Arc::new(std::sync::OnceLock::new());
     let chef = start_chef(
@@ -677,7 +709,7 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
         .into_iter()
         .filter_map(|name| {
             cfg.agents.get(&name).map(|a| Agent {
-                runtime: a.runtime.to_string(),
+                runtime: a.runtime_name(),
                 model: a.model.clone(),
                 pool: a.pool.clone(),
                 effort: a.effort,
@@ -763,6 +795,7 @@ mod tests {
                 paths: openchef_config::Paths::in_home(&dir.path().join("oc"))
                     .unwrap_or_else(|e| panic!("{e}")),
                 private: Vec::new(),
+                acp: std::sync::Arc::default(),
             },
             exe: "/bin/openchef".into(),
             home: dir.path().join("h"),
@@ -868,6 +901,7 @@ mod tests {
                 paths: openchef_config::Paths::in_home(&dir.path().join("oc"))
                     .unwrap_or_else(|e| panic!("{e}")),
                 private: Vec::new(),
+                acp: std::sync::Arc::default(),
             },
             exe: "/bin/openchef".into(),
             home: dir.path().join("h"),

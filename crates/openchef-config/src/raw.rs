@@ -673,7 +673,7 @@ fn validate_agents(
         if !pools.contains_key(&ra.pool) {
             p.add(format!("{key}.pool: unknown pool {:?}", ra.pool));
         }
-        let acp = validate_acp(&key, runtime, ra.acp.as_ref(), p);
+        let acp = validate_acp(&key, runtime, ra.acp.as_ref(), p).ok();
         if let (Some(runtime), Some(tier), Some(effort), Some(acp)) = (runtime, tier, effort, acp) {
             let agent = Agent {
                 runtime,
@@ -690,40 +690,43 @@ fn validate_agents(
 }
 
 /// An ACP agent's `acp` table (D-095): required for `runtime = "acp"`, refused for any
-/// other runtime; its id must not be a native runtime's name. `None` is a problem.
+/// other runtime; its id must not be a native runtime's name. `Err` is a problem,
+/// already added.
 fn validate_acp(
     key: &str,
     runtime: Option<Runtime>,
     raw: Option<&RawAcp>,
     p: &mut Problems,
-) -> Option<Option<crate::model::AcpCommand>> {
+) -> Result<Option<crate::model::AcpCommand>, ()> {
     match (runtime, raw) {
         (Some(Runtime::Acp), None) => {
             p.add(format!("{key}.acp: an acp agent needs id and command"));
-            None
+            Err(())
         }
         (Some(Runtime::Acp), Some(a)) => {
             let id = a.id.trim();
             let native = Runtime::NATIVE.iter().any(|r| r.as_str() == id) || id == "acp";
             if id.is_empty() || a.command.trim().is_empty() {
                 p.add(format!("{key}.acp: id and command are required"));
-                return None;
+                return Err(());
             }
             if native || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 p.add(format!("{key}.acp.id: {id:?} cannot name an acp agent"));
-                return None;
+                return Err(());
             }
-            Some(Some(crate::model::AcpCommand {
+            Ok(Some(crate::model::AcpCommand {
                 id: id.to_owned(),
                 command: a.command.trim().into(),
                 args: a.args.clone(),
             }))
         }
         (Some(_), Some(_)) => {
-            p.add(format!("{key}.acp: only an agent with runtime = \"acp\" has one"));
-            None
+            p.add(format!(
+                "{key}.acp: only an agent with runtime = \"acp\" has one"
+            ));
+            Err(())
         }
-        (Some(_) | None, None) | (None, Some(_)) => Some(None),
+        (Some(_) | None, None) | (None, Some(_)) => Ok(None),
     }
 }
 

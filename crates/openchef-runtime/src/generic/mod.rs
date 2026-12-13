@@ -101,7 +101,10 @@ mod tests {
     #[test]
     fn options_keep_the_registry_command() {
         let o = GenericOptions::new("/bin/qwen".into(), vec!["--acp".into()], "1".into());
-        assert_eq!((o.binary.to_str(), o.args.as_slice()), (Some("/bin/qwen"), &["--acp".to_owned()][..]));
+        assert_eq!(
+            (o.binary.to_str(), o.args.as_slice()),
+            (Some("/bin/qwen"), &["--acp".to_owned()][..])
+        );
         assert_eq!(GenericRuntime::new(o).name(), NAME);
     }
 }
