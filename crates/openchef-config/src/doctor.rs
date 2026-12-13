@@ -153,7 +153,7 @@ impl Detector {
     /// reported per runtime.
     #[must_use]
     pub fn detect(&self) -> Vec<RuntimeStatus> {
-        Runtime::ALL.iter().map(|&rt| self.inspect(rt)).collect()
+        Runtime::NATIVE.iter().map(|&rt| self.inspect(rt)).collect()
     }
 
     fn inspect(&self, runtime: Runtime) -> RuntimeStatus {
@@ -198,6 +198,8 @@ impl Detector {
                         .split_whitespace()
                         .last()
                         .map(|v| v.trim_start_matches('v')),
+                    // Found through the registry, never inspected here (D-095).
+                    Runtime::Acp => None,
                 }
                 .map(str::to_owned);
                 let (login, detail) = self.login(runtime, &path);
@@ -246,6 +248,7 @@ impl Detector {
             },
             // OpenCode's own free models need no login; the providers it is signed in
             // to are listed by `opencode auth list`.
+            Runtime::Acp => (Login::Unknown, None),
             Runtime::OpenCode => match self.runner.run(path, &["auth", "list"], self.timeout) {
                 Err(e) => (Login::Unknown, Some(format!("opencode auth list: {e}"))),
                 Ok(out) => opencode_login(&out),

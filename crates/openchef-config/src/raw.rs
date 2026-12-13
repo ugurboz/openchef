@@ -214,6 +214,19 @@ struct RawAgent {
     tier: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acp: Option<RawAcp>,
+}
+
+/// `[agents.<name>.acp]` (D-095).
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawAcp {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -321,6 +334,14 @@ const AGENT: Schema = Schema::Keys(&[
     ("pool", Schema::Leaf),
     ("tier", Schema::Leaf),
     ("effort", Schema::Leaf),
+    (
+        "acp",
+        Schema::Keys(&[
+            ("id", Schema::Leaf),
+            ("command", Schema::Leaf),
+            ("args", Schema::Leaf),
+        ]),
+    ),
 ]);
 const PHASE: Schema = Schema::Keys(&[
     ("strategy", Schema::Leaf),
@@ -652,18 +673,58 @@ fn validate_agents(
         if !pools.contains_key(&ra.pool) {
             p.add(format!("{key}.pool: unknown pool {:?}", ra.pool));
         }
-        if let (Some(runtime), Some(tier), Some(effort)) = (runtime, tier, effort) {
+        let acp = validate_acp(&key, runtime, ra.acp.as_ref(), p);
+        if let (Some(runtime), Some(tier), Some(effort), Some(acp)) = (runtime, tier, effort, acp) {
             let agent = Agent {
                 runtime,
                 model: ra.model.clone().filter(|m| !m.is_empty()),
                 pool: ra.pool.clone(),
                 tier,
                 effort,
+                acp,
             };
             let _previous = out.insert(name.clone(), agent);
         }
     }
     out
+}
+
+/// An ACP agent's `acp` table (D-095): required for `runtime = "acp"`, refused for any
+/// other runtime; its id must not be a native runtime's name. `None` is a problem.
+fn validate_acp(
+    key: &str,
+    runtime: Option<Runtime>,
+    raw: Option<&RawAcp>,
+    p: &mut Problems,
+) -> Option<Option<crate::model::AcpCommand>> {
+    match (runtime, raw) {
+        (Some(Runtime::Acp), None) => {
+            p.add(format!("{key}.acp: an acp agent needs id and command"));
+            None
+        }
+        (Some(Runtime::Acp), Some(a)) => {
+            let id = a.id.trim();
+            let native = Runtime::NATIVE.iter().any(|r| r.as_str() == id) || id == "acp";
+            if id.is_empty() || a.command.trim().is_empty() {
+                p.add(format!("{key}.acp: id and command are required"));
+                return None;
+            }
+            if native || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                p.add(format!("{key}.acp.id: {id:?} cannot name an acp agent"));
+                return None;
+            }
+            Some(Some(crate::model::AcpCommand {
+                id: id.to_owned(),
+                command: a.command.trim().into(),
+                args: a.args.clone(),
+            }))
+        }
+        (Some(_), Some(_)) => {
+            p.add(format!("{key}.acp: only an agent with runtime = \"acp\" has one"));
+            None
+        }
+        (Some(_) | None, None) | (None, Some(_)) => Some(None),
+    }
 }
 
 fn validate_routing(
@@ -1083,6 +1144,11 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                     pool: agent.pool.clone(),
                     tier: agent.tier.to_string(),
                     effort: agent.effort.map(|e| e.to_string()),
+                    acp: agent.acp.as_ref().map(|a| RawAcp {
+                        id: a.id.clone(),
+                        command: a.command.to_string_lossy().into_owned(),
+                        args: a.args.clone(),
+                    }),
                 };
                 (name.clone(), raw)
             })

@@ -192,7 +192,7 @@ mod tests {
                 match r {
                     Runtime::Codex => Ok(vec!["gpt-6-luna".into(), "gpt-5.6-luna".into()]),
                     Runtime::Agy => Err("timed out".into()),
-                    Runtime::Claude | Runtime::OpenCode | Runtime::Cursor => {
+                    Runtime::Claude | Runtime::OpenCode | Runtime::Cursor | Runtime::Acp => {
                         Ok(vec!["opus".into(), "sonnet".into(), "haiku".into()])
                     }
                 }

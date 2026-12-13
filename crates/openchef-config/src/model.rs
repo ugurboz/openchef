@@ -24,6 +24,8 @@ openchef_core::string_enum! {
         OpenCode => "opencode",
         /// Cursor.
         Cursor => "cursor",
+        /// An agent of the ACP registry (D-095): its own account, quota not measured.
+        Acp => "acp",
     }
 }
 
@@ -103,11 +105,25 @@ openchef_core::string_enum! {
         OpenCode => "opencode",
         /// Cursor's CLI (`cursor-agent`).
         Cursor => "cursor",
+        /// Any other agent of the ACP registry (D-095): the agent's `acp` names it and
+        /// the command that starts it.
+        Acp => "acp",
     }
 }
 
 impl Runtime {
-    /// The executable `doctor` and `init` look for.
+    /// The CLIs OpenChef drives through runtimes of its own, which `doctor` and `init`
+    /// look for by name; an [`Runtime::Acp`] agent is found through the registry.
+    pub const NATIVE: &[Self] = &[
+        Self::Claude,
+        Self::Codex,
+        Self::Agy,
+        Self::OpenCode,
+        Self::Cursor,
+    ];
+
+    /// The executable `doctor` and `init` look for; none for [`Runtime::Acp`], whose
+    /// agent names its own.
     #[must_use]
     pub const fn binary(self) -> &'static str {
         match self {
@@ -116,8 +132,20 @@ impl Runtime {
             Self::Agy => "agy",
             Self::OpenCode => "opencode",
             Self::Cursor => "cursor-agent",
+            Self::Acp => "",
         }
     }
+}
+
+/// How OpenChef starts an agent of the ACP registry (D-095).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpCommand {
+    /// The registry id (`qwen-code`): the agent's runtime name inside OpenChef.
+    pub id: String,
+    /// The executable.
+    pub command: std::path::PathBuf,
+    /// The arguments that start its ACP server.
+    pub args: Vec<String>,
 }
 
 openchef_core::string_enum! {
@@ -372,6 +400,19 @@ pub struct Agent {
     pub tier: Tier,
     /// Pinned effort, if any.
     pub effort: Option<Effort>,
+    /// For [`Runtime::Acp`]: which registry agent, and how to start it.
+    pub acp: Option<AcpCommand>,
+}
+
+impl Agent {
+    /// The runtime name the engine and the sandbox know it by: the registry id for an
+    /// ACP agent, else the runtime's own name.
+    #[must_use]
+    pub fn runtime_name(&self) -> String {
+        self.acp
+            .as_ref()
+            .map_or_else(|| self.runtime.to_string(), |a| a.id.clone())
+    }
 }
 
 /// Agent selection for one phase.

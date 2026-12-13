@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agy::{self, AgyOptions};
 use crate::cursor::{self, CursorOptions};
+use crate::generic::{self, GenericOptions};
 use crate::opencode::{self, OpenCodeOptions};
 use crate::{Error, McpServer, Session, SessionRef, TurnEvents, TurnInput};
 
@@ -29,6 +30,8 @@ pub(crate) enum Cli {
     OpenCode(OpenCodeOptions),
     /// Cursor's CLI (`cursor-agent agent stdio`, D-091).
     Cursor(CursorOptions),
+    /// Any other agent of the ACP registry (D-095).
+    Generic(GenericOptions),
 }
 
 impl Cli {
@@ -38,6 +41,7 @@ impl Cli {
             Self::Agy(_) => agy::NAME,
             Self::OpenCode(_) => opencode::NAME,
             Self::Cursor(_) => cursor::NAME,
+            Self::Generic(_) => generic::NAME,
         }
     }
 
@@ -47,6 +51,7 @@ impl Cli {
             Self::Agy(o) => &o.binary,
             Self::OpenCode(o) => &o.binary,
             Self::Cursor(o) => &o.binary,
+            Self::Generic(o) => &o.binary,
         }
     }
 
@@ -59,6 +64,8 @@ impl Cli {
             Self::OpenCode(o) => o.args.clone(),
             // Its own sandbox is off by default and never turned on: OpenChef confines it.
             Self::Cursor(o) => o.args.clone(),
+            // Its own sandbox, if any, is unknown: OpenChef confines it always.
+            Self::Generic(o) => o.args.clone(),
         }
     }
 
@@ -68,6 +75,7 @@ impl Cli {
             Self::Agy(o) => &o.client_version,
             Self::OpenCode(o) => &o.client_version,
             Self::Cursor(o) => &o.client_version,
+            Self::Generic(o) => &o.client_version,
         }
     }
 
@@ -77,6 +85,7 @@ impl Cli {
             Self::Agy(o) => o.interrupt_wait,
             Self::OpenCode(o) => o.interrupt_wait,
             Self::Cursor(o) => o.interrupt_wait,
+            Self::Generic(o) => o.interrupt_wait,
         }
     }
 
@@ -86,6 +95,7 @@ impl Cli {
             Self::Agy(o) => o.close_wait,
             Self::OpenCode(o) => o.close_wait,
             Self::Cursor(o) => o.close_wait,
+            Self::Generic(o) => o.close_wait,
         }
     }
 
@@ -93,7 +103,7 @@ impl Cli {
     pub(crate) const fn effort_option(&self) -> &'static str {
         match self {
             Self::Agy(_) => "thought_level",
-            Self::OpenCode(_) | Self::Cursor(_) => "effort",
+            Self::OpenCode(_) | Self::Cursor(_) | Self::Generic(_) => "effort",
         }
     }
 
@@ -103,7 +113,7 @@ impl Cli {
         match self {
             Self::Agy(_) => Some("default"),
             Self::OpenCode(_) => Some("build"),
-            Self::Cursor(_) => None,
+            Self::Cursor(_) | Self::Generic(_) => None,
         }
     }
 
@@ -111,7 +121,7 @@ impl Cli {
     /// reads it from a file rather than from `session/new`.
     pub(crate) fn mcp_config(&self, server: &McpServer) -> Option<String> {
         match self {
-            Self::Agy(_) | Self::Cursor(_) => None,
+            Self::Agy(_) | Self::Cursor(_) | Self::Generic(_) => None,
             Self::OpenCode(_) => Some(opencode::mcp_config(server)),
         }
     }
@@ -119,7 +129,7 @@ impl Cli {
     /// The variable that names [`Cli::mcp_config`]'s file.
     pub(crate) const fn mcp_config_var(&self) -> &'static str {
         match self {
-            Self::Agy(_) | Self::Cursor(_) => "",
+            Self::Agy(_) | Self::Cursor(_) | Self::Generic(_) => "",
             Self::OpenCode(_) => "OPENCODE_CONFIG",
         }
     }
@@ -127,7 +137,7 @@ impl Cli {
     /// Variables the CLI starts with, after the session's own.
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         match self {
-            Self::Agy(_) => Vec::new(),
+            Self::Agy(_) | Self::Generic(_) => Vec::new(),
             Self::OpenCode(_) => opencode::env(),
             Self::Cursor(_) => cursor::env(),
         }
@@ -138,7 +148,7 @@ impl Cli {
     pub(crate) fn account_problem(&self, text: &str) -> Option<String> {
         match self {
             Self::Agy(_) => agy::account_problem(text),
-            Self::OpenCode(_) | Self::Cursor(_) => None,
+            Self::OpenCode(_) | Self::Cursor(_) | Self::Generic(_) => None,
         }
     }
 }

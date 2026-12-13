@@ -15,6 +15,7 @@ mod approval;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod generic;
 mod error;
 mod event;
 pub mod linerpc;

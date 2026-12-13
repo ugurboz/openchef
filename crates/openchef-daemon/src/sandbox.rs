@@ -25,6 +25,8 @@ pub(crate) struct Sandboxes {
     pub(crate) paths: Paths,
     /// OpenChef's own files, never readable inside the sandbox.
     pub(crate) private: Vec<PathBuf>,
+    /// The ACP agents configured (D-095): registry id → the executable it starts.
+    pub(crate) acp: Arc<std::collections::BTreeMap<String, PathBuf>>,
 }
 
 /// A policy with the environment variables it needs.
@@ -134,6 +136,11 @@ impl Sandboxes {
     /// that state. A CLI that cannot run confined on this OS (agy on Windows) is refused.
     pub(crate) fn session(&self, t: &Task, runtime: &str) -> Result<Confinement, String> {
         let (mut policy, env) = self.base(t)?;
+        if let Some(command) = self.acp.get(runtime) {
+            policy.writable.extend(acp_state(command, &self.home));
+            policy.readable.extend(program_folder(command, &self.home));
+            return self.confinement(&policy, env);
+        }
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
         };

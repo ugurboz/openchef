@@ -16,7 +16,8 @@ const CLAUDE_ALIASES: &[&str] = &["opus", "sonnet", "haiku"];
 #[must_use]
 pub const fn list_args(runtime: Runtime) -> Option<&'static [&'static str]> {
     match runtime {
-        Runtime::Claude => None,
+        // An ACP agent's models come from its session (D-095), not a command.
+        Runtime::Claude | Runtime::Acp => None,
         Runtime::Codex => Some(&["debug", "models"]),
         Runtime::Agy | Runtime::OpenCode | Runtime::Cursor => Some(&["models"]),
     }
@@ -63,6 +64,7 @@ pub fn parse(runtime: Runtime, text: &str) -> Vec<String> {
     match runtime {
         Runtime::Claude => CLAUDE_ALIASES.iter().map(|m| (*m).to_owned()).collect(),
         Runtime::Codex => codex(text),
+        Runtime::Acp => Vec::new(),
         // One `provider/model` per line.
         Runtime::OpenCode => text
             .lines()

@@ -25,8 +25,8 @@ struct RuntimeDefaults {
     agents: &'static [GeneratedAgent],
 }
 
-fn runtime_defaults(runtime: Runtime) -> RuntimeDefaults {
-    match runtime {
+fn runtime_defaults(runtime: Runtime) -> Option<RuntimeDefaults> {
+    Some(match runtime {
         Runtime::Claude => RuntimeDefaults {
             pool: "claude",
             provider: Provider::Anthropic,
@@ -68,7 +68,9 @@ fn runtime_defaults(runtime: Runtime) -> RuntimeDefaults {
             plan_tier: PlanTier::Free,
             agents: &[("opencode", None, Tier::Standard)],
         },
-    }
+        // Added per found agent by `with_acp_agents`.
+        Runtime::Acp => return None,
+    })
 }
 
 /// Preferred agent order per phase; agents that were not generated are skipped.
@@ -88,13 +90,16 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
     let mut pools = BTreeMap::new();
     let mut agents = BTreeMap::new();
     for &runtime in runtimes {
-        let RuntimeDefaults {
+        let Some(RuntimeDefaults {
             pool: pool_name,
             provider,
             billing,
             plan_tier: default_tier,
             agents: generated,
-        } = runtime_defaults(runtime);
+        }) = runtime_defaults(runtime)
+        else {
+            continue;
+        };
         let tier = plan_tiers.get(&runtime).copied().unwrap_or(default_tier);
         let pool = Pool {
             provider,
@@ -115,6 +120,7 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
                 pool: pool_name.to_owned(),
                 tier,
                 effort: None,
+                acp: None,
             };
             let _previous = agents.insert(name.to_owned(), agent);
         }
@@ -149,5 +155,46 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         workspace: crate::model::Workspace::default(),
         chef: crate::model::Chef::default(),
         sandbox: crate::model::Sandbox::default(),
+    }
+}
+
+/// Adds every ACP agent found here (D-095) to `config`: each on a pool of its own
+/// (its own account, quota not measured, one session at a time until it is known) and
+/// last in every phase, so the native CLIs, whose quota OpenChef reads, go first. An
+/// id the configuration already names is left as it is.
+pub fn with_acp_agents(config: &mut Config, found: &[crate::acp_registry::Found]) {
+    for f in found {
+        let id = f.agent.id.clone();
+        if config.agents.contains_key(&id) || config.pools.contains_key(&id) {
+            continue;
+        }
+        let pool = Pool {
+            provider: Provider::Acp,
+            billing: Billing::Subscription,
+            plan_tier: None,
+            max_concurrent: 1,
+            effort_profile: EffortProfile::Auto,
+            api_key_env: None,
+            daily_budget_usd: None,
+            monthly_budget_usd: None,
+            use_while_away: false,
+        };
+        let _previous = config.pools.insert(id.clone(), pool);
+        let agent = Agent {
+            runtime: Runtime::Acp,
+            model: None,
+            pool: id.clone(),
+            tier: Tier::Standard,
+            effort: None,
+            acp: Some(crate::model::AcpCommand {
+                id: id.clone(),
+                command: f.path.clone(),
+                args: f.agent.args.clone(),
+            }),
+        };
+        let _previous = config.agents.insert(id.clone(), agent);
+        for routing in config.routing.values_mut() {
+            routing.agents.push(id.clone());
+        }
     }
 }
