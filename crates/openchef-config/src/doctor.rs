@@ -172,11 +172,18 @@ impl Detector {
             Ok(path) => path,
             Err(problem) => {
                 // A script shim is installed but cannot be started: found, unusable.
-                st.found = match problem {
+                st.found = match &problem {
                     ProgramProblem::NotFound => false,
-                    ProgramProblem::ScriptShim { .. } => true,
+                    ProgramProblem::ScriptShim { shim } => {
+                        st.version = shim_build(runtime, shim);
+                        true
+                    }
                 };
-                st.problem = Some(problem.to_string());
+                st.problem = st
+                    .version
+                    .as_deref()
+                    .and_then(|v| unsupported(runtime, v))
+                    .or_else(|| Some(problem.to_string()));
                 return st;
             }
         };
@@ -262,6 +269,19 @@ impl Detector {
                 Ok(out) => opencode_login(&out),
             },
         }
+    }
+}
+
+/// The build behind Cursor CLI's Windows shim: it installs `cursor-agent.cmd` beside a
+/// `versions\<build>` folder (`node.exe` and `index.js`, #507), newest build last.
+fn shim_build(runtime: Runtime, shim: &Path) -> Option<String> {
+    match runtime {
+        Runtime::Cursor => std::fs::read_dir(shim.parent()?.join("versions"))
+            .ok()?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+            .max(),
+        Runtime::Claude | Runtime::Codex | Runtime::Agy | Runtime::OpenCode | Runtime::Acp => None,
     }
 }
 
