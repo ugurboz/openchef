@@ -1298,6 +1298,7 @@ impl Desk {
                 options: Vec::new(),
                 raw: None,
                 chef,
+                undecided: None,
             },
         );
         let asked =
@@ -1402,12 +1403,12 @@ impl Desk {
     }
 }
 
-/// #246: a request on a task the user started is never refused by Chef: a deny
-/// hands it to the user, who decides it; Chef may still allow one. The digest tells
-/// Chef who started the task, and `start_task` refuses an agent that is not
+/// D-094 (was #246): Chef stands in for the user, so it also refuses a request on a
+/// task the user started. The digest tells Chef who started the task, Chef still
+/// cancels only its own tasks, and `start_task` refuses an agent that is not
 /// configured, naming the ones that are.
 #[tokio::test(flavor = "multi_thread")]
-async fn chef_never_refuses_the_users_own_task() {
+async fn chef_decides_the_users_own_task_but_cancels_only_its_own() {
     use openchef_core::{ApprovalKind, ApprovalStatus, DecidedBy};
     use serde_json::json;
     let d = Desk::open().await;
@@ -1416,18 +1417,11 @@ async fn chef_never_refuses_the_users_own_task() {
         .hands
         .act("deny", json!({"request": id, "reason": "unexplained"}))
         .await;
-    assert!(
-        !deny.refused && deny.text.contains("went to the user"),
-        "{deny:?}"
-    );
-    let r = d.s.approval(id).await.unwrap();
-    assert_eq!(r.status, ApprovalStatus::Pending, "the user decides it");
-    assert!(!r.chef, "no longer Chef's");
-    d.s.decide(id, ApprovalStatus::Allowed, None).await.unwrap();
+    assert!(!deny.refused, "{deny:?}");
     let got = asked.await.unwrap();
     assert_eq!(
         (got.status, got.decided_by),
-        (ApprovalStatus::Allowed, Some(DecidedBy::User))
+        (ApprovalStatus::Denied, Some(DecidedBy::Chef))
     );
     let detail = d.s.get(&d.task.id).await.unwrap();
     let view = super::task_view(&detail, &[], None, time::OffsetDateTime::now_utc());
@@ -1937,6 +1931,53 @@ async fn chef_starts_work_with_the_users_choices() {
     let t = d.s.get(&started_id(&planned.text)).await.unwrap().task;
     assert_eq!(t.mode, Mode::Team, "a pipeline takes the workspace mode");
 
+    d.close().await;
+}
+
+/// #487: what Chef says about a task goes to the task's own conversation, even when
+/// Chef names the one the user spoke in last.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_speaks_about_a_task_in_its_own_conversation() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let here = d.dir.path().join("here");
+    let elsewhere = d.dir.path().join("elsewhere");
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (own, _) = send_choosing(
+        &d,
+        json!({"dir": here.display().to_string(), "text": "fix the total"}),
+    )
+    .await;
+    let started = d
+        .hands
+        .act(
+            "start_task",
+            json!({"conversation": own, "prompt": "fix the total", "kind": "run", "reason": "small"}),
+        )
+        .await;
+    assert!(!started.refused, "{started:?}");
+    let task = started_id(&started.text).to_string();
+    let (latest, _) = send_choosing(
+        &d,
+        json!({"dir": elsewhere.display().to_string(), "text": "say hi"}),
+    )
+    .await;
+    let said = d
+        .hands
+        .act(
+            "say",
+            json!({"conversation": latest, "text": "The total is fixed.", "about": task}),
+        )
+        .await;
+    assert!(!said.refused, "{said:?}");
+    let (_, in_own) = d.s.conversation(own, 20).await.unwrap();
+    let (_, in_latest) = d.s.conversation(latest, 20).await.unwrap();
+    assert_eq!(
+        in_own.last().map(|m| m.text.as_str()),
+        Some("The total is fixed.")
+    );
+    assert!(in_latest.iter().all(|m| m.text != "The total is fixed."));
     d.close().await;
 }
 
@@ -3040,7 +3081,8 @@ async fn chef_picks_a_current_model_for_a_task() {
     let t = d.s.get(&started_id(&started.text)).await.unwrap().task;
     assert_eq!(
         (t.agent_pin.as_deref(), t.model_pin.as_deref()),
-        (Some("gpt"), Some("codex:gpt-6-luna"))
+        (None, Some("codex:gpt-6-luna")),
+        "#484: Chef's model pins the CLI, not an agent"
     );
     assert!(!listed.text.contains("gpt-5.6-luna"), "{listed:?}");
     let unknown = d.hands.act("start_task", start("gpt-1")).await;

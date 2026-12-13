@@ -354,7 +354,6 @@ impl Hands {
             .chat
             .as_ref()
             .ok_or("this daemon serves no conversations")?;
-        let conversation = a.conversation.ok_or("say needs a conversation")?;
         let text = a.text.as_deref().map_or("", str::trim);
         if text.is_empty() || text.chars().count() > MAX_SAY {
             return Err(format!("say needs a text of 1 to {MAX_SAY} characters"));
@@ -365,9 +364,19 @@ impl Hands {
             .map(str::parse::<openchef_core::TaskId>)
             .transpose()
             .map_err(|e| e.to_string())?;
-        if let Some(id) = &about {
-            s.get(id).await.map_err(|e| e.to_string())?;
-        }
+        // #487: what Chef says about a task goes to the task's own conversation, not
+        // the one the user spoke in last; a task without one takes Chef's.
+        let own = match &about {
+            Some(id) => {
+                s.get(id)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .task
+                    .conversation
+            }
+            None => None,
+        };
+        let conversation = own.or(a.conversation).ok_or("say needs a conversation")?;
         let tasks = about.iter().map(ToString::to_string).collect();
         let msg = chat
             .chef_said(conversation, text, tasks, a.name.as_deref())
@@ -677,12 +686,13 @@ pub(super) async fn start_task(
         Some("pipeline") => true,
         _ => return Err("start_task: kind must be run or pipeline".to_owned()),
     };
-    // The user's choice of agent wins; Chef's model then only applies on its CLI.
-    let (model_agent, model_pin) = model.unzip();
+    // The user's choice of agent wins; Chef's model then only applies on its CLI. Chef's
+    // model pins its CLI, not the agent that carries it, so the user's `/model` pin on
+    // that CLI still wins (#484).
+    let model_pin = model.map(|(_, pin)| pin);
     let agent = chosen
         .agent
         .clone()
-        .or(model_agent)
         .or_else(|| a.agent.clone().filter(|a| !a.is_empty()));
     if let Some(name) = agent.as_deref().filter(|n| !agents.iter().any(|a| a == n)) {
         return Err(format!(
@@ -860,22 +870,6 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
     let (true, Some(task)) = (req.chef, req.task_id.clone()) else {
         return Err(format!("request {id} is the user's to decide"));
     };
-    // #246: Chef never refuses the user's own task on its own; the user decides.
-    if tool == "deny" && !chef_started(s, &task).await? {
-        s.hand_over(id).await.map_err(|e| e.to_string())?;
-        record(
-            s.chef_action(
-                &task,
-                me,
-                tool,
-                &format!("request {id}: handed to the user (their task): {why}"),
-            )
-            .await,
-        );
-        return Ok(format!(
-            "request {id} is on a task the user started: it went to the user to decide"
-        ));
-    }
     let (status, done) = if tool == "approve" {
         (openchef_core::ApprovalStatus::Allowed, "allowed")
     } else {
