@@ -995,6 +995,7 @@ mod tests {
             tier: Tier::Frontier,
             effort: None,
             acp: None,
+            capabilities: None,
         }
     }
 

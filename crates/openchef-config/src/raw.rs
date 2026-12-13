@@ -11,8 +11,8 @@ use toml::de::{DeTable, DeValue};
 
 use crate::Error;
 use crate::model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, GlyphChoice, Layout, Phase,
-    PhaseRouting, PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
+    Agent, Billing, Capability, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, GlyphChoice, Layout,
+    Phase, PhaseRouting, PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
 use crate::models::{Column, Models, Pin, Target};
 
@@ -216,6 +216,8 @@ struct RawAgent {
     effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acp: Option<RawAcp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Vec<String>>,
 }
 
 /// `[agents.<name>.acp]` (D-095).
@@ -334,6 +336,7 @@ const AGENT: Schema = Schema::Keys(&[
     ("pool", Schema::Leaf),
     ("tier", Schema::Leaf),
     ("effort", Schema::Leaf),
+    ("capabilities", Schema::Leaf),
     (
         "acp",
         Schema::Keys(&[
@@ -674,7 +677,17 @@ fn validate_agents(
             p.add(format!("{key}.pool: unknown pool {:?}", ra.pool));
         }
         let acp = validate_acp(&key, runtime, ra.acp.as_ref(), p).ok();
-        if let (Some(runtime), Some(tier), Some(effort), Some(acp)) = (runtime, tier, effort, acp) {
+        let capabilities = match &ra.capabilities {
+            None => Some(None),
+            Some(list) => list
+                .iter()
+                .map(|c| p.one_of(&format!("{key}.capabilities"), c, Capability::ALL))
+                .collect::<Option<Vec<_>>>()
+                .map(Some),
+        };
+        if let (Some(runtime), Some(tier), Some(effort), Some(acp), Some(capabilities)) =
+            (runtime, tier, effort, acp, capabilities)
+        {
             let agent = Agent {
                 runtime,
                 model: ra.model.clone().filter(|m| !m.is_empty()),
@@ -682,6 +695,7 @@ fn validate_agents(
                 tier,
                 effort,
                 acp,
+                capabilities,
             };
             let _previous = out.insert(name.clone(), agent);
         }
@@ -1147,6 +1161,10 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                     pool: agent.pool.clone(),
                     tier: agent.tier.to_string(),
                     effort: agent.effort.map(|e| e.to_string()),
+                    capabilities: agent
+                        .capabilities
+                        .as_ref()
+                        .map(|c| c.iter().map(ToString::to_string).collect()),
                     acp: agent.acp.as_ref().map(|a| RawAcp {
                         id: a.id.clone(),
                         command: a.command.to_string_lossy().into_owned(),
