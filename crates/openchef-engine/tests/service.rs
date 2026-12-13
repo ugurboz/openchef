@@ -912,6 +912,7 @@ fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str)
         options: Vec::new(),
         raw: None,
         chef: false,
+        undecided: None,
     }
 }
 
@@ -1060,6 +1061,46 @@ async fn chef_off_hands_its_requests_to_the_user_at_once() {
     stop(&s).await;
 }
 
+/// D-094: while nobody watches, a request Chef leaves undecided past its window, or
+/// one it holds when it stops working, is deferred for the user, never called out.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_undecided_requests_are_deferred_while_nobody_watches() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(1));
+    let id = running_task(&e, &s).await;
+    let away = |summary: &str| AskRequest {
+        undecided: Some("deferred for the user".into()),
+        ..chef_request(&id, summary)
+    };
+
+    let got = asked(ask(&s, away("cargo bench"), CancellationToken::new())).await;
+    assert_eq!(
+        (got.status, got.decided_by, got.answer.as_deref()),
+        (
+            ApprovalStatus::Deferred,
+            Some(DecidedBy::Unattended),
+            Some("deferred for the user")
+        )
+    );
+
+    stop(&s).await;
+
+    let e2 = env().await;
+    let (s2, notes2) = noted(&e2, Duration::from_secs(3600));
+    let id2 = running_task(&e2, &s2).await;
+    let req = AskRequest {
+        undecided: Some("deferred for the user".into()),
+        ..chef_request(&id2, "cargo doc")
+    };
+    let res = ask(&s2, req, CancellationToken::new());
+    let p = pending_one(&s2, &id2).await;
+    assert!(p.chef);
+    s2.release_chef_all();
+    assert_eq!(asked(res).await.status, ApprovalStatus::Deferred);
+    assert!(notes.lock().unwrap().is_empty() && notes2.lock().unwrap().is_empty());
+    stop(&s2).await;
+}
+
 /// D-089: Chef's own request belongs to a conversation: the user is told, decides it
 /// as a task's, and no task's event log hears of it.
 #[tokio::test(flavor = "multi_thread")]
@@ -1085,6 +1126,7 @@ async fn chefs_own_request_waits_for_the_user_on_its_conversation() {
         options: Vec::new(),
         raw: None,
         chef: false,
+        undecided: None,
     };
     let res = ask(&s, req, CancellationToken::new());
     let mut pending = Vec::new();
@@ -4040,6 +4082,7 @@ impl Approver for Deferring {
             options: Vec::new(),
             raw: None,
             chef: false,
+            undecided: None,
         };
         let service = self.service.get().cloned();
         Box::pin(async move {
