@@ -12,6 +12,7 @@ mod doctor;
 mod edit;
 mod error;
 mod model;
+pub mod model_cards;
 mod models;
 mod paths;
 mod raw;
