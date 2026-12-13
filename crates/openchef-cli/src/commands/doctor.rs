@@ -34,6 +34,9 @@ pub(crate) struct Report {
     pub(crate) paths: Paths,
     pub(crate) config: ConfigReport,
     pub(crate) runtimes: Vec<RuntimeStatus>,
+    /// The other agent CLIs of the ACP registry installed here (D-095).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) acp_agents: Vec<AcpAgent>,
     pub(crate) sandbox: SandboxReport,
     /// How unattended tasks keep the machine awake and what still sleeps it (§21.1);
     /// optional, so it never makes the report unhealthy.
@@ -49,6 +52,35 @@ pub(crate) struct Report {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) full_responsibility: bool,
     pub(crate) healthy: bool,
+}
+
+/// An agent of the ACP registry installed here (D-095).
+#[derive(Debug, Serialize)]
+pub(crate) struct AcpAgent {
+    /// The registry id: its runtime name.
+    pub(crate) id: String,
+    /// Its display name.
+    pub(crate) name: String,
+    /// The executable that will be started.
+    pub(crate) path: std::path::PathBuf,
+    /// The arguments that start its ACP server.
+    pub(crate) args: Vec<String>,
+}
+
+/// The registry's agents installed here; a registry that cannot be read finds none
+/// (a test keeps the shipped copy readable).
+fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
+    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
+    deps.detector
+        .acp_agents(&registry)
+        .into_iter()
+        .map(|f| AcpAgent {
+            id: f.agent.id,
+            name: f.agent.name,
+            path: f.path,
+            args: f.agent.args,
+        })
+        .collect()
 }
 
 /// Whether `--sandbox` can run here (§21.3); optional, so it never makes the report
@@ -141,6 +173,7 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
         paths: paths.clone(),
         config,
         runtimes,
+        acp_agents: acp_agents(deps),
         sandbox,
         keep_awake: deps
             .awake
@@ -296,6 +329,21 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         ]);
     }
     write!(out, "\n{}", table(&rows))?;
+    if !r.acp_agents.is_empty() {
+        let mut rows = vec![vec![
+            "ACP agent".to_owned(),
+            "Name".to_owned(),
+            "Path".to_owned(),
+        ]];
+        for a in &r.acp_agents {
+            rows.push(vec![
+                a.id.clone(),
+                a.name.clone(),
+                a.path.display().to_string(),
+            ]);
+        }
+        write!(out, "\n{}", table(&rows))?;
+    }
     render_probes(out, &r.probes)?;
     if let Some(error) = &r.probes_error {
         writeln!(out, "\nQuota probes: {error}")?;
@@ -392,6 +440,7 @@ mod tests {
                 problems: Vec::new(),
             },
             runtimes: Vec::new(),
+            acp_agents: Vec::new(),
             sandbox: SandboxReport {
                 available: true,
                 detail: "test".to_owned(),

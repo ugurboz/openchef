@@ -139,6 +139,16 @@ impl Detector {
         }
     }
 
+    /// The agents of the ACP registry (D-095) installed here, found the way the native
+    /// runtimes are. Nothing is run.
+    #[must_use]
+    pub fn acp_agents(
+        &self,
+        registry: &[crate::acp_registry::Agent],
+    ) -> Vec<crate::acp_registry::Found> {
+        crate::acp_registry::discover(registry, |c| (self.look_path)(c).ok())
+    }
+
     /// Inspects every supported runtime. It never fails as a whole; problems are
     /// reported per runtime.
     #[must_use]

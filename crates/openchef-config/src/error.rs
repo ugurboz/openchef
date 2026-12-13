@@ -7,6 +7,12 @@ use std::path::PathBuf;
 /// Why a configuration could not be loaded, parsed or written.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A document that is not the ACP agent registry (D-095).
+    #[error("ACP registry: {message}")]
+    Registry {
+        /// Why it could not be read.
+        message: String,
+    },
     /// The configuration file does not exist (run `openchef init`).
     #[error("configuration file not found: {} (run `openchef init`)", path.display())]
     NotFound {
@@ -83,6 +89,7 @@ impl Error {
             | Self::Read { .. }
             | Self::Write { .. }
             | Self::Encode(_)
+            | Self::Registry { .. }
             | Self::NoHome) => other,
         }
     }
