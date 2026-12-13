@@ -141,6 +141,42 @@ impl App {
         Vec::new()
     }
 
+    /// `config.toml` could not be read. `/settings` would wait for values that never
+    /// come, so it closes and the reasons open in full, one per line (#483); for the
+    /// quick panel's refresh the reason is the notice, as before.
+    pub(crate) fn config_failed(&mut self, why: &str) -> Vec<Cmd> {
+        // A popup does not wrap: long reasons break between words, under their `- `.
+        const WIDE: usize = 72;
+        if !matches!(self.modal, Some(Modal::Settings { values: None, .. })) {
+            self.notice = Some(why.to_owned());
+            return Vec::new();
+        }
+        self.modal = None;
+        let mut lines: Vec<String> = Vec::new();
+        for line in why.lines() {
+            let body = line.trim_start().trim_start_matches("- ");
+            let lead = line.len() - body.len();
+            let parts = crate::quick::words_within(body, WIDE.saturating_sub(lead));
+            if parts.is_empty() {
+                lines.push(line.to_owned());
+            }
+            for (i, part) in parts.into_iter().enumerate() {
+                let pad = if i == 0 { &line[..lead] } else { "" };
+                lines.push(format!("{pad:lead$}{part}"));
+            }
+        }
+        lines.extend([
+            String::new(),
+            "Fix the file (openchef doctor lists it too), then open /settings again.".into(),
+        ]);
+        self.popup = Some(crate::app::Popup {
+            title: "/settings — config.toml cannot be read".into(),
+            lines,
+            scroll: 0,
+        });
+        Vec::new()
+    }
+
     /// The save landed in `config.toml`; the notice says what the reload applied.
     pub(crate) fn config_saved(
         &mut self,

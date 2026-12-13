@@ -61,6 +61,8 @@ pub async fn start_detached(d: &Detached) -> Result<InitializeResult, Error> {
         .append(true)
         .open(&d.log_path)
         .map_err(|e| Error::io("open daemon log", e))?;
+    // Where this start's output begins, so a failed start can say what the daemon said.
+    let start_at = log.metadata().map_or(0, |m| m.len());
     let log_err = log
         .try_clone()
         .map_err(|e| Error::io("open daemon log", e))?;
@@ -92,10 +94,15 @@ pub async fn start_detached(d: &Detached) -> Result<InitializeResult, Error> {
             Err(e) => return Err(Error::Api(e)),
         }
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(Error::StartFailed(format!(
-                "exited during start ({status}); see {}",
-                d.log_path.display()
-            )));
+            return Err(Error::StartFailed(
+                match said_since(&d.log_path, start_at) {
+                    Some(said) => format!("exited during start ({status}): {said}"),
+                    None => format!(
+                        "exited during start ({status}); see {}",
+                        d.log_path.display()
+                    ),
+                },
+            ));
         }
         if Instant::now() > deadline {
             return Err(Error::StartFailed(format!(
@@ -106,4 +113,23 @@ pub async fn start_detached(d: &Detached) -> Result<InitializeResult, Error> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// The last lines the daemon wrote to `log` after `from` (its own `Error: …` report
+/// when it exits during start), without that prefix; `None` when it wrote nothing.
+fn said_since(log: &std::path::Path, from: u64) -> Option<String> {
+    const LINES: usize = 12;
+    let text = std::fs::read(log).ok()?;
+    let start = usize::try_from(from).ok()?.min(text.len());
+    let said = String::from_utf8_lossy(&text[start..]);
+    let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(LINES)..].join("\n");
+    // `openchef` prints `error: …`; a plain Rust `main` prints `Error: …`.
+    let tail = ["error: ", "Error: "]
+        .iter()
+        .find_map(|p| tail.strip_prefix(p))
+        .unwrap_or(&tail)
+        .trim()
+        .to_owned();
+    (!tail.is_empty()).then_some(tail)
 }

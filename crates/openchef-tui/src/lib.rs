@@ -31,7 +31,7 @@ pub mod transcript;
 pub mod tree;
 pub mod view;
 
-pub use app::{App, Cmd, Focus, Link, Modal, Msg, Opened, Options, Popup};
+pub use app::{App, Cmd, Focus, Link, Modal, Msg, NOT_STARTED, Opened, Options, Popup};
 pub use runtime::{Connect, Control, Editor, Input, Start, TerminalGuard, run, session};
 
 /// Why the TUI could not run.

@@ -541,7 +541,7 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::GetConfig => match client.config().await {
             Ok(c) => Msg::Config(Box::new(c)),
-            Err(e) => failed(&e),
+            Err(e) => Msg::ConfigFailed(said(&e)),
         },
         Cmd::SetConfig(c) => match client.set_config(&c).await {
             Ok(config) => Msg::ConfigSaved {
@@ -1068,6 +1068,15 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         drop(guard);
         result.map(drop)
     })
+}
+
+/// What the daemon said when it refused a call, without the transport's prefix
+/// (`api: config/get: json-rpc error -32000: `); any other error as it reads.
+fn said(e: &openchef_api::Error) -> String {
+    if let openchef_api::Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. }) = e {
+        return error.message.clone();
+    }
+    openchef_api::friendly(e)
 }
 
 #[cfg(test)]
