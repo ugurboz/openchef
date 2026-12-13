@@ -187,6 +187,7 @@ fn deps_for(home: &Path) -> Deps {
             mechanism: "test keep-awake".to_owned(),
             still_sleeps: vec!["closing the lid".to_owned()],
         })),
+        probe_acp: false,
     }
 }
 

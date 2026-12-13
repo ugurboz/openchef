@@ -2425,6 +2425,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   command (`~/.<cmd>`, `~/.config/<cmd>`, `~/.local/share/<cmd>`, `~/.local/state/
   <cmd>`, `~/.cache/<cmd>`) writable and its program's folder readable (#488). Chef can
   reassign to it by id.
-- **Next:** a probe (`initialize` and `session/new`, no prompt) for login, version and
-  models, a cache re-probed when `--version` changes, and refreshing the registry
-  copy online.
+- **The probe (part 3):** `doctor` starts each found agent in an empty temporary folder
+  and sends only `initialize` and `session/new` (no prompt, nothing spent): its name and
+  version (`agentInfo`), what its prompts take in (`promptCapabilities`), whether it is
+  signed in (`session/new` works) and its models (the `model` config option). An agent
+  that does not answer as ACP is shown with why.
+- **Next:** a cache re-probed when `--version` changes, refreshing the registry copy
+  online, and `init` taking the probe's capabilities into the agent's card (D-096).
