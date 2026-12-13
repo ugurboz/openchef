@@ -595,7 +595,15 @@ impl QuotaRouter {
         // A full pool frees a slot when an attempt ends; route again shortly.
         // shortcut: counts come from attempt events, so two steps routed in the same
         // instant may both take the last slot; a per-pool lease would close it.
-        let reset = if full { Some(now + FULL_RETRY) } else { reset };
+        // Chef's reserve opens again when the tightest window resets: the task waits
+        // for quota then rather than needing the user (live check, 2026-12-13).
+        let reset = if full {
+            Some(now + FULL_RETRY)
+        } else if reserved {
+            reset.or_else(|| reset_in.map(|d| now + d))
+        } else {
+            reset
+        };
         let refusal = refusal.map(|r| Refusal {
             reason: format!("{}: {r}", a.name),
             reset,
@@ -1838,6 +1846,10 @@ mod tests {
         assert_eq!(r.chef_reserve(other.0), None, "#145: other pools unchanged");
         let err = worker(Some(&chef.name)).unwrap_err();
         assert!(err.reason.contains("reserved for Chef"), "{err:?}");
+        assert!(
+            err.resume_at.is_some(),
+            "a pinned worker waits for the reset, not for the user: {err:?}"
+        );
         assert_eq!(worker(None).unwrap().name, other.1, "routed elsewhere");
         assert_eq!(
             r.chef().unwrap().name,

@@ -587,6 +587,25 @@ pub(crate) fn read_only(s: &Simple) -> Option<Vec<String>> {
     )
 }
 
+/// `python -m unittest` options that only choose and report tests.
+const UNITTEST_FLAGS: &[&str] = &[
+    "-v",
+    "-q",
+    "-f",
+    "-b",
+    "-c",
+    "-k",
+    "--verbose",
+    "--quiet",
+    "--failfast",
+    "--buffer",
+    "--catch",
+    "discover",
+    "-s",
+    "-p",
+    "-t",
+];
+
 /// At most this many folders a line's commands may run in (D-084); more asks.
 const MAX_DIRS: usize = 8;
 
@@ -671,6 +690,28 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
                 .ok_or_else(|| "changes to a folder only known at run time".into());
         }
         "rm" if recursive(rest) => return Err("deletes recursively".into()),
+        // `python3 -m unittest …` and `python3 -m pytest …` run the tests as `pytest`
+        // does: routine, as the test runner itself is (live check, 2026-12-13).
+        "python" | "python3" | "py" => {
+            return match rest {
+                [m, module, tail @ ..] if m == "-m" && module == "pytest" => builtin(&Simple {
+                    args: std::iter::once("pytest".to_owned())
+                        .chain(tail.iter().cloned())
+                        .collect(),
+                    ..s.clone()
+                }),
+                [m, module, tail @ ..]
+                    if m == "-m"
+                        && module == "unittest"
+                        && tail.iter().all(|a| {
+                            !a.starts_with('-') || UNITTEST_FLAGS.contains(&a.as_str())
+                        }) =>
+                {
+                    Ok(args::Parsed::default())
+                }
+                _ => Err("is not a routine command".into()),
+            };
+        }
         _ => {}
     }
     // `cargo +nightly test`: a toolchain selector before the subcommand.
@@ -1015,6 +1056,9 @@ mod tests {
             "pwd",
             "echo done",
             "test -f notes.txt",
+            "python3 -m unittest",
+            "python3 -m unittest -v test_cart",
+            "python -m pytest -q tests",
             "test -s out/report.txt",
             "cargo test && git status",
             "cargo build 2>&1 | tail -5",
@@ -1135,6 +1179,9 @@ mod tests {
             "sed -n '1p;e date' src/a.rs",
             "rg --pre=sh foo",
             "python script.py",
+            "python3 -c 'import os'",
+            "python3 -m http.server",
+            "python3 -m unittest --locals x; curl https://x",
             "node -e 'x'",
             "bash -c 'curl x'",
             "cargo test; curl https://x",
