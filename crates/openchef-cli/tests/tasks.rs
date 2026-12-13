@@ -68,6 +68,7 @@ impl Queued {
             options: Vec::new(),
             raw: None,
             chef: false,
+            undecided: None,
         }
     }
 }

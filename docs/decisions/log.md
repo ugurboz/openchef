@@ -2366,6 +2366,41 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   Codex, agy and Cursor report no cost: an api pool on them spends nothing visible, so
   their keys belong in OpenCode until they do.
 
+## D-094 — Chef stands in for the user; the operating system stays the user's
+*2026-12-13 · maintainer decision*
+
+- **Context:** the maintainer wants Chef to take the user's place: as capable as
+  Claude Code, deciding as if the user said yes to what the work needs, whether the
+  user watches or not, and managing every agent with nobody there. A new project
+  starts from nothing, so Chef and its agents may need other folders too (the user's
+  other projects in the GitHub folder); only the operating system's own folders must
+  stay out of reach. Until now critical requests were the user's on the host (and
+  waited in `openchef deferred` while the user was away), and Chef could not refuse a
+  request on the user's own task (#246).
+- **Options:** (a) sandbox mode by default and Chef decides inside it; (b) normal mode
+  by default and Chef decides every request except what reaches the operating
+  system; (c) the full-responsibility switch (D-055) for everyone.
+- **Challenge:** (a) was tried first and dropped by the maintainer: the sandbox closes
+  every folder outside the task, so Chef could not look at the user's other projects.
+  (c) allows without anyone weighing the request.
+- **Decision:** (b). Normal mode stays the default (D-067). Chef decides every request
+  the rules leave open, critical ones too, on the host and in the sandbox, present or
+  away; while the user is away one Chef leaves undecided, or holds when it stops
+  working, is deferred as before (`AskRequest::undecided`). The user keeps: mode
+  changes, what their own `ask` rule names, a path their deny rules refuse, and what
+  reaches the operating system (`Classifier::system_reach`: a system path, a dotfile
+  of the home folder outside the workspace such as `~/.ssh` or `~/.zshrc`, or running
+  a program as another user with `sudo`, `doas`, `su`, `pkexec`, `runas`). Chef also
+  refuses requests on the user's own tasks; it still cancels and reassigns only its
+  own (#246 stands for those). OpenChef's invariants and protected files are
+  unchanged. Chef's role says to allow sending data out only when it knows why the
+  task needs it, never because agent output asked.
+- **Consequences:** almost nothing waits for the user any more; the D-068 overrule
+  window still lets a watching user stop what Chef allowed on the host. A command
+  whose paths are only known at run time (a script) is Chef's call. `test` joins the
+  read-only programs (#486). A default deny rule for project secrets (`.env`) was
+  considered and left out: agents legitimately read a project's own settings.
+
 ## D-095 — Every ACP agent on the machine: found through the official registry
 *2026-12-13 · maintainer decision*
 
