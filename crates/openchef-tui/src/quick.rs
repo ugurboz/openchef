@@ -326,6 +326,12 @@ pub fn lines(
     for (i, row) in ROWS.iter().enumerate() {
         let v = value(app, *row, settings);
         let text = about(app, *row, &v);
+        // A runtime running low is a warning, not a note (#475).
+        let dim = if text.starts_with('⚠') {
+            Style::new().fg(Color::Red)
+        } else {
+            dim
+        };
         let chosen = i == selected;
         let (mark, label_style) = if chosen {
             (

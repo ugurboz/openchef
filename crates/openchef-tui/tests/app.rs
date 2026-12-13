@@ -2986,6 +2986,16 @@ fn the_quick_panel_marks_a_chef_runtime_out_of_quota() {
         row.contains("⚠ 90 % used · Chef moves to claude at its next turn · now opus"),
         "{row}"
     );
+    let warned = openchef_tui::quick::lines(&app, 0, None, 200)
+        .into_iter()
+        .flat_map(|l| l.spans)
+        .find(|s| s.content.contains('⚠'))
+        .unwrap();
+    assert_eq!(
+        warned.style.fg,
+        Some(ratatui::style::Color::Red),
+        "#475: the warning is red"
+    );
 }
 
 /// D-067: `/sandbox` compares the modes and asks, "No" first; `2` and `esc` keep the
