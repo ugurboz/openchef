@@ -3,6 +3,7 @@
 //! ACP (how each starts, where its settings live, which hints its failures get) is
 //! `Cli`'s.
 
+mod probe;
 mod protocol;
 #[cfg(test)]
 mod replay_tests;
@@ -11,6 +12,7 @@ mod session;
 use std::path::Path;
 use std::time::Duration;
 
+pub use probe::{Probe, probe};
 pub use session::AcpSession;
 
 use tokio_util::sync::CancellationToken;

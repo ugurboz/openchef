@@ -146,7 +146,14 @@ impl Detector {
         &self,
         registry: &[crate::acp_registry::Agent],
     ) -> Vec<crate::acp_registry::Found> {
-        crate::acp_registry::discover(registry, |c| (self.look_path)(c).ok())
+        let home = std::env::home_dir().unwrap_or_default();
+        let mut found = crate::acp_registry::discover(registry, |c| (self.look_path)(c).ok());
+        for f in &mut found {
+            f.agent
+                .args
+                .extend(crate::acp_registry::login_args(&f.agent.id, &home));
+        }
+        found
     }
 
     /// Inspects every supported runtime. It never fails as a whole; problems are
