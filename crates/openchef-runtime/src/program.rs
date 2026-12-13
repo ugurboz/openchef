@@ -32,7 +32,7 @@ impl fmt::Display for ProgramProblem {
             Self::ScriptShim { shim } => write!(
                 f,
                 "only a script shim was found ({}) and no native executable behind it; \
-                 reinstall the CLI or set its binary to the native executable",
+                 reinstall the CLI or put its native executable first on PATH",
                 shim.display()
             ),
         }
@@ -124,14 +124,21 @@ impl Search {
         }))
     }
 
-    /// The native executable an npm script shim launches: the shim names its package
+    /// The native executable an npm script shim launches: the `.exe` the shim runs
+    /// itself (OpenCode's `bin\opencode.exe`), or else the shim names its package
     /// (`node_modules\<package>\…`), and the package, or one of its own dependencies,
     /// vendors `vendor\<triple>\bin\<name>.exe`.
     fn native_behind(&self, shim: &Path) -> Option<PathBuf> {
         let dir = shim.parent()?;
         let exe = Path::new(shim.file_stem()?).with_extension("exe");
         let text = std::fs::read(shim).ok()?;
-        let package = dir.join(npm_package(&String::from_utf8_lossy(&text))?);
+        let text = String::from_utf8_lossy(&text);
+        if let Some(target) = npm_exe(&text).map(|t| dir.join(t))
+            && target.is_file()
+        {
+            return Some(target);
+        }
+        let package = dir.join(npm_package(&text)?);
         let vendored = |root: &Path| root.join("vendor").join(self.triple).join("bin").join(&exe);
         std::iter::once(vendored(&package))
             .chain(dependencies(&package).iter().map(|d| vendored(d)))
@@ -195,6 +202,21 @@ fn npm_package(shim: &str) -> Option<PathBuf> {
     Some(package)
 }
 
+/// The `.exe`, relative to the shim's directory, that an npm shim runs directly: the
+/// first `node_modules\…\<name>.exe` in its text, without `..`.
+fn npm_exe(shim: &str) -> Option<PathBuf> {
+    let start = shim.find("node_modules")?;
+    let path = shim[start..]
+        .split(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+        .next()?;
+    let path = PathBuf::from_iter(path.split(['\\', '/']));
+    let is_exe = has_extension(&path, &["exe"]);
+    let escapes = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    (is_exe && !escapes).then_some(path)
+}
+
 /// The packages installed under `package\node_modules` (scoped ones included).
 fn dependencies(package: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -246,7 +268,7 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    use super::{ProgramProblem, Search, npm_package};
+    use super::{ProgramProblem, Search, npm_exe, npm_package};
 
     const TRIPLE: &str = "x86_64-pc-windows-msvc";
 
@@ -318,6 +340,50 @@ mod tests {
             windows(&[npm.path()]).resolve(Path::new("tool")).unwrap(),
             exe
         );
+    }
+
+    /// #477: OpenCode's shim (opencode-ai 1.19.6) runs the package's native `bin` itself.
+    #[test]
+    fn npm_shim_that_runs_an_exe_resolves_to_it() {
+        let npm = tempfile::tempdir().unwrap();
+        touch(
+            &npm.path().join("opencode.cmd"),
+            "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\
+             \"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe\"   %*\r\n",
+        );
+        touch(
+            &npm.path().join("opencode.ps1"),
+            "  & \"$basedir/node_modules/opencode-ai/bin/opencode.exe\"   $args\n",
+        );
+        let exe = touch(
+            &npm.path().join("node_modules/opencode-ai/bin/opencode.exe"),
+            "MZ",
+        );
+        let search = windows(&[npm.path()]);
+        assert_eq!(search.resolve(Path::new("opencode")).unwrap(), exe);
+        let ps1 = npm.path().join("opencode.ps1");
+        assert_eq!(search.resolve(&ps1).unwrap(), exe, "the PowerShell shim");
+    }
+
+    #[test]
+    fn npm_exe_paths() {
+        let parts = |p: &[&str]| p.iter().collect::<PathBuf>();
+        assert_eq!(
+            npm_exe("\"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe\" %*"),
+            Some(parts(&[
+                "node_modules",
+                "opencode-ai",
+                "bin",
+                "opencode.exe"
+            ]))
+        );
+        assert_eq!(npm_exe(CODEX_CMD), None, "a JavaScript launcher");
+        assert_eq!(
+            npm_exe("\"%dp0%\\node_modules\\..\\..\\evil.exe\""),
+            None,
+            "a path out of node_modules"
+        );
+        assert_eq!(npm_exe("@ECHO off"), None);
     }
 
     #[test]
