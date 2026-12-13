@@ -80,3 +80,28 @@ async fn a_program_that_is_not_an_acp_agent_fails() {
         .is_err()
     );
 }
+
+/// Live (`OPENCHEF_LIVE=1`): shakes hands with a real agent named by
+/// `OPENCHEF_LIVE_ACP` ("program arg …"), e.g. `opencode acp`; no prompt is sent.
+#[tokio::test]
+#[ignore = "live: needs a real ACP agent"]
+async fn live_probe() {
+    if std::env::var("OPENCHEF_LIVE").as_deref() != Ok("1") {
+        return;
+    }
+    let line = std::env::var("OPENCHEF_LIVE_ACP").unwrap();
+    let mut words = line.split_whitespace().map(str::to_owned);
+    let program = words.next().unwrap();
+    let args: Vec<String> = words.collect();
+    let dir = tempfile::tempdir().unwrap();
+    let got = probe(
+        program.as_ref(),
+        &args,
+        dir.path(),
+        std::env::vars().collect(),
+        Duration::from_secs(30),
+    )
+    .await;
+    println!("{line}: {got:#?}");
+    assert!(got.is_ok(), "{got:?}");
+}
