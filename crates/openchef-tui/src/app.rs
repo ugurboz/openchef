@@ -61,6 +61,8 @@ pub enum Msg {
     },
     /// The `/settings` values in `config.toml`.
     Config(Box<openchef_api::ConfigWire>),
+    /// `config.toml` could not be read for `/settings`: the daemon's reason (#483).
+    ConfigFailed(String),
     /// `/settings` saved into `config.toml`, then reloaded by the daemon (#148): what
     /// took effect, or why the reload failed.
     ConfigSaved {
@@ -332,6 +334,10 @@ pub struct Popup {
     /// Lines scrolled down.
     pub scroll: usize,
 }
+
+/// How a connect error starts when the TUI could not start the daemon; the rest is
+/// why, shown as the notice instead of the start-again hint (#483).
+pub const NOT_STARTED: &str = "the daemon did not start: ";
 
 /// The state of the daemon connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -638,7 +644,6 @@ impl App {
     /// The daemon is gone: what it showed goes with it, so nothing looks live (#319).
     /// A reconnect reads it all again. The TUI starts the daemon only when it opens.
     fn disconnected(&mut self, why: String) -> Vec<Cmd> {
-        self.link = Link::Down(why);
         self.approvals.clear();
         self.details.clear();
         self.chef = None;
@@ -649,7 +654,12 @@ impl App {
             self.modal = None;
             self.modal_opened = None;
         }
-        self.notice = Some("start the daemon again with: openchef daemon start".into());
+        self.notice = Some(match why.strip_prefix(NOT_STARTED) {
+            // Why it did not start is what the user can act on (#483).
+            Some(cause) => format!("{cause} · fix it, then: openchef daemon start"),
+            None => "start the daemon again with: openchef daemon start".into(),
+        });
+        self.link = Link::Down(why);
         Vec::new()
     }
 
@@ -690,6 +700,7 @@ impl App {
             Msg::ChatMessage(m) => self.chat_message(*m),
             Msg::Conversations { list, resume } => self.got_conversations(list, resume),
             Msg::Config(c) => self.got_config(*c),
+            Msg::ConfigFailed(why) => self.config_failed(&why),
             Msg::ConfigSaved { config, reload } => self.config_saved(*config, reload),
             Msg::SandboxCheck(w) => self.got_sandbox_check(*w),
             Msg::SandboxSet(on) => self.sandbox_saved(on),
