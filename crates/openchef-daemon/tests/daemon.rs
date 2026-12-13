@@ -467,6 +467,44 @@ mod socket {
         c.close();
     }
 
+    /// #483: a daemon that exits during start says why in the error, not only where its
+    /// log is: the TUI and `openchef daemon start` show that line.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_start_says_what_the_daemon_said() {
+        let (paths, _dir) = short_home();
+        let log_path = paths.logs.join("daemon.log");
+        std::fs::create_dir_all(&paths.logs).unwrap();
+        std::fs::write(&log_path, "Error: an older start's problem\n").unwrap();
+        let d = openchef_daemon::Detached {
+            exe: env!("CARGO_BIN_EXE_daemon-test-helper").into(),
+            args: vec![
+                "--fail".into(),
+                "config.toml: invalid configuration:\n  - pools.api: needs a budget".into(),
+            ],
+            env: None,
+            log_path,
+            socket: paths.socket.clone(),
+            timeout: Duration::from_secs(10),
+        };
+        let err = openchef_daemon::start_detached(&d)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exited during start"), "{err}");
+        assert!(
+            err.contains("config.toml: invalid configuration:\n  - pools.api: needs a budget"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("error: "),
+            "the daemon's own prefix goes: {err}"
+        );
+        assert!(
+            !err.contains("older start"),
+            "only this start's output: {err}"
+        );
+    }
+
     /// A service over a fake agent that never runs: the chat methods need only the store.
     async fn chat_service(home: &std::path::Path) -> openchef_engine::service::Service {
         use openchef_engine::service::{Deps, Service};

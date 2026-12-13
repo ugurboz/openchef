@@ -1,5 +1,6 @@
 //! A real daemon for `start_detached` tests: serves the home given as the first
-//! argument until stopped.
+//! argument until stopped. `--fail <text>` instead reports `text` the way `openchef`
+//! reports an error and exits, as a daemon with an invalid configuration does.
 
 use std::collections::HashMap;
 use std::process::ExitCode;
@@ -13,6 +14,13 @@ async fn main() -> ExitCode {
     let Some(home) = std::env::args_os().nth(1) else {
         return ExitCode::from(2);
     };
+    if home == "--fail" {
+        use std::io::Write as _;
+        let text = std::env::args().nth(2).unwrap_or_default();
+        // Nothing else can report it; the exit code says it failed either way.
+        let _logged = writeln!(std::io::stderr(), "error: {text}");
+        return ExitCode::FAILURE;
+    }
     let Ok(paths) = Paths::in_home(std::path::Path::new(&home)) else {
         return ExitCode::from(2);
     };
