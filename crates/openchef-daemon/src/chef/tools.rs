@@ -104,6 +104,16 @@ impl ChefTools {
         self.check(&at, req).unwrap_or_else(Outcome::Refuse)
     }
 
+    /// Whether `request` only reads files, all inside OpenChef's task worktrees.
+    fn reads_worktree(&self, request: &openchef_permissions::Request) -> bool {
+        openchef_permissions::is_read(&request.tool)
+            && !request.paths.is_empty()
+            && request.paths.iter().all(|p| {
+                openchef_permissions::pathguard::is_within(&self.policies.worktrees, p)
+                    .unwrap_or(false)
+            })
+    }
+
     fn check(&self, at: &Acting, req: &ApprovalRequest) -> Result<Outcome, String> {
         let mut policy =
             openchef_permissions::load(Some(&self.policies.settings), Some(&at.folder))
@@ -135,6 +145,8 @@ impl ChefTools {
                 let rule = v.rule.map_or_else(String::new, |r| format!(" ({r})"));
                 return Err(format!("OpenChef refused this: {}{rule}.", v.reason));
             }
+            // #509: reading a task's worktree is checking the work, never the user's call.
+            Verdict::Ask if self.reads_worktree(&request) => return Ok(Outcome::Run),
             Verdict::Ask if !self.away.is_on() => return Ok(Outcome::AskUser(at.conversation)),
             // The user wants to see each request, and is not there to.
             Verdict::Ask if manual => return Err(format!("{NEEDS_USER} ({})", v.reason)),
@@ -399,6 +411,42 @@ mod tests {
             .allow
         );
         assert_eq!(mq.asked().len(), 1, "manual asks the user for each edit");
+    }
+
+    /// #509: Chef reads a task's worktree under OpenChef's home without asking; another
+    /// dotfile or a link out of the worktree still asks the user, and an edit there is
+    /// refused as any edit outside the project (D-089).
+    #[tokio::test]
+    async fn chef_reads_task_worktrees_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let (t, q, _) = tools(dir.path(), "", None, false, ApprovalStatus::Denied);
+        let home = dir.path().join("home");
+        let task = home.join(".openchef/worktrees/repo-1/abc");
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(task.join("hello.py"), "print(1)").unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "key").unwrap();
+        let file = task.join("hello.py").to_string_lossy().into_owned();
+        assert!(
+            decide(&t, req("Read", RequestKind::Tool, None, Some(&file)))
+                .await
+                .allow
+        );
+        assert!(q.asked().is_empty(), "the read asked nobody");
+        let edit = decide(&t, req("Edit", RequestKind::FileChange, None, Some(&file))).await;
+        let key = home.join(".ssh/id_ed25519").to_string_lossy().into_owned();
+        let secret = decide(&t, req("Read", RequestKind::Tool, None, Some(&key))).await;
+        assert!(!edit.allow && !secret.allow);
+        assert_eq!(q.asked().len(), 1, "only the other dotfile asked");
+        #[cfg(unix)]
+        {
+            let link = task.join("key");
+            std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), &link).unwrap();
+            let link = link.to_string_lossy().into_owned();
+            let out = decide(&t, req("Read", RequestKind::Tool, None, Some(&link))).await;
+            assert!(!out.allow, "a link out of the worktree is not the worktree");
+            assert_eq!(q.asked().len(), 2);
+        }
     }
 
     /// #457: Chef's request box offers "don't ask again in this project" for a
