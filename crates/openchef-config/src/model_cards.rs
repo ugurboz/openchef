@@ -101,7 +101,10 @@ pub fn line(listed: &str) -> Option<String> {
     if !c.input.is_empty() {
         facts.push(format!("takes {}", c.input.join("/")));
     }
-    if let Some([i, o]) = c.cost {
+    // A `:free` variant (OpenRouter) costs nothing; the card holds the paid price.
+    if listed.contains(":free") {
+        facts.push("free".to_owned());
+    } else if let Some([i, o]) = c.cost {
         facts.push(format!("${i}/${o} per M tokens"));
     }
     if c.open_weights {
@@ -152,7 +155,9 @@ mod tests {
         assert!(
             text.starts_with("GPT OSS 120B (2025-08)")
                 && text.contains("131K context")
-                && text.contains("open weights"),
+                && text.contains("open weights")
+                && text.contains("free")
+                && !text.contains("per M tokens"),
             "{text}"
         );
     }
