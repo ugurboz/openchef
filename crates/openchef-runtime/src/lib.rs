@@ -17,6 +17,7 @@ pub mod codex;
 pub mod cursor;
 mod error;
 mod event;
+pub mod generic;
 pub mod linerpc;
 mod mcpfile;
 pub mod opencode;

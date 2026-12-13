@@ -2417,8 +2417,14 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   CLIs OpenChef drives through its own runtimes (Claude, Codex, agy, OpenCode, Cursor
   and Grok Build) and a marketplace that pays other agents, which is not a coding
   agent.
-- **Next, in order:** a generic ACP runtime that drives a found agent in the sandbox
-  with the registry's arguments (its own state folders writable, quota unmeasured);
-  then a probe (`initialize` and `session/new`, no prompt) for login, version and
+- **Driving them (part 2):** `init` adds each found agent as `runtime = "acp"` with an
+  `[agents.<id>.acp]` table (registry id, executable, arguments), on a pool of its own
+  (`provider = "acp"`, one session, quota not measured) and last in every phase. The
+  engine knows it by its registry id; the daemon starts it through the shared ACP
+  session (`generic` runtime), always in the sandbox, with the folders named after its
+  command (`~/.<cmd>`, `~/.config/<cmd>`, `~/.local/share/<cmd>`, `~/.local/state/
+  <cmd>`, `~/.cache/<cmd>`) writable and its program's folder readable (#488). Chef can
+  reassign to it by id.
+- **Next:** a probe (`initialize` and `session/new`, no prompt) for login, version and
   models, a cache re-probed when `--version` changes, and refreshing the registry
   copy online.

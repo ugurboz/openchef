@@ -227,13 +227,17 @@ pub(crate) fn run(
         .detect()
         .into_iter()
         .partition(RuntimeStatus::usable);
-    if usable.is_empty() {
+    // Every other agent of the ACP registry installed here joins too (D-095).
+    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
+    let acp = deps.detector.acp_agents(&registry);
+    if usable.is_empty() && acp.is_empty() {
         bail!(
             "no usable agent CLI found: install and log in to at least one of claude, codex, agy, opencode or cursor-agent, then run `openchef doctor`"
         );
     }
     let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
     let mut config = default_config(&runtimes, &plans);
+    openchef_config::with_acp_agents(&mut config, &acp);
     let probes = probe_consent(out, deps, args.quota_probes, args.dry_run)?;
     config.quota.probes = Some(probes);
     let approvals = approvals_choice(out, deps, args.approvals, args.dry_run)?;

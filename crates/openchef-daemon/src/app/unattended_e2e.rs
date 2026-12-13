@@ -67,6 +67,7 @@ fn session_deps(dir: &Path, queue: LateQueue, chef_ready: Arc<AtomicBool>) -> Se
             paths: openchef_config::Paths::in_home(&dir.join("oc"))
                 .unwrap_or_else(|e| panic!("{e}")),
             private: Vec::new(),
+            acp: std::sync::Arc::default(),
         },
         exe,
         home: dir.join("h"),

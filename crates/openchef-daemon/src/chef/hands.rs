@@ -978,12 +978,12 @@ pub(super) async fn reassign_to(
 ) -> Result<String, String> {
     match (&a.agent, &a.runtime) {
         (Some(agent), None) => Ok(agent.clone()),
-        (None, Some(runtime)) => {
-            let runtime: openchef_config::Runtime = runtime.parse().map_err(|e| format!("{e}"))?;
-            s.route_runtime(id, attempt, runtime.as_str())
-                .await
-                .map_err(|e| e.to_string())
-        }
+        // A native runtime or an ACP agent's registry id (D-095); one no agent runs on
+        // is refused by the router.
+        (None, Some(runtime)) => s
+            .route_runtime(id, attempt, runtime.trim())
+            .await
+            .map_err(|e| e.to_string()),
         _ => Err("reassign needs exactly one of agent or runtime".to_owned()),
     }
 }

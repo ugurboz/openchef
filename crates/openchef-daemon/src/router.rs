@@ -994,6 +994,7 @@ mod tests {
             pool: pool.into(),
             tier: Tier::Frontier,
             effort: None,
+            acp: None,
         }
     }
 

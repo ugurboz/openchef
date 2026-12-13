@@ -25,6 +25,8 @@ pub(crate) struct Sandboxes {
     pub(crate) paths: Paths,
     /// OpenChef's own files, never readable inside the sandbox.
     pub(crate) private: Vec<PathBuf>,
+    /// The ACP agents configured (D-095): registry id → the executable it starts.
+    pub(crate) acp: Arc<std::collections::BTreeMap<String, PathBuf>>,
 }
 
 /// A policy with the environment variables it needs.
@@ -50,8 +52,9 @@ fn cli(runtime: &str) -> Option<AgentCli> {
 /// D-091).
 pub(crate) fn always_confined(runtime: &str) -> bool {
     match cli(runtime) {
-        Some(AgentCli::OpenCode | AgentCli::Cursor) => true,
-        Some(AgentCli::Claude | AgentCli::Codex | AgentCli::Agy) | None => false,
+        // An ACP agent of the registry (`None`, D-095): its own sandbox is unknown.
+        Some(AgentCli::OpenCode | AgentCli::Cursor) | None => true,
+        Some(AgentCli::Claude | AgentCli::Codex | AgentCli::Agy) => false,
     }
 }
 
@@ -134,6 +137,11 @@ impl Sandboxes {
     /// that state. A CLI that cannot run confined on this OS (agy on Windows) is refused.
     pub(crate) fn session(&self, t: &Task, runtime: &str) -> Result<Confinement, String> {
         let (mut policy, env) = self.base(t)?;
+        if let Some(command) = self.acp.get(runtime) {
+            policy.writable.extend(acp_state(command, &self.home));
+            policy.readable.extend(program_folder(command, &self.home));
+            return self.confinement(&policy, env);
+        }
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
         };
@@ -170,6 +178,26 @@ impl Sandboxes {
             .collect();
         Ok((c.confine, env))
     }
+}
+
+/// The folders an ACP agent keeps its state in (D-095), writable: those named after its
+/// command that exist (`~/.qwen`, `~/.config/goose`, `~/.local/share/kiro-cli` …). Its
+/// own settings are among them; the sandbox still bounds every file outside them and
+/// the task.
+fn acp_state(command: &Path, home: &Path) -> Vec<PathBuf> {
+    let Some(name) = command.file_stem().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    [
+        home.join(format!(".{name}")),
+        home.join(".config").join(name),
+        home.join(".local").join("share").join(name),
+        home.join(".local").join("state").join(name),
+        home.join(".cache").join(name),
+    ]
+    .into_iter()
+    .filter(|d| d.is_dir())
+    .collect()
 }
 
 /// `program`'s folder, unless that is `home` itself or `/`.
@@ -227,7 +255,24 @@ pub fn check_methods(
 mod tests {
     use openchef_config::Paths;
 
-    use super::{Sandboxes, always_confined, program_folder, with_env};
+    use super::{Sandboxes, acp_state, always_confined, program_folder, with_env};
+
+    /// D-095: an ACP agent may write the folders named after its command that exist,
+    /// and nothing else of the home folder.
+    #[test]
+    fn an_acp_agent_writes_its_own_folders() {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let own = [
+            home.path().join(".qwen"),
+            home.path().join(".config").join("qwen"),
+        ];
+        for d in &own {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+        }
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap_or_else(|e| panic!("{e}"));
+        let got = acp_state(&home.path().join("bin").join("qwen"), home.path());
+        assert_eq!(got, own);
+    }
 
     /// #488: a session may read its program's folder, never the home folder or `/`.
     #[test]
@@ -271,6 +316,7 @@ mod tests {
             home: dir.path().to_path_buf(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
+            acp: std::sync::Arc::default(),
         };
         let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
         t.repo_root = repo.clone();
@@ -302,6 +348,7 @@ mod tests {
             home: dir.path().to_path_buf(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
+            acp: std::sync::Arc::default(),
         };
         let t = test_task(&ws, openchef_core::PermissionMode::Manual);
         let (policy, env) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
@@ -334,7 +381,8 @@ mod tests {
     fn opencode_is_always_confined() {
         assert!(always_confined("opencode"));
         assert!(always_confined("cursor"));
-        for runtime in ["claude", "codex", "agy", "unknown"] {
+        assert!(always_confined("qwen-code"), "an ACP agent (D-095)");
+        for runtime in ["claude", "codex", "agy"] {
             assert!(!always_confined(runtime), "{runtime}");
         }
     }
@@ -396,6 +444,7 @@ mod tests {
             home: home.clone(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
+            acp: std::sync::Arc::default(),
         };
         let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
         t.repo_root = repo.clone();
