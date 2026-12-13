@@ -357,6 +357,7 @@ async fn transition_task() {
             TaskStatus::WaitingQuota,
             TaskChange {
                 resume_at: Some(resume),
+                reason: Some("claude is full (1/1 sessions)".to_owned()),
                 ..TaskChange::default()
             },
         )
@@ -364,6 +365,8 @@ async fn transition_task() {
         .unwrap();
     assert_eq!(got.status, TaskStatus::WaitingQuota);
     assert_eq!(got.resume_at, Some(resume));
+    // #503: the list says why a task waits: a full pool is not a quota reset.
+    assert_eq!(got.reason.as_deref(), Some("claude is full (1/1 sessions)"));
     assert!(got.updated_at > task.updated_at);
     let got = db
         .transition_task(
