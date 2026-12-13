@@ -194,6 +194,22 @@ fn package_name(package: &str) -> String {
     name.to_owned()
 }
 
+/// Arguments that pick the login an agent has here, for agents whose ACP server does
+/// not find it alone (D-095). Qwen Code in ACP mode offers only an API key unless told
+/// which of its own logins to use (measured with 0.29.10 on 2026-12-13).
+#[must_use]
+pub fn login_args(id: &str, home: &std::path::Path) -> Vec<String> {
+    let qwen = home.join(".qwen");
+    let pick = |t: &str| vec!["--auth-type".to_owned(), t.to_owned()];
+    match id {
+        "qwen-code" if qwen.join("subscription_credentials.json").is_file() => {
+            pick("qwen-subscription")
+        }
+        "qwen-code" if qwen.join("oauth_creds.json").is_file() => pick("qwen-oauth"),
+        _ => Vec::new(),
+    }
+}
+
 /// The agents of `agents` installed here: the first of each agent's commands that
 /// `resolve` finds. An executable two agents share is the first one's.
 pub fn discover(agents: &[Agent], resolve: impl Fn(&str) -> Option<PathBuf>) -> Vec<Found> {
@@ -273,6 +289,23 @@ mod tests {
             .map(|f| (f.agent.id.as_str(), f.path.to_str().unwrap()))
             .collect();
         assert_eq!(got, [("kimi", "/bin/kimi"), ("qoder", "/bin/qoder")]);
+    }
+
+    #[test]
+    fn qwen_is_told_which_login_to_use() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(super::login_args("qwen-code", home.path()).is_empty());
+        std::fs::create_dir_all(home.path().join(".qwen")).unwrap();
+        std::fs::write(
+            home.path().join(".qwen/subscription_credentials.json"),
+            "{}",
+        )
+        .unwrap();
+        assert_eq!(
+            super::login_args("qwen-code", home.path()),
+            ["--auth-type", "qwen-subscription"]
+        );
+        assert!(super::login_args("goose", home.path()).is_empty());
     }
 
     #[test]
