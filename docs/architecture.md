@@ -1264,9 +1264,8 @@ while it is on: the user, not OpenChef's authors, is responsible for what agents
   worktree are impossible inside it, so while away such requests are not deferred
   (D-081); network access stays `critical` (§21.2) because the
   network is not confined in v1. Deny rules and invariants apply unchanged.
-- **Default:** sandbox mode unless `[sandbox] default = false` (D-094), and normal
-  mode where the machine cannot sandbox; `/sandbox` switches it for new tasks, and
-  away follows what the user said when leaving (D-079).
+- **Default:** normal mode (off) unless `[sandbox] default` says otherwise; `/sandbox`
+  switches it for new tasks, and away turns it on for Chef's new tasks (D-079).
   Unattended `bypassPermissions` requires it.
 
 ### 21.4 Report

@@ -722,16 +722,16 @@ fn generated_pools_follow_the_plan() {
     assert_eq!(PlanTier::Ultra.suggested_sessions(), 6);
 }
 
-/// D-067, D-094: `[sandbox] default` is sandbox mode unless set off, and round-trips.
+/// D-067: `[sandbox] default` is normal mode unless set, and round-trips.
 #[test]
-fn sandbox_default_is_on_and_round_trips() {
+fn sandbox_default_is_normal_and_round_trips() {
     let cfg = Config::parse(VALID).unwrap();
-    assert!(cfg.sandbox.default, "sandbox mode when missing");
+    assert!(!cfg.sandbox.default, "normal mode when missing");
     assert!(!cfg.to_toml().unwrap().contains("[sandbox"));
-    let cfg = Config::parse(&format!("{VALID}[sandbox]\ndefault = false\n")).unwrap();
-    assert!(!cfg.sandbox.default);
+    let cfg = Config::parse(&format!("{VALID}[sandbox]\ndefault = true\n")).unwrap();
+    assert!(cfg.sandbox.default);
     assert!(
-        !Config::parse(&cfg.to_toml().unwrap())
+        Config::parse(&cfg.to_toml().unwrap())
             .unwrap()
             .sandbox
             .default,

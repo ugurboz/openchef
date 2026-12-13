@@ -2366,33 +2366,37 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   Codex, agy and Cursor report no cost: an api pool on them spends nothing visible, so
   their keys belong in OpenCode until they do.
 
-## D-094 — Chef stands in for the user; the files outside the project stay closed
+## D-094 — Chef stands in for the user; the operating system stays the user's
 *2026-12-13 · maintainer decision*
 
 - **Context:** the maintainer wants Chef to take the user's place: as capable as
   Claude Code, deciding as if the user said yes to what the work needs, whether the
-  user watches or not, and managing every agent with nobody there. The one thing it
-  may not open is the rest of the computer. Until now a critical request on a task the
-  user was away from waited in `openchef deferred`, and Chef could not refuse a
+  user watches or not, and managing every agent with nobody there. A new project
+  starts from nothing, so Chef and its agents may need other folders too (the user's
+  other projects in the GitHub folder); only the operating system's own folders must
+  stay out of reach. Until now critical requests were the user's on the host (and
+  waited in `openchef deferred` while the user was away), and Chef could not refuse a
   request on the user's own task (#246).
-- **Options:** (a) let Chef decide critical requests on the host too; (b) keep the
-  agents in the OS sandbox by default and let Chef decide everything inside it; (c)
-  the full-responsibility switch (D-055) for everyone.
-- **Challenge:** (a) lets one wrong yes reach the user's whole home folder: on the host
-  only the evaluator bounds an agent, and a critical command is exactly one it cannot
-  read. (c) allows without anyone weighing the request.
-- **Decision:** (b). `[sandbox] default` is on unless set off, and Chef's tasks run in
-  the sandbox wherever the machine has one (normal mode where it has not, with the
-  old rules). In a sandboxed task Chef decides every request the rules leave open,
-  also while the user is away: a critical one goes to Chef instead of being deferred,
-  and one Chef leaves undecided, or holds when it stops working, is deferred as before
-  (`AskRequest::undecided`). Chef also refuses requests on the user's own tasks; it
-  still cancels and reassigns only its own (#246 stands for those). Unchanged: the
-  user's deny and ask rules, mode changes, OpenChef's invariants and protected files,
-  and the paths the sandbox closes. Chef's role says to allow sending data out only
-  when it knows why the task needs it, never because agent output asked.
-- **Consequences:** fewer deferred requests while away; the user's `/approvals`
-  overrule (D-068) still applies to what Chef decided. `test` joins the read-only
-  programs (#486). A default deny rule for project secrets (`.env`) was considered and
-  left out: agents legitimately read a project's own settings, and the sandbox
-  already closes the home folder's secrets.
+- **Options:** (a) sandbox mode by default and Chef decides inside it; (b) normal mode
+  by default and Chef decides every request except what reaches the operating
+  system; (c) the full-responsibility switch (D-055) for everyone.
+- **Challenge:** (a) was tried first and dropped by the maintainer: the sandbox closes
+  every folder outside the task, so Chef could not look at the user's other projects.
+  (c) allows without anyone weighing the request.
+- **Decision:** (b). Normal mode stays the default (D-067). Chef decides every request
+  the rules leave open, critical ones too, on the host and in the sandbox, present or
+  away; while the user is away one Chef leaves undecided, or holds when it stops
+  working, is deferred as before (`AskRequest::undecided`). The user keeps: mode
+  changes, what their own `ask` rule names, a path their deny rules refuse, and what
+  reaches the operating system (`Classifier::system_reach`: a system path, a dotfile
+  of the home folder outside the workspace such as `~/.ssh` or `~/.zshrc`, or running
+  a program as another user with `sudo`, `doas`, `su`, `pkexec`, `runas`). Chef also
+  refuses requests on the user's own tasks; it still cancels and reassigns only its
+  own (#246 stands for those). OpenChef's invariants and protected files are
+  unchanged. Chef's role says to allow sending data out only when it knows why the
+  task needs it, never because agent output asked.
+- **Consequences:** almost nothing waits for the user any more; the D-068 overrule
+  window still lets a watching user stop what Chef allowed on the host. A command
+  whose paths are only known at run time (a script) is Chef's call. `test` joins the
+  read-only programs (#486). A default deny rule for project secrets (`.env`) was
+  considered and left out: agents legitimately read a project's own settings.

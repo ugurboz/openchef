@@ -133,26 +133,26 @@ impl Hands {
         catalog.choose(model, agent).await.map(Some)
     }
 
-    /// Whether new tasks run in the sandbox now: while away, as the user said when
-    /// leaving (D-079); otherwise `[sandbox] default`, on unless set off (D-094), and
-    /// on when the file does not load (the daemon reports its problems itself); no
-    /// file at all is normal mode. Never where this machine cannot sandbox: Chef's
-    /// task then runs on the host.
+    /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
+    /// the file does not load (the daemon reports its problems itself).
     pub(super) async fn sandbox_mode(&self) -> bool {
-        let away = self.away.as_ref().map(|a| a.state()).filter(|s| s.on);
-        let wanted = match (away, self.config_file.clone()) {
-            (Some(s), _) => s.sandbox,
-            (None, None) => false,
-            (None, Some(path)) => tokio::task::spawn_blocking(move || {
-                openchef_config::Config::load(&path).map_or(true, |c| c.sandbox.default)
-            })
+        if self.away.as_ref().is_some_and(|a| {
+            let s = a.state();
+            s.on && s.sandbox
+        }) && tokio::task::spawn_blocking(openchef_sandbox::check)
             .await
-            .unwrap_or(true),
+            .is_ok_and(|c| c.is_ok())
+        {
+            return true;
+        }
+        let Some(path) = self.config_file.clone() else {
+            return false;
         };
-        wanted
-            && tokio::task::spawn_blocking(openchef_sandbox::check)
-                .await
-                .is_ok_and(|c| c.is_ok())
+        tokio::task::spawn_blocking(move || {
+            openchef_config::Config::load(&path).is_ok_and(|c| c.sandbox.default)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Runs one tool call; a refusal is a result Chef reads, not an error.

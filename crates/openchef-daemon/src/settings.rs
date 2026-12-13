@@ -499,7 +499,7 @@ mod tests {
         w.pools[0].max_concurrent = 3;
         w.reserve_percent = 25;
         w.merge = "ask".into();
-        w.sandbox = false;
+        w.sandbox = true;
         w.overrule_window = 5;
         let saved = save_config(&path, &w).unwrap();
         assert_eq!(saved, w);
@@ -512,7 +512,7 @@ mod tests {
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.pools["p"].max_concurrent, 3);
         assert_eq!(cfg.chef.merge.as_str(), "ask");
-        assert!(!cfg.sandbox.default, "[sandbox] default is written");
+        assert!(cfg.sandbox.default, "[sandbox] default is written");
         assert_eq!(cfg.chef.overrule_window, 5, "D-068's window is written");
     }
 
@@ -553,7 +553,7 @@ merge = \"ask\"
                heartbeat = 60
 decide_within = 30
 [sandbox]
-default = false
+default = true
 ";
         let mut file = Config::parse(&edited).unwrap();
         file.pools.get_mut("p").unwrap().max_concurrent = 7;
