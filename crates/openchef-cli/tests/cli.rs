@@ -152,9 +152,13 @@ fn doctor_lists_installed_acp_agents() {
         .iter()
         .find(|a| a["id"] == "qwen-code")
         .unwrap();
+    // The registry's arguments first; a login this machine has may follow (Qwen's).
     assert_eq!(
-        qwen["args"],
-        serde_json::json!(["--acp", "--experimental-skills"])
+        qwen["args"].as_array().unwrap()[..2],
+        [
+            serde_json::json!("--acp"),
+            serde_json::json!("--experimental-skills")
+        ]
     );
 }
 
