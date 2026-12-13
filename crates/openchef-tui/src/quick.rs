@@ -373,7 +373,7 @@ pub fn lines(
 }
 
 /// `text` in lines of at most `width` characters, broken between words.
-fn words_within(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn words_within(text: &str, width: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for word in text.split(' ') {
         match out.last_mut() {
