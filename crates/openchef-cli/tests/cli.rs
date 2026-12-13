@@ -90,6 +90,7 @@ fn fake_env(installed: &[&'static str], logged_in: &[&'static str]) -> Env {
                 mechanism: "test keep-awake".to_owned(),
                 still_sleeps: vec!["closing the lid".to_owned()],
             })),
+            probe_acp: false,
         },
         paths,
         _dir: dir,
