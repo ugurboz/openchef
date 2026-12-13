@@ -21,7 +21,7 @@ pub use doctor::{CommandOutput, Detector, Login, Runner, RuntimeStatus, SystemRu
 pub use edit::{with_value, with_values};
 pub use error::Error;
 pub use model::{
-    AcpCommand, Agent, Billing, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,
+    AcpCommand, Agent, Billing, Capability, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,
     FULL_RESPONSIBILITY_WARNING, GlyphChoice, Layout, MergePolicy, Phase, PhaseRouting, PlanTier,
     Pool, Provider, Quota, Runtime, Sandbox, Strategy, Tui, Unattended, Workspace,
 };
