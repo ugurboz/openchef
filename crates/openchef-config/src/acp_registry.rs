@@ -201,6 +201,14 @@ fn package_name(package: &str) -> String {
 pub fn login_args(id: &str, home: &std::path::Path) -> Vec<String> {
     let qwen = home.join(".qwen");
     let pick = |t: &str| vec!["--auth-type".to_owned(), t.to_owned()];
+    // A login the user chose in Qwen itself (an API key, …) is the one it uses.
+    let chosen = std::fs::read_to_string(qwen.join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|s| s["security"]["auth"]["selectedType"].is_string());
+    if chosen {
+        return Vec::new();
+    }
     match id {
         "qwen-code" if qwen.join("subscription_credentials.json").is_file() => {
             pick("qwen-subscription")
@@ -311,6 +319,16 @@ mod tests {
         assert_eq!(
             super::login_args("goose", home.path()),
             Vec::<String>::new()
+        );
+        std::fs::write(
+            home.path().join(".qwen/settings.json"),
+            r#"{"security":{"auth":{"selectedType":"openai"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::login_args("qwen-code", home.path()),
+            Vec::<String>::new(),
+            "the login chosen in Qwen wins"
         );
     }
 
