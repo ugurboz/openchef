@@ -3091,3 +3091,20 @@ async fn chef_picks_a_current_model_for_a_task() {
         "{unknown:?}"
     );
 }
+
+/// #497 c: a CLI that ran another model than the one Chef chose wakes Chef; other
+/// notices do not.
+#[test]
+fn a_swapped_model_wakes_chef() {
+    let task: openchef_core::TaskId = "bbbbbbbbb2".parse().unwrap();
+    let notice = |text: &str| {
+        let mut ev = Event::new(&task, time::OffsetDateTime::now_utc(), EventKind::Notice);
+        ev.message = Some(text.to_owned());
+        ev
+    };
+    assert!(super::actor::triggers(&notice(&format!(
+        "{}gemini-3.8-pro, but the turn ran on gemini-3.8-flash",
+        openchef_engine::MODEL_SWAP
+    ))));
+    assert!(!super::actor::triggers(&notice("interrupt failed: closed")));
+}
