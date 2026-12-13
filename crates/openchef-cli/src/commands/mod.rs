@@ -33,6 +33,9 @@ fn tui_start(
         |_| (openchef_config::Tui::default(), false, Vec::new()),
         |c| (c.tui, c.sandbox.default, c.agents.into_keys().collect()),
     );
+    // D-094: sandbox mode is the default, but Chef's tasks run on the host where the
+    // machine cannot sandbox; the status line says what new tasks really get.
+    let sandbox = sandbox && openchef_sandbox::check().is_ok();
     let dir = dir
         .map(|d| {
             // Not plain `canonicalize`: Windows' `\\?\C:\x` would reach the header,

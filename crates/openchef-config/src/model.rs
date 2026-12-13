@@ -214,11 +214,19 @@ pub struct Config {
 }
 
 /// `[sandbox]` (D-067): whether new tasks run in OpenChef's OS sandbox.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sandbox {
-    /// Sandbox mode: new tasks run in the sandbox. Off (normal mode) unless set; the TUI
-    /// changes it only through `/sandbox`, with a confirmation.
+    /// Sandbox mode: new tasks run in the sandbox. On unless set off (D-094: Chef stands
+    /// in for the user, so the OS keeps agents out of the rest of the machine); where
+    /// the machine cannot sandbox, Chef's tasks run on the host. The TUI changes it only
+    /// through `/sandbox`, with a confirmation.
     pub default: bool,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self { default: true }
+    }
 }
 
 /// `[chef]`: the supervising agent (D-046). Durations are seconds.

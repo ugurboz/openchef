@@ -241,14 +241,16 @@ not.
 
 ### Normal and sandbox mode
 
-New tasks run in **normal mode** by default: the agents work on your machine as you
-would, within the permission mode and your rules. In **sandbox mode** the agents and
-every verification command run in OpenChef's OS sandbox: they write only in the task's
-worktree and cannot read your private files, and Chef decides their requests within
-those bounds. Switch with `/sandbox` in the TUI, which explains the difference and asks
-before it changes anything; it applies to new tasks only. While you are away new tasks
-start in the sandbox unless you say otherwise. `openchef doctor` says whether this
-machine supports the sandbox.
+New tasks run in **sandbox mode** by default where the machine supports it: the agents
+and every verification command run in OpenChef's OS sandbox, write only in the task's
+worktree and cannot read your private files. Chef stands in for you inside those
+bounds: it decides every request, whether you are there or away, and the files
+outside the project stay closed. In **normal mode** the agents work on your machine as
+you would, within the permission mode and your rules, and Chef settles only routine
+requests. Switch with `/sandbox` in the TUI, which explains the difference and asks
+before it changes anything; it applies to new tasks only. `openchef doctor` says
+whether this machine supports the sandbox; where it does not, Chef's tasks run in
+normal mode.
 
 ## Documentation
 

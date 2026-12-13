@@ -505,7 +505,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
         });
     let chef = validate_chef(&raw.chef, &mut p);
     let sandbox = crate::model::Sandbox {
-        default: raw.sandbox.default.unwrap_or(false),
+        default: raw.sandbox.default.unwrap_or(true),
     };
     if p.0.is_empty() {
         Ok(Config {
@@ -1141,7 +1141,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                 .then(|| config.workspace.roots.clone()),
         },
         sandbox: RawSandbox {
-            default: config.sandbox.default.then_some(true),
+            default: (!config.sandbox.default).then_some(false),
         },
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),

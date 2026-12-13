@@ -504,6 +504,8 @@ const READ_ONLY: &[&str] = &[
     "pwd",
     "echo",
     "printf",
+    // `test` only looks at files and strings and sets an exit status (#486).
+    "test",
     // `command -v`/`-V` only: every other `command` line is unwrapped (D-073).
     "command",
     "find",
@@ -617,8 +619,9 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "git" => return git(rest),
         "find" => return find(rest),
         "sed" => return sed(rest),
-        // These only print; a redirect is checked as a write on its own.
-        "echo" | "printf" | "command" => return Ok(args::Parsed::default()),
+        // These only print, or only test files and strings (#486); a redirect is
+        // checked as a write on its own.
+        "echo" | "printf" | "command" | "test" => return Ok(args::Parsed::default()),
         "cd" => {
             return cd_target(s)
                 .map(|dir| args::Parsed {
@@ -925,6 +928,8 @@ mod tests {
             "rm -f src/old.rs",
             "pwd",
             "echo done",
+            "test -f notes.txt",
+            "test -s out/report.txt",
             "cargo test && git status",
             "cargo build 2>&1 | tail -5",
             "cargo test > out.txt",
