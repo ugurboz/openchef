@@ -441,7 +441,9 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
 
 /// Variables an agent CLI needs to find its state inside the sandbox. On Windows the
 /// profile known-folder lookup fails in an `AppContainer`, so Codex is told where its
-/// home is (S3 D.12 item 7); elsewhere nothing is needed.
+/// home is (S3 D.12 item 7). OpenCode runs its commands in `SHELL`, which it finds as
+/// Git Bash, and Git Bash cannot start in an `AppContainer`, so it is given PowerShell
+/// (#505). Elsewhere nothing is needed.
 #[must_use]
 pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
     match cli {
@@ -452,6 +454,13 @@ pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
             ),
             ("HOME".to_owned(), home.to_string_lossy().into_owned()),
         ],
+        AgentCli::OpenCode if cfg!(windows) => {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            vec![(
+                "SHELL".to_owned(),
+                format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            )]
+        }
         AgentCli::Claude
         | AgentCli::Codex
         | AgentCli::Agy
@@ -541,6 +550,25 @@ mod tests {
             cfg!(windows)
         );
         assert_eq!(agent_env(AgentCli::Claude, home).len(), 0);
+    }
+
+    /// Git Bash cannot start in an `AppContainer`, so OpenCode's shell is PowerShell
+    /// there (#505); elsewhere OpenCode keeps the user's shell.
+    #[cfg(windows)]
+    #[test]
+    fn agent_env_gives_opencode_powershell_on_windows() {
+        let env = agent_env(AgentCli::OpenCode, Path::new("/h"));
+        let shell = env.iter().find(|(k, _)| k == "SHELL").map(|(_, v)| v);
+        assert!(
+            shell.is_some_and(|s| s.ends_with(r"System32\WindowsPowerShell\v1.0\powershell.exe")),
+            "{env:?}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn agent_env_leaves_opencode_shell_alone_off_windows() {
+        assert_eq!(agent_env(AgentCli::OpenCode, Path::new("/h")), Vec::new());
     }
 
     /// What makes an unconfined CLI run a command stays read-only inside its writable
