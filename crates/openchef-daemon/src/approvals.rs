@@ -385,6 +385,7 @@ async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Va
         options: p.options,
         raw: None,
         chef: false,
+        undecided: None,
     };
     if away(s, &req).await.map_err(|e| rpc_err(&e))? {
         return answer_away(s, req).await;
@@ -469,6 +470,7 @@ mod tests {
             options: options.iter().map(|o| (*o).to_owned()).collect(),
             raw: None,
             chef,
+            undecided: None,
         };
         let service = s.clone();
         let asked =

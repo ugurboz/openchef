@@ -242,7 +242,10 @@ not.
 ### Normal and sandbox mode
 
 New tasks run in **normal mode** by default: the agents work on your machine as you
-would, within the permission mode and your rules. In **sandbox mode** the agents and
+would, within the permission mode and your rules. Chef stands in for you: it decides
+every request, whether you are there or away, in the project and in your other
+folders. What reaches the operating system (system folders, your dotfiles such as
+`~/.ssh`, `sudo`) stays yours, and your own deny and ask rules bind Chef. In **sandbox mode** the agents and
 every verification command run in OpenChef's OS sandbox: they write only in the task's
 worktree and cannot read your private files, and Chef decides their requests within
 those bounds. Switch with `/sandbox` in the TUI, which explains the difference and asks

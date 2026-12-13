@@ -252,6 +252,46 @@ impl Classifier {
         })
     }
 
+    /// Why `req` reaches the operating system (D-094): a path it names is a system path,
+    /// or, outside the workspace, a file that runs code or holds secrets (dotfiles,
+    /// `~/.ssh` …); or it runs a program as another user (`sudo`). Such a request is
+    /// never Chef's to allow. A command whose paths are only known at run time is not
+    /// caught here; its class already marks it critical.
+    #[must_use]
+    pub fn system_reach(&self, req: &Request) -> Option<String> {
+        let named: Vec<String> = if req.tool == "Bash" {
+            let cmds = split(req.command.as_deref().unwrap_or("")).ok()?;
+            if let Some(s) = cmds.iter().find(|s| {
+                s.args.first().is_some_and(|p| {
+                    ["sudo", "doas", "su", "pkexec", "runas"].contains(&p.as_str())
+                })
+            }) {
+                return Some(format!("runs {} as another user", s.args.join(" ")));
+            }
+            cmds.iter()
+                .flat_map(|s| {
+                    let n = builtin(s).unwrap_or_default();
+                    [s.reads.clone(), s.writes.clone(), n.reads, n.writes].concat()
+                })
+                .collect()
+        } else {
+            req.paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        };
+        named.iter().find_map(|p| {
+            let abs = self.abs(p);
+            if crate::system::is_system(&abs, &self.home) {
+                Some(format!("{p} is a system path"))
+            } else if !self.inside_path(&abs) && crate::system::is_sensitive(&abs, &self.home) {
+                Some(format!("{p} runs code or holds secrets"))
+            } else {
+                None
+            }
+        })
+    }
+
     /// The first of `paths` that `policy` denies for `access`, and why.
     fn denied(&self, paths: &[String], access: Access, policy: &Evaluator) -> Option<String> {
         paths.iter().find_map(|p| {
@@ -504,6 +544,8 @@ const READ_ONLY: &[&str] = &[
     "pwd",
     "echo",
     "printf",
+    // `test` only looks at files and strings and sets an exit status (#486).
+    "test",
     // `command -v`/`-V` only: every other `command` line is unwrapped (D-073).
     "command",
     "find",
@@ -617,8 +659,9 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "git" => return git(rest),
         "find" => return find(rest),
         "sed" => return sed(rest),
-        // These only print; a redirect is checked as a write on its own.
-        "echo" | "printf" | "command" => return Ok(args::Parsed::default()),
+        // These only print, or only test files and strings (#486); a redirect is
+        // checked as a write on its own.
+        "echo" | "printf" | "command" | "test" => return Ok(args::Parsed::default()),
         "cd" => {
             return cd_target(s)
                 .map(|dir| args::Parsed {
@@ -874,6 +917,52 @@ mod tests {
         }
     }
 
+    /// D-094: what reaches the operating system is never Chef's: system paths, the
+    /// home folder's dotfiles outside the workspace, and running as another user.
+    /// Other projects' files are not.
+    #[test]
+    fn system_reach() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let reach = |cmd: &str| {
+            c.system_reach(&Request {
+                tool: "Bash".into(),
+                command: Some(cmd.into()),
+                ..Request::default()
+            })
+        };
+        for cmd in [
+            "sudo rm -rf build",
+            "cat ~/.ssh/id_ed25519",
+            "echo x >> ~/.zshrc",
+        ] {
+            assert!(reach(cmd).is_some(), "{cmd}");
+        }
+        #[cfg(not(windows))]
+        for cmd in ["cat /etc/hosts", "cp a.txt /usr/bin/a"] {
+            assert!(reach(cmd).is_some(), "{cmd}");
+        }
+        for cmd in [
+            "cargo test",
+            "cat ../other/README.md",
+            "ls ~/projects",
+            "cat src/.env",
+        ] {
+            assert_eq!(reach(cmd), None, "{cmd}");
+        }
+        let system = if cfg!(windows) {
+            r"C:\Windows\System32\drivers\etc\hosts"
+        } else {
+            "/etc/hosts"
+        };
+        let edit = c.system_reach(&Request {
+            tool: "Edit".into(),
+            paths: vec![system.into()],
+            ..Request::default()
+        });
+        assert!(edit.is_some());
+    }
+
     #[test]
     fn builtin_routine_commands() {
         let e = env();
@@ -925,6 +1014,8 @@ mod tests {
             "rm -f src/old.rs",
             "pwd",
             "echo done",
+            "test -f notes.txt",
+            "test -s out/report.txt",
             "cargo test && git status",
             "cargo build 2>&1 | tail -5",
             "cargo test > out.txt",
