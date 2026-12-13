@@ -650,6 +650,14 @@ impl QuotaRouter {
         let mut cands = Vec::new();
         let mut refused = Vec::new();
         let models = self.models();
+        // Chef's model keeps the step on its CLI (D-092, #484); the `/model` matrix then
+        // picks the agent there.
+        let runtime = runtime.or_else(|| {
+            task.agent_pin
+                .is_none()
+                .then(|| task.model_pin.as_deref()?.split_once(':').map(|(r, _)| r))
+                .flatten()
+        });
         for a in self
             .agents
             .iter()
@@ -1053,8 +1061,8 @@ mod tests {
         );
     }
 
-    /// D-092: Chef's model runs on its CLI's agent, not another CLI's, and never over
-    /// the user's `/model` pin.
+    /// D-092, #484: Chef's model runs on its CLI's agent, not another CLI's, and never
+    /// over the user's `/model` pin.
     #[test]
     fn chefs_model_runs_on_its_cli_unless_the_user_pinned_one() {
         use openchef_config::{Column, Pin, Runtime, Target};
@@ -1067,6 +1075,12 @@ mod tests {
         );
         let (mut task, step) = work(Importance::Normal, None);
         task.model_pin = Some("codex:gpt-6-luna".into());
+        let routed = r.route(&task, &step, &[]).unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("gpt", Some("gpt-6-luna")),
+            "#484: Chef's model keeps the step on its CLI; ordered alone picks opus"
+        );
         let gpt = r.route_runtime(&task, &step, "codex").unwrap();
         assert_eq!(gpt.model.as_deref(), Some("gpt-6-luna"));
         let claude = r.route_runtime(&task, &step, "claude").unwrap();
@@ -1567,8 +1581,18 @@ mod tests {
         assert_eq!(r.busy(&agent.pool), 0);
     }
 
+    /// An attempt of `task` started again on `agent`.
+    fn started_again(task: &TaskId, q: &FakeQuota, agent: &str) -> openchef_engine::Event {
+        let mut ev =
+            openchef_engine::Event::new(task, q.now(), openchef_engine::EventKind::AttemptStarted);
+        ev.attempt = Some(13);
+        ev.agent = Some(agent.to_owned());
+        ev
+    }
+
     /// #245 through the event tap: a cancelled task frees its slot although its attempt
-    /// sent no `attempt_ended`; a non-final status keeps it.
+    /// sent no `attempt_ended`; needing attention frees it too (#485); waiting for quota
+    /// keeps it.
     #[test]
     fn capacity_tap_frees_the_slots_of_a_cancelled_task() {
         use openchef_engine::{Event, EventKind, Sink as _};
@@ -1593,6 +1617,9 @@ mod tests {
         };
         tap.publish(status("waiting_quota"));
         assert_eq!(r.busy(&agent.pool), 1, "not final: the slot stays");
+        tap.publish(status("needs_attention"));
+        assert_eq!(r.busy(&agent.pool), 0, "#485: needs attention frees it");
+        tap.publish(started_again(&task, &q, &agent.name));
         tap.publish(status("cancelled"));
         assert_eq!(r.busy(&agent.pool), 0, "cancelled: the slot is free");
     }

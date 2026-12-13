@@ -622,13 +622,15 @@ impl Sink for CapacityTap {
                     self.0.attempt_ended(a);
                 }
             }
-            // #245: a task that ended frees its slots, whatever its attempts reported.
+            // #245: a task that ended frees its slots, whatever its attempts reported;
+            // #485: so does one that needs attention, whose session is gone until the
+            // user or Chef acts and a new attempt starts.
             EventKind::TaskStatus => {
                 if ev
                     .status
                     .as_deref()
                     .and_then(|s| s.parse::<TaskStatus>().ok())
-                    .is_some_and(StateMachine::is_terminal)
+                    .is_some_and(|s| s.is_terminal() || s == TaskStatus::NeedsAttention)
                 {
                     self.0.task_ended(&ev.task);
                 }
