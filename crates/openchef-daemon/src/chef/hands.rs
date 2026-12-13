@@ -870,22 +870,6 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
     let (true, Some(task)) = (req.chef, req.task_id.clone()) else {
         return Err(format!("request {id} is the user's to decide"));
     };
-    // #246: Chef never refuses the user's own task on its own; the user decides.
-    if tool == "deny" && !chef_started(s, &task).await? {
-        s.hand_over(id).await.map_err(|e| e.to_string())?;
-        record(
-            s.chef_action(
-                &task,
-                me,
-                tool,
-                &format!("request {id}: handed to the user (their task): {why}"),
-            )
-            .await,
-        );
-        return Ok(format!(
-            "request {id} is on a task the user started: it went to the user to decide"
-        ));
-    }
     let (status, done) = if tool == "approve" {
         (openchef_core::ApprovalStatus::Allowed, "allowed")
     } else {

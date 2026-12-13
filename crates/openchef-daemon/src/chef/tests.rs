@@ -1298,6 +1298,7 @@ impl Desk {
                 options: Vec::new(),
                 raw: None,
                 chef,
+                undecided: None,
             },
         );
         let asked =
@@ -1402,12 +1403,12 @@ impl Desk {
     }
 }
 
-/// #246: a request on a task the user started is never refused by Chef: a deny
-/// hands it to the user, who decides it; Chef may still allow one. The digest tells
-/// Chef who started the task, and `start_task` refuses an agent that is not
+/// D-094 (was #246): Chef stands in for the user, so it also refuses a request on a
+/// task the user started. The digest tells Chef who started the task, Chef still
+/// cancels only its own tasks, and `start_task` refuses an agent that is not
 /// configured, naming the ones that are.
 #[tokio::test(flavor = "multi_thread")]
-async fn chef_never_refuses_the_users_own_task() {
+async fn chef_decides_the_users_own_task_but_cancels_only_its_own() {
     use openchef_core::{ApprovalKind, ApprovalStatus, DecidedBy};
     use serde_json::json;
     let d = Desk::open().await;
@@ -1416,18 +1417,11 @@ async fn chef_never_refuses_the_users_own_task() {
         .hands
         .act("deny", json!({"request": id, "reason": "unexplained"}))
         .await;
-    assert!(
-        !deny.refused && deny.text.contains("went to the user"),
-        "{deny:?}"
-    );
-    let r = d.s.approval(id).await.unwrap();
-    assert_eq!(r.status, ApprovalStatus::Pending, "the user decides it");
-    assert!(!r.chef, "no longer Chef's");
-    d.s.decide(id, ApprovalStatus::Allowed, None).await.unwrap();
+    assert!(!deny.refused, "{deny:?}");
     let got = asked.await.unwrap();
     assert_eq!(
         (got.status, got.decided_by),
-        (ApprovalStatus::Allowed, Some(DecidedBy::User))
+        (ApprovalStatus::Denied, Some(DecidedBy::Chef))
     );
     let detail = d.s.get(&d.task.id).await.unwrap();
     let view = super::task_view(&detail, &[], None, time::OffsetDateTime::now_utc());
