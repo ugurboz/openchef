@@ -532,6 +532,7 @@ fn not_started(paths: &Paths, e: &anyhow::Error) -> String {
         Err(
             openchef_config::Error::NotFound { .. }
             | openchef_config::Error::Encode(_)
+            | openchef_config::Error::Registry { .. }
             | openchef_config::Error::NoHome,
         )
         | Ok(_) => format!("{e:#}"),
