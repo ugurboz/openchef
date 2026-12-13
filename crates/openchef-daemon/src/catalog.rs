@@ -26,6 +26,8 @@ type Listings = BTreeMap<Runtime, (Instant, Result<Vec<String>, String>)>;
 /// The configured agents by CLI, and what each CLI lists.
 pub(crate) struct Catalog {
     agents: BTreeMap<Runtime, Vec<String>>,
+    /// What each agent takes in beyond text (D-096), by agent name.
+    capabilities: BTreeMap<String, Vec<openchef_config::Capability>>,
     lister: Lister,
     /// A small leaf value: guards one map lookup or insert, never held across `.await`.
     listings: Mutex<Listings>,
@@ -60,11 +62,37 @@ impl Catalog {
         for (name, a) in &cfg.agents {
             agents.entry(a.runtime).or_default().push(name.clone());
         }
+        let capabilities = cfg
+            .agents
+            .iter()
+            .map(|(name, a)| (name.clone(), a.capabilities()))
+            .collect();
         Self {
             agents,
+            capabilities,
             lister,
             listings: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// What each agent takes in beyond text (D-096), for Chef: one line per agent that
+    /// has anything; the others take text and code only.
+    pub(crate) fn describe_capabilities(&self) -> String {
+        let mut out = String::from(
+            "What each agent takes in beyond text and code (give work that needs it only to an agent that has it):\n",
+        );
+        let mut any = false;
+        for (name, caps) in self.capabilities.iter().filter(|(_, c)| !c.is_empty()) {
+            any = true;
+            let caps: Vec<&str> = caps.iter().map(|c| c.as_str()).collect();
+            for part in [name.as_str(), ": ", &caps.join(", "), "\n"] {
+                out.push_str(part);
+            }
+        }
+        if !any {
+            out.push_str("(none: every agent takes text and code only)\n");
+        }
+        out
     }
 
     /// The CLI an agent runs on.
@@ -179,6 +207,18 @@ mod tests {
     use openchef_config::Runtime;
 
     use super::{Catalog, describe};
+
+    /// D-096: Chef reads what each agent takes in beyond text.
+    #[test]
+    fn chef_reads_what_each_agent_takes_in() {
+        let c = catalog(Arc::new(AtomicUsize::new(0)));
+        let text = c.describe_capabilities();
+        assert!(
+            text.contains("gemini: audio, image, video, long_context"),
+            "{text}"
+        );
+        assert!(text.contains("opus: image"), "{text}");
+    }
 
     fn catalog(calls: Arc<AtomicUsize>) -> Arc<Catalog> {
         let cfg = openchef_config::default_config(
