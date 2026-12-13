@@ -1934,6 +1934,53 @@ async fn chef_starts_work_with_the_users_choices() {
     d.close().await;
 }
 
+/// #487: what Chef says about a task goes to the task's own conversation, even when
+/// Chef names the one the user spoke in last.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_speaks_about_a_task_in_its_own_conversation() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let here = d.dir.path().join("here");
+    let elsewhere = d.dir.path().join("elsewhere");
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (own, _) = send_choosing(
+        &d,
+        json!({"dir": here.display().to_string(), "text": "fix the total"}),
+    )
+    .await;
+    let started = d
+        .hands
+        .act(
+            "start_task",
+            json!({"conversation": own, "prompt": "fix the total", "kind": "run", "reason": "small"}),
+        )
+        .await;
+    assert!(!started.refused, "{started:?}");
+    let task = started_id(&started.text).to_string();
+    let (latest, _) = send_choosing(
+        &d,
+        json!({"dir": elsewhere.display().to_string(), "text": "say hi"}),
+    )
+    .await;
+    let said = d
+        .hands
+        .act(
+            "say",
+            json!({"conversation": latest, "text": "The total is fixed.", "about": task}),
+        )
+        .await;
+    assert!(!said.refused, "{said:?}");
+    let (_, in_own) = d.s.conversation(own, 20).await.unwrap();
+    let (_, in_latest) = d.s.conversation(latest, 20).await.unwrap();
+    assert_eq!(
+        in_own.last().map(|m| m.text.as_str()),
+        Some("The total is fixed.")
+    );
+    assert!(in_latest.iter().all(|m| m.text != "The total is fixed."));
+    d.close().await;
+}
+
 /// #400: Chef passes the project's test command with `start_task`; a run checks its
 /// one step with it, and without one the step has no check. #446: the task remembers
 /// the conversation it was started from.
@@ -3034,7 +3081,8 @@ async fn chef_picks_a_current_model_for_a_task() {
     let t = d.s.get(&started_id(&started.text)).await.unwrap().task;
     assert_eq!(
         (t.agent_pin.as_deref(), t.model_pin.as_deref()),
-        (Some("gpt"), Some("codex:gpt-6-luna"))
+        (None, Some("codex:gpt-6-luna")),
+        "#484: Chef's model pins the CLI, not an agent"
     );
     assert!(!listed.text.contains("gpt-5.6-luna"), "{listed:?}");
     let unknown = d.hands.act("start_task", start("gpt-1")).await;
