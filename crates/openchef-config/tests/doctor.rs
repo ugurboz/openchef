@@ -212,6 +212,43 @@ fn detect_problems() {
     );
 }
 
+/// #482, #479: a Cursor CLI build named by date and an OpenCode before 2.x are found
+/// but not usable, and nothing past `--version` is run (the fake has no other answer).
+#[test]
+fn unmeasured_builds_are_not_supported() {
+    let d = fake(
+        &[
+            ("cursor-agent", "/bin/cursor-agent"),
+            ("opencode", "/bin/opencode"),
+        ],
+        &[
+            ("/bin/cursor-agent --version", out("2026.12.10-bbb5732\n")),
+            ("/bin/opencode --version", out("1.19.6\n")),
+        ],
+    );
+    let got = by_runtime(d.detect());
+    let cursor = &got[&Runtime::Cursor];
+    assert_eq!(cursor.version.as_deref(), Some("2026.12.10-bbb5732"));
+    assert!(
+        cursor.found
+            && !cursor.usable()
+            && cursor
+                .problem
+                .as_deref()
+                .is_some_and(|p| p.contains("not supported yet")),
+        "{cursor:?}"
+    );
+    let opencode = &got[&Runtime::OpenCode];
+    assert!(
+        !opencode.usable()
+            && opencode
+                .problem
+                .as_deref()
+                .is_some_and(|p| p.contains("too old") && p.contains("2.x")),
+        "{opencode:?}"
+    );
+}
+
 /// #61: a CLI installed only as a script shim fails its check without being run, and
 /// says which shim it found; a resolved native executable is the path reported.
 #[test]
