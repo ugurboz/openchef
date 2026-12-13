@@ -736,6 +736,78 @@ fn one_row_lines_cut_with_an_ellipsis() {
     assert!(shown[0].trim_end().ends_with('…'), "{}", shown[0]);
 }
 
+/// #483: a daemon that could not start says why in the notice, short enough to read
+/// at 80 columns, instead of the start-again hint that would fail the same way.
+#[test]
+fn a_daemon_that_did_not_start_says_why() {
+    let mut app = connected();
+    app.update(Msg::Disconnected(format!(
+        "{}config.toml is invalid: pools.api: needs a budget",
+        openchef_tui::NOT_STARTED
+    )));
+    let notice = app.notice.clone().unwrap_or_default();
+    assert!(
+        notice.starts_with("config.toml is invalid: pools.api: needs a budget"),
+        "{notice}"
+    );
+    assert!(notice.contains("openchef daemon start"), "{notice}");
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains("config.toml is invalid: pools.api: needs a budget"),
+        "{shown}"
+    );
+}
+
+/// #483: `/settings` over a `config.toml` the daemon cannot read does not wait for
+/// values that never come: the screen closes and the reasons open in full.
+#[test]
+fn settings_show_why_the_file_cannot_be_read() {
+    let mut app = connected();
+    let cmds = typed(&mut app, "/settings");
+    assert!(cmds.contains(&Cmd::GetConfig), "{cmds:?}");
+    app.update(Msg::ConfigFailed(
+        "/home/u/.openchef/config.toml: invalid configuration:\n  - pools.api: needs a budget"
+            .into(),
+    ));
+    assert!(app.modal.is_none(), "{:?}", app.modal);
+    let popup = app.popup.clone().expect("the reasons open");
+    assert!(
+        popup
+            .lines
+            .iter()
+            .any(|l| l == "  - pools.api: needs a budget"),
+        "{:?}",
+        popup.lines
+    );
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("pools.api: needs a budget"), "{shown}");
+    assert!(!shown.contains("reading config.toml"), "{shown}");
+
+    // A reason longer than the popup breaks between words, under its `- `.
+    typed(&mut app, "/settings");
+    app.update(Msg::ConfigFailed(
+        "config.toml: invalid configuration:\n  - pools.anthropic_api: an api pool needs \
+         daily_budget_usd or monthly_budget_usd (D-093)"
+            .into(),
+    ));
+    let lines = app.popup.clone().expect("the reasons open").lines;
+    assert!(lines.iter().all(|l| l.chars().count() <= 72), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("    ") && l.contains("(D-093)")),
+        "{lines:?}"
+    );
+
+    // The quick panel's refresh keeps its panel: the reason is the notice.
+    app.popup = None;
+    typed(&mut app, "/quick");
+    app.update(Msg::ConfigFailed("config.toml: invalid".into()));
+    assert!(matches!(app.modal, Some(openchef_tui::Modal::Quick { .. })));
+    assert!(app.popup.is_none());
+    assert_eq!(app.notice.as_deref(), Some("config.toml: invalid"));
+}
+
 /// #319: when the daemon goes away, nothing it showed stays as if live: the request
 /// box closes, no agent runs, Chef shows as stopped, and the notice says how to start
 /// it again. A reconnect reads everything anew.
