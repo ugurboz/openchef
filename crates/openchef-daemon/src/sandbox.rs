@@ -145,7 +145,18 @@ impl Sandboxes {
         policy.writable.extend(state.writable);
         policy.protected.extend(state.protected);
         policy.readable.extend(state.readable);
+        policy.readable.extend(self.program_dir(runtime));
         self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))
+    }
+
+    /// The folder of the program a session of `runtime` starts, read-only (#488): a CLI
+    /// that runs its own executable again from inside the sandbox (OpenCode 2.x) works
+    /// wherever it is installed. Never the home folder itself; a folder holding
+    /// OpenChef's own files fails the session's grant check (closed).
+    fn program_dir(&self, runtime: &str) -> Option<PathBuf> {
+        let binary = runtime.parse::<openchef_config::Runtime>().ok()?.binary();
+        let program = openchef_runtime::resolve_program(Path::new(binary)).ok()?;
+        program_folder(&program, &self.home)
     }
 
     /// The confinement of `t`'s verification commands.
@@ -159,6 +170,14 @@ impl Sandboxes {
             .collect();
         Ok((c.confine, env))
     }
+}
+
+/// `program`'s folder, unless that is `home` itself or `/`.
+fn program_folder(program: &Path, home: &Path) -> Option<PathBuf> {
+    program
+        .parent()
+        .filter(|d| *d != home && d.parent().is_some())
+        .map(Path::to_path_buf)
 }
 
 /// `env` with `extra` replacing variables of the same name.
@@ -208,7 +227,22 @@ pub fn check_methods(
 mod tests {
     use openchef_config::Paths;
 
-    use super::{Sandboxes, always_confined, with_env};
+    use super::{Sandboxes, always_confined, program_folder, with_env};
+
+    /// #488: a session may read its program's folder, never the home folder or `/`.
+    #[test]
+    fn the_programs_folder_is_readable() {
+        let home = std::path::Path::new("/home/u");
+        assert_eq!(
+            program_folder(&home.join("oc251").join("opencode"), home),
+            Some(home.join("oc251"))
+        );
+        assert_eq!(program_folder(&home.join("opencode"), home), None);
+        assert_eq!(
+            program_folder(std::path::Path::new("/opencode"), home),
+            None
+        );
+    }
     use crate::policy::tests::test_task;
 
     /// The git directories come from the task's repository: a worktree whose `.git`

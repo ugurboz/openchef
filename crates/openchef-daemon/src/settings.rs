@@ -122,6 +122,17 @@ fn persist(path: &std::path::Path, models: &Models) -> Result<(), RpcError> {
 }
 
 /// A share (0 to 1, as the configuration checks) in whole percent.
+/// [`percent`] as a `u8`, for the wire's 0–100 fields.
+pub(crate) fn percent_u8(share: f64) -> u8 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0..=100 after the clamp"
+    )]
+    let p = (share * 100.0).round().clamp(0.0, 100.0) as u8;
+    p
+}
+
 fn percent(share: f64) -> u32 {
     #[allow(
         clippy::cast_possible_truncation,
