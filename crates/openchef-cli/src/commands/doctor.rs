@@ -65,6 +65,54 @@ pub(crate) struct AcpAgent {
     pub(crate) path: std::path::PathBuf,
     /// The arguments that start its ACP server.
     pub(crate) args: Vec<String>,
+    /// Its handshake: signed in, its version and models (D-095); absent when it did not
+    /// answer as an ACP agent, with why in `problem`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) version: Option<String>,
+    pub(crate) signed_in: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) problem: Option<String>,
+}
+
+/// How long each step of an ACP agent's handshake may take in `doctor`.
+const ACP_PROBE_WAIT: Duration = Duration::from_secs(10);
+
+/// Shakes hands with `a` in an empty folder (D-095): no prompt, nothing spent.
+fn probe_acp(a: &mut AcpAgent) {
+    let dir = std::env::temp_dir().join(format!("openchef-acp-probe-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        a.problem = Some(format!("no folder for the handshake: {e}"));
+        return;
+    }
+    let rt = match client_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            a.problem = Some(format!("{e:#}"));
+            return;
+        }
+    };
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    let got = rt.block_on(openchef_runtime::acp::probe(
+        &a.path,
+        &a.args,
+        &dir,
+        env,
+        ACP_PROBE_WAIT,
+    ));
+    rt.shutdown_background();
+    // An empty folder left behind is harmless; the next probe reuses its name.
+    drop(std::fs::remove_dir_all(&dir));
+    match got {
+        Ok(p) => {
+            a.version = p.version;
+            a.signed_in = p.signed_in;
+            a.models = p.models;
+            a.problem = p.problem;
+        }
+        Err(e) => a.problem = Some(format!("does not answer as an ACP agent: {e}")),
+    }
 }
 
 /// The registry's agents installed here; a registry that cannot be read finds none
@@ -74,11 +122,21 @@ fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
     deps.detector
         .acp_agents(&registry)
         .into_iter()
-        .map(|f| AcpAgent {
-            id: f.agent.id,
-            name: f.agent.name,
-            path: f.path,
-            args: f.agent.args,
+        .map(|f| {
+            let mut a = AcpAgent {
+                id: f.agent.id,
+                name: f.agent.name,
+                path: f.path,
+                args: f.agent.args,
+                version: None,
+                signed_in: false,
+                models: Vec::new(),
+                problem: None,
+            };
+            if deps.probe_acp {
+                probe_acp(&mut a);
+            }
+            a
         })
         .collect()
 }
@@ -333,12 +391,20 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         let mut rows = vec![vec![
             "ACP agent".to_owned(),
             "Name".to_owned(),
+            "Status".to_owned(),
             "Path".to_owned(),
         ]];
         for a in &r.acp_agents {
+            let status = match (&a.problem, a.signed_in) {
+                (Some(p), _) => p.clone(),
+                (None, true) if a.models.is_empty() => "ready".to_owned(),
+                (None, true) => format!("ready · {} models", a.models.len()),
+                (None, false) => "found".to_owned(),
+            };
             rows.push(vec![
                 a.id.clone(),
                 a.name.clone(),
+                status,
                 a.path.display().to_string(),
             ]);
         }

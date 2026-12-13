@@ -112,7 +112,10 @@ impl Fake {
 
     fn handle(self: &Arc<Self>, id: &Value, method: &str, params: &Value) {
         match method {
-            "initialize" => self.reply(id, json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}})),
+            "initialize" => self.reply(id, json!({"protocolVersion": 1,
+                "agentInfo": {"name": "fake-agy", "version": "0.0.1"},
+                "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true, "audio": true}}})),
+            "session/new" if self.scenario == "noauth" => self.fail(id, "Authentication required"),
             "session/new" => {
                 let sid = format!("sess-{}", std::process::id());
                 self.st.lock().unwrap().session.clone_from(&sid);

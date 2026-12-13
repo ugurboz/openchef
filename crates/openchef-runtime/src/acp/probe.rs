@@ -1,0 +1,159 @@
+//! What an ACP agent says about itself before any work (D-095): `initialize` gives its
+//! name, version and what its prompts take in; `session/new` in an empty folder tells
+//! whether it is signed in and which models it offers. No prompt is sent, so no quota
+//! is spent; the process is closed at once.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use openchef_procs::{Process, Spec, Stderr};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use super::protocol::{SessionResult, find_option};
+use crate::linerpc::{self, Peer};
+use crate::{Error, generic};
+
+/// What an agent said in its handshake.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// The name it gave (`agentInfo.name`), when it gave one.
+    pub name: Option<String>,
+    /// The version it gave (`agentInfo.version`).
+    pub version: Option<String>,
+    /// Its prompts take audio (`promptCapabilities.audio`).
+    pub audio: bool,
+    /// Its prompts take images (`promptCapabilities.image`).
+    pub image: bool,
+    /// `session/new` worked: it is signed in, or needs no account.
+    pub signed_in: bool,
+    /// Why `session/new` failed, when it did (usually "authentication required").
+    pub problem: Option<String>,
+    /// The models its session offers (the `model` config option).
+    pub models: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Init {
+    #[serde(default, rename = "agentInfo")]
+    agent_info: Option<AgentInfo>,
+    #[serde(default, rename = "agentCapabilities")]
+    capabilities: Option<AgentCapabilities>,
+}
+
+#[derive(Default, Deserialize)]
+struct AgentInfo {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct AgentCapabilities {
+    #[serde(default, rename = "promptCapabilities")]
+    prompt: Option<PromptCapabilities>,
+}
+
+#[derive(Default, Deserialize)]
+struct PromptCapabilities {
+    #[serde(default)]
+    audio: bool,
+    #[serde(default)]
+    image: bool,
+}
+
+/// Starts `binary` with `args` in `dir` with exactly `env`, shakes hands and closes it.
+/// Each call waits at most `wait`.
+///
+/// # Errors
+///
+/// The agent could not be started, or `initialize` failed: it does not speak ACP with
+/// these arguments. A failed `session/new` is a result ([`Probe::problem`]).
+pub async fn probe(
+    binary: &Path,
+    args: &[String],
+    dir: &Path,
+    env: Vec<(String, String)>,
+    wait: Duration,
+) -> Result<Probe, Error> {
+    let name = generic::NAME;
+    let spec = Spec {
+        program: crate::program::start_program(name, binary)?,
+        args: args.iter().map(Into::into).collect(),
+        dir: Some(dir.to_path_buf()),
+        env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+        stderr: Stderr::Discard,
+    };
+    let mut process = tokio::task::spawn_blocking(move || Process::start(spec))
+        .await
+        .map_err(|e| start(format!("start task: {e}")))??;
+    let Some(stdout) = process.take_stdout() else {
+        drop(process.close().await);
+        return Err(start("no stdout"));
+    };
+    let (peer, _notifications) = Peer::new(
+        stdout,
+        Arc::new(process.stdin()),
+        linerpc::Options {
+            log: None,
+            handler: None,
+            max_line: None,
+            on_protocol_error: None,
+        },
+    );
+    let result = shake(&peer, dir, wait).await;
+    // The probe's process is done either way; a close error changes nothing it said.
+    drop(process.close().await);
+    result
+}
+
+async fn shake(peer: &Peer, dir: &Path, wait: Duration) -> Result<Probe, Error> {
+    let init = json!({
+        "protocolVersion": 1,
+        "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+        "clientInfo": { "name": "openchef", "title": "OpenChef", "version": env!("CARGO_PKG_VERSION") },
+    });
+    let init: Init = serde_json::from_value(call(peer, "initialize", init, wait).await?)
+        .map_err(|e| start(format!("initialize: {e}")))?;
+    let prompt = init.capabilities.and_then(|c| c.prompt).unwrap_or_default();
+    let info = init.agent_info.unwrap_or_default();
+    let mut probe = Probe {
+        name: info.name,
+        version: info.version,
+        audio: prompt.audio,
+        image: prompt.image,
+        ..Probe::default()
+    };
+    let new = json!({ "cwd": dir.to_string_lossy(), "mcpServers": [] });
+    match call(peer, "session/new", new, wait).await {
+        Ok(v) => {
+            let session: SessionResult = serde_json::from_value(v).unwrap_or_default();
+            probe.signed_in = !session.session_id.is_empty();
+            probe.models = find_option(&session.config_options, "model")
+                .map_or_else(Vec::new, |o| {
+                    o.options.iter().map(|m| m.value.clone()).collect()
+                });
+        }
+        Err(e) => probe.problem = Some(e.to_string()),
+    }
+    Ok(probe)
+}
+
+async fn call(peer: &Peer, method: &str, params: Value, wait: Duration) -> Result<Value, Error> {
+    let none = CancellationToken::new();
+    match tokio::time::timeout(wait, peer.call::<Value>(method, params, &none)).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(start(format!("{method}: {e}"))),
+        Err(_) => Err(start(format!("{method}: no response within {wait:?}"))),
+    }
+}
+
+fn start(message: impl Into<String>) -> Error {
+    Error::Start {
+        runtime: generic::NAME,
+        message: message.into(),
+    }
+}
