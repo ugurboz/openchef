@@ -106,6 +106,7 @@ impl Kitchen for TestKitchen {
             log_path: None,
             on_spawn: None,
             confine: None,
+            read_dirs: Vec::new(),
         })
     }
 
@@ -1210,6 +1211,7 @@ pub(crate) async fn service(
             log_path: None,
             on_spawn: None,
             confine: None,
+            read_dirs: Vec::new(),
         })
     });
     let cfg = openchef_engine::Config::new(store, runtimes, router, spec_for, &dir.join("home"));

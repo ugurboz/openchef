@@ -79,6 +79,11 @@ impl ChefTools {
         }
     }
 
+    /// OpenChef's task worktrees, which Chef reads to check work (#509).
+    pub(crate) fn worktrees(&self) -> &Path {
+        &self.policies.worktrees
+    }
+
     /// Records the conversation the user spoke in last.
     pub(crate) fn heard(&self, acting: Acting) {
         *self.acting.lock().unwrap_or_else(PoisonError::into_inner) = Some(acting);

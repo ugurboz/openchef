@@ -95,6 +95,7 @@ async fn replay(name: &str) -> Replay {
         log_path: None,
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     };
     let session = SessionRef {
         runtime: "claude".into(),
