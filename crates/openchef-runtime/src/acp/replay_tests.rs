@@ -427,3 +427,39 @@ async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
         EventBody::TurnCompleted(_)
     ));
 }
+
+/// D-093: OpenCode reports the session's cost in `usage_update`; a turn's cost is what
+/// it added, so an API pool's budget counts it once.
+#[tokio::test]
+async fn a_turn_costs_what_the_session_cost_grew_by() {
+    let approver = Arc::new(ReplayApprover::default());
+    let mut actor = Actor::new(
+        Arc::new(Cli::OpenCode(OpenCodeOptions::default())),
+        fixture_spec(PermissionMode::AcceptEdits, approver),
+        RawLog::discard(),
+        SessionRef {
+            runtime: crate::opencode::NAME.into(),
+            id: "ses".into(),
+        },
+    );
+    let generation = actor.attach_detached();
+    let cost = |usd: f64| {
+        serde_json::json!({"sessionId": "ses", "update": {"sessionUpdate": "usage_update",
+            "cost": {"amount": usd, "currency": "USD"}, "size": 200_000, "used": 9958}})
+    };
+    let done = || -> PromptResult {
+        serde_json::from_value(serde_json::json!({"stopReason": "end_turn"})).unwrap()
+    };
+    let mut spent = Vec::new();
+    for total in [0.25, 0.75] {
+        let mut rx = actor.open_turn(generation, None);
+        let turn = actor.turn_id().unwrap();
+        actor.on_update(generation, &cost(total));
+        actor.prompt_done(turn, Prompted::Answered(done()));
+        match terminal(&collect(&mut rx).await) {
+            EventBody::TurnCompleted(r) => spent.push(r.usage.cost_usd),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(spent, [Some(0.25), Some(0.5)]);
+}

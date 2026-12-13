@@ -60,6 +60,7 @@ mod tests {
             api_key_env: key.map(str::to_owned),
             daily_budget_usd: None,
             monthly_budget_usd: None,
+            use_while_away: false,
         }
     }
 

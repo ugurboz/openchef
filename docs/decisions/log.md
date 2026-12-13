@@ -2323,3 +2323,67 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the quota source for a later probe.
 - **Measured (macOS):** Chef answered in 15 s with no request; a worker task ran in
   OpenChef's sandbox and finished. Two short live runs used 31 % of a Free plan.
+
+## D-092 — Chef picks the model on every CLI; never an older one by default
+*2026-12-12 · maintainer decision*
+
+- **Context:** the maintainer: "old models should not be picked by default; the user
+  picks one if they want; Chef may pick the fitting new model, on every CLI".
+  Until now a task ran with its agent's configured model, and Chef chose only agents.
+- **Decision:** a catalog lists each configured CLI's **current** models, asked from
+  the CLI itself at most once an hour (`codex debug models` visibility `list`,
+  `opencode models`, `cursor-agent models`, `agy models`; Claude Code's aliases
+  `opus`, `sonnet`, `haiku`, which always name its newest). Within a family (the id
+  without its version numbers, provider kept) only the newest version is current:
+  `gpt-6-luna` leaves out `gpt-5.6-luna`, `google/gemini-3.8-flash` leaves out
+  `google/gemini-3.6-flash`; ids without a version (`…-latest`) stay. Chef reads it
+  with `list_models` and passes `model` to `start_task` or `reassign`: the task runs
+  on that CLI's agent with that model (`tasks.model_pin` = `runtime:model`, migration
+  0019; a reassign carries it in its order). Chef picks among current models; a model
+  the user names in the conversation runs even when it is an older one, as long as a
+  configured CLI lists it. A model no configured CLI lists is refused; a CLI that
+  could not list takes the model as given.
+- **The user wins:** a model the user pinned in `/model` for that CLI and profile
+  always applies over Chef's; the user's agent choice in the TUI wins over the agent
+  Chef's model names. The user may pin any model, older ones too.
+- **Later:** the setup scan (providers inside OpenCode as pools) uses the same catalog,
+  near distribution.
+
+## D-093 — Paid API pools: a fallback, always with a budget, kept home while away
+*2026-12-12 · maintainer decision · follows D-090*
+
+- **Context:** users may bring API keys (through OpenCode, or an `api` pool of a CLI).
+  Every call costs money; the maintainer wants such keys used deliberately.
+- **Decision:** (1) a `billing = "api"` pool is a fallback: the selector drops it while
+  any subscription, free or local pool can take the step, whatever the strategy (it
+  already ranked lower in `auto`). (2) An api pool needs `daily_budget_usd` or
+  `monthly_budget_usd`; the existing budget windows close it when spent. (3) While the
+  user is away (an unattended task) an api pool is not used unless it sets
+  `use_while_away = true`. (4) An OpenCode api pool needs no `api_key_env`: OpenCode
+  keeps its providers' keys.
+- **Cost:** a turn's `cost_usd` feeds the budgets. Claude Code reports it; OpenCode
+  reports the session's cost in ACP `usage_update`, so a turn costs what it added.
+  Codex, agy and Cursor report no cost: an api pool on them spends nothing visible, so
+  their keys belong in OpenCode until they do.
+
+## D-095 — Every ACP agent on the machine: found through the official registry
+*2026-12-13 · maintainer decision*
+
+- **Context:** the maintainer wants OpenChef to gather every agent CLI on the machine
+  (Qwen, Gemini, Kiro, Goose …) and use it without anyone teaching it each one, and
+  new CLI releases must not break it the way Cursor CLI 2026.x did (#482). The Agent
+  Client Protocol publishes a registry (`cdn.agentclientprotocol.com/registry/v1/
+  latest/registry.json`, 47 agents on 2026-12-13) with each agent's start command.
+- **Decision:** a copy of the registry ships in the binary; `doctor` and `init` look
+  for each agent's commands the way they look for the native CLIs and list the ones
+  installed. OpenChef never installs an agent. The registry names only the package of
+  an npm agent, so the commands it installs are kept beside it (`npm view … bin`); a
+  binary agent's command is its file name without a platform suffix. Left out: the
+  CLIs OpenChef drives through its own runtimes (Claude, Codex, agy, OpenCode, Cursor
+  and Grok Build) and a marketplace that pays other agents, which is not a coding
+  agent.
+- **Next, in order:** a generic ACP runtime that drives a found agent in the sandbox
+  with the registry's arguments (its own state folders writable, quota unmeasured);
+  then a probe (`initialize` and `session/new`, no prompt) for login, version and
+  models, a cache re-probed when `--version` changes, and refreshing the registry
+  copy online.

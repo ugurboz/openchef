@@ -17,6 +17,8 @@ pub(crate) struct Hands {
     pub(crate) notify: Option<openchef_engine::service::Notify>,
     /// The configured agents' names, which a successor must be one of.
     pub(crate) agents: Vec<String>,
+    /// The models Chef may choose (D-092); `None` where the daemon lists none.
+    pub(crate) catalog: Option<Arc<crate::catalog::Catalog>>,
     /// The conversations Chef speaks in (R7.O2); `None` where the daemon serves none.
     pub(crate) chat: Option<crate::chat::Chat>,
     /// `config.toml`, read at each `start_task` for `[sandbox] default` (D-067): the
@@ -41,6 +43,8 @@ pub(super) struct Args {
     pub(super) plan: Option<serde_json::Value>,
     pub(super) agent: Option<String>,
     pub(super) runtime: Option<String>,
+    /// A model from `list_models` (D-092).
+    pub(super) model: Option<String>,
     pub(super) text: Option<String>,
     pub(super) reason: Option<String>,
     pub(super) conversation: Option<i64>,
@@ -111,6 +115,24 @@ pub(super) fn task_of(tool: &str, a: &Args) -> Result<openchef_core::TaskId, Str
 pub(super) type Service = openchef_engine::service::Service;
 
 impl Hands {
+    /// Chef's `model` checked against the catalog (D-092): the agent that runs it and
+    /// the task's pin. With the user's agent, `user_agent`, the model must be on its CLI.
+    async fn chef_model(
+        &self,
+        a: &Args,
+        user_agent: Option<&str>,
+    ) -> Result<Option<(String, String)>, String> {
+        let Some(model) = a.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) else {
+            return Ok(None);
+        };
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or("no model list here: leave model out")?;
+        let agent = user_agent.or(a.agent.as_deref().filter(|n| !n.is_empty()));
+        catalog.choose(model, agent).await.map(Some)
+    }
+
     /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
     /// the file does not load (the daemon reports its problems itself).
     pub(super) async fn sandbox_mode(&self) -> bool {
@@ -216,7 +238,11 @@ impl Hands {
                 // while they are away Chef may move it (an agent out of quota).
                 Err("this is the user's task: ask them with say before you move it to another agent".to_owned())
             }
-            "message" | "restart" | "reassign" => steer(&s, &me, tool, &a).await,
+            "message" | "restart" => steer(&s, &me, tool, &a, None).await,
+            "reassign" => {
+                let model = self.chef_model(&a, None).await?;
+                steer(&s, &me, tool, &a, model).await
+            }
             "notify_user" => {
                 let text = text_of(tool, "text", a.text.as_deref())?;
                 let notify = self
@@ -238,9 +264,14 @@ impl Hands {
                     .zip(a.conversation)
                     .map_or_default(|(c, id)| c.choices(id));
                 let sandbox = self.sandbox_mode().await;
-                start_task(&s, &me, &a, sandbox, &self.agents, &chosen).await
+                let model = self.chef_model(&a, chosen.agent.as_deref()).await?;
+                start_task(&s, &me, &a, sandbox, &self.agents, &chosen, model).await
             }
             "task_status" => task_status(&s, &a).await,
+            "list_models" => {
+                let catalog = self.catalog.as_ref().ok_or("no model list here")?;
+                Ok(crate::catalog::describe(&catalog.current().await))
+            }
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
             "nominate_successor" => {
@@ -638,6 +669,7 @@ pub(super) async fn start_task(
     sandbox: bool,
     agents: &[String],
     chosen: &crate::chat::Choices,
+    model: Option<(String, String)>,
 ) -> Result<String, String> {
     pub(super) const TOOL: &str = "start_task";
     let pipeline = match a.kind.as_deref() {
@@ -645,9 +677,12 @@ pub(super) async fn start_task(
         Some("pipeline") => true,
         _ => return Err("start_task: kind must be run or pipeline".to_owned()),
     };
+    // The user's choice of agent wins; Chef's model then only applies on its CLI.
+    let (model_agent, model_pin) = model.unzip();
     let agent = chosen
         .agent
         .clone()
+        .or(model_agent)
         .or_else(|| a.agent.clone().filter(|a| !a.is_empty()));
     if let Some(name) = agent.as_deref().filter(|n| !agents.iter().any(|a| a == n)) {
         return Err(format!(
@@ -670,6 +705,7 @@ pub(super) async fn start_task(
         prompt: prompt.to_owned(),
         dir: conv.folder.clone(),
         agent,
+        model: model_pin,
         importance: chosen
             .importance
             .or(parsed("importance", a.importance.as_deref())?),
@@ -885,7 +921,13 @@ pub(super) fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool
 }
 
 /// `message`, `restart`, `reassign`: an order to a running implementer (R7.C2b).
-pub(super) async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
+pub(super) async fn steer(
+    s: &Service,
+    me: &str,
+    tool: &str,
+    a: &Args,
+    model: Option<(String, String)>,
+) -> Result<String, String> {
     let id = task_of(tool, a)?;
     let attempt = a
         .attempt
@@ -903,10 +945,21 @@ pub(super) async fn steer(s: &Service, me: &str, tool: &str, a: &Args) -> Result
         }
         _ => {
             let why = text_of(tool, "reason", a.reason.as_deref())?;
-            let agent = reassign_to(s, &id, attempt, a).await?;
-            let note = format!("to {agent}: {why}");
+            let (agent, model) = match model {
+                // Chef's model names its CLI's agent (D-092).
+                Some((agent, pin)) => (agent, Some(pin)),
+                None => (reassign_to(s, &id, attempt, a).await?, None),
+            };
+            let on = model
+                .as_deref()
+                .map_or_else(String::new, |m| format!(" ({m})"));
+            let note = format!("to {agent}{on}: {why}");
             (
-                openchef_engine::Order::Reassign { agent, reason: why },
+                openchef_engine::Order::Reassign {
+                    agent,
+                    reason: why,
+                    model,
+                },
                 note,
             )
         }

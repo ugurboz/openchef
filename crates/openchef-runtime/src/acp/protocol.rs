@@ -185,6 +185,9 @@ pub(crate) struct Update {
     pub(crate) raw_input: Value,
     #[serde(default, rename = "rawOutput")]
     pub(crate) raw_output: Value,
+    /// A `usage_update`'s session cost.
+    #[serde(default, rename = "cost")]
+    pub(crate) cost: Value,
     /// Cursor names its tool here (`x.ai/tool.name`), not in `name`.
     #[serde(default, rename = "_meta")]
     pub(crate) meta: Value,
@@ -201,6 +204,14 @@ pub(crate) struct UpdateParams {
 }
 
 impl Update {
+    /// A `usage_update`'s session cost in USD (`cost: {amount, currency}`).
+    pub(crate) fn cost_usd(&self) -> Option<f64> {
+        let cost = &self.cost;
+        (cost["currency"] == "USD")
+            .then(|| cost["amount"].as_f64())
+            .flatten()
+    }
+
     /// The CLI's own name of the tool: `name`, or Cursor's `_meta["x.ai/tool"].name`.
     pub(crate) fn tool(&self) -> &str {
         if self.name.is_empty() {

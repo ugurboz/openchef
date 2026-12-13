@@ -5,6 +5,8 @@
 //! structures, every problem is collected (unknown keys with their line, unknown values,
 //! broken references), and only a fully valid file becomes a typed [`Config`].
 
+pub mod acp_registry;
+pub mod catalog;
 mod defaults;
 mod doctor;
 mod edit;

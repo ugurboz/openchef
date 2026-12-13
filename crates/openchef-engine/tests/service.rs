@@ -3727,7 +3727,8 @@ async fn chef_steers_a_running_attempt() {
             second.id,
             Order::Reassign {
                 agent: "ghost".into(),
-                reason: "x".into()
+                reason: "x".into(),
+                model: None,
             }
         )
         .await
@@ -3747,6 +3748,7 @@ async fn chef_steers_a_running_attempt() {
         Order::Reassign {
             agent: "gpt".into(),
             reason: "claude is stuck".into(),
+            model: None,
         },
     )
     .await
