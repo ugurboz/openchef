@@ -180,6 +180,7 @@ fn ask_request(req: &ApprovalRequest, conversation: i64) -> AskRequest {
         // sees the summary they decide on.
         raw: serde_json::to_string(req).ok(),
         chef: false,
+        undecided: None,
     }
 }
 

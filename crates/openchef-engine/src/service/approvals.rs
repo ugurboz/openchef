@@ -56,6 +56,19 @@ pub struct AskRequest {
     pub raw: Option<String>,
     /// Chef decides first; the user gets it after the service's Chef window (D-046).
     pub chef: bool,
+    /// Set while nobody watches (D-094): a request Chef leaves undecided, or that Chef
+    /// cannot take any more, is deferred with this answer instead of going to the user.
+    pub undecided: Option<String>,
+}
+
+/// A request Chef left undecided while nobody watches (D-094): it waits for the user
+/// in the deferred list, and the agent reads `answer`.
+const fn deferred(answer: String) -> Decision {
+    Decision {
+        status: ApprovalStatus::Deferred,
+        answer: Some(answer),
+        decided_by: DecidedBy::Unattended,
+    }
 }
 
 /// Removes a waiter however `ask` ends.
@@ -85,6 +98,7 @@ impl Service {
         cancel: &CancellationToken,
     ) -> Result<Approval, Error> {
         let inner = &self.inner;
+        let mut undecided = req.undecided.clone();
         // Subscribed before the request exists: Chef stopping at any point after this
         // hands it to the user (a later subscription could miss that).
         let mut gone = inner.chef_gone.subscribe();
@@ -131,13 +145,20 @@ impl Service {
                     Ok(got) => return Ok(got),
                     Err(_) => return Err(Error::Stopping), // the waiter map was dropped
                 },
-                // Chef did not decide in time, or stopped deciding: the user's now.
+                // Chef did not decide in time, or stopped deciding: the user's now, or
+                // deferred for them when nobody watches (D-094).
                 () = &mut handover, if with_chef => {
                     with_chef = false;
+                    if let Some(answer) = undecided.take() {
+                        break deferred(answer);
+                    }
                     self.hand_over(a.id).await?;
                 }
                 Ok(()) = gone.changed(), if with_chef => {
                     with_chef = false;
+                    if let Some(answer) = undecided.take() {
+                        break deferred(answer);
+                    }
                     self.hand_over(a.id).await?;
                 }
                 () = &mut expiry => break Decision {

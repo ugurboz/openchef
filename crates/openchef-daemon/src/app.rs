@@ -571,7 +571,6 @@ impl SessionDeps {
                 }),
                 chef: Some(ChefRoute {
                     classes: self.classifier(t)?,
-                    sandboxed: t.backend == Backend::Sandbox,
                     ready: Arc::clone(&self.chef_ready),
                 }),
                 reload: Some(self.reload(t, role)),

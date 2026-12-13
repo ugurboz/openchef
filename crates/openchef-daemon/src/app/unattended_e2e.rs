@@ -182,11 +182,10 @@ async fn pending(store: &Store, task: &TaskId) -> openchef_core::Approval {
     }
 }
 
-/// #107 (D-046): with Chef ready, a critical request of a sandboxed task is routed to
-/// Chef, which decides it, and the work lands; the same request of a task on the host
-/// is the user's.
+/// #107 (D-046), D-094: with Chef ready, a critical request is routed to Chef, which
+/// decides it, and the work lands, in the sandbox and on the host alike.
 #[tokio::test(flavor = "multi_thread")]
-async fn chef_decides_a_sandboxed_tasks_critical_request() {
+async fn chef_decides_a_critical_request() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let repo = repo(dir.path());
     let store = Store::open(&dir.path().join("state.db"))
@@ -231,19 +230,15 @@ async fn chef_decides_a_sandboxed_tasks_critical_request() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let asked = pending(&store, &host.id).await;
-    assert!(
-        !asked.chef,
-        "a critical request on the host is the user's: {asked:?}"
-    );
-    assert!(
-        s.decide_as(asked.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
-            .await
-            .is_err(),
-        "Chef cannot decide the user's request"
-    );
-    s.decide(asked.id, ApprovalStatus::Allowed, None)
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(asked.chef, "D-094: on the host too: {asked:?}");
+    s.decide_as(
+        asked.id,
+        ApprovalStatus::Allowed,
+        Some("Chef: the task needs the data".into()),
+        DecidedBy::Chef,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e}"));
     wait_done(&store, &host.id).await;
 
     let d = claude.decisions();
@@ -257,10 +252,7 @@ async fn chef_decides_a_sandboxed_tasks_critical_request() {
         .collect();
     assert_eq!(
         settled,
-        [
-            (true, Some(DecidedBy::Chef)),
-            (false, Some(DecidedBy::User))
-        ]
+        [(true, Some(DecidedBy::Chef)), (true, Some(DecidedBy::Chef))]
     );
     s.stop(Duration::from_secs(10))
         .await
