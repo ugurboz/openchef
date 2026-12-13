@@ -294,7 +294,10 @@ mod tests {
     #[test]
     fn qwen_is_told_which_login_to_use() {
         let home = tempfile::tempdir().unwrap();
-        assert!(super::login_args("qwen-code", home.path()).is_empty());
+        assert_eq!(
+            super::login_args("qwen-code", home.path()),
+            Vec::<String>::new()
+        );
         std::fs::create_dir_all(home.path().join(".qwen")).unwrap();
         std::fs::write(
             home.path().join(".qwen/subscription_credentials.json"),
@@ -305,7 +308,10 @@ mod tests {
             super::login_args("qwen-code", home.path()),
             ["--auth-type", "qwen-subscription"]
         );
-        assert!(super::login_args("goose", home.path()).is_empty());
+        assert_eq!(
+            super::login_args("goose", home.path()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
