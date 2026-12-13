@@ -120,7 +120,7 @@ fn probe_acp(a: &mut AcpAgent) {
 
 /// The registry's agents installed here; a registry that cannot be read finds none
 /// (a test keeps the shipped copy readable).
-fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
+pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
     let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
     deps.detector
         .acp_agents(&registry)
