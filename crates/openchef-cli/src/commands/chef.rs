@@ -68,6 +68,7 @@ mod tests {
             why: Vec::new(),
             economy: None,
             chosen: None,
+            runtimes: Vec::new(),
         };
         assert_eq!(
             super::shown(&c),

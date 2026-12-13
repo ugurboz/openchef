@@ -696,6 +696,7 @@ fn to_wire(s: Status) -> openchef_api::ChefWire {
         why: s.why,
         economy: (s.economy != Economy::Normal).then(|| s.economy.name().to_owned()),
         chosen: None,
+        runtimes: Vec::new(),
     }
 }
 
@@ -703,6 +704,7 @@ fn to_wire(s: Status) -> openchef_api::ChefWire {
 async fn state(chef: &Chef, router: &crate::router::QuotaRouter) -> openchef_api::ChefWire {
     openchef_api::ChefWire {
         chosen: router.chef_runtime(),
+        runtimes: router.chef_runtimes(),
         ..to_wire(chef.status().await)
     }
 }
