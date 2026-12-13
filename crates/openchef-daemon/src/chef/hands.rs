@@ -265,6 +265,16 @@ impl Hands {
                     .map_or_default(|(c, id)| c.choices(id));
                 let sandbox = self.sandbox_mode().await;
                 let model = self.chef_model(&a, chosen.agent.as_deref()).await?;
+                // D-097: Chef chooses every task's model (or agent), not the router.
+                let picked = model.is_some()
+                    || chosen.agent.is_some()
+                    || a.agent.as_deref().is_some_and(|n| !n.is_empty());
+                if self.catalog.is_some() && !picked {
+                    return Err(
+                        "start_task: choose the model for this work (see list_models), or an agent"
+                            .to_owned(),
+                    );
+                }
                 start_task(&s, &me, &a, sandbox, &self.agents, &chosen, model).await
             }
             "task_status" => task_status(&s, &a).await,

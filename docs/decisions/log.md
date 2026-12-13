@@ -2428,3 +2428,29 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Next:** a probe (`initialize` and `session/new`, no prompt) for login, version and
   models, a cache re-probed when `--version` changes, and refreshing the registry
   copy online.
+
+## D-097 — Chef chooses every task's model; the router only guards
+*2026-12-13 · maintainer decision (#500, #501)*
+
+- **Context:** the router chose by a task's importance (normal → standard or frontier
+  tiers) without reading the work. With the user's `/model` pin on a fast model, every
+  normal step on that CLI was refused (#501). To get around it, Chef pinned agents, and
+  an agent pin beat the user's model pin (#500). The maintainer: if the router cannot
+  choose well, let Chef's intelligence choose.
+- **Decision:** Chef chooses the model (or pins an agent) of every task it starts.
+  `start_task` without a model or agent is refused when a model list exists. The
+  router keeps only the hard checks: configured, signed in, quota, a free session, a
+  paid pool's budget, Chef's reserve. A task whose CLI Chef or the user chose takes any
+  tier of that CLI's agents: the importance table no longer narrows it
+  (`Request::any_tier`). It still narrows the work the router picks alone (the hidden
+  pipeline roles, reviewers). When a task's CLI runs out, Chef reassigns it to another
+  model; its role says so.
+- **The user wins:** a model the user pinned with `/model` for a CLI runs on every task
+  on that CLI, also when Chef pinned an agent there. Chef sees these pins in its digest
+  (`user_model_pins` per pool), and its role says never to pin an agent to get around
+  them.
+- **Already there:** Chef is never off (D-062), and it can nominate its successor
+  (`nominate_successor`).
+- **Next:** a short model card per model, embedded in the binary (facts from
+  models.dev, judgment notes ours), read by Chef with `list_models`; in v0.1.1 the
+  #499 comparison fills the notes and a weekly job refreshes the file.
