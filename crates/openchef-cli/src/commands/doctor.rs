@@ -76,6 +76,9 @@ pub(crate) struct AcpAgent {
     pub(crate) problem: Option<String>,
 }
 
+/// What `doctor` says of a program that did not shake hands.
+const NOT_ACP: &str = "does not answer as an ACP agent";
+
 /// How long each step of an ACP agent's handshake may take in `doctor`.
 const ACP_PROBE_WAIT: Duration = Duration::from_secs(10);
 
@@ -111,7 +114,7 @@ fn probe_acp(a: &mut AcpAgent) {
             a.models = p.models;
             a.problem = p.problem;
         }
-        Err(e) => a.problem = Some(format!("does not answer as an ACP agent: {e}")),
+        Err(e) => a.problem = Some(format!("{NOT_ACP}: {e}")),
     }
 }
 
@@ -396,6 +399,9 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         ]];
         for a in &r.acp_agents {
             let status = match (&a.problem, a.signed_in) {
+                (Some(p), false) if !p.starts_with(NOT_ACP) => {
+                    format!("NOT signed in ({p})")
+                }
                 (Some(p), _) => p.clone(),
                 (None, true) if a.models.is_empty() => "ready".to_owned(),
                 (None, true) => format!("ready · {} models", a.models.len()),

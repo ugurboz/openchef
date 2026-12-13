@@ -128,7 +128,7 @@ async fn shake(peer: &Peer, dir: &Path, wait: Duration) -> Result<Probe, Error> 
         ..Probe::default()
     };
     let new = json!({ "cwd": dir.to_string_lossy(), "mcpServers": [] });
-    match call(peer, "session/new", new, wait).await {
+    match session_new(peer, new, wait).await {
         Ok(v) => {
             let session: SessionResult = serde_json::from_value(v).unwrap_or_default();
             probe.signed_in = !session.session_id.is_empty();
@@ -137,9 +137,23 @@ async fn shake(peer: &Peer, dir: &Path, wait: Duration) -> Result<Probe, Error> 
                     o.options.iter().map(|m| m.value.clone()).collect()
                 });
         }
-        Err(e) => probe.problem = Some(e.to_string()),
+        // The agent's own words: "Authentication required: Use /auth to sign in …".
+        Err(Rpc(message)) => probe.problem = Some(message),
     }
     Ok(probe)
+}
+
+/// Why `session/new` failed, in the agent's words.
+struct Rpc(String);
+
+async fn session_new(peer: &Peer, params: Value, wait: Duration) -> Result<Value, Rpc> {
+    let none = CancellationToken::new();
+    match tokio::time::timeout(wait, peer.call::<Value>("session/new", params, &none)).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(crate::linerpc::Error::Rpc { error, .. })) => Err(Rpc(error.message)),
+        Ok(Err(e)) => Err(Rpc(e.to_string())),
+        Err(_) => Err(Rpc(format!("no answer to session/new within {wait:?}"))),
+    }
 }
 
 async fn call(peer: &Peer, method: &str, params: Value, wait: Duration) -> Result<Value, Error> {
