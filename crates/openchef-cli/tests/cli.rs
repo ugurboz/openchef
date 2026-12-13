@@ -127,6 +127,36 @@ fn doctor_without_config() {
     }
 }
 
+/// D-095: doctor lists the ACP registry's agents installed here, with what starts them.
+#[test]
+fn doctor_lists_installed_acp_agents() {
+    let env = fake_env(&["claude", "qwen", "goose"], &["claude"]);
+    let (code, out, _) = run_with(&env, &["doctor"]);
+    assert_eq!(code, exit::OK, "{out}");
+    for want in [
+        "ACP agent",
+        "qwen-code",
+        "Qwen Code",
+        "/fake/qwen",
+        "goose",
+        "/fake/goose",
+    ] {
+        assert!(out.contains(want), "missing {want:?}:\n{out}");
+    }
+    let (_, json, _) = run_with(&env, &["doctor", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let qwen = v["acp_agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "qwen-code")
+        .unwrap();
+    assert_eq!(
+        qwen["args"],
+        serde_json::json!(["--acp", "--experimental-skills"])
+    );
+}
+
 #[test]
 fn doctor_unhealthy_when_nothing_usable() {
     let env = fake_env(&[], &[]);

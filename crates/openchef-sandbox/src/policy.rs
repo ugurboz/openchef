@@ -190,6 +190,10 @@ pub struct AgentState {
     /// that holds a protected path is split into its existing entries, so the CLI could
     /// not create these there.
     pub dirs: Vec<PathBuf>,
+    /// Read-only directories outside `writable` that the CLI reads at start (its
+    /// settings), made before the session if missing. Unix sandboxes read the home
+    /// anyway; an `AppContainer` reads only what it is granted (#478).
+    pub readable: Vec<PathBuf>,
 }
 
 impl AgentState {
@@ -206,7 +210,7 @@ impl AgentState {
         let fail = |p: &Path, e: std::io::Error| {
             Error::Unavailable(format!("prepare {}: {e}", p.display()))
         };
-        for dir in &self.dirs {
+        for dir in self.dirs.iter().chain(&self.readable) {
             std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
         }
         for dir in self.read_only_dirs() {
@@ -397,6 +401,7 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
                 writable,
                 protected: under(home, CLAUDE_PROTECTED),
                 dirs: under(home, CLAUDE_DIRS),
+                readable: Vec::new(),
             }
         }
         AgentCli::Codex => {
@@ -410,22 +415,26 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
                 writable,
                 protected: under(home, CODEX_PROTECTED),
                 dirs: under(home, CODEX_DIRS),
+                readable: Vec::new(),
             }
         }
         AgentCli::Agy => AgentState {
             writable: vec![home.join(".gemini")],
             protected: under(home, AGY_PROTECTED),
             dirs: under(home, AGY_DIRS),
+            readable: Vec::new(),
         },
         AgentCli::Cursor => AgentState {
             writable: vec![home.join(".grok")],
             protected: under(home, CURSOR_PROTECTED),
             dirs: under(home, CURSOR_DIRS),
+            readable: Vec::new(),
         },
         AgentCli::OpenCode => AgentState {
             writable: under(home, OPENCODE_STATE),
             protected: Vec::new(),
             dirs: under(home, OPENCODE_STATE),
+            readable: vec![home.join(".config").join("opencode")],
         },
     }
 }
@@ -605,6 +614,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #478: OpenCode reads its settings at start; they are granted read-only, outside
+    /// its writable state, and made when missing.
+    #[test]
+    fn opencode_reads_its_config_read_only() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path();
+        let s = agent_state(AgentCli::OpenCode, home, 0);
+        let config = home.join(".config").join("opencode");
+        assert_eq!(s.readable, vec![config.clone()]);
+        assert!(!s.writable.iter().any(|w| config.starts_with(w)));
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        assert!(config.is_dir());
     }
 
     /// #290: before a session the state home gets its session directories and an empty
