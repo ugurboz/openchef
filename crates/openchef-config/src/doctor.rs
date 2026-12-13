@@ -191,8 +191,11 @@ impl Detector {
                 st.version = match runtime {
                     Runtime::Codex => text.split_whitespace().last(),
                     Runtime::Claude | Runtime::Agy => text.split_whitespace().next(),
-                    // "grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]"
-                    Runtime::Cursor => text.split_whitespace().nth(1),
+                    // "grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]"; Cursor CLI
+                    // prints only its version ("2026.12.10-bbb5732", #482).
+                    Runtime::Cursor => text
+                        .split_whitespace()
+                        .find(|w| w.starts_with(|c: char| c.is_ascii_digit())),
                     // "opencode v2.5.1"
                     Runtime::OpenCode => text
                         .split_whitespace()
@@ -200,9 +203,14 @@ impl Detector {
                         .map(|v| v.trim_start_matches('v')),
                 }
                 .map(str::to_owned);
-                let (login, detail) = self.login(runtime, &path);
-                st.login = login;
-                st.login_detail = detail;
+                st.problem = st.version.as_deref().and_then(|v| unsupported(runtime, v));
+                // A build OpenChef has not measured is never asked anything more: its
+                // commands may mean something else (Cursor CLI reads `usage` as a prompt).
+                if st.problem.is_none() {
+                    let (login, detail) = self.login(runtime, &path);
+                    st.login = login;
+                    st.login_detail = detail;
+                }
             }
         }
         st.path = Some(path);
@@ -250,6 +258,28 @@ impl Detector {
                 Err(e) => (Login::Unknown, Some(format!("opencode auth list: {e}"))),
                 Ok(out) => opencode_login(&out),
             },
+        }
+    }
+}
+
+/// Why OpenChef cannot drive `runtime` at `version` yet: a build whose protocol it has
+/// not measured. Cursor's CLI changed every command OpenChef uses with its date-named
+/// builds (#482); OpenCode before 2.x sends permission requests without the tool's
+/// name, so Chef's own tools would ask the user (#479).
+fn unsupported(runtime: Runtime, version: &str) -> Option<String> {
+    let major = version
+        .split(['.', '-'])
+        .next()
+        .and_then(|m| m.parse::<u32>().ok())?;
+    match runtime {
+        Runtime::Cursor if major >= 2000 => Some(format!(
+            "Cursor CLI {version} is not supported yet: OpenChef drives Grok Build 2.x as `cursor` (#482)"
+        )),
+        Runtime::OpenCode if major < 2 => Some(format!(
+            "OpenCode {version} is too old: install 2.x from github.com/anomalyco/opencode/releases (npm's opencode-ai is 1.x, #479)"
+        )),
+        Runtime::Claude | Runtime::Codex | Runtime::Agy | Runtime::Cursor | Runtime::OpenCode => {
+            None
         }
     }
 }
