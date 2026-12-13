@@ -208,6 +208,39 @@ fn capacity_choices(
     Ok(())
 }
 
+/// The ACP registry's agents found here that are signed in, and the others with why
+/// (D-095; live: Qwen Code without a login, 2026-12-13). Without the handshake (tests)
+/// every one found joins.
+fn signed_in_acp(
+    deps: &Deps,
+) -> (
+    Vec<openchef_config::acp_registry::Found>,
+    Vec<(String, String)>,
+) {
+    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
+    let found = deps.detector.acp_agents(&registry);
+    if !deps.probe_acp {
+        return (found, Vec::new());
+    }
+    let checked = super::doctor::acp_agents(deps);
+    let mut skipped = Vec::new();
+    let joined = found
+        .into_iter()
+        .filter(|f| {
+            let a = checked.iter().find(|a| a.id == f.agent.id);
+            if a.is_some_and(|a| a.signed_in) {
+                return true;
+            }
+            let why = a
+                .and_then(|a| a.problem.clone())
+                .unwrap_or_else(|| "not signed in".to_owned());
+            skipped.push((f.agent.id.clone(), why));
+            false
+        })
+        .collect();
+    (joined, skipped)
+}
+
 pub(crate) fn run(
     out: &mut dyn Write,
     deps: &Deps,
@@ -228,8 +261,7 @@ pub(crate) fn run(
         .into_iter()
         .partition(RuntimeStatus::usable);
     // Every other agent of the ACP registry installed here joins too (D-095).
-    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
-    let acp = deps.detector.acp_agents(&registry);
+    let (acp, acp_skipped) = signed_in_acp(deps);
     if usable.is_empty() && acp.is_empty() {
         bail!(
             "no usable agent CLI found: install and log in to at least one of claude, codex, agy, opencode or cursor-agent, then run `openchef doctor`"
@@ -264,6 +296,9 @@ pub(crate) fn run(
     writeln!(out, "Runtimes: {}", names.join(", "))?;
     for s in &skipped {
         writeln!(out, "Skipped:  {} ({})", s.runtime, state(s))?;
+    }
+    for (id, why) in &acp_skipped {
+        writeln!(out, "Skipped:  {id} ({why})")?;
     }
     let pools: Vec<String> = config
         .pools

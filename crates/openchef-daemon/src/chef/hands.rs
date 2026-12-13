@@ -280,7 +280,11 @@ impl Hands {
             "task_status" => task_status(&s, &a).await,
             "list_models" => {
                 let catalog = self.catalog.as_ref().ok_or("no model list here")?;
-                Ok(crate::catalog::describe(&catalog.current().await))
+                Ok(format!(
+                    "{}{}",
+                    crate::catalog::describe(&catalog.current().await),
+                    catalog.describe_capabilities()
+                ))
             }
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,

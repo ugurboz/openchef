@@ -23,9 +23,59 @@ pub(crate) type Listed = (Runtime, Vec<String>, Result<Vec<String>, String>);
 /// Each CLI's listing, as of when it was made.
 type Listings = BTreeMap<Runtime, (Instant, Result<Vec<String>, String>)>;
 
+/// Each ACP agent's listing by agent name, as of when it was made.
+type AcpListings = BTreeMap<String, (Instant, Result<Vec<String>, String>)>;
+
+/// Lists an ACP agent's models from its handshake (D-095): the values its `model`
+/// config option offers, exactly as it takes them back.
+pub(crate) type AcpLister = Arc<
+    dyn Fn(openchef_config::AcpCommand) -> futures_util_box::BoxFuture<Result<Vec<String>, String>>
+        + Send
+        + Sync,
+>;
+
+/// A boxed future, as the lister returns it.
+mod futures_util_box {
+    /// A boxed, sendable future.
+    pub(crate) type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
+}
+
+/// An ACP agent's models, from a handshake on this machine (no prompt is sent).
+pub(crate) fn system_acp_lister() -> AcpLister {
+    Arc::new(|a: openchef_config::AcpCommand| {
+        Box::pin(async move {
+            let dir = std::env::temp_dir().join(format!("openchef-models-{}", a.id));
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let got = openchef_runtime::acp::probe(
+                &a.command,
+                &a.args,
+                &dir,
+                std::env::vars().collect(),
+                LIST_TIMEOUT,
+            )
+            .await;
+            // An empty folder left behind is harmless; the next listing reuses it.
+            drop(std::fs::remove_dir_all(&dir));
+            let p = got.map_err(|e| e.to_string())?;
+            match (p.models.is_empty(), p.problem) {
+                (false, _) => Ok(p.models),
+                (true, Some(why)) => Err(why),
+                (true, None) => Err("it offers no model choice".to_owned()),
+            }
+        })
+    })
+}
+
 /// The configured agents by CLI, and what each CLI lists.
 pub(crate) struct Catalog {
     agents: BTreeMap<Runtime, Vec<String>>,
+    /// The ACP agents (D-095) by agent name: each lists its own models.
+    acp: BTreeMap<String, openchef_config::AcpCommand>,
+    acp_lister: AcpLister,
+    /// A small leaf value, as `listings`: each ACP agent's listing by agent name.
+    acp_listings: Mutex<AcpListings>,
+    /// What each agent takes in beyond text (D-096), by agent name.
+    capabilities: BTreeMap<String, Vec<openchef_config::Capability>>,
     lister: Lister,
     /// A small leaf value: guards one map lookup or insert, never held across `.await`.
     listings: Mutex<Listings>,
@@ -57,18 +107,61 @@ impl Catalog {
     /// The catalog for `cfg`'s agents.
     pub(crate) fn new(cfg: &openchef_config::Config, lister: Lister) -> Self {
         let mut agents: BTreeMap<Runtime, Vec<String>> = BTreeMap::new();
+        let mut acp = BTreeMap::new();
         for (name, a) in &cfg.agents {
-            agents.entry(a.runtime).or_default().push(name.clone());
+            match &a.acp {
+                Some(command) => drop(acp.insert(name.clone(), command.clone())),
+                None => agents.entry(a.runtime).or_default().push(name.clone()),
+            }
         }
+        let capabilities = cfg
+            .agents
+            .iter()
+            .map(|(name, a)| (name.clone(), a.capabilities()))
+            .collect();
         Self {
             agents,
+            acp,
+            acp_lister: system_acp_lister(),
+            acp_listings: Mutex::new(BTreeMap::new()),
+            capabilities,
             lister,
             listings: Mutex::new(BTreeMap::new()),
         }
     }
 
+    /// The same catalog listing ACP agents' models with `lister` (tests).
+    #[cfg(test)]
+    pub(crate) fn with_acp_lister(mut self, lister: AcpLister) -> Self {
+        self.acp_lister = lister;
+        self
+    }
+
+    /// What each agent takes in beyond text (D-096), for Chef: one line per agent that
+    /// has anything; the others take text and code only.
+    pub(crate) fn describe_capabilities(&self) -> String {
+        let mut out = String::from(
+            "What each agent takes in beyond text and code (give work that needs it only to an agent that has it):\n",
+        );
+        let mut any = false;
+        for (name, caps) in self.capabilities.iter().filter(|(_, c)| !c.is_empty()) {
+            any = true;
+            let caps: Vec<&str> = caps.iter().map(|c| c.as_str()).collect();
+            for part in [name.as_str(), ": ", &caps.join(", "), "\n"] {
+                out.push_str(part);
+            }
+        }
+        if !any {
+            out.push_str("(none: every agent takes text and code only)\n");
+        }
+        out
+    }
+
     /// The CLI an agent runs on.
     pub(crate) fn runtime_of(&self, agent: &str) -> Option<Runtime> {
+        if self.acp.contains_key(agent) {
+            return Some(Runtime::Acp);
+        }
         self.agents
             .iter()
             .find(|(_, names)| names.iter().any(|n| n == agent))
@@ -81,7 +174,39 @@ impl Catalog {
         for (runtime, agents) in &self.agents {
             out.push((*runtime, agents.clone(), self.models_of(*runtime).await));
         }
+        for name in self.acp.keys() {
+            out.push((
+                Runtime::Acp,
+                vec![name.clone()],
+                self.acp_models_of(name).await,
+            ));
+        }
         out
+    }
+
+    /// An ACP agent's models, from a handshake at most once an hour.
+    async fn acp_models_of(self: &Arc<Self>, name: &str) -> Result<Vec<String>, String> {
+        let cached = self
+            .acp_listings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .filter(|(at, _)| at.elapsed() < FRESH)
+            .map(|(_, l)| l.clone());
+        if let Some(listing) = cached {
+            return listing;
+        }
+        let Some(command) = self.acp.get(name).cloned() else {
+            return Err(format!("no ACP agent named {name}"));
+        };
+        let listing = (self.acp_lister)(command).await;
+        drop(
+            self.acp_listings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name.to_owned(), (Instant::now(), listing.clone())),
+        );
+        listing
     }
 
     async fn models_of(self: &Arc<Self>, runtime: Runtime) -> Result<Vec<String>, String> {
@@ -132,7 +257,11 @@ impl Catalog {
                     .ok_or_else(|| format!("no agent named {name}"))?;
                 current
                     .iter()
-                    .find(|(r, _, models)| *r == runtime && fits(models))
+                    .find(|(r, agents, models)| {
+                        *r == runtime
+                            && (runtime != Runtime::Acp || agents.iter().any(|a| a == name))
+                            && fits(models)
+                    })
                     .map(|(r, _, _)| (name.to_owned(), *r))
             }
             None => current
@@ -143,7 +272,13 @@ impl Catalog {
         let (agent, runtime) = found.ok_or_else(|| {
             format!("{model} is not a model of a configured CLI here; list_models shows them")
         })?;
-        Ok((agent, format!("{}:{model}", runtime.as_str())))
+        // An ACP agent's pin names the agent's own runtime (its registry id), which the
+        // engine knows it by; the model is the exact value it offered.
+        let prefix = self
+            .acp
+            .get(&agent)
+            .map_or_else(|| runtime.as_str().to_owned(), |a| a.id.clone());
+        Ok((agent, format!("{prefix}:{model}")))
     }
 }
 
@@ -154,6 +289,8 @@ pub(crate) fn describe(listed: &[Listed]) -> String {
     );
     for (runtime, agents, models) in listed {
         let shown = match models {
+            // An ACP agent's models are its own choices, shown in full (D-095).
+            Ok(m) if *runtime == Runtime::Acp => m.join(", "),
             Ok(m) => current(m).join(", "),
             Err(e) => format!("(could not list: {e}; its agents' own models apply)"),
         };
@@ -179,6 +316,62 @@ mod tests {
     use openchef_config::Runtime;
 
     use super::{Catalog, describe};
+
+    /// D-095: an ACP agent lists its own models; Chef's pick on it is pinned under the
+    /// agent's registry id with the exact value it offered (live: Qwen Code via
+    /// `OpenRouter`, "…:free(openai)").
+    #[tokio::test]
+    async fn an_acp_agents_models_are_chosen_under_its_id() {
+        let mut cfg =
+            openchef_config::default_config(&[Runtime::Claude], &std::collections::BTreeMap::new());
+        let found = openchef_config::acp_registry::Found {
+            agent: openchef_config::acp_registry::Agent {
+                id: "qwen-code".into(),
+                name: "Qwen Code".into(),
+                version: "1".into(),
+                commands: vec!["qwen".into()],
+                args: vec!["--acp".into()],
+            },
+            path: "/bin/qwen".into(),
+        };
+        openchef_config::with_acp_agents(&mut cfg, &[found]);
+        let c = Arc::new(
+            Catalog::new(&cfg, Arc::new(|_| Ok(vec!["opus".into()]))).with_acp_lister(Arc::new(
+                |_| {
+                    Box::pin(async {
+                        Ok(vec![
+                            "openai/gpt-oss-120b:free(openai)".to_owned(),
+                            "meta/muse-ember-1.1:free(openai)".to_owned(),
+                        ])
+                    })
+                },
+            )),
+        );
+        let text = describe(&c.current().await);
+        assert!(text.contains("acp (agents qwen-code): openai/gpt-oss-120b:free(openai), meta/muse-ember-1.1:free(openai)"), "{text}");
+        assert_eq!(
+            c.choose("openai/gpt-oss-120b:free(openai)", Some("qwen-code"))
+                .await
+                .unwrap(),
+            (
+                "qwen-code".to_owned(),
+                "qwen-code:openai/gpt-oss-120b:free(openai)".to_owned()
+            )
+        );
+        assert!(c.choose("gpt-1", Some("qwen-code")).await.is_err());
+    }
+
+    /// D-096: Chef reads what each agent takes in beyond text.
+    #[test]
+    fn chef_reads_what_each_agent_takes_in() {
+        let c = catalog(Arc::new(AtomicUsize::new(0)));
+        let text = c.describe_capabilities();
+        assert!(
+            text.contains("gemini: audio, image, video, long_context"),
+            "{text}"
+        );
+        assert!(text.contains("opus: image"), "{text}");
+    }
 
     fn catalog(calls: Arc<AtomicUsize>) -> Arc<Catalog> {
         let cfg = openchef_config::default_config(

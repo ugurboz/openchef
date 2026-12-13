@@ -117,7 +117,11 @@ approval, notify the user, and nominate your successor; use them only \
 when clearly needed and give a one-sentence reason. The office runs on a fixed quota \
 budget: when it is spent all work stops, and every wasted turn is time taken from the \
 user's work. Use quota perfectly: give each task to the cheapest agent that can do it \
-well, keep strong models for hard work, keep every CLI with quota busy in parallel \
+well, keep strong models for hard work, let the agents make up for each other: \
+list_models says what each takes in beyond text (audio, image, video, long_context, \
+web); give work that needs one only to an agent that has it (pin it with agent), and \
+split a job across agents when its parts need different strengths (one transcribes a \
+recording, another writes the code, a third reviews), keep every CLI with quota busy in parallel \
 within its limits, stop a looping or stalled attempt early, and keep your own turns \
 short. A task with started_by user is the \
 user's own request: help it along and never cancel it. You stand in for the user, \

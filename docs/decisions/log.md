@@ -2425,9 +2425,32 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   command (`~/.<cmd>`, `~/.config/<cmd>`, `~/.local/share/<cmd>`, `~/.local/state/
   <cmd>`, `~/.cache/<cmd>`) writable and its program's folder readable (#488). Chef can
   reassign to it by id.
-- **Next:** a probe (`initialize` and `session/new`, no prompt) for login, version and
-  models, a cache re-probed when `--version` changes, and refreshing the registry
-  copy online.
+- **The probe (part 3):** `doctor` starts each found agent in an empty temporary folder
+  and sends only `initialize` and `session/new` (no prompt, nothing spent): its name and
+  version (`agentInfo`), what its prompts take in (`promptCapabilities`), whether it is
+  signed in (`session/new` works) and its models (the `model` config option). An agent
+  that does not answer as ACP is shown with why.
+- **Next:** a cache re-probed when `--version` changes, refreshing the registry copy
+  online, and `init` taking the probe's capabilities into the agent's card (D-096).
+
+## D-096 — Agents make up for each other: capability cards Chef routes by
+*2026-12-13 · maintainer request*
+
+- **Context:** the maintainer wants the agents to complete each other (Claude has no
+  audio, Gemini does) and Chef to give each agent the work it is best at. Chef chose
+  by tier and quota only; it did not know what an agent can take in.
+- **Decision (first step):** every agent has capabilities beyond text and code:
+  `audio`, `image`, `video`, `long_context`, `web` (`Capability`). `capabilities = [...]`
+  in `[agents.<name>]` sets them; without it the agent takes what its CLI is known for
+  (agy/Gemini: audio, image, video, long_context; Claude and Cursor: image; Codex:
+  image, web; OpenCode: none, its providers differ; an ACP agent: by registry id).
+  Chef reads them in `list_models`, and its role says to give work that needs one only
+  to an agent that has it (pinning the agent) and to split a job across agents when its
+  parts need different strengths.
+- **Next:** `start_task` takes `needs` and the router refuses an agent without them;
+  an ACP agent's capabilities come from its `initialize` (`promptCapabilities`); the
+  v0.1.1 model comparison (a teammate's research) sets the defaults and the routing
+  weights; the agents' track record (#334) refines them.
 
 ## D-097 — Chef chooses every task's model; the router only guards
 *2026-12-13 · maintainer decision (#500, #501)*

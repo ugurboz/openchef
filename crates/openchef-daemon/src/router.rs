@@ -473,7 +473,8 @@ impl QuotaRouter {
     }
 
     /// What every cell of the matrix resolves to now, without quota: for a runtime the
-    /// first configured agent of it a normal step may use (a pinned model narrows it),
+    /// first configured agent of it a normal step may use (a pinned model narrows it,
+    /// and any tier runs it, D-097),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
     /// §7.4's for that column's profile.
     pub(crate) fn preview(
@@ -505,11 +506,16 @@ impl QuotaRouter {
                     let model_ok = pin
                         .and_then(|p| p.model.as_deref())
                         .is_none_or(|m| a.model.as_deref() == Some(m));
-                    let tier_ok = self
-                        .config()
-                        .agents
-                        .get(&a.name)
-                        .is_some_and(|c| allowed.contains(&c.tier));
+                    // D-097: a CLI's model pin is the user's consent to that model on
+                    // any work, whatever its agent's tier.
+                    let consented = matches!(target, Target::Runtime(_))
+                        && pin.and_then(|p| p.model.as_deref()).is_some();
+                    let tier_ok = consented
+                        || self
+                            .config()
+                            .agents
+                            .get(&a.name)
+                            .is_some_and(|c| allowed.contains(&c.tier));
                     of_row && model_ok && tier_ok
                 });
                 let Some(a) = chosen else {
@@ -1023,6 +1029,7 @@ mod tests {
             tier: Tier::Frontier,
             effort: None,
             acp: None,
+            capabilities: None,
         }
     }
 
@@ -2008,5 +2015,33 @@ mod tests {
             "high",
             "Chef plans at high importance"
         );
+
+        // D-097: a CLI pinned to a fast model runs it; only a model no agent runs is
+        // none eligible.
+        cfg.agents.insert(
+            "haiku".into(),
+            AgentConfig {
+                model: Some("haiku".into()),
+                tier: Tier::Fast,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let pin = |m: &str| Pin {
+            model: Some(m.into()),
+            effort: None,
+        };
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Claude)),
+            pin("haiku"),
+        );
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Codex)),
+            pin("gpt-0"),
+        );
+        let p = r.preview(&models, &targets);
+        let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
+        assert_eq!(cell("economy", "claude").model, "haiku");
+        assert_eq!(cell("economy", "codex").effort, "none eligible");
     }
 }
