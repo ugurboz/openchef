@@ -111,6 +111,42 @@ pub fn value(app: &App, row: Row, settings: Option<&SettingsWire>) -> String {
     }
 }
 
+/// The meaning of a chosen runtime, marked when its pool cannot take Chef now or runs
+/// low (#383): the choice stays, and Chef moves once the runtime is back.
+fn chef_choice(app: &App, chosen: &str, now: &str) -> String {
+    let quota = app
+        .chef
+        .as_ref()
+        .and_then(|c| c.runtimes.iter().find(|r| r.runtime == chosen));
+    match quota {
+        Some(r) if !r.ready => {
+            let why = if r.health == "exhausted" {
+                "⊘ out of quota"
+            } else {
+                "⊘ cannot run now"
+            };
+            let back = crate::side::countdown(app.now, r.back_at);
+            let back = if back.is_empty() {
+                String::new()
+            } else {
+                format!(" · back in {back}")
+            };
+            // The choice is kept: Chef stays where it is and moves once the runtime can.
+            let stays = app
+                .chef
+                .as_ref()
+                .and_then(|c| c.agent.as_deref())
+                .map_or_else(String::new, |a| format!(" · Chef stays on {a} till then"));
+            format!("{why}{back}{stays}")
+        }
+        Some(r) if r.health == "red" => {
+            let used = r.used.map_or_else(String::new, |u| format!(" {u} % used"));
+            format!("⚠{used} · Chef moves to {chosen} at its next turn{now}")
+        }
+        Some(_) | None => format!("Chef moves to {chosen} at its next turn{now}"),
+    }
+}
+
 /// What a row's value means, from the tables of architecture §7.4 and §8.1.
 #[must_use]
 pub fn about(app: &App, row: Row, value: &str) -> String {
@@ -122,7 +158,7 @@ pub fn about(app: &App, row: Row, value: &str) -> String {
             return if chosen == "auto" {
                 format!("the router picks Chef's agent{now}")
             } else {
-                format!("Chef moves to {chosen} at its next turn{now}")
+                chef_choice(app, chosen, &now)
             };
         }
         (Row::Away, "on") => "you are away: Chef answers routine requests, critical ones wait",
@@ -290,6 +326,12 @@ pub fn lines(
     for (i, row) in ROWS.iter().enumerate() {
         let v = value(app, *row, settings);
         let text = about(app, *row, &v);
+        // A runtime running low is a warning, not a note (#475).
+        let dim = if text.starts_with('⚠') {
+            Style::new().fg(Color::Red)
+        } else {
+            dim
+        };
         let chosen = i == selected;
         let (mark, label_style) = if chosen {
             (
