@@ -348,7 +348,11 @@ impl Store {
         }
         if !matches!(
             to,
-            TaskStatus::NeedsAttention | TaskStatus::Failed | TaskStatus::Cancelled
+            // A wait keeps its reason too: a full pool is not a quota reset (#503).
+            TaskStatus::NeedsAttention
+                | TaskStatus::Failed
+                | TaskStatus::Cancelled
+                | TaskStatus::WaitingQuota
         ) {
             change.reason = None;
         }
