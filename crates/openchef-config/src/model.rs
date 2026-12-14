@@ -137,6 +137,23 @@ impl Runtime {
     }
 }
 
+openchef_core::string_enum! {
+    /// What an agent can take in beyond text and code (D-096): Chef gives work that
+    /// needs one only to an agent that has it.
+    pub enum Capability: "capability" {
+        /// Understands audio (speech, recordings) without a separate transcription.
+        Audio => "audio",
+        /// Understands images and screenshots.
+        Image => "image",
+        /// Understands video.
+        Video => "video",
+        /// Holds very long inputs (around a million tokens).
+        LongContext => "long_context",
+        /// Searches and reads the web itself.
+        Web => "web",
+    }
+}
+
 /// How OpenChef starts an agent of the ACP registry (D-095).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpCommand {
@@ -402,9 +419,33 @@ pub struct Agent {
     pub effort: Option<Effort>,
     /// For [`Runtime::Acp`]: which registry agent, and how to start it.
     pub acp: Option<AcpCommand>,
+    /// What it takes in beyond text (D-096); `None` uses what is known of its CLI.
+    pub capabilities: Option<Vec<Capability>>,
 }
 
 impl Agent {
+    /// What it takes in beyond text (D-096): the configured list, else what is known of
+    /// its CLI. Known defaults are a first guess the model comparison of v0.1.1 tunes.
+    #[must_use]
+    pub fn capabilities(&self) -> Vec<Capability> {
+        use Capability::{Audio, Image, LongContext, Video, Web};
+        if let Some(c) = &self.capabilities {
+            return c.clone();
+        }
+        let gemini = || vec![Audio, Image, Video, LongContext];
+        match self.runtime {
+            Runtime::Agy => gemini(),
+            Runtime::Claude | Runtime::Cursor => vec![Image],
+            Runtime::Codex => vec![Image, Web],
+            Runtime::OpenCode => Vec::new(),
+            Runtime::Acp => match self.acp.as_ref().map(|a| a.id.as_str()) {
+                Some("gemini") => gemini(),
+                Some("qwen-code" | "kimi" | "kimi-code" | "github-copilot-cli") => vec![Image],
+                Some(_) | None => Vec::new(),
+            },
+        }
+    }
+
     /// The runtime name the engine and the sandbox know it by: the registry id for an
     /// ACP agent, else the runtime's own name.
     #[must_use]
