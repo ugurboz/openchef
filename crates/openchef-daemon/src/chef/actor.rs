@@ -4,6 +4,13 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// The notice that a CLI served another model than the one asked for.
+fn model_swap(ev: &Event) -> Option<&str> {
+    ev.message
+        .as_deref()
+        .filter(|m| m.starts_with(openchef_engine::MODEL_SWAP))
+}
+
 /// Whether Chef needs to see `ev` itself (the rest only updates activity).
 pub(super) fn triggers(ev: &Event) -> bool {
     match ev.kind {
@@ -21,9 +28,10 @@ pub(super) fn triggers(ev: &Event) -> bool {
             Some(EventBody::ToolCall(_))
         ),
         EventKind::TaskStatus => wakes(ev) || ends(ev),
+        // A CLI ran another model than Chef chose (D-097, #497 c).
+        EventKind::Notice => model_swap(ev).is_some(),
         EventKind::VerifyStarted
         | EventKind::VerifyFinished
-        | EventKind::Notice
         | EventKind::ReviewStarted
         | EventKind::ReviewFinished
         | EventKind::CouncilStarted
@@ -231,6 +239,13 @@ impl Actor {
         }
     }
 
+    /// A notice Chef must hear of: a CLI ran another model than it chose.
+    fn noticed(&mut self, ev: &Event) {
+        if let Some(note) = model_swap(ev) {
+            self.want(format!("task {}: {note}", ev.task));
+        }
+    }
+
     pub(super) fn event(&mut self, ev: &Event) {
         let place = format!(
             "task {} step {}",
@@ -313,10 +328,10 @@ impl Actor {
                 let status = ev.status.as_deref().unwrap_or_default();
                 self.want(format!("task {} {status}", ev.task));
             }
+            EventKind::Notice => self.noticed(ev),
             EventKind::TaskStatus
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
-            | EventKind::Notice
             | EventKind::ReviewStarted
             | EventKind::ReviewFinished
             | EventKind::CouncilStarted
