@@ -14,7 +14,8 @@ pub const COLUMNS: [&str; 3] = ["economy", "balanced", "quality"];
 const PROFILES: [&str; 6] = ["auto", "minimal", "economy", "balanced", "quality", "auto"];
 const STRATEGIES: [&str; 4] = ["auto", "weighted", "ordered", "auto"];
 const EFFORTS: [&str; 6] = ["auto", "low", "medium", "high", "max", "auto"];
-/// The daemon's effort for a cell no agent of an allowed tier can take (#502).
+/// The daemon's effort for a cell no agent can take: since D-097 a pin is consent to
+/// any tier, so only a model no agent runs (#502).
 const NONE_ELIGIBLE: &str = "none eligible";
 /// How such a cell shows: it fits the effort column; the legend says why.
 const BLOCKED: &str = "⊘";
@@ -376,7 +377,7 @@ pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'s
     if blocked {
         out.push(Line::from(vec![
             Span::styled(format!("   {BLOCKED}"), Style::new().fg(Color::Red)),
-            Span::raw(" = no agent of an allowed tier runs this model: its tasks stop"),
+            Span::raw(" = no agent here runs this model: nothing can start on it"),
         ]));
     } else {
         // The legend takes the blank line, so the box stays as tall at 24 rows (#502).
