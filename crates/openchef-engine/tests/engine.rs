@@ -1155,6 +1155,43 @@ async fn retry_budget_spans_failover() {
     assert_eq!(h.codex.turns().len(), 1, "the step had used its retries");
 }
 
+/// #253: the retry budget survives a daemon restart: a step that spent its retries
+/// before the restart runs out at the same point after it, and is not given a fresh one.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_budget_survives_a_restart() {
+    let h = harness().await;
+    h.claude.push([
+        Turn::completed("a"),
+        Turn::completed("b"),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let id = h.run_task().await;
+    let shutdown = CancellationToken::new();
+    let trigger = shutdown.clone();
+    let claude = h.claude.clone();
+    drop(tokio::spawn(async move {
+        wait_for(|| claude.turns().len() == 3).await;
+        trigger.cancel();
+    }));
+    assert!(matches!(
+        h.engine().run(&id, &shutdown).await,
+        Err(Error::Shutdown)
+    ));
+    assert_eq!(h.step(&id).await.retries, 2, "both retries are stored");
+    h.claude
+        .push([Turn::completed("c"), Turn::editing("", write_done)]);
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::NeedsAttention);
+    assert_eq!(
+        h.claude.turns().len(),
+        4,
+        "the resumed turn failed with no retry left"
+    );
+}
+
 // --- recovery (recover_test.go) --------------------------------------------------------
 
 /// §5.3: after a restart the interrupted turn is retried in the same conversation with a

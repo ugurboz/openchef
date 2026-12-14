@@ -90,8 +90,10 @@ impl Run<'_> {
             self.publish(ev);
         }
         let mut exclude: Vec<String> = Vec::new();
-        // Feedback turns on this step across attempts, and the stagnation signals.
+        // Feedback turns on this step across attempts, and the stagnation signals. The
+        // retries spent are stored, so a daemon restart does not refill them (#253).
         let mut progress = Progress::default();
+        progress.retries = self.steps[i].retries;
         let mut earliest_reset: Option<OffsetDateTime> = None;
         let (mut kind, mut msg) = (
             TurnKind::Prompt,
