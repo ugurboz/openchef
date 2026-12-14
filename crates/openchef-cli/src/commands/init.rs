@@ -210,21 +210,18 @@ fn capacity_choices(
 
 /// The ACP registry's agents found here that are signed in, and the others with why
 /// (D-095; live: Qwen Code without a login, 2026-12-13). Without the handshake (tests)
-/// every one found joins.
-fn signed_in_acp(
-    deps: &Deps,
-) -> (
-    Vec<openchef_config::acp_registry::Found>,
-    Vec<(String, String)>,
-) {
+/// every one found joins. Each joined agent's card takes in what its handshake says
+/// its prompts take (audio, image; D-096).
+fn signed_in_acp(deps: &Deps, config: &mut Config) -> Vec<(String, String)> {
     let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
     let found = deps.detector.acp_agents(&registry);
     if !deps.probe_acp {
-        return (found, Vec::new());
+        openchef_config::with_acp_agents(config, &found);
+        return Vec::new();
     }
     let checked = super::doctor::acp_agents(deps);
     let mut skipped = Vec::new();
-    let joined = found
+    let joined: Vec<_> = found
         .into_iter()
         .filter(|f| {
             let a = checked.iter().find(|a| a.id == f.agent.id);
@@ -238,7 +235,13 @@ fn signed_in_acp(
             false
         })
         .collect();
-    (joined, skipped)
+    openchef_config::with_acp_agents(config, &joined);
+    for a in &checked {
+        if let Some(agent) = config.agents.get_mut(&a.id).filter(|g| g.acp.is_some()) {
+            agent.with_prompt_capabilities(a.audio, a.image);
+        }
+    }
+    skipped
 }
 
 pub(crate) fn run(
@@ -260,16 +263,15 @@ pub(crate) fn run(
         .detect()
         .into_iter()
         .partition(RuntimeStatus::usable);
+    let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
+    let mut config = default_config(&runtimes, &plans);
     // Every other agent of the ACP registry installed here joins too (D-095).
-    let (acp, acp_skipped) = signed_in_acp(deps);
-    if usable.is_empty() && acp.is_empty() {
+    let acp_skipped = signed_in_acp(deps, &mut config);
+    if usable.is_empty() && !config.agents.values().any(|a| a.acp.is_some()) {
         bail!(
             "no usable agent CLI found: install and log in to at least one of claude, codex, agy, opencode or cursor-agent, then run `openchef doctor`"
         );
     }
-    let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
-    let mut config = default_config(&runtimes, &plans);
-    openchef_config::with_acp_agents(&mut config, &acp);
     let probes = probe_consent(out, deps, args.quota_probes, args.dry_run)?;
     config.quota.probes = Some(probes);
     let approvals = approvals_choice(out, deps, args.approvals, args.dry_run)?;

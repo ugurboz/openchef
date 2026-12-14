@@ -74,6 +74,11 @@ pub(crate) struct AcpAgent {
     pub(crate) models: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) problem: Option<String>,
+    /// Its prompts take audio / images (`promptCapabilities`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) audio: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) image: bool,
 }
 
 /// What `doctor` says of a program that did not shake hands.
@@ -113,6 +118,8 @@ fn probe_acp(a: &mut AcpAgent) {
             a.signed_in = p.signed_in;
             a.models = p.models;
             a.problem = p.problem;
+            a.audio = p.audio;
+            a.image = p.image;
         }
         Err(e) => a.problem = Some(format!("{NOT_ACP}: {e}")),
     }
@@ -135,6 +142,8 @@ pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
                 signed_in: false,
                 models: Vec::new(),
                 problem: None,
+                audio: false,
+                image: false,
             };
             if deps.probe_acp {
                 probe_acp(&mut a);

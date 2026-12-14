@@ -446,6 +446,28 @@ impl Agent {
         }
     }
 
+    /// Takes in what an ACP agent's handshake says its prompts take (D-095): audio and
+    /// image follow `promptCapabilities`; what the handshake cannot tell (video, long
+    /// context, web) keeps the default. Stays unset while it matches the default.
+    pub fn with_prompt_capabilities(&mut self, audio: bool, image: bool) {
+        let default = self.capabilities();
+        let mut told: Vec<Capability> = default
+            .iter()
+            .copied()
+            .filter(|c| !matches!(c, Capability::Audio | Capability::Image))
+            .collect();
+        if audio {
+            told.push(Capability::Audio);
+        }
+        if image {
+            told.push(Capability::Image);
+        }
+        let same = told.len() == default.len() && told.iter().all(|c| default.contains(c));
+        if !same {
+            self.capabilities = Some(told);
+        }
+    }
+
     /// The runtime name the engine and the sandbox know it by: the registry id for an
     /// ACP agent, else the runtime's own name.
     #[must_use]
