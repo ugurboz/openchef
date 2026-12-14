@@ -54,6 +54,8 @@ pub struct Task {
     /// What the work needs its agent to take in beyond text (D-096): only an agent that
     /// has all of it takes the task's steps.
     pub needs: Vec<Capability>,
+    /// Every CLI plans, one anonymous debate round picks the plan (D-101).
+    pub council: bool,
     /// After plan approval nothing waits for a person (D-044).
     pub unattended: bool,
     /// The task's permission mode (§9.1).

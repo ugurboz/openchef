@@ -86,7 +86,12 @@ light. When the rules need the user, your request waits for them in a box, as a 
 worker's does; while they are away it is refused: start a task for it. Answer the user with say(conversation, text); present a \
 plan or a result with `about` set to its task. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
-pipeline when it needs a plan. You choose the model of every task, not the router: \
+pipeline when it needs a plan. Plan a pipeline by council (council: true) for high or \
+critical work, when you are unsure of the approach, or when the user asks for one (a \
+message starting \"Council this:\" is the user's /council): every CLI writes its own \
+plan and they rank them all; when its plan waits for approval, read council_plans, \
+merge the best parts of the others into the chosen plan with edit_plan if that makes it \
+better, and tell the user which plan won, why, and where the members disagreed. You choose the model of every task, not the router: \
 list_models shows each CLI's current models (older versions are left out) and what \
 each agent takes in, and model on start_task or reassign runs the task with it on its \
 CLI. Choose by the work and the quota: a strong model for hard work, a fast one for \

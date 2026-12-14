@@ -33,6 +33,10 @@ impl Run<'_> {
     /// plan has no partial work to keep); the task waits for quota when none is left.
     pub(crate) async fn plan(&mut self) -> Result<bool, Error> {
         self.settle_planning().await?;
+        // D-101: a council plans first; it falls back to one planner when it cannot.
+        if self.task.council && self.convene().await? {
+            return Ok(false);
+        }
         let mut exclude: Vec<String> = Vec::new();
         let mut earliest_reset: Option<OffsetDateTime> = None;
         loop {
@@ -262,7 +266,7 @@ impl Run<'_> {
     }
 
     /// Stores a valid plan and hands the task to the user.
-    async fn store_plan(&mut self, a: &Attempt, p: &Plan) -> Result<(), Error> {
+    pub(crate) async fn store_plan(&mut self, a: &Attempt, p: &Plan) -> Result<(), Error> {
         self.steps = self
             .store()
             .set_plan(&self.task.id, p.steps(&self.task.id, self.e.now()))
