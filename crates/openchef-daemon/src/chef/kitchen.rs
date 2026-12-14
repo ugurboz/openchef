@@ -183,6 +183,11 @@ impl Kitchen for DaemonKitchen {
                                 router.busy(&p.state.pool),
                                 router.capacity(&p.state.pool)
                             ));
+                            // D-097: the user's `/model` pins win over Chef's model.
+                            let pins = router.user_pins(&p.state.pool);
+                            if !pins.is_empty() {
+                                v["user_model_pins"] = serde_json::json!(pins);
+                            }
                             // D-065: how much workers still lean on Chef's own pool.
                             let spare = router.spare_factor(&p.state.pool);
                             if spare < 1.0 {

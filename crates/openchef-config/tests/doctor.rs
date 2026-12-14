@@ -249,6 +249,41 @@ fn unmeasured_builds_are_not_supported() {
     );
 }
 
+/// #507: on Windows Cursor CLI installs only script shims, with its build in a
+/// `versions` folder beside them; doctor names the build and why it is not supported,
+/// and still starts nothing (the runner has no answers).
+#[test]
+fn cursor_shim_names_its_build() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("versions/2026.12.10-bbb5732")).unwrap();
+    std::fs::write(dir.path().join("versions/promote-staged.cmd"), "").unwrap();
+    let shim = dir.path().join("cursor-agent.cmd");
+    let d = Detector::with_resolver(
+        move |bin| match bin {
+            "cursor-agent" => Err(ProgramProblem::ScriptShim { shim: shim.clone() }),
+            _ => Err(ProgramProblem::NotFound),
+        },
+        Table(BTreeMap::new()),
+        Duration::from_secs(1),
+    );
+    let got = by_runtime(d.detect());
+    let cursor = &got[&Runtime::Cursor];
+    assert_eq!(
+        cursor.version.as_deref(),
+        Some("2026.12.10-bbb5732"),
+        "{cursor:?}"
+    );
+    assert!(
+        cursor.found
+            && !cursor.usable()
+            && cursor
+                .problem
+                .as_deref()
+                .is_some_and(|p| p.contains("not supported yet")),
+        "{cursor:?}"
+    );
+}
+
 /// #61: a CLI installed only as a script shim fails its check without being run, and
 /// says which shim it found; a resolved native executable is the path reported.
 #[test]
