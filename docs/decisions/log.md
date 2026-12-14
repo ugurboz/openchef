@@ -2477,3 +2477,23 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Next:** a short model card per model, embedded in the binary (facts from
   models.dev, judgment notes ours), read by Chef with `list_models`; in v0.1.1 the
   #499 comparison fills the notes and a weekly job refreshes the file.
+
+## D-098 — Model cards: Chef chooses by facts, from models.dev
+*2026-12-14 · maintainer decision*
+
+- **Context:** under D-097 Chef chooses every task's model. It knew the models only
+  from its training, which ends before the newest ones ship.
+- **Decision:** each current model a CLI lists comes with one line of facts in
+  `list_models`: name, release month, what it is for, context window, reasoning, what
+  it takes in, price per million tokens, open weights. The facts come from models.dev
+  (MIT; noted in `NOTICE`). `scripts/model_cards.py` keeps the first-party providers'
+  models (and OpenRouter's vendor-prefixed ids) that call tools and shipped since
+  2025-06, about 440 cards and 160 KB. The copy is embedded as
+  `crates/openchef-config/src/model_cards.json`. A listed id is matched exactly, then
+  without its provider prefix or variant suffix (`:free`, Qwen Code's `(openai)`);
+  Claude Code's aliases take their family's newest card. A model without a card is
+  still listed and can still be chosen.
+- **Not judged:** the cards hold facts only. Notes on what each model is good at come
+  from the v0.1.1 comparison (#499), not from memory.
+- **Next (v0.1.1):** a weekly job regenerates the file and opens a pull request, and
+  the daemon refreshes its copy at most once a day, the same way as the ACP registry.
