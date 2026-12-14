@@ -39,6 +39,9 @@ pub struct Request {
     pub strategy: Strategy,
     /// The step's importance.
     pub importance: Importance,
+    /// Every tier may take the step: Chef or the user chose the model (D-097), so the
+    /// importance table does not narrow it.
+    pub any_tier: bool,
 }
 
 /// The weighted strategy's running state, by agent. The caller keeps it (and may
@@ -86,12 +89,15 @@ pub fn choose(
     cands: &[Candidate],
     counters: &mut Counters,
 ) -> Result<Decision, NoCandidate> {
-    let eligible = filter(cands, allowed_tiers(req.importance));
+    const ALL: &[Tier] = &[Tier::Fast, Tier::Standard, Tier::Frontier];
+    let tiers = if req.any_tier {
+        ALL
+    } else {
+        allowed_tiers(req.importance)
+    };
+    let eligible = filter(cands, tiers);
     if eligible.is_empty() {
-        let tiers: Vec<&str> = allowed_tiers(req.importance)
-            .iter()
-            .map(|t| t.as_str())
-            .collect();
+        let tiers: Vec<&str> = tiers.iter().map(|t| t.as_str()).collect();
         return Err(NoCandidate {
             importance: req.importance,
             tiers: tiers.join(", "),
@@ -237,6 +243,7 @@ mod tests {
         Request {
             strategy,
             importance,
+            any_tier: false,
         }
     }
 
@@ -254,6 +261,12 @@ mod tests {
             err.to_string().contains("never silently downgraded"),
             "{err}"
         );
+        // D-097: a chosen model is not narrowed by the importance table (#501).
+        let chosen = Request {
+            any_tier: true,
+            ..req(Strategy::Ordered, Importance::High)
+        };
+        assert_eq!(choose(chosen, &c, &mut n).unwrap().agent, "haiku");
     }
 
     #[test]
@@ -361,6 +374,7 @@ mod tests {
             let req = Request {
                 strategy,
                 importance: Importance::Normal,
+                any_tier: false,
             };
             let mut counters = Counters::default();
             assert_ne!(

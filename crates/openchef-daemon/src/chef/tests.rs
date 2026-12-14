@@ -3097,4 +3097,29 @@ async fn chef_picks_a_current_model_for_a_task() {
         unknown.refused && unknown.text.contains("list_models"),
         "{unknown:?}"
     );
+    // D-097: Chef chooses every task's model; leaving it to the router is refused.
+    let unpicked = d
+        .hands
+        .act(
+            "start_task",
+            json!({"conversation": conv, "prompt": "fix it", "kind": "run", "reason": "bug"}),
+        )
+        .await;
+    assert!(
+        unpicked.refused && unpicked.text.contains("choose the model"),
+        "{unpicked:?}"
+    );
+    let by_agent = d
+        .hands
+        .act(
+            "start_task",
+            json!({"conversation": conv, "prompt": "fix it", "kind": "run", "agent": "gpt",
+                   "reason": "bug"}),
+        )
+        .await;
+    // Refused only because the first task still works in that folder.
+    assert!(
+        !by_agent.text.contains("choose the model"),
+        "an agent pin is a choice: {by_agent:?}"
+    );
 }
