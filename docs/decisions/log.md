@@ -2430,8 +2430,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   version (`agentInfo`), what its prompts take in (`promptCapabilities`), whether it is
   signed in (`session/new` works) and its models (the `model` config option). An agent
   that does not answer as ACP is shown with why.
-- **Next:** a cache re-probed when `--version` changes, refreshing the registry copy
-  online, and `init` taking the probe's capabilities into the agent's card (D-096).
+- **Next:** refreshing the registry copy online (v0.1.1, with the model cards' refresh).
+  Done: `init` takes the handshake's `promptCapabilities` (audio, image) into the
+  agent's card (D-096). Dropped: a cache re-probed when `--version` changes; Chef's
+  catalog already asks each agent at most once an hour, and `doctor` should look live.
 
 ## D-096 — Agents make up for each other: capability cards Chef routes by
 *2026-12-13 · maintainer request*
