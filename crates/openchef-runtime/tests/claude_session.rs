@@ -150,6 +150,7 @@ fn harness(scenario: &str) -> Harness {
         log_path: Some(dir.path().join("raw.jsonl")),
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     };
     let runtime = ClaudeRuntime::new(ClaudeOptions {
         binary: env!("CARGO_BIN_EXE_fake-claude").into(),
