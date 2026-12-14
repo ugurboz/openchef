@@ -121,6 +121,7 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
                 tier,
                 effort: None,
                 acp: None,
+                capabilities: None,
             };
             let _previous = agents.insert(name.to_owned(), agent);
         }
@@ -191,6 +192,7 @@ pub fn with_acp_agents(config: &mut Config, found: &[crate::acp_registry::Found]
                 command: f.path.clone(),
                 args: f.agent.args.clone(),
             }),
+            capabilities: None,
         };
         let _previous = config.agents.insert(id.clone(), agent);
         // With no native CLI there are no phases yet: each gets one.
@@ -281,6 +283,54 @@ mod acp_tests {
                 "{base}runtime = \"acp\"\n[agents.a.acp]\nid = \"kiro\"\ncommand = \"/bin/kiro-cli\"\nargs = [\"acp\"]\n"
             ))
             .is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use std::collections::BTreeMap;
+
+    use super::default_config;
+    use crate::{Capability, Config, Runtime};
+
+    /// D-096: an agent takes in what its CLI is known for unless the config says
+    /// otherwise; a configured list round-trips and an unknown capability is refused.
+    #[test]
+    fn capabilities_default_and_configure() {
+        let mut cfg = default_config(&[Runtime::Claude, Runtime::Agy], &BTreeMap::new());
+        assert!(
+            cfg.agents["gemini"]
+                .capabilities()
+                .contains(&Capability::Audio)
+        );
+        assert!(
+            !cfg.agents["opus"]
+                .capabilities()
+                .contains(&Capability::Audio)
+        );
+        cfg.agents.get_mut("opus").unwrap().capabilities =
+            Some(vec![Capability::Image, Capability::Web]);
+        let text = cfg.to_toml().unwrap();
+        assert!(
+            text.contains("capabilities = [\"image\", \"web\"]"),
+            "{text}"
+        );
+        let back = Config::parse(&text).unwrap();
+        assert_eq!(
+            back.agents["opus"].capabilities(),
+            [Capability::Image, Capability::Web]
+        );
+        assert!(
+            back.agents["gemini"].capabilities.is_none(),
+            "defaults are not written"
+        );
+        let bad = text.replace("\"web\"]", "\"smell\"]");
+        assert!(
+            Config::parse(&bad)
+                .unwrap_err()
+                .to_string()
+                .contains("capabilities")
         );
     }
 }

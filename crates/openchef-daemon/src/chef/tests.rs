@@ -3067,6 +3067,13 @@ async fn chef_picks_a_current_model_for_a_task() {
         listed.text.contains("codex (agents gpt): gpt-6-luna"),
         "{listed:?}"
     );
+    // D-097: Chef reads each current model's facts (models.dev) next to the list.
+    assert!(
+        listed.text.contains("Model cards")
+            && listed.text.contains("- opus: Claude Opus")
+            && listed.text.contains("- gpt-6-luna: "),
+        "{listed:?}"
+    );
     let dir = d.dir.path().join("models");
     std::fs::create_dir_all(&dir).unwrap();
     let (conv, _) = send_choosing(

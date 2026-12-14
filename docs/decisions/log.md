@@ -2432,3 +2432,42 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   that does not answer as ACP is shown with why.
 - **Next:** a cache re-probed when `--version` changes, refreshing the registry copy
   online, and `init` taking the probe's capabilities into the agent's card (D-096).
+
+## D-096 — Agents make up for each other: capability cards Chef routes by
+*2026-12-13 · maintainer request*
+
+- **Context:** the maintainer wants the agents to complete each other (Claude has no
+  audio, Gemini does) and Chef to give each agent the work it is best at. Chef chose
+  by tier and quota only; it did not know what an agent can take in.
+- **Decision (first step):** every agent has capabilities beyond text and code:
+  `audio`, `image`, `video`, `long_context`, `web` (`Capability`). `capabilities = [...]`
+  in `[agents.<name>]` sets them; without it the agent takes what its CLI is known for
+  (agy/Gemini: audio, image, video, long_context; Claude and Cursor: image; Codex:
+  image, web; OpenCode: none, its providers differ; an ACP agent: by registry id).
+  Chef reads them in `list_models`, and its role says to give work that needs one only
+  to an agent that has it (pinning the agent) and to split a job across agents when its
+  parts need different strengths.
+- **Next:** `start_task` takes `needs` and the router refuses an agent without them;
+  an ACP agent's capabilities come from its `initialize` (`promptCapabilities`); the
+  v0.1.1 model comparison (a teammate's research) sets the defaults and the routing
+  weights; the agents' track record (#334) refines them.
+
+## D-098 — Model cards: Chef chooses by facts, from models.dev
+*2026-12-14 · maintainer decision*
+
+- **Context:** under D-097 Chef chooses every task's model. It knew the models only
+  from its training, which ends before the newest ones ship.
+- **Decision:** each current model a CLI lists comes with one line of facts in
+  `list_models`: name, release month, what it is for, context window, reasoning, what
+  it takes in, price per million tokens, open weights. The facts come from models.dev
+  (MIT; noted in `NOTICE`). `scripts/model_cards.py` keeps the first-party providers'
+  models (and OpenRouter's vendor-prefixed ids) that call tools and shipped since
+  2025-06, about 440 cards and 160 KB. The copy is embedded as
+  `crates/openchef-config/src/model_cards.json`. A listed id is matched exactly, then
+  without its provider prefix or variant suffix (`:free`, Qwen Code's `(openai)`);
+  Claude Code's aliases take their family's newest card. A model without a card is
+  still listed and can still be chosen.
+- **Not judged:** the cards hold facts only. Notes on what each model is good at come
+  from the v0.1.1 comparison (#499), not from memory.
+- **Next (v0.1.1):** a weekly job regenerates the file and opens a pull request, and
+  the daemon refreshes its copy at most once a day, the same way as the ACP registry.

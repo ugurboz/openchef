@@ -74,6 +74,8 @@ pub(crate) struct Catalog {
     acp_lister: AcpLister,
     /// A small leaf value, as `listings`: each ACP agent's listing by agent name.
     acp_listings: Mutex<AcpListings>,
+    /// What each agent takes in beyond text (D-096), by agent name.
+    capabilities: BTreeMap<String, Vec<openchef_config::Capability>>,
     lister: Lister,
     /// A small leaf value: guards one map lookup or insert, never held across `.await`.
     listings: Mutex<Listings>,
@@ -112,11 +114,17 @@ impl Catalog {
                 None => agents.entry(a.runtime).or_default().push(name.clone()),
             }
         }
+        let capabilities = cfg
+            .agents
+            .iter()
+            .map(|(name, a)| (name.clone(), a.capabilities()))
+            .collect();
         Self {
             agents,
             acp,
             acp_lister: system_acp_lister(),
             acp_listings: Mutex::new(BTreeMap::new()),
+            capabilities,
             lister,
             listings: Mutex::new(BTreeMap::new()),
         }
@@ -127,6 +135,26 @@ impl Catalog {
     pub(crate) fn with_acp_lister(mut self, lister: AcpLister) -> Self {
         self.acp_lister = lister;
         self
+    }
+
+    /// What each agent takes in beyond text (D-096), for Chef: one line per agent that
+    /// has anything; the others take text and code only.
+    pub(crate) fn describe_capabilities(&self) -> String {
+        let mut out = String::from(
+            "What each agent takes in beyond text and code (give work that needs it only to an agent that has it):\n",
+        );
+        let mut any = false;
+        for (name, caps) in self.capabilities.iter().filter(|(_, c)| !c.is_empty()) {
+            any = true;
+            let caps: Vec<&str> = caps.iter().map(|c| c.as_str()).collect();
+            for part in [name.as_str(), ": ", &caps.join(", "), "\n"] {
+                out.push_str(part);
+            }
+        }
+        if !any {
+            out.push_str("(none: every agent takes text and code only)\n");
+        }
+        out
     }
 
     /// The CLI an agent runs on.
@@ -277,6 +305,24 @@ pub(crate) fn describe(listed: &[Listed]) -> String {
             out.push_str(part);
         }
     }
+    // D-097: Chef chooses each task's model by these facts, not by memory.
+    let cards: std::collections::BTreeMap<String, String> = listed
+        .iter()
+        .filter_map(|(_, _, models)| models.as_ref().ok())
+        .flat_map(|m| current(m))
+        .filter_map(|m| {
+            let card = openchef_config::model_cards::line(&m)?;
+            Some((m, card))
+        })
+        .collect();
+    if !cards.is_empty() {
+        out.push_str("Model cards (facts from models.dev):\n");
+        for (model, card) in cards {
+            for part in ["- ", &model, ": ", &card, "\n"] {
+                out.push_str(part);
+            }
+        }
+    }
     out
 }
 
@@ -331,6 +377,18 @@ mod tests {
             )
         );
         assert!(c.choose("gpt-1", Some("qwen-code")).await.is_err());
+    }
+
+    /// D-096: Chef reads what each agent takes in beyond text.
+    #[test]
+    fn chef_reads_what_each_agent_takes_in() {
+        let c = catalog(Arc::new(AtomicUsize::new(0)));
+        let text = c.describe_capabilities();
+        assert!(
+            text.contains("gemini: audio, image, video, long_context"),
+            "{text}"
+        );
+        assert!(text.contains("opus: image"), "{text}");
     }
 
     fn catalog(calls: Arc<AtomicUsize>) -> Arc<Catalog> {

@@ -744,6 +744,7 @@ mod tests {
             tier: Tier::Standard,
             effort,
             acp: None,
+            capabilities: None,
         }
     }
 
