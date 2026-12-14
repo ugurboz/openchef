@@ -556,6 +556,44 @@ async fn set_workspace() {
     );
 }
 
+/// #253: retries spent are stored; a failed step the user retries starts with a fresh
+/// budget.
+#[tokio::test]
+async fn retried_failed_step_gets_a_fresh_budget() {
+    let db = open_domain().await;
+    let task = create_run(&db).await;
+    let id = &task.id;
+    let retry = StepChange {
+        verified_commit: None,
+        count_retry: true,
+    };
+    let _running = db
+        .transition_step(
+            id,
+            1,
+            StepStatus::Pending,
+            StepStatus::Running,
+            StepChange::default(),
+        )
+        .await
+        .unwrap();
+    let mut s = db
+        .transition_step(id, 1, StepStatus::Running, StepStatus::Running, retry)
+        .await
+        .unwrap();
+    assert_eq!(s.retries, 1);
+    for (from, to) in [
+        (StepStatus::Running, StepStatus::Failed),
+        (StepStatus::Failed, StepStatus::Pending),
+    ] {
+        s = db
+            .transition_step(id, 1, from, to, StepChange::default())
+            .await
+            .unwrap();
+    }
+    assert_eq!(s.retries, 0);
+}
+
 #[tokio::test]
 async fn transition_step() {
     let db = open_domain().await;
