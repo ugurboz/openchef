@@ -92,8 +92,11 @@ pub type ConfineVerify = Arc<
 
 /// Decides whether a verification command the planner wrote may run in `task`'s
 /// workspace (#206), with the checks an agent's shell command gets: `Err` says why not,
-/// and the command does not run.
-pub type CheckVerify = Arc<dyn Fn(&Task, &str) -> Result<(), String> + Send + Sync>;
+/// and the command does not run. It may wait for Chef to decide a critical one (D-094);
+/// the token stops the wait.
+pub type CheckVerify = Arc<
+    dyn Fn(&Task, &str, &CancellationToken) -> BoxFuture<'static, Result<(), String>> + Send + Sync,
+>;
 
 /// Learns that a pool ran out of quota until a time (`None`: unknown), so routing can
 /// cool it down (§10.3).
