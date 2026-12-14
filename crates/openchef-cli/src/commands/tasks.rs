@@ -235,11 +235,19 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         "plain" => write!(out, ", folder not tracked")?,
         _ => {}
     }
-    write!(out, ")\nstatus   {}", t.status)?;
-    if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
+    let reason = t.reason.as_deref().filter(|r| !r.is_empty());
+    // A full pool is tried again every 30 s: no reset to wait for (#503).
+    let session = t.status == "waiting_quota"
+        && reason.is_some_and(|r| openchef_api::wait_label(r) != "waiting for quota");
+    if session {
+        write!(out, ")\nstatus   waiting for a free session")?;
+    } else {
+        write!(out, ")\nstatus   {}", t.status)?;
+    }
+    if let Some(reason) = reason {
         write!(out, ": {reason}")?;
     }
-    if let Some(at) = &t.resume_at {
+    if let Some(at) = t.resume_at.as_ref().filter(|_| !session) {
         write!(out, " (resumes {})", short_time(at))?;
     }
     write!(out, "\nrepo     {}\n", t.repo)?;
@@ -545,6 +553,42 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// #503: `openchef status` says a task in a full pool waits for a free session,
+    /// with no resume time (the router tries again every 30 s), and keeps the quota
+    /// wording and its reset time for a real quota wait.
+    #[test]
+    fn status_says_a_full_pool_waits_for_a_free_session() {
+        let detail = |reason: &str| -> TaskDetail {
+            serde_json::from_value(serde_json::json!({
+                "task": {"id": "3p06wmvcf0", "kind": "run", "status": "waiting_quota",
+                         "prompt": "p", "repo": "/r", "permissionMode": "acceptEdits",
+                         "reason": reason, "resumeAt": "2026-12-14T21:34:00Z",
+                         "createdAt": "2026-12-14T21:00:00Z",
+                         "updatedAt": "2026-12-14T21:00:00Z"},
+                "steps": [], "attempts": [], "driving": false
+            }))
+            .unwrap()
+        };
+        let status = |d: &TaskDetail| {
+            let mut out = Vec::new();
+            write_detail(&mut out, d).unwrap();
+            let s = String::from_utf8(out).unwrap();
+            s.lines()
+                .find(|l| l.starts_with("status"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            status(&detail("haiku: claude is full (2/2 sessions)")),
+            "status   waiting for a free session: haiku: claude is full (2/2 sessions)"
+        );
+        let quota = status(&detail("claude: 5h limit"));
+        assert!(
+            quota.starts_with("status   waiting_quota: claude: 5h limit (resumes "),
+            "{quota}"
+        );
+    }
 
     /// The TUI starts a daemon that is not running only when it opens: a daemon gone
     /// later (`openchef daemon stop`) stays stopped, and the TUI says so.
