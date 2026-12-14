@@ -201,7 +201,7 @@ pub fn happening(ev: &openchef_engine::Event, offset: time::UtcOffset) -> Option
             format!(" decided: {}", crate::transcript::decided(ev, msg))
         }
         EventKind::TaskStatus => match status {
-            "waiting_quota" => format!(" waiting for quota: {msg}"),
+            "waiting_quota" => format!(" {}: {msg}", openchef_api::wait_label(msg)),
             "done" => " done".to_owned(),
             "failed" => format!(" failed: {msg}"),
             "needs_attention" => format!(" needs attention: {msg}"),

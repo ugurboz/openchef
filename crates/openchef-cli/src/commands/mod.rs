@@ -6,6 +6,7 @@ pub(crate) mod chat;
 pub(crate) mod chef;
 pub(crate) mod daemon;
 pub(crate) mod doctor;
+pub(crate) mod gc;
 pub(crate) mod init;
 pub(crate) mod mcp;
 pub(crate) mod plans;
@@ -170,6 +171,7 @@ pub(crate) fn dispatch(
         Some(Command::Projects(args)) => projects::run(out, &paths()?, &args),
         Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
         Some(Command::Away(args)) => away::run(out, &paths()?, &args),
+        Some(Command::Gc(args)) => gc::run(out, &paths()?, &args),
         Some(Command::Chat(args)) => chat::run(out, deps, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),

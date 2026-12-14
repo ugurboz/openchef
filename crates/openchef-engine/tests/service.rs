@@ -4618,3 +4618,88 @@ async fn a_running_task_moves_into_the_sandbox_one_way() {
         "no sandbox on this machine: refused, never run unconfined"
     );
 }
+
+/// #252: `gc` prunes finished tasks older than the window: their event logs always,
+/// their worktree and branch once the work is merged; an unmerged worktree is kept and
+/// said so. A dry run removes nothing; a task inside the window is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn gc_prunes_finished_tasks_and_keeps_unmerged_work() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let mut e = env().await;
+    let ahead = Arc::new(AtomicI64::new(0));
+    let clock: openchef_engine::Clock = {
+        let ahead = Arc::clone(&ahead);
+        Arc::new(move || {
+            OffsetDateTime::now_utc() + time::Duration::days(ahead.load(Ordering::SeqCst))
+        })
+    };
+    e.store = Store::open_with(
+        &e.dir.path().join("clocked.db"),
+        openchef_store::OpenOptions {
+            migrations: None,
+            clock: Some(Arc::clone(&clock)),
+        },
+    )
+    .await
+    .unwrap();
+    let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
+    e.claude.push([Turn::editing("done", write_file)]);
+    let merged = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&merged.id, TaskStatus::Done).await;
+    s.merge(&merged.id).await.unwrap();
+    e.claude.push([Turn::editing("done", write_other)]);
+    let open = s.run(e.run("Add other.txt")).await.unwrap();
+    e.wait_status(&open.id, TaskStatus::Done).await;
+    let merged_wt = e.store.task(&merged.id).await.unwrap().worktree.unwrap();
+    let open_wt = e.store.task(&open.id).await.unwrap().worktree.unwrap();
+    let logs = |id: &TaskId| e.dir.path().join("sessions").join(id.as_str());
+    assert!(merged_wt.exists() && open_wt.exists() && logs(&merged.id).exists());
+    let gc = |dry_run| {
+        s.gc(GcOptions {
+            days: 30,
+            keep_costs: 20,
+            dry_run,
+        })
+    };
+    assert!(
+        gc(false).await.unwrap().tasks.is_empty(),
+        "inside the window"
+    );
+
+    ahead.store(31, Ordering::SeqCst);
+    let dry = gc(true).await.unwrap();
+    assert_eq!(dry.tasks.len(), 2);
+    assert!(dry.removed.contains(&merged_wt), "{dry:?}");
+    assert!(
+        merged_wt.exists() && logs(&merged.id).exists(),
+        "a dry run removed"
+    );
+    let done = gc(false).await.unwrap();
+    assert_eq!(done.removed, dry.removed);
+    assert!(!merged_wt.exists(), "the merged worktree stays");
+    assert!(!logs(&merged.id).exists() && !logs(&open.id).exists());
+    assert!(open_wt.exists(), "unmerged work was removed");
+    assert!(
+        done.kept
+            .iter()
+            .any(|(id, why)| *id == open.id && why.contains("not merged")),
+        "{:?}",
+        done.kept
+    );
+    let branches = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["branch", "--list", "openchef/*"])
+        .output()
+        .unwrap();
+    let branches = String::from_utf8_lossy(&branches.stdout);
+    assert!(!branches.contains(merged.id.as_str()), "{branches}");
+    assert!(branches.contains(open.id.as_str()), "{branches}");
+    assert_eq!(
+        s.report(&merged.id).await.unwrap().task,
+        merged.id,
+        "the report still works"
+    );
+    stop(&s).await;
+}
