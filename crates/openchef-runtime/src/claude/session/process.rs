@@ -60,7 +60,7 @@ impl Actor {
             },
         );
         let spec = Spec {
-            program: crate::program::start_program(super::NAME, &self.options.binary)?,
+            program: crate::program::start_program(crate::claude::NAME, &self.options.binary)?,
             args: self
                 .options
                 .prefix_args

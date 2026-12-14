@@ -15,11 +15,6 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::protocol::{RateLimitSnapshot, TokenBreakdown, TurnError};
-
-mod incoming;
-mod process;
-mod requests;
-mod turn;
 use super::{CodexOptions, NAME};
 use crate::linerpc::{self, Notification, Notifications, Peer, RpcError};
 use crate::rawlog::{Dir, RawLog};
@@ -27,6 +22,12 @@ use crate::{
     Error, EventBody, Failure, FailureKind, SessionRef, SessionSpec, TurnEvents, TurnInput,
     TurnSender,
 };
+
+mod incoming;
+mod process;
+mod requests;
+mod turn;
+
 use process::{copy_stderr, request_handler, with_database_hint};
 use requests::parse;
 

@@ -16,11 +16,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::args::{mcp_config_json, mode_and_tools};
 use super::protocol::{ControlResponse, permission_response};
-
-mod incoming;
-mod process;
-mod requests;
-mod turn;
 use super::{ClaudeOptions, NAME};
 use crate::mcpfile::{McpFile, mcp_dir};
 use crate::rawlog::RawLog;
@@ -28,6 +23,11 @@ use crate::{
     Decision, Error, FailureKind, QuotaSignal, SessionRef, SessionSpec, TurnEvents, TurnInput,
     TurnSender,
 };
+
+mod incoming;
+mod process;
+mod requests;
+mod turn;
 
 const MAX_LINE: usize = 64 << 20;
 const STDERR_TAIL: usize = 2 << 10;
