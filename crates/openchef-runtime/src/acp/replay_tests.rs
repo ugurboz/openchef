@@ -108,6 +108,7 @@ fn fixture_spec(mode: PermissionMode, approver: Arc<ReplayApprover>) -> SessionS
         log_path: None,
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     }
 }
 
