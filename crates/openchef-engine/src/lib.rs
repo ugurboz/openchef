@@ -30,6 +30,7 @@ mod steer;
 mod step;
 mod team;
 mod turn;
+pub use turn::MODEL_SWAP;
 pub mod verify;
 
 pub use engine::{

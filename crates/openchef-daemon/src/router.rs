@@ -506,10 +506,9 @@ impl QuotaRouter {
                     let model_ok = pin
                         .and_then(|p| p.model.as_deref())
                         .is_none_or(|m| a.model.as_deref() == Some(m));
-                    // D-097: a CLI's model pin is the user's consent to that model on
-                    // any work, whatever its agent's tier.
-                    let consented = matches!(target, Target::Runtime(_))
-                        && pin.and_then(|p| p.model.as_deref()).is_some();
+                    // D-097: a model pin is the user's consent to that model on any
+                    // work, whatever its agent's tier; Chef's too, as `chef_among` starts it.
+                    let consented = pin.and_then(|p| p.model.as_deref()).is_some();
                     let tier_ok = consented
                         || self
                             .config()
@@ -2043,5 +2042,18 @@ mod tests {
         let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
         assert_eq!(cell("economy", "claude").model, "haiku");
         assert_eq!(cell("economy", "codex").effort, "none eligible");
+
+        // Chef pinned to a fast model runs it too (`chef_among` has no tier rule), so
+        // the preview must not call it none eligible.
+        for c in Column::ALL {
+            models.pins.insert((*c, Target::Chef), pin("haiku"));
+        }
+        let p = r.preview(&models, &targets);
+        let chef = p
+            .iter()
+            .find(|x| x.column == "economy" && x.target == "chef")
+            .unwrap();
+        assert_eq!(chef.model, "haiku");
+        assert_ne!(chef.effort, "none eligible");
     }
 }

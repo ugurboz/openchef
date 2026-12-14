@@ -161,6 +161,7 @@ impl Env {
                     log_path: None,
                     on_spawn: None,
                     confine: None,
+                    read_dirs: Vec::new(),
                 })
             });
         let mut cfg = Config::new(
@@ -1874,10 +1875,12 @@ async fn planner_verification_is_checked_before_it_runs() {
     let checked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let s = e.service_deps(|d| {
         let checked = Arc::clone(&checked);
-        d.engine.check_verify = Some(Arc::new(move |_: &Task, command: &str| {
-            checked.lock().unwrap().push(command.to_owned());
-            Err("it is not routine".to_owned())
-        }));
+        d.engine.check_verify = Some(Arc::new(
+            move |_: &Task, command: &str, _: &CancellationToken| {
+                checked.lock().unwrap().push(command.to_owned());
+                Box::pin(async { Err("it is not routine".to_owned()) })
+            },
+        ));
     });
     let id = approved_pipeline(&e, &s, "low").await;
     e.claude.push([Turn::editing("done", write_file)]);
@@ -4145,6 +4148,7 @@ impl Env {
                         log_path: None,
                         on_spawn: None,
                         confine: None,
+                        read_dirs: Vec::new(),
                     })
                 },
             );

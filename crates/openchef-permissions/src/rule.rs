@@ -16,7 +16,9 @@ pub(crate) fn is_edit(tool: &str) -> bool {
     EDIT_TOOLS.contains(&tool)
 }
 
-pub(crate) fn is_read(tool: &str) -> bool {
+/// Whether `tool` only reads files.
+#[must_use]
+pub fn is_read(tool: &str) -> bool {
     READ_TOOLS.contains(&tool)
 }
 
