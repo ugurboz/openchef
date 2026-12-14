@@ -88,6 +88,9 @@ impl Kitchen for DaemonKitchen {
             log_path: Some(self.dir.join("raw.jsonl")),
             on_spawn: None,
             confine: None,
+            // Chef checks a task's work by reading its worktree (#509); its approver
+            // allows reads there and refuses edits.
+            read_dirs: vec![self.tools.worktrees().to_path_buf()],
         })
     }
 
@@ -180,6 +183,11 @@ impl Kitchen for DaemonKitchen {
                                 router.busy(&p.state.pool),
                                 router.capacity(&p.state.pool)
                             ));
+                            // D-097: the user's `/model` pins win over Chef's model.
+                            let pins = router.user_pins(&p.state.pool);
+                            if !pins.is_empty() {
+                                v["user_model_pins"] = serde_json::json!(pins);
+                            }
                             // D-065: how much workers still lean on Chef's own pool.
                             let spare = router.spare_factor(&p.state.pool);
                             if spare < 1.0 {

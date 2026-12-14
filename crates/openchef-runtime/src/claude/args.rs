@@ -119,6 +119,10 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
     if let Some(model) = &spec.model {
         args.extend(["--model".to_owned(), model.clone()]);
     }
+    // `--restricted` confines the file tools to the working directory (#509).
+    for dir in &spec.read_dirs {
+        args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+    }
     if let Some(effort) = spec.effort {
         // Claude accepts low|medium|high|xhigh|max, a superset of the normalized scale.
         args.extend(["--effort".to_owned(), effort.to_string()]);
@@ -186,6 +190,7 @@ mod tests {
             log_path: None,
             on_spawn: None,
             confine: None,
+            read_dirs: Vec::new(),
         }
     }
 
@@ -231,6 +236,7 @@ mod tests {
         let s = SessionSpec {
             model: Some("haiku".into()),
             effort: Some(Effort::Low),
+            read_dirs: vec!["/oc/worktrees".into()],
             ..spec()
         };
         let a = build_args(
@@ -259,6 +265,8 @@ mod tests {
         assert_eq!(flag(&a, "--session-id").as_deref(), Some("sid"));
         assert_eq!(flag(&a, "--model").as_deref(), Some("haiku"));
         assert_eq!(flag(&a, "--effort").as_deref(), Some("low"));
+        // #509: Chef's file tools reach the worktrees despite --restricted.
+        assert_eq!(flag(&a, "--add-dir").as_deref(), Some("/oc/worktrees"));
         assert!(flag(&a, "--resume").is_none() && flag(&a, "--json-schema").is_none());
         let schema = json!({"type": "object"});
         let r = build_args(
@@ -278,7 +286,9 @@ mod tests {
         );
         assert_eq!(flag(&r, "--mcp-config").as_deref(), Some("/t/mcp.json"));
         assert!(
-            flag(&r, "--model").is_none() && flag(&r, "--effort").is_none(),
+            flag(&r, "--model").is_none()
+                && flag(&r, "--effort").is_none()
+                && flag(&r, "--add-dir").is_none(),
             "defaults are left to Claude"
         );
     }

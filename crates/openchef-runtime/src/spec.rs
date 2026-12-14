@@ -76,6 +76,10 @@ pub struct SessionSpec {
     /// Starts every process of the session inside OpenChef's OS sandbox (§21.3).
     /// The sandbox replaces the CLI's own, which cannot nest (D-032).
     pub confine: Option<openchef_procs::Confine>,
+    /// Folders outside `dir` the CLI's own file tools may reach; the approver still
+    /// decides each request (Chef reads its tasks' worktrees, #509). Claude passes
+    /// them as `--add-dir`; the other CLIs do not confine their tools to `dir`.
+    pub read_dirs: Vec<std::path::PathBuf>,
 }
 
 impl fmt::Debug for SessionSpec {

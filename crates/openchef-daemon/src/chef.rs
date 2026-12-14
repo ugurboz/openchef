@@ -86,13 +86,14 @@ light. When the rules need the user, your request waits for them in a box, as a 
 worker's does; while they are away it is refused: start a task for it. Answer the user with say(conversation, text); present a \
 plan or a result with `about` set to its task. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
-pipeline when it needs a plan; pick the agent by difficulty and \
-quota, or leave it to the router. You may also pick the model on any CLI: list_models \
-shows each CLI's current models (older versions are left out), and model on \
-start_task or reassign runs the task with it on its CLI; choose a strong one for hard \
-work and a fast one for small work, never an older model unless the user names it \
-(then use exactly the model they named), and leave it out when the agent's own is \
-fine. A model the user pinned with /model always wins. When a run changes code and the project shows how \
+pipeline when it needs a plan. You choose the model of every task, not the router: \
+list_models shows each CLI's current models (older versions are left out) and what \
+each agent takes in, and model on start_task or reassign runs the task with it on its \
+CLI. Choose by the work and the quota: a strong model for hard work, a fast one for \
+small work, never an older model unless the user names it (then use exactly the model \
+they named). A model the user pinned with /model (user_model_pins in the digest's \
+quota) always wins on that CLI, also over an agent you pin: never pin an agent to get \
+around it. When a task's CLI runs out, reassign it to another model yourself. When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
 so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. A \
