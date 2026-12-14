@@ -13,6 +13,7 @@ mod catalog;
 mod chat;
 mod chef;
 mod env;
+mod gc;
 mod lock;
 mod notify;
 mod policy;

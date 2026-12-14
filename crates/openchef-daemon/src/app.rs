@@ -142,11 +142,7 @@ async fn services(
         hands,
     ));
     methods.extend(crate::away::away_methods(away));
-    methods.extend(crate::sandbox::check_methods(|| {
-        openchef_sandbox::check()
-            .map(|s| format!("{}: {}", s.mechanism, s.detail))
-            .map_err(|e| e.to_string())
-    }));
+    methods.extend(crate::sandbox::system_check_methods());
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {
@@ -156,6 +152,7 @@ async fn services(
     };
     methods.extend(crate::chat::chat_methods(chat, on_said));
     methods.extend(crate::projects::project_methods(finder));
+    methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
     methods.extend(crate::settings::settings_methods(
         router,
         chef.clone(),
@@ -777,6 +774,7 @@ mod tests {
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
+            retention: openchef_config::Retention::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

@@ -85,7 +85,11 @@ impl Kitchen for DaemonKitchen {
                 ],
                 tool_timeout: None,
             }),
-            log_path: Some(self.dir.join("raw.jsonl")),
+            // One log per day Chef's session starts, so `gc` can drop old ones (#252).
+            log_path: Some(self.dir.join(format!(
+                "raw-{}.jsonl",
+                time::OffsetDateTime::now_utc().date()
+            ))),
             on_spawn: None,
             confine: None,
         })

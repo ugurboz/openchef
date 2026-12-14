@@ -218,6 +218,15 @@ pub(crate) fn with_env(
     env
 }
 
+/// `sandbox/check` against this machine's OS sandbox.
+pub(crate) fn system_check_methods() -> std::collections::HashMap<String, crate::Method> {
+    check_methods(|| {
+        openchef_sandbox::check()
+            .map(|s| format!("{}: {}", s.mechanism, s.detail))
+            .map_err(|e| e.to_string())
+    })
+}
+
 /// `sandbox/check` (D-067): whether tasks can be sandboxed here, from `check` (the
 /// platform's own check in the daemon).
 pub fn check_methods(

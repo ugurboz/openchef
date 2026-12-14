@@ -156,6 +156,7 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         workspace: crate::model::Workspace::default(),
         chef: crate::model::Chef::default(),
         sandbox: crate::model::Sandbox::default(),
+        retention: crate::model::Retention::default(),
     }
 }
 
