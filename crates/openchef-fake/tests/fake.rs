@@ -69,6 +69,7 @@ fn spec_with(approver: Scripted, dir: PathBuf) -> SessionSpec {
         log_path: None,
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     }
 }
 
@@ -387,6 +388,7 @@ async fn open_errors_resume_and_on_spawn() {
         .open(SessionSpec {
             on_spawn: Some(hook),
             confine: None,
+            read_dirs: Vec::new(),
             ..spec(std::env::temp_dir())
         })
         .await
@@ -420,6 +422,7 @@ async fn open_errors_resume_and_on_spawn() {
         rt.open(SessionSpec {
             on_spawn: Some(rejecting),
             confine: None,
+            read_dirs: Vec::new(),
             ..spec(std::env::temp_dir())
         })
         .await

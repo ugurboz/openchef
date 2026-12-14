@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 pub use eval::{Decision, Evaluator, Request, Scope, Verdict};
 pub use risk::{Classes, Classified, Classifier, Risk};
-pub use rule::Rule;
+pub use rule::{Rule, is_read};
 pub use settings::{LOCAL_SETTINGS, PROJECT_SETTINGS, Policy, load};
 
 /// Why a rule, a settings file or a command could not be used.
