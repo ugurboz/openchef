@@ -29,6 +29,9 @@ pub(crate) struct Policies {
     pub(crate) home: PathBuf,
     /// OpenChef's own files, which no agent may read or write.
     pub(crate) private: Vec<PathBuf>,
+    /// OpenChef's task worktrees: they hold only the projects' files, so Chef reads
+    /// them without asking (D-097, #509).
+    pub(crate) worktrees: PathBuf,
 }
 
 /// One session's policy: the evaluator its approver consults, and the rules passed
@@ -77,6 +80,7 @@ impl Policies {
             settings: paths.settings.clone(),
             home,
             private,
+            worktrees: paths.worktrees.clone(),
         })
     }
 
@@ -192,6 +196,8 @@ pub(crate) mod tests {
             settings: user,
             home: dir.join("home"),
             private: vec![dir.join("state.db")],
+            // As `~/.openchef/worktrees`: under a home dotfolder (#509).
+            worktrees: dir.join("home/.openchef/worktrees"),
         };
         (pols, ws)
     }

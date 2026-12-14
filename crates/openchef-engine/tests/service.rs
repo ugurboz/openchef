@@ -161,6 +161,7 @@ impl Env {
                     log_path: None,
                     on_spawn: None,
                     confine: None,
+                    read_dirs: Vec::new(),
                 })
             });
         let mut cfg = Config::new(
@@ -4145,6 +4146,7 @@ impl Env {
                         log_path: None,
                         on_spawn: None,
                         confine: None,
+                        read_dirs: Vec::new(),
                     })
                 },
             );

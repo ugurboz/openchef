@@ -92,6 +92,9 @@ impl Kitchen for DaemonKitchen {
             ))),
             on_spawn: None,
             confine: None,
+            // Chef checks a task's work by reading its worktree (#509); its approver
+            // allows reads there and refuses edits.
+            read_dirs: vec![self.tools.worktrees().to_path_buf()],
         })
     }
 

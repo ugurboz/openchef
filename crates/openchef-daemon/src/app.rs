@@ -610,6 +610,7 @@ impl SessionDeps {
             log_path: None,
             on_spawn: None,
             confine,
+            read_dirs: Vec::new(),
         })
     }
 
