@@ -696,6 +696,31 @@ fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
 }
 
 impl QuotaRouter {
+    /// Why the agent `name` cannot take `task`'s work: what the task needs that the
+    /// agent does not take in (D-096); `None` when it takes all of it.
+    fn lacks(&self, task: &Task, name: &str) -> Option<String> {
+        if task.needs.is_empty() {
+            return None;
+        }
+        let has = self
+            .config()
+            .agents
+            .get(name)
+            .map_or_default(openchef_config::Agent::capabilities);
+        let missing: Vec<&str> = task
+            .needs
+            .iter()
+            .filter(|c| !has.contains(c))
+            .map(|c| c.as_str())
+            .collect();
+        (!missing.is_empty()).then(|| {
+            format!(
+                "agent {name} does not take in {} (the task needs it)",
+                missing.join(", ")
+            )
+        })
+    }
+
     /// [`Router::route`] among the agents of `runtime` (every agent when `None`).
     fn route_among(
         &self,
@@ -724,6 +749,18 @@ impl QuotaRouter {
             .filter(|a| runtime.is_none_or(|r| r == a.runtime))
         {
             if task.agent_pin.as_ref().is_some_and(|pin| *pin != a.name) {
+                continue;
+            }
+            // D-096: only an agent that takes in what the work needs; a pin does not
+            // lift it.
+            if let Some(why) = self.lacks(task, &a.name) {
+                if task.agent_pin.is_some() {
+                    return Err(no_agent(format!("pinned {why}"), &refused, false));
+                }
+                refused.push(Refusal {
+                    reason: why,
+                    reset: None,
+                });
                 continue;
             }
             // An explicit agent pin on the task wins over the `/model` matrix.
@@ -859,6 +896,9 @@ impl Router for QuotaRouter {
         let a = self
             .agent_named(name)
             .ok_or_else(|| format!("no agent named {name}"))?;
+        if let Some(why) = self.lacks(task, name) {
+            return Err(why);
+        }
         let (_, refused) = self.candidate(&a, &self.quota.view(), self.quota.now(), &[], false);
         match refused {
             Some(r) => Err(r.reason),
@@ -1100,6 +1140,45 @@ mod tests {
 
     /// D-069: Chef's `reassign` by runtime takes the router's pick among that runtime's
     /// agents, under the same capacity and pin rules; when none fits, the router's reason.
+    /// D-096: a task that needs audio goes only to an agent that takes it in; a pinned
+    /// agent without it, a reassignment to one, or no such agent at all is refused
+    /// with the reason.
+    #[test]
+    fn a_task_goes_only_to_an_agent_that_takes_in_what_it_needs() {
+        use openchef_core::Capability::{Audio, Image};
+        let mut cfg = config(Strategy::Ordered);
+        if let Some(gpt) = cfg.agents.get_mut("gpt") {
+            gpt.capabilities = Some(vec![Audio, Image]);
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let (mut task, step) = work(Importance::Normal, None);
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus");
+        task.needs = vec![Audio];
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "gpt");
+        let err = r.admit_named(&task, "opus").unwrap_err();
+        assert!(err.contains("does not take in audio"), "{err}");
+        assert_eq!(r.admit_named(&task, "gpt").unwrap().name, "gpt");
+        task.agent_pin = Some("opus".into());
+        let err = r.route(&task, &step, &[]).unwrap_err();
+        assert!(
+            err.reason.contains("agent opus does not take in audio"),
+            "{}",
+            err.reason
+        );
+        task.agent_pin = None;
+        task.needs = vec![Audio, openchef_core::Capability::Video];
+        let err = r.route(&task, &step, &[]).unwrap_err();
+        assert!(
+            err.reason.contains("gpt does not take in video"),
+            "{}",
+            err.reason
+        );
+        assert!(!err.quota, "waiting does not help");
+    }
+
     #[test]
     fn reassign_by_runtime_routes_within_the_runtime() {
         let mut cfg = config(Strategy::Ordered);

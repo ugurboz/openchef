@@ -135,6 +135,8 @@ pub struct RunRequest {
     pub agent: Option<String>,
     /// The model Chef chose, as `runtime:model` (D-092); `None` keeps the agent's.
     pub model: Option<String>,
+    /// What the work needs its agent to take in beyond text (D-096).
+    pub needs: Vec<openchef_core::Capability>,
     /// Defaults to normal.
     pub importance: Option<Importance>,
     /// The task's permission mode; `None` uses the repository's default.

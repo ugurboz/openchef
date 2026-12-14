@@ -5,7 +5,7 @@
 //! performs the side effect it authorizes (write-ahead rule, §11).
 
 use openchef_core::{
-    Kind, StateMachine as _, Step, StepStatus, Task, TaskId, TaskStatus, validate_plan,
+    Capability, Kind, StateMachine as _, Step, StepStatus, Task, TaskId, TaskStatus, validate_plan,
 };
 use rusqlite::{OptionalExtension as _, Row, Transaction, params};
 use time::OffsetDateTime;
@@ -58,7 +58,7 @@ pub struct StepChange {
 }
 
 const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin";
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -89,7 +89,28 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
         plan_approved_by_user: r.get::<_, i64>(20)? != 0,
         conversation: r.get(21)?,
         model_pin: opt(22)?,
+        needs: opt(23)?
+            .as_deref()
+            .map_or_else(|| Ok(Vec::new()), parse_needs)?,
     })
+}
+
+/// `audio,image`; `None` for no needs.
+fn format_needs(needs: &[Capability]) -> Option<String> {
+    (!needs.is_empty()).then(|| {
+        needs
+            .iter()
+            .map(|c| c.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
+
+fn parse_needs(text: &str) -> Result<Vec<Capability>, Error> {
+    text.split(',')
+        .filter(|c| !c.is_empty())
+        .map(|c| parse_enum("tasks.needs", c))
+        .collect()
 }
 
 pub(crate) fn scan_step(r: &Row<'_>) -> Result<Step, Error> {
@@ -215,7 +236,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -239,7 +260,8 @@ impl Store {
                     task.verify.as_deref().and_then(non_empty),
                     i64::from(task.plan_approved_by_user),
                     task.conversation,
-                    task.model_pin.as_deref().and_then(non_empty)
+                    task.model_pin.as_deref().and_then(non_empty),
+                    format_needs(&task.needs)
                 ],
             )?;
             for s in &steps {
