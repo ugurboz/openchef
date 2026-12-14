@@ -860,15 +860,20 @@ impl Run<'_> {
         // Every command but those of a plan the user approved on screen (#309) was
         // written by an agent that reads the repository and may be steered by it: the
         // planner's, and since `openchef run` is gone (D-080) a run's and a task's own
-        // `verify` too, which Chef passes (#400). Those run only when the check allows.
+        // `verify` too, which Chef passes (#400). Those run only when the check allows (a
+        // critical one after Chef allows it, D-094).
         if !task.plan_approved_by_user
             && let Some(check) = &self.e.cfg.check_verify
-            && let Err(why) = check(task, &command)
+            && let Err(why) = check(task, &command, self.shutdown).await
         {
+            // A wait for Chef cut short by the daemon stopping is not a refusal.
+            if self.shutdown.is_cancelled() {
+                return Err(Error::Shutdown);
+            }
             return Err(Error::VerifyRefused(format!(
                 "step {}: OpenChef did not run the verification command `{command}`: {why}. \
-                 A command an agent wrote runs only when it is read-only or routine; run it \
-                 yourself if you trust it",
+                 A command an agent wrote runs only when it is read-only, routine or \
+                 allowed by Chef; run it yourself if you trust it",
                 s.index
             )));
         }

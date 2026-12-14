@@ -399,20 +399,19 @@ impl Inner {
                 }
                 drop(st.timers.remove(&id));
             }
-            let to = match inner.store.task(&id).await {
-                Ok(t) => match inner.resume_status(&t).await {
-                    Ok(to) => to,
-                    Err(_) => TaskStatus::Running,
-                },
-                Err(_) => TaskStatus::Running,
+            let task = inner.store.task(&id).await.ok();
+            let to = match &task {
+                Some(t) => inner.resume_status(t).await.unwrap_or(TaskStatus::Running),
+                None => TaskStatus::Running,
             };
+            let why = wake_reason(task.as_ref().and_then(|t| t.reason.as_deref()));
             match inner
                 .store
                 .transition_task(&id, TaskStatus::WaitingQuota, to, TaskChange::default())
                 .await
             {
                 Ok(_) => {
-                    inner.status_event(&id, to, "quota reset; resuming");
+                    inner.status_event(&id, to, why);
                     inner.drive(&id);
                 }
                 Err(e) if e.is_conflict() => {}
@@ -423,6 +422,18 @@ impl Inner {
                 }
             }
         }));
+    }
+}
+
+/// What a task waking from `waiting_quota` says, by why it waited (#503): a full pool
+/// is tried again, nothing was reset.
+fn wake_reason(waited: Option<&str>) -> &'static str {
+    // shortcut: matches the router's "<pool> is full (n/m sessions)"; a typed wait
+    // reason on the task would replace it (#503).
+    if waited.is_some_and(|r| r.contains(" is full (")) {
+        "trying again for a free session"
+    } else {
+        "quota reset; resuming"
     }
 }
 
@@ -465,4 +476,23 @@ pub(super) fn trimmed(v: Option<&str>) -> Option<String> {
     v.map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wake_reason;
+
+    /// #503: a task that waited for a free session is not told its quota reset.
+    #[test]
+    fn a_session_wait_does_not_wake_as_a_quota_reset() {
+        assert_eq!(
+            wake_reason(Some("haiku: claude is full (2/2 sessions)")),
+            "trying again for a free session"
+        );
+        assert_eq!(
+            wake_reason(Some("claude is out of quota")),
+            "quota reset; resuming"
+        );
+        assert_eq!(wake_reason(None), "quota reset; resuming");
+    }
 }
