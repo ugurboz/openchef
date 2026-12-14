@@ -185,6 +185,7 @@ fn session_deps(dir: &Path, paths: &Paths, queue: LateQueue, sandboxes: Sandboxe
             settings: dir.join("settings.toml"),
             home: dir.join("home"),
             private: vec![paths.state.clone()],
+            worktrees: paths.worktrees.clone(),
         },
         queue,
         classes: openchef_permissions::Classes::default(),

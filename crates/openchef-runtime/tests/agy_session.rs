@@ -142,6 +142,7 @@ fn harness(scenario: &str) -> Harness {
         log_path: Some(dir.path().join("raw.jsonl")),
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     };
     Harness {
         runtime: AgyRuntime::new(options(settings.clone())),

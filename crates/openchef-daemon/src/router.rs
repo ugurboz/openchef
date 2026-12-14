@@ -250,6 +250,27 @@ impl QuotaRouter {
         ))
     }
 
+    /// The models the user pinned with `/model` for the CLIs on `pool`, as
+    /// `runtime: model` (D-097): Chef sees them, and they win over its choice.
+    pub(crate) fn user_pins(&self, pool: &str) -> Vec<String> {
+        let models = self.models();
+        let mut out: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|a| a.pool == pool)
+            .filter_map(|a| {
+                Some(format!(
+                    "{}: {}",
+                    a.runtime,
+                    self.pin_of(a, &models)?.model?
+                ))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The pin of agent `a`'s cell, if any.
     fn pin_of(&self, a: &Agent, models: &openchef_config::Models) -> Option<openchef_config::Pin> {
         let runtime = a.runtime.parse().ok()?;
@@ -452,7 +473,8 @@ impl QuotaRouter {
     }
 
     /// What every cell of the matrix resolves to now, without quota: for a runtime the
-    /// first configured agent of it a normal step may use (a pinned model narrows it),
+    /// first configured agent of it a normal step may use (a pinned model narrows it,
+    /// and any tier runs it, D-097),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
     /// §7.4's for that column's profile.
     pub(crate) fn preview(
@@ -484,11 +506,16 @@ impl QuotaRouter {
                     let model_ok = pin
                         .and_then(|p| p.model.as_deref())
                         .is_none_or(|m| a.model.as_deref() == Some(m));
-                    let tier_ok = self
-                        .config()
-                        .agents
-                        .get(&a.name)
-                        .is_some_and(|c| allowed.contains(&c.tier));
+                    // D-097: a CLI's model pin is the user's consent to that model on
+                    // any work, whatever its agent's tier.
+                    let consented = matches!(target, Target::Runtime(_))
+                        && pin.and_then(|p| p.model.as_deref()).is_some();
+                    let tier_ok = consented
+                        || self
+                            .config()
+                            .agents
+                            .get(&a.name)
+                            .is_some_and(|c| allowed.contains(&c.tier));
                     of_row && model_ok && tier_ok
                 });
                 let Some(a) = chosen else {
@@ -747,6 +774,8 @@ impl QuotaRouter {
             let req = Request {
                 strategy,
                 importance,
+                // D-097: a CLI Chef or the user chose takes any of its agents' tiers.
+                any_tier: runtime.is_some(),
             };
             let decided = {
                 let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
@@ -766,17 +795,21 @@ impl QuotaRouter {
         Ok(self.with_task_model(task, self.effort(a, importance, &view, now)))
     }
 
-    /// `a` with the model Chef chose for `task` when `a` runs on that model's CLI and
-    /// the user pinned no model there (D-092).
+    /// `a` with the model the user pinned with `/model` on its CLI, also when Chef
+    /// pinned the agent (D-097, #500); else with the model Chef chose for `task` when
+    /// `a` runs on that model's CLI (D-092).
     fn with_task_model(&self, task: &Task, a: Agent) -> Agent {
+        if let Some(model) = self.pin_of(&a, &self.models()).and_then(|p| p.model) {
+            return Agent {
+                model: Some(model),
+                ..a
+            };
+        }
         let Some((runtime, model)) = task.model_pin.as_deref().and_then(|p| p.split_once(':'))
         else {
             return a;
         };
-        let user_pinned = self
-            .pin_of(&a, &self.models())
-            .is_some_and(|p| p.model.is_some());
-        if a.runtime != runtime || model.is_empty() || user_pinned {
+        if a.runtime != runtime || model.is_empty() {
             return a;
         }
         Agent {
@@ -867,6 +900,7 @@ impl Router for QuotaRouter {
         let req = Request {
             strategy,
             importance,
+            any_tier: false,
         };
         let decided = {
             let mut counters = self
@@ -1140,6 +1174,56 @@ mod tests {
             r.admit_named(&task, "gpt").unwrap().model.as_deref(),
             Some("gpt-6-luna"),
             "the user's pin wins"
+        );
+    }
+
+    /// D-097: the user's `/model` pin to a fast model runs normal work on that CLI
+    /// (#501), and wins over an agent Chef pinned there (#500); Chef sees the pin.
+    #[test]
+    fn the_users_model_pin_wins_over_tiers_and_chefs_agent_pin() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "haiku".into(),
+            AgentConfig {
+                model: Some("haiku".into()),
+                tier: Tier::Fast,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Claude)),
+                Pin {
+                    model: Some("haiku".into()),
+                    effort: None,
+                },
+            );
+        }
+        r.set_models(models);
+        assert_eq!(r.user_pins("claude-max"), vec!["claude: haiku".to_owned()]);
+        assert_eq!(r.user_pins("chatgpt"), Vec::<String>::new());
+
+        let (mut task, step) = work(Importance::Normal, None);
+        task.model_pin = Some("claude:opus".into());
+        let routed = r.route(&task, &step, &[]).unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("haiku", Some("haiku")),
+            "#501: a normal step on a CLI pinned to a fast model is not refused"
+        );
+
+        let (pinned, step) = work(Importance::Normal, Some("opus"));
+        let routed = r.route(&pinned, &step, &[]).unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("opus", Some("haiku")),
+            "#500: Chef's agent pin does not get around the user's model pin"
         );
     }
 
@@ -1931,5 +2015,33 @@ mod tests {
             "high",
             "Chef plans at high importance"
         );
+
+        // D-097: a CLI pinned to a fast model runs it; only a model no agent runs is
+        // none eligible.
+        cfg.agents.insert(
+            "haiku".into(),
+            AgentConfig {
+                model: Some("haiku".into()),
+                tier: Tier::Fast,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let pin = |m: &str| Pin {
+            model: Some(m.into()),
+            effort: None,
+        };
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Claude)),
+            pin("haiku"),
+        );
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Codex)),
+            pin("gpt-0"),
+        );
+        let p = r.preview(&models, &targets);
+        let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
+        assert_eq!(cell("economy", "claude").model, "haiku");
+        assert_eq!(cell("economy", "codex").effort, "none eligible");
     }
 }

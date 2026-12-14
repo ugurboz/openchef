@@ -99,6 +99,7 @@ fn harness(scenario: &str) -> Harness {
         log_path: Some(dir.path().join("raw.jsonl")),
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     };
     let runtime = CodexRuntime::new(CodexOptions {
         binary: env!("CARGO_BIN_EXE_fake-codex").into(),
@@ -570,6 +571,7 @@ async fn open_validation() {
             .open(SessionSpec {
                 on_spawn: Some(rejecting),
                 confine: None,
+                read_dirs: Vec::new(),
                 ..h.spec.clone()
             })
             .await
