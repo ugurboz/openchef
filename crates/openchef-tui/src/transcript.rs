@@ -266,7 +266,10 @@ impl Transcript {
             "running" => (format!("◆ running ({msg})"), dim()),
             "done" => ("✔ done".to_owned(), bold(Color::Green)),
             "awaiting_approval" => (format!("⏸ awaiting approval {msg}"), bold(Color::Yellow)),
-            "waiting_quota" => (format!("⏸ waiting for quota: {msg}"), bold(Color::Yellow)),
+            "waiting_quota" => (
+                format!("⏸ {}: {msg}", openchef_api::wait_label(msg)),
+                bold(Color::Yellow),
+            ),
             "needs_attention" => (format!("! needs attention: {msg}"), bold(Color::Red)),
             "failed" => (format!("✖ failed: {msg}"), bold(Color::Red)),
             "cancelled" => ("✖ cancelled".to_owned(), bold(Color::Red)),
