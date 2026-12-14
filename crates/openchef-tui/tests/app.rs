@@ -2510,7 +2510,7 @@ fn the_model_picker_marks_a_pin_no_agent_can_take() {
         "the row keeps its columns: {out}"
     );
     assert!(
-        out.contains("no agent of an allowed tier"),
+        out.contains("no agent here runs this model"),
         "says why: {out}"
     );
     assert!(

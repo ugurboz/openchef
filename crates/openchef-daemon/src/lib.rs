@@ -25,6 +25,7 @@ mod server;
 mod settings;
 mod spawn;
 mod tasks;
+mod verify;
 
 use std::path::PathBuf;
 
