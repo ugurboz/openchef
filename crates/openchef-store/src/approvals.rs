@@ -74,7 +74,10 @@ pub struct ApprovalFilter {
 }
 
 pub(crate) const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, tool, summary, options, answer, \
-     decided_by, created_at, expires_at, decided_at, chef, resume IS NOT NULL, conversation_id";
+     decided_by, created_at, expires_at, decided_at, chef, resume IS NOT NULL, conversation_id, \
+     (SELECT CASE WHEN COALESCE(t.model, '') = '' THEN t.runtime ELSE t.runtime || ' · ' || t.model END \
+      FROM attempts t WHERE t.task_id = approvals.task_id AND t.agent = approvals.agent \
+      AND t.runtime <> '' ORDER BY t.id DESC LIMIT 1)";
 
 pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
     let options: String = r.get(7)?;
@@ -108,7 +111,17 @@ pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
         resumed: r.get::<_, i64>(14)? != 0,
         held_until: None,
         about: None,
+        runs: r.get(16)?,
     })
+}
+
+/// The request `id`, as every read returns it.
+fn approval_by_id(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<Approval, Error> {
+    tx.query_row(
+        &format!("SELECT {APPROVAL_COLUMNS} FROM approvals WHERE id = ?1"),
+        [id],
+        |r| Ok(scan_approval(r)),
+    )?
 }
 
 impl Store {
@@ -145,26 +158,8 @@ impl Store {
                     a.conversation,
                 ],
             )?;
-            Ok(Approval {
-                id: tx.last_insert_rowid(),
-                task_id: a.task_id,
-                conversation: a.conversation,
-                agent: a.agent,
-                kind: a.kind,
-                status: ApprovalStatus::Pending,
-                tool: a.tool.filter(|t| !t.is_empty()),
-                summary: a.summary,
-                options: a.options,
-                answer: None,
-                decided_by: None,
-                created_at: now,
-                expires_at: expires,
-                decided_at: None,
-                chef: a.chef,
-                resumed: false,
-                held_until: None,
-                about: None,
-            })
+            // Read back, so the request carries what runs for it (#528).
+            approval_by_id(tx, tx.last_insert_rowid())
         })
         .await
     }
@@ -236,26 +231,8 @@ impl Store {
                     format_time(now),
                 ],
             )?;
-            Ok(Approval {
-                id: tx.last_insert_rowid(),
-                task_id: Some(task),
-                conversation: None,
-                agent: a.agent,
-                kind: a.kind,
-                status: d.status,
-                tool: a.tool.filter(|t| !t.is_empty()),
-                summary: a.summary,
-                options: a.options,
-                answer: d.answer,
-                decided_by: Some(d.decided_by),
-                created_at: now,
-                expires_at: now,
-                decided_at: Some(now),
-                chef: false,
-                resumed: false,
-                held_until: None,
-                about: None,
-            })
+            // Read back, so the request carries what runs for it (#528).
+            approval_by_id(tx, tx.last_insert_rowid())
         })
         .await
     }

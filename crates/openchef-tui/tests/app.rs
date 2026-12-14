@@ -2136,9 +2136,10 @@ fn a_permission_request_answers_like_claude_code() {
     };
     let open = |options: &[&str]| {
         let mut app = connected();
-        app.update(Msg::Approvals(vec![request(
-            7, "command", "npm test", options,
-        )]));
+        let mut asked = request(7, "command", "npm test", options);
+        // #528: the agent `opus` runs haiku for this task; the box names what runs.
+        asked.runs = Some("claude · haiku".into());
+        app.update(Msg::Approvals(vec![asked]));
         assert!(app.modal.is_some());
         app
     };
@@ -3629,4 +3630,38 @@ fn a_transcript_keeps_its_newest_lines() {
     assert!(t.len() <= MAX_LINES, "{} lines kept", t.len());
     let last = t.lines().last().unwrap().to_string();
     assert_eq!(last, format!("· line {}", MAX_LINES * 2 - 1));
+}
+
+/// #528: where a task runs another model than its agent's own, the attempt line and the
+/// request line name what runs, not the agent's configured name.
+#[test]
+fn events_name_what_runs_not_the_agents_config_name() {
+    let id: TaskId = A.parse().unwrap();
+    let mut started = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::AttemptStarted,
+    );
+    started.agent = Some("opus".into());
+    started.message = Some("claude · claude-haiku-5-5".into());
+    let mut asked = Event::new(
+        &id,
+        time::OffsetDateTime::UNIX_EPOCH,
+        EventKind::ApprovalRequested,
+    );
+    asked.agent = Some("opus".into());
+    let mut req = request(12, "command", "python3 -m unittest", &[]);
+    req.runs = Some("claude · claude-haiku-5-5".into());
+    asked.approval = Some(req);
+    let mut t = openchef_tui::transcript::Transcript::default();
+    t.push(&started);
+    t.push(&asked);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  agent claude · claude-haiku-5-5",
+            "  ? claude · claude-haiku-5-5 asks: Bash python3 -m unittest",
+        ]
+    );
 }

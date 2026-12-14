@@ -153,6 +153,19 @@ pub struct Approval {
     /// stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// What runs for a task's request, `runtime · model`, from the agent's latest
+    /// attempt on the task: a task may run another model than the agent's own (D-097,
+    /// #528). Read with the request, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
+}
+
+impl Approval {
+    /// Who asked, as people read it: what runs (`claude · haiku`), else the agent.
+    #[must_use]
+    pub fn who(&self) -> &str {
+        self.runs.as_deref().unwrap_or(&self.agent)
+    }
 }
 
 /// How a pending request is settled.

@@ -808,6 +808,7 @@ pub(crate) mod tests {
                     resumed: false,
                     held_until: None,
                     about: None,
+                    runs: None,
                 }),
             };
             self.asked
@@ -843,6 +844,7 @@ pub(crate) mod tests {
                     resumed: false,
                     held_until: None,
                     about: None,
+                    runs: None,
                 }),
             };
             self.recorded
@@ -1481,6 +1483,7 @@ pub(crate) mod tests {
             resumed: false,
             held_until: None,
             about: None,
+            runs: None,
         }
     }
 
