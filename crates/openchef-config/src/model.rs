@@ -256,6 +256,22 @@ pub struct Config {
     pub chef: Chef,
     /// Normal or sandbox mode for new tasks (`[sandbox]`, D-067).
     pub sandbox: Sandbox,
+    /// How long a finished task's heavy parts are kept (`[retention]`, #252).
+    pub retention: Retention,
+}
+
+/// `[retention]` (#252): what OpenChef keeps of a finished task, and for how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention {
+    /// A done, failed or cancelled task loses its worktrees, logs and table rows this
+    /// many days after it finished; 0 keeps everything.
+    pub days: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self { days: 30 }
+    }
 }
 
 /// `[sandbox]` (D-067): whether new tasks run in OpenChef's OS sandbox.
