@@ -42,7 +42,7 @@ impl Service {
     /// Prunes what the done, failed and cancelled tasks older than `o.days` left behind:
     /// their event logs, shadows and turns, Chef's actions on them, and their worktrees
     /// once the work is merged or changed nothing; plus chat messages, step costs, spend
-    /// and Chef's moves from before the window (at least [`ROWS_AT_LEAST`]).
+    /// and Chef's moves from before the window (at least 31 days).
     ///
     /// # Errors
     ///
