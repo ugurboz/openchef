@@ -14,6 +14,10 @@ pub const COLUMNS: [&str; 3] = ["economy", "balanced", "quality"];
 const PROFILES: [&str; 6] = ["auto", "minimal", "economy", "balanced", "quality", "auto"];
 const STRATEGIES: [&str; 4] = ["auto", "weighted", "ordered", "auto"];
 const EFFORTS: [&str; 6] = ["auto", "low", "medium", "high", "max", "auto"];
+/// The daemon's effort for a cell no agent of an allowed tier can take (#502).
+const NONE_ELIGIBLE: &str = "none eligible";
+/// How such a cell shows: it fits the effort column; the legend says why.
+const BLOCKED: &str = "⊘";
 /// Rows above the matrix: the profile and the strategy.
 pub const HEAD_ROWS: usize = 2;
 
@@ -85,7 +89,9 @@ pub fn shown(s: &SettingsWire, column: &str, target: &str) -> (Part, Part) {
         ),
         part(
             pin.and_then(|p| p.effort.clone()),
-            preview.map(|p| p.effort.as_str()),
+            preview
+                .map(|p| p.effort.as_str())
+                .map(|e| if e == NONE_ELIGIBLE { BLOCKED } else { e }),
             "—",
         ),
     )
@@ -193,6 +199,12 @@ impl App {
             }
             _ => {}
         }
+        if matches!(k.code, KeyCode::Char('m' | 'e')) && row >= HEAD_ROWS {
+            // The daemon's preview was for the old pin; the next answer brings the new one.
+            let target = &s.targets[row - HEAD_ROWS];
+            s.preview
+                .retain(|p| !(p.column == COLUMNS[column] && p.target == *target));
+        }
         s.pins.retain(|p| p.model.is_some() || p.effort.is_some());
         self.modal = Some(Modal::Model {
             settings: Some(s),
@@ -261,6 +273,17 @@ fn choices(
 /// One part of a cell: a pin bright, an `auto` choice dim.
 fn part(p: &Part, width: usize, selected: bool) -> Span<'static> {
     let text = format!("{:<width$}", p.value);
+    if p.value == BLOCKED {
+        let red = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+        return Span::styled(
+            text,
+            if selected {
+                red.add_modifier(Modifier::REVERSED)
+            } else {
+                red
+            },
+        );
+    }
     let style = match (p.pinned, selected) {
         (true, true) => accent().add_modifier(Modifier::BOLD | Modifier::REVERSED),
         (false, true) => Style::new().add_modifier(Modifier::REVERSED),
@@ -288,7 +311,8 @@ pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'s
             profile,
             row == 0,
             if profile == "auto" {
-                "each pool picks its own"
+                // Short enough for 80 columns (#502).
+                "per pool"
             } else {
                 ""
             },
@@ -345,7 +369,19 @@ pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'s
         }
         out.push(Line::from(spans));
     }
-    out.push(Line::raw(""));
+    let blocked = s
+        .targets
+        .iter()
+        .any(|t| COLUMNS.iter().any(|c| shown(s, c, t).1.value == BLOCKED));
+    if blocked {
+        out.push(Line::from(vec![
+            Span::styled(format!("   {BLOCKED}"), Style::new().fg(Color::Red)),
+            Span::raw(" = no agent of an allowed tier runs this model: its tasks stop"),
+        ]));
+    } else {
+        // The legend takes the blank line, so the box stays as tall at 24 rows (#502).
+        out.push(Line::raw(""));
+    }
     out.push(Line::from(vec![
         Span::raw("   "),
         Span::styled("dim", dim()),

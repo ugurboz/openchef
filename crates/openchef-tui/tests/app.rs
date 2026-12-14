@@ -2477,6 +2477,60 @@ fn ctrl_keys_have_slash_commands() {
     );
 }
 
+/// #502: a pin no agent can take shows a `⊘` that fits its column and says why; a cell
+/// changed with `m` drops the daemon's preview until it is applied.
+#[test]
+fn the_model_picker_marks_a_pin_no_agent_can_take() {
+    let mut app = connected();
+    app.update(key(KeyCode::Char('/')));
+    typed(&mut app, "model");
+    let mut s = settings();
+    s.pins.push(
+        serde_json::from_value(json!({"column": "economy", "target": "claude", "model": "haiku"}))
+            .unwrap(),
+    );
+    for p in &mut s.preview {
+        if p.column == "economy" && p.target == "claude" {
+            p.model = String::new();
+            p.effort = "none eligible".to_owned();
+        }
+    }
+    s.models[1].push("haiku".to_owned());
+    app.update(Msg::Settings(Box::new(s)));
+    app.update(key(KeyCode::Down)); // chef → claude
+    let out = screen(&app, 80, 24);
+    let row = |name: &str| out.lines().find(|l| l.contains(name)).unwrap().to_owned();
+    let (claude, codex) = (row(" claude "), row(" codex "));
+    assert!(claude.contains("haiku     ⊘"), "{out}");
+    assert_eq!(
+        claude.find("sonnet").map(|i| claude[..i].chars().count()),
+        codex
+            .find("default   medium")
+            .map(|i| codex[..i].chars().count()),
+        "the row keeps its columns: {out}"
+    );
+    assert!(
+        out.contains("no agent of an allowed tier"),
+        "says why: {out}"
+    );
+    assert!(
+        !out.contains("each pool pic "),
+        "the head fits 80 columns: {out}"
+    );
+
+    app.update(key(KeyCode::Char('m'))); // haiku → auto
+    app.update(key(KeyCode::Char('m'))); // → opus, not applied yet
+    let out = screen(&app, 80, 24);
+    assert!(
+        !row_has(&out, " claude ", "⊘"),
+        "an edited cell drops the old preview: {out}"
+    );
+}
+
+fn row_has(out: &str, name: &str, text: &str) -> bool {
+    out.lines().any(|l| l.contains(name) && l.contains(text))
+}
+
 #[test]
 fn model_picker() {
     let mut app = connected();

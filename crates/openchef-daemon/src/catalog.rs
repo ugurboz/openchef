@@ -305,6 +305,24 @@ pub(crate) fn describe(listed: &[Listed]) -> String {
             out.push_str(part);
         }
     }
+    // D-097: Chef chooses each task's model by these facts, not by memory.
+    let cards: std::collections::BTreeMap<String, String> = listed
+        .iter()
+        .filter_map(|(_, _, models)| models.as_ref().ok())
+        .flat_map(|m| current(m))
+        .filter_map(|m| {
+            let card = openchef_config::model_cards::line(&m)?;
+            Some((m, card))
+        })
+        .collect();
+    if !cards.is_empty() {
+        out.push_str("Model cards (facts from models.dev):\n");
+        for (model, card) in cards {
+            for part in ["- ", &model, ": ", &card, "\n"] {
+                out.push_str(part);
+            }
+        }
+    }
     out
 }
 
