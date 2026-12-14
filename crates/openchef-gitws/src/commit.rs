@@ -138,9 +138,13 @@ impl Worktree {
                 .run(
                     &self.path,
                     Some(&spec),
+                    // --force: a tracked file under a folder ignored later (#520) is
+                    // refused otherwise; status never lists ignored untracked files, so
+                    // nothing ignored and new gets in.
                     &[
                         "add",
                         "--all",
+                        "--force",
                         "--pathspec-from-file=-",
                         "--pathspec-file-nul",
                     ],
