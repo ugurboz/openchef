@@ -424,9 +424,23 @@ impl Actor {
     async fn start(&mut self) -> Result<(), Error> {
         let name = self.cli.name();
         let args = self.cli.args(self.spec.confine.is_some());
+        let launch = match *self.cli {
+            // A registry agent may be JavaScript that Node runs (#510); the native
+            // runtimes start only native executables.
+            Cli::Generic(_) => crate::program::start_launch(name, self.cli.binary())?,
+            Cli::Agy(_) | Cli::OpenCode(_) | Cli::Cursor(_) => crate::program::Launch {
+                program: crate::program::start_program(name, self.cli.binary())?,
+                script: None,
+            },
+        };
         let spec = Spec {
-            program: crate::program::start_program(name, self.cli.binary())?,
-            args: args.into_iter().map(Into::into).collect(),
+            program: launch.program,
+            args: launch
+                .script
+                .into_iter()
+                .map(Into::into)
+                .chain(args.into_iter().map(Into::into))
+                .collect(),
             dir: Some(self.spec.dir.clone()),
             env: self
                 .spec
