@@ -264,7 +264,7 @@ impl<'w> Renderer<'w> {
             // Every line of a multi-line command stays visible: a person approves
             // exactly what runs.
             let what = sanitize(&what(a)).trim_end().replace('\n', "\n      ");
-            self.line(&format!("  ? #{} {} {what}", a.id, a.agent))?;
+            self.line(&format!("  ? #{} {} {what}", a.id, a.who()))?;
             return if a.kind == ApprovalKind::Question {
                 self.line(&format!("    answer: openchef answer {} \"…\"", a.id))
             } else {
