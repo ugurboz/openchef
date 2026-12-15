@@ -149,12 +149,10 @@ pub fn task_lines(
     now: Option<OffsetDateTime>,
 ) -> Vec<Line<'static>> {
     if t.status == "waiting_quota" {
-        // shortcut: matches the router's "<pool> is full (n/m sessions)" text; read a
-        // field instead once the wire says why a task waits (#503).
         let full = t
             .reason
             .as_deref()
-            .is_some_and(|r| r.contains(" is full ("));
+            .is_some_and(|r| openchef_api::wait_label(r) != "waiting for quota");
         let when = countdown(now, parse_time(t.resume_at.as_deref()));
         let text = if full {
             // The router tries again every 30 s: there is no reset to count down to.

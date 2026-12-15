@@ -3630,3 +3630,40 @@ fn a_transcript_keeps_its_newest_lines() {
     let last = t.lines().last().unwrap().to_string();
     assert_eq!(last, format!("· line {}", MAX_LINES * 2 - 1));
 }
+
+/// #503: the transcript and the event line say a full pool waits for a free session,
+/// and keep "waiting for quota" for a real quota wait.
+#[test]
+fn a_full_pool_waits_for_a_free_session() {
+    let id: TaskId = A.parse().unwrap();
+    let wait = |msg: &str| {
+        let mut e = Event::new(&id, time::OffsetDateTime::UNIX_EPOCH, EventKind::TaskStatus);
+        e.status = Some("waiting_quota".into());
+        e.message = Some(msg.into());
+        e
+    };
+    let full = wait("claude is full (1/1 sessions)");
+    let quota = wait("claude: 5h limit");
+    let mut t = openchef_tui::transcript::Transcript::default();
+    t.push(&full);
+    t.push(&quota);
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "⏸ waiting for a free session: claude is full (1/1 sessions)",
+            "⏸ waiting for quota: claude: 5h limit"
+        ]
+    );
+    let utc = time::UtcOffset::UTC;
+    assert_eq!(
+        openchef_tui::footer::happening(&full, utc).as_deref(),
+        Some(
+            format!("00:00 {A} waiting for a free session: claude is full (1/1 sessions)").as_str()
+        )
+    );
+    assert_eq!(
+        openchef_tui::footer::happening(&quota, utc).as_deref(),
+        Some(format!("00:00 {A} waiting for quota: claude: 5h limit").as_str())
+    );
+}

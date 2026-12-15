@@ -462,6 +462,19 @@ pub fn finished(status: &str) -> bool {
     !matches!(status, "running" | "reviewing" | "planning")
 }
 
+/// How a `waiting_quota` task's wait reads: a full pool waits for a free session,
+/// not for a quota reset (#503).
+#[must_use]
+pub fn wait_label(reason: &str) -> &'static str {
+    // shortcut: matches the router's "<pool> is full (n/m sessions)"; read a typed
+    // wait reason instead once the wire carries one.
+    if reason.contains(" is full (") {
+        "waiting for a free session"
+    } else {
+        "waiting for quota"
+    }
+}
+
 impl Client {
     /// Tasks, newest first.
     ///
