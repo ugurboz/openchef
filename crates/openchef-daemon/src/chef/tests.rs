@@ -3017,16 +3017,17 @@ async fn set_project_continues_the_projects_last_conversation() {
     d.rig.chef.stop().await;
 }
 
-/// D-089: Chef's role makes it a full agent: small work itself, larger work as tasks
-/// with the reason, its own work light on its reserve, the box for the user, and the
-/// project tools; nothing says it never touches files.
+/// D-089, D-100 (#527): the role says Chef is a full agent that only reads the user's
+/// folders, that every change is a task, its own work light on its reserve, the box
+/// for the user, and the project tools; it no longer offers small fixes.
 #[test]
-fn the_role_is_a_full_agent_that_delegates_large_work() {
+fn the_role_is_a_read_only_agent_that_starts_every_change_as_a_task() {
     let role = super::SYSTEM;
     for want in [
-        "You are a full agent, like Claude Code",
-        "Do small, quick work yourself",
-        "Start larger or multi-step work as a task with start_task and say in a few words why",
+        "You are a full agent, like Claude Code, but read-only in the user's folders",
+        "Every change, however small (one line too)",
+        "is a task: start it with start_task",
+        "Never edit the user's checkout yourself",
         "Your own work spends your quota reserve, so keep it light",
         "your request waits for them in a box",
         "call find_project",
@@ -3034,11 +3035,7 @@ fn the_role_is_a_full_agent_that_delegates_large_work() {
     ] {
         assert!(role.contains(want), "the role lacks {want:?}");
     }
-    for gone in [
-        "never do the coding",
-        "only tasks change code",
-        "never touch",
-    ] {
+    for gone in ["Do small, quick work yourself", "make a small fix"] {
         assert!(!role.contains(gone), "the role still says {gone:?}");
     }
 }
