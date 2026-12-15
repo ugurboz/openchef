@@ -157,6 +157,57 @@ impl Catalog {
         out
     }
 
+    /// Whether the agent `agent` pins, else the agents of the CLI Chef's `model` runs
+    /// on, else any agent takes in all of `needs` (D-096); refused with the agents that
+    /// do, so Chef can choose again before a task exists.
+    pub(crate) fn check_needs(
+        &self,
+        needs: &[openchef_config::Capability],
+        agent: Option<&str>,
+        model: Option<&(String, String)>,
+    ) -> Result<(), String> {
+        if needs.is_empty() {
+            return Ok(());
+        }
+        let fits = |name: &String| {
+            self.capabilities
+                .get(name)
+                .is_some_and(|has| needs.iter().all(|n| has.contains(n)))
+        };
+        let among: Vec<String> = match (agent, model) {
+            (Some(a), _) => vec![a.to_owned()],
+            (None, Some((a, _))) if self.acp.contains_key(a) => vec![a.clone()],
+            (None, Some((a, _))) => self
+                .runtime_of(a)
+                .and_then(|r| self.agents.get(&r))
+                .cloned()
+                .unwrap_or_default(),
+            (None, None) => self.capabilities.keys().cloned().collect(),
+        };
+        if among.iter().any(fits) {
+            return Ok(());
+        }
+        let what: Vec<&str> = needs.iter().map(|n| n.as_str()).collect();
+        let what = what.join(", ");
+        let able: Vec<&str> = self
+            .capabilities
+            .keys()
+            .filter(|n| fits(n))
+            .map(String::as_str)
+            .collect();
+        Err(if able.is_empty() {
+            format!(
+                "start_task: no configured agent takes in {what}; split the work so each part fits an agent, or tell the user"
+            )
+        } else {
+            format!(
+                "start_task: {} cannot take in {what}; choose a model of, or pin, one of: {}",
+                among.join(", "),
+                able.join(", ")
+            )
+        })
+    }
+
     /// The CLI an agent runs on.
     pub(crate) fn runtime_of(&self, agent: &str) -> Option<Runtime> {
         if self.acp.contains_key(agent) {
@@ -389,6 +440,31 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("opus: image"), "{text}");
+    }
+
+    /// D-096: `start_task` is refused before a task exists when the pinned agent, or
+    /// every agent of the chosen model's CLI, lacks what the work needs; the refusal
+    /// names the agents that have it.
+    #[test]
+    fn start_task_needs_an_agent_that_takes_it_in() {
+        use openchef_config::Capability::{Audio, Video, Web};
+        let c = catalog(Arc::new(AtomicUsize::new(0)));
+        assert!(c.check_needs(&[], Some("opus"), None).is_ok());
+        let err = c.check_needs(&[Audio], Some("opus"), None).unwrap_err();
+        assert!(err.contains("opus cannot take in audio"), "{err}");
+        assert!(err.contains("gemini"), "{err}");
+        let claude = ("opus".to_owned(), "claude:claude-opus-5-5".to_owned());
+        assert!(c.check_needs(&[Audio], None, Some(&claude)).is_err());
+        assert!(c.check_needs(&[Audio], Some("gemini"), None).is_ok());
+        assert!(
+            c.check_needs(&[Audio], None, None).is_ok(),
+            "some agent has it"
+        );
+        let err = c.check_needs(&[Video, Web], None, None).unwrap_err();
+        assert!(
+            err.contains("no configured agent takes in video, web"),
+            "{err}"
+        );
     }
 
     fn catalog(calls: Arc<AtomicUsize>) -> Arc<Catalog> {

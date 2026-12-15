@@ -80,6 +80,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         verify: None,
         agent_pin: None,
         model_pin: None,
+        needs: Vec::new(),
         unattended: false,
         workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,
@@ -187,6 +188,11 @@ async fn create_and_read_task() {
     let (mut task, steps) = new_run_task();
     task.agent_pin = Some("opus".to_owned());
     task.conversation = Some(7);
+    // D-096: what the work needs survives the store.
+    task.needs = vec![
+        openchef_core::Capability::Audio,
+        openchef_core::Capability::LongContext,
+    ];
     let (created, _) = db.create_task(task, steps).await.unwrap();
     assert_ne!(created.created_at, OffsetDateTime::UNIX_EPOCH);
     assert_eq!(created.created_at, created.updated_at);

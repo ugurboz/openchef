@@ -261,6 +261,7 @@ impl Harness {
             verify: None,
             agent_pin: pin.map(str::to_owned),
             model_pin: None,
+            needs: Vec::new(),
             unattended: false,
             workspace: openchef_core::Workspace::Git,
             permissions: PermissionMode::AcceptEdits,

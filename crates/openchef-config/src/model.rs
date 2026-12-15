@@ -137,22 +137,7 @@ impl Runtime {
     }
 }
 
-openchef_core::string_enum! {
-    /// What an agent can take in beyond text and code (D-096): Chef gives work that
-    /// needs one only to an agent that has it.
-    pub enum Capability: "capability" {
-        /// Understands audio (speech, recordings) without a separate transcription.
-        Audio => "audio",
-        /// Understands images and screenshots.
-        Image => "image",
-        /// Understands video.
-        Video => "video",
-        /// Holds very long inputs (around a million tokens).
-        LongContext => "long_context",
-        /// Searches and reads the web itself.
-        Web => "web",
-    }
-}
+pub use openchef_core::Capability;
 
 /// How OpenChef starts an agent of the ACP registry (D-095).
 #[derive(Debug, Clone, PartialEq, Eq)]

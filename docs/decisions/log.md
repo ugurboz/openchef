@@ -2453,6 +2453,13 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   an ACP agent's capabilities come from its `initialize` (`promptCapabilities`); the
   v0.1.1 model comparison (a teammate's research) sets the defaults and the routing
   weights; the agents' track record (#334) refines them.
+- **Amended (2026-12-14, lead decision): `needs`.** `start_task` takes `needs` (a list
+  of capabilities); the task stores it (`tasks.needs`, migration 0020). Before the task
+  exists, Chef is refused when the agent it pins, or every agent of its model's CLI,
+  lacks one, with the agents that have it named; with no such agent at all, Chef is
+  told to split the work or tell the user. The router never gives the task's steps to
+  an agent without all of it, a pin included, and a reassignment to one is refused.
+  Reviewers and critics are not bound: they read the diff, not the input.
 
 ## D-097 — Chef chooses every task's model; the router only guards
 *2026-12-13 · maintainer decision (#500, #501)*
