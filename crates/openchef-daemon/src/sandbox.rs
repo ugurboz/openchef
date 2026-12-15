@@ -140,7 +140,7 @@ impl Sandboxes {
         if let Some(command) = self.acp.get(runtime) {
             policy.writable.extend(acp_state(command, &self.home));
             policy.readable.extend(program_folder(command, &self.home));
-            return self.confinement(&policy, env);
+            return self.confinement(&policy, with_env(env, acp_env()));
         }
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
@@ -200,6 +200,20 @@ fn acp_state(command: &Path, home: &Path) -> Vec<PathBuf> {
     .into_iter()
     .filter(|d| d.is_dir())
     .collect()
+}
+
+/// The variables a confined ACP agent gets. On Windows a daemon started from Git Bash
+/// hands its console's `MSYSTEM` and `TERM` on, and an agent that sees them (Qwen Code)
+/// runs its commands in Git Bash, which cannot start in an `AppContainer` (#539, as
+/// #505). Emptied, the agent uses `ComSpec`. Elsewhere nothing is needed.
+fn acp_env() -> Vec<(String, String)> {
+    if cfg!(windows) {
+        ["MSYSTEM", "TERM"]
+            .map(|k| (k.to_owned(), String::new()))
+            .to_vec()
+    } else {
+        Vec::new()
+    }
 }
 
 /// `program`'s folder, and when `program` is a link, as npm makes on Linux and macOS,
@@ -416,7 +430,7 @@ mod tests {
             home: dir.path().to_path_buf(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
-            acp: std::sync::Arc::default(),
+            acp: std::sync::Arc::new([("qwen-code".into(), dir.path().join("qwen"))].into()),
         };
         let t = test_task(&ws, openchef_core::PermissionMode::Manual);
         let (policy, env) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
@@ -437,6 +451,15 @@ mod tests {
             cfg!(windows),
             "Codex finds its home through CODEX_HOME on Windows"
         );
+        // #539: Git Bash's variables would make an ACP agent run its commands there.
+        let acp = s.session(&t, "qwen-code").unwrap_or_else(|e| panic!("{e}"));
+        for var in ["MSYSTEM", "TERM"] {
+            assert_eq!(
+                acp.env.contains(&(var.to_owned(), String::new())),
+                cfg!(windows),
+                "{var}"
+            );
+        }
         assert!(s.session(&t, "fake").is_err(), "unknown CLIs fail closed");
         let mut none = t.clone();
         none.worktree = None;

@@ -147,7 +147,13 @@ impl Detector {
         registry: &[crate::acp_registry::Agent],
     ) -> Vec<crate::acp_registry::Found> {
         let home = std::env::home_dir().unwrap_or_default();
-        let mut found = crate::acp_registry::discover(registry, |c| (self.look_path)(c).ok());
+        let mut found = crate::acp_registry::discover(registry, |c| match (self.look_path)(c) {
+            Ok(path) => Some(path),
+            // An npm shim may run a JavaScript agent with Node (#510); starting it says
+            // whether it can, or why not.
+            Err(ProgramProblem::ScriptShim { shim }) => Some(shim),
+            Err(ProgramProblem::NotFound) => None,
+        });
         for f in &mut found {
             f.agent
                 .args
