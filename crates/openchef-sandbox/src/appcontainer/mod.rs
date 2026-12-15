@@ -112,9 +112,10 @@ fn grants(policy: &Policy) -> Result<Vec<(PathBuf, Access)>, Error> {
     Ok(out)
 }
 
-/// The existing directories above the writable paths, below their volume roots, that no
-/// grant already covers, each once. PowerShell reads their attributes to set its
-/// location (D-087).
+/// The existing directories above the writable and readable paths, below their volume
+/// roots, that no grant already covers, each once. PowerShell reads their attributes to
+/// set its location (D-087); Node reads them to resolve a script's real path, so an npm
+/// agent under `%APPDATA%\npm` starts (#510).
 fn ancestors(policy: &Policy) -> Vec<PathBuf> {
     let granted = |a: &Path| {
         policy
@@ -124,7 +125,7 @@ fn ancestors(policy: &Policy) -> Vec<PathBuf> {
             .any(|g| a.starts_with(g))
     };
     let mut out: Vec<PathBuf> = Vec::new();
-    for w in &policy.writable {
+    for w in policy.writable.iter().chain(&policy.readable) {
         // `skip(1)`: the path itself; a path without a parent is the volume root.
         for a in w.ancestors().skip(1).filter(|a| a.parent().is_some()) {
             if !granted(a) && !out.iter().any(|o| o == a) && a.exists() {
@@ -683,16 +684,18 @@ mod tests {
         let p = Policy {
             home: home.clone(),
             writable: [writable, vec![home.join("missing").join("m")]].concat(),
-            readable: vec![home.join("tmp")],
+            readable: vec![home.join("tmp"), home.join("r").join("npm")],
             private: Vec::new(),
             protected: Vec::new(),
         };
+        std::fs::create_dir_all(home.join("r").join("npm")).unwrap_or_else(|e| panic!("{e}"));
         let mut want: Vec<PathBuf> = home
             .ancestors()
             .filter(|a| a.parent().is_some())
             .map(PathBuf::from)
             .collect();
         want.push(home.join("a"));
+        want.push(home.join("r"));
         assert_eq!(ancestors(&p), want);
     }
 

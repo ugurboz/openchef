@@ -1,0 +1,254 @@
+//! Turn bookkeeping and cancellation: starting a turn, adopting Codex's turn id,
+//! interrupting and ending it, and shutting the session down.
+
+use std::time::Instant;
+
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    Actor, CLOSE_TIMEOUT, ENDED_KEPT, Internal, Starting, TurnState, call, protocol_error,
+    start_error,
+};
+use crate::codex::protocol::{TokenBreakdown, TurnStartResponse};
+use crate::rawlog::Dir;
+use crate::{
+    Error, EventBody, Failure, FailureKind, TurnEvents, TurnInput, TurnSender, nearest_effort,
+};
+
+impl Actor {
+    pub(super) fn start_turn(
+        &mut self,
+        input: &TurnInput,
+        cancel: CancellationToken,
+        reply: oneshot::Sender<Result<TurnEvents, Error>>,
+    ) {
+        if self.closed {
+            drop(reply.send(Err(Error::SessionClosed)));
+            return;
+        }
+        if self.turn.is_some() {
+            drop(reply.send(Err(Error::TurnInProgress)));
+            return;
+        }
+        self.next_turn += 1;
+        let id = self.next_turn;
+        let (tx, rx) = TurnSender::new();
+        self.turn = Some(TurnState {
+            id,
+            codex_id: None,
+            tx,
+            started: Instant::now(),
+            want_schema: input.output_schema.is_some(),
+            final_text: String::new(),
+            usage_base: None,
+            usage_last: TokenBreakdown::default(),
+            denials: 0,
+            last_error: None,
+            stop: None,
+            early: Vec::new(),
+            done: CancellationToken::new(),
+        });
+        let mut params = json!({
+            "threadId": self.session.id,
+            "input": [{ "type": "text", "text": input.text }],
+        });
+        if let Some(effort) = nearest_effort(self.spec.effort, &self.efforts) {
+            params["effort"] = json!(effort.as_str());
+        }
+        if let Some(schema) = &input.output_schema {
+            params["outputSchema"] = schema.clone();
+        }
+        self.starting = Some(Starting {
+            turn: id,
+            rx,
+            cancel,
+            reply,
+        });
+        let (peer, internal) = (self.peer.clone(), self.internal_tx.clone());
+        // Not the turn's deadline: once the request is out Codex starts the turn, and
+        // only its id lets OpenChef interrupt it. A deadline that fires meanwhile is
+        // acted on in `started` (#206). The call still ends on CALL_TIMEOUT or close.
+        let no_deadline = CancellationToken::new();
+        drop(tokio::spawn(async move {
+            let result = call::<TurnStartResponse>(&peer, "turn/start", params, &no_deadline)
+                .await
+                .and_then(|r| {
+                    if r.turn.id.is_empty() {
+                        Err(protocol_error("turn/start returned no turn id"))
+                    } else {
+                        Ok(r.turn.id)
+                    }
+                });
+            drop(internal.send(Internal::Started { turn: id, result }));
+        }));
+    }
+
+    pub(super) fn started(&mut self, turn: u64, result: Result<String, Error>) {
+        let Some(starting) = self.starting.take_if(|s| s.turn == turn) else {
+            return;
+        };
+        match result {
+            Ok(codex_id) => {
+                self.adopt_turn_id(turn, &codex_id);
+                if let Some(t) = self.turn.as_ref().filter(|t| t.id == turn) {
+                    let (cancel, done, internal) = (
+                        starting.cancel.clone(),
+                        t.done.clone(),
+                        self.internal_tx.clone(),
+                    );
+                    let closed = self.peer.closed();
+                    // A deadline that fired during turn/start is already cancelled here,
+                    // so the started turn is interrupted by its id and ends as a timeout.
+                    drop(tokio::spawn(async move {
+                        tokio::select! {
+                            () = cancel.cancelled() => drop(internal.send(Internal::Cancelled { turn })),
+                            () = done.cancelled() => {}
+                            () = closed.cancelled() => {}
+                        }
+                    }));
+                }
+                drop(starting.reply.send(Ok(starting.rx)));
+            }
+            Err(e) => {
+                if let Some(mut t) = self.turn.take_if(|t| t.id == turn) {
+                    t.done.cancel();
+                    let _ended = t.tx.finish(EventBody::TurnFailed(Failure::new(
+                        FailureKind::Protocol,
+                        e.to_string(),
+                    )));
+                }
+                drop(starting.reply.send(Err(e)));
+            }
+        }
+    }
+
+    /// Records the turn id (first source wins: the turn/start response or turn/started)
+    /// and replays notifications held back while it was unknown.
+    pub(super) fn adopt_turn_id(&mut self, turn: u64, codex_id: &str) {
+        let Some(t) = self
+            .turn
+            .as_mut()
+            .filter(|t| t.id == turn && t.codex_id.is_none())
+        else {
+            return;
+        };
+        t.codex_id = Some(codex_id.to_owned());
+        let early = std::mem::take(&mut t.early);
+        for n in &early {
+            self.on_notification(n);
+        }
+    }
+
+    /// The caller's deadline: mark the turn, interrupt Codex, then end the turn once the
+    /// interrupt is answered (or failed), so the next turn does not overlap it.
+    pub(super) fn cancelled(&mut self, turn: u64) {
+        let Some(t) = self.turn.as_mut().filter(|t| t.id == turn) else {
+            return;
+        };
+        t.stop = Some(FailureKind::Timeout); // before interrupting: Codex may confirm at once
+        let params = json!({ "threadId": self.session.id, "turnId": t.codex_id.clone().unwrap_or_default() });
+        let (peer, internal, log) = (
+            self.peer.clone(),
+            self.internal_tx.clone(),
+            self.log.clone(),
+        );
+        drop(tokio::spawn(async move {
+            if let Err(e) =
+                call::<Value>(&peer, "turn/interrupt", params, &CancellationToken::new()).await
+            {
+                log.note(
+                    Dir::Note,
+                    &format!("codex: interrupt after the deadline failed: {e}"),
+                );
+            }
+            drop(internal.send(Internal::CancelSettled { turn }));
+        }));
+    }
+
+    pub(super) fn interrupt(&self, reply: oneshot::Sender<Result<(), Error>>) {
+        let Some(t) = &self.turn else {
+            drop(reply.send(Ok(())));
+            return;
+        };
+        let params = json!({ "threadId": self.session.id, "turnId": t.codex_id.clone().unwrap_or_default() });
+        let peer = self.peer.clone();
+        drop(tokio::spawn(async move {
+            let result = call::<Value>(&peer, "turn/interrupt", params, &CancellationToken::new())
+                .await
+                .map(drop);
+            drop(reply.send(result));
+        }));
+    }
+
+    /// Clears the turn before sending its terminal event, so a consumer that starts the
+    /// next turn as soon as the stream ends never sees `TurnInProgress`.
+    pub(crate) fn end_turn(&mut self, body: EventBody) {
+        // File-change paths serve the turn's approval requests only.
+        self.items.clear();
+        if let Some(mut t) = self.turn.take() {
+            t.done.cancel();
+            if let Some(id) = t.codex_id.take() {
+                if self.ended.len() == ENDED_KEPT {
+                    drop(self.ended.pop_front());
+                }
+                self.ended.push_back(id);
+            }
+            let _ended = t.tx.finish(body);
+        }
+    }
+
+    /// The app server is gone.
+    pub(super) fn gone(&mut self) {
+        self.closed = true;
+        let ended = self.turn.as_ref().map(|t| t.id);
+        if let Some(t) = &self.turn {
+            let mut message = "codex app-server exited during the turn".to_owned();
+            if let Some(e) = self.peer.stop_error() {
+                message = format!("{message}: {e}");
+            }
+            let mut f = Failure::new(FailureKind::Crashed, message);
+            f.usage = t.usage();
+            self.end_turn(EventBody::TurnFailed(f));
+        }
+        // The server can exit right after answering turn/start, before that answer
+        // reaches the actor. The turn was sent, so it ends as crashed, like any turn
+        // the server dies in; only a turn that never started is refused.
+        if let Some(s) = self.starting.take() {
+            let reply = if ended == Some(s.turn) {
+                Ok(s.rx)
+            } else {
+                Err(Error::SessionClosed)
+            };
+            drop(s.reply.send(reply));
+        }
+    }
+
+    pub(super) async fn shutdown(&mut self) -> Result<(), Error> {
+        self.closed = true;
+        if let Some(t) = &self.turn {
+            let mut f = Failure::new(FailureKind::Interrupted, "session closed");
+            f.usage = t.usage();
+            self.end_turn(EventBody::TurnFailed(f));
+        }
+        if let Some(s) = self.starting.take() {
+            drop(s.reply.send(Err(Error::SessionClosed)));
+        }
+        let mut result = Ok(());
+        if let Some(mut process) = self.process.take() {
+            match tokio::time::timeout(CLOSE_TIMEOUT, process.close()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => result = Err(e.into()),
+                Err(_) => result = Err(start_error("app-server did not stop")),
+            }
+        }
+        let closed = self.peer.closed();
+        // The reader ends with the process; a stuck pipe must not wedge close.
+        let _reader_done = tokio::time::timeout(CLOSE_TIMEOUT, closed.cancelled()).await;
+        if let Some(e) = self.log.error() {
+            result = result.and(Err(start_error(format!("raw log: {e}"))));
+        }
+        result
+    }
+}
