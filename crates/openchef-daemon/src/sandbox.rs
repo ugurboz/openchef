@@ -354,7 +354,7 @@ mod tests {
             link("goose", &home.join("goose-1/goose")),
             [bin.clone(), home.join("goose-1")]
         );
-        assert_eq!(link("loose", &home.join("loose")), [bin.clone()]);
+        assert_eq!(link("loose", &home.join("loose")), [bin]);
     }
     use crate::policy::tests::test_task;
 
