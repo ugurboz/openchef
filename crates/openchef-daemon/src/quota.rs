@@ -33,7 +33,7 @@ pub const DEFAULT_PROBE_INTERVAL: Duration = Duration::from_mins(5);
 /// How much history a restarted daemon replays: a weekly window.
 const HISTORY: Duration = Duration::from_hours(8 * 24);
 /// How many step costs per pool estimates look at.
-const COST_HISTORY: usize = 20;
+pub(crate) const COST_HISTORY: usize = 20;
 /// Commands waiting for the monitor.
 const COMMAND_BUFFER: usize = 1024;
 /// Records waiting to be stored.
@@ -1461,6 +1461,7 @@ mod tests {
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
+            retention: openchef_config::Retention::default(),
         };
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let names = |cfg: &Config| -> Vec<(String, String)> {

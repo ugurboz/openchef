@@ -2430,8 +2430,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   version (`agentInfo`), what its prompts take in (`promptCapabilities`), whether it is
   signed in (`session/new` works) and its models (the `model` config option). An agent
   that does not answer as ACP is shown with why.
-- **Next:** a cache re-probed when `--version` changes, refreshing the registry copy
-  online, and `init` taking the probe's capabilities into the agent's card (D-096).
+- **Next:** refreshing the registry copy online (v0.1.1, with the model cards' refresh).
+  Done: `init` takes the handshake's `promptCapabilities` (audio, image) into the
+  agent's card (D-096). Dropped: a cache re-probed when `--version` changes; Chef's
+  catalog already asks each agent at most once an hour, and `doctor` should look live.
 
 ## D-096 — Agents make up for each other: capability cards Chef routes by
 *2026-12-13 · maintainer request*
@@ -2504,3 +2506,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   from the v0.1.1 comparison (#499), not from memory.
 - **Next (v0.1.1):** a weekly job regenerates the file and opens a pull request, and
   the daemon refreshes its copy at most once a day, the same way as the ACP registry.
+
+## D-099 — Retention: finished tasks lose their heavy parts after 30 days
+*2026-12-14 · maintainer decision (#252)*
+
+- **Context:** nothing OpenChef made was ever removed: worktrees, shadows, event logs,
+  Chef's log and several tables only grew. The architecture promised a 30-day pruning.
+- **Options:** (a) prune the heavy parts and keep the task and step rows; (b) remove
+  the tasks as well; (c) prune only on `openchef gc`.
+- **Decision:** (a), daily in the daemon and by hand with `openchef gc [--dry-run]`.
+  `[retention] days` (30; 0 = never). Never removed: anything of a task that is not
+  done, failed or cancelled, and a worktree whose branch is not merged and changes
+  files. Time-based rows stay at least 31 days (the monthly API budget reads them);
+  each pool keeps its newest step costs for admission estimates. Chef's log is one
+  file per day its session starts, so old ones can go.
+- **Consequences:** history and `openchef report` keep working on an old task, with
+  fewer details (no event log). Uncommitted changes left in the worktree of a task that
+  was cancelled are not checked: a branch with no file change counts as merged.

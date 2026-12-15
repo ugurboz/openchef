@@ -40,6 +40,29 @@ struct RawConfig {
     chef: RawChef,
     #[serde(default, skip_serializing_if = "RawSandbox::is_empty")]
     sandbox: RawSandbox,
+    #[serde(default, skip_serializing_if = "RawRetention::is_empty")]
+    retention: RawRetention,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawRetention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    days: Option<u32>,
+}
+
+impl RawRetention {
+    const fn is_empty(&self) -> bool {
+        self.days.is_none()
+    }
+}
+
+impl From<crate::model::Retention> for RawRetention {
+    /// The default is not written.
+    fn from(r: crate::model::Retention) -> Self {
+        Self {
+            days: (r != crate::model::Retention::default()).then_some(r.days),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -395,6 +418,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("unattended", UNATTENDED),
     ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
     ("sandbox", Schema::Keys(&[("default", Schema::Leaf)])),
+    ("retention", Schema::Keys(&[("days", Schema::Leaf)])),
     (
         "chef",
         Schema::Keys(&[
@@ -531,6 +555,12 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
     let sandbox = crate::model::Sandbox {
         default: raw.sandbox.default.unwrap_or(false),
     };
+    let retention = raw
+        .retention
+        .days
+        .map_or_else(crate::model::Retention::default, |days| {
+            crate::model::Retention { days }
+        });
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -544,6 +574,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             workspace,
             chef,
             sandbox,
+            retention,
         })
     } else {
         Err(p.0)
@@ -1230,6 +1261,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         sandbox: RawSandbox {
             default: config.sandbox.default.then_some(true),
         },
+        retention: RawRetention::from(config.retention),
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
             glyphs: (config.tui.glyphs != GlyphChoice::default())

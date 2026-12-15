@@ -810,13 +810,19 @@ preferred over the undocumented ChatGPT endpoint.
 - **Logs:** each task's normalized events go to
   `~/.openchef/sessions/<task-id>/events.jsonl`, and each agent session's raw CLI lines
   to `~/.openchef/sessions/<task-id>/<attempt-id>-<n>/raw.jsonl` (`n` counts the
-  sessions of one attempt). Chef's raw lines go to `~/.openchef/chef/raw.jsonl`. Logs
+  sessions of one attempt). Chef's raw lines go to `~/.openchef/chef/raw-<date>.jsonl`, one file per day a Chef
+  session starts. Logs
   are for display, diagnosis and test fixtures; the store is the source of truth.
 - **Write-ahead rule:** every state transition is committed before the side effect it
   authorizes (spawn, send, commit, merge). Side effects are idempotent or detectable on
   replay (e.g. a commit carries the step trailer, so a duplicate is detected).
-- **Retention:** (planned, after v0.1, #252) event logs of terminal tasks are pruned
-  after 30 days (configurable). Nothing is pruned yet.
+- **Retention (D-099, #252):** a done, failed or cancelled task older than
+  `[retention] days` (30; 0 keeps everything) loses its worktrees and branches, its
+  shadow, its event logs, its turns and Chef's actions on it; chat messages, step costs
+  (each pool keeps its newest 20), spend and Chef's moves older than the window (at
+  least 31 days) and Chef's older logs go too. The task and step rows stay. A worktree
+  whose work is not merged and changes files is kept. The daemon prunes once a day;
+  `openchef gc` does it by hand (`--dry-run` shows it).
 
 ---
 
