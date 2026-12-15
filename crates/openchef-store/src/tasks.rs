@@ -57,7 +57,7 @@ pub struct StepChange {
     pub count_retry: bool,
 }
 
-const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
+pub(crate) const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
      permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
@@ -567,7 +567,8 @@ impl Store {
     }
 
     /// Moves a step from `from` to `to` and returns it. The task must be active: steps
-    /// only change while the engine drives the task.
+    /// only change while the engine drives the task. A failed step the user retries
+    /// (`failed → pending`) starts with a fresh retry budget (#253).
     pub async fn transition_step(
         &self,
         id: &TaskId,
@@ -604,9 +605,19 @@ impl Store {
             require_active(tx, id.as_str())?;
             let ok = exec_one(
                 tx,
-                "UPDATE steps SET status = ?1, retries = retries + ?2, verified_commit = COALESCE(?3, verified_commit), \
+                "UPDATE steps SET status = ?1, \
+                 retries = CASE WHEN ?7 = 'failed' THEN 0 ELSE retries + ?2 END, \
+                 verified_commit = COALESCE(?3, verified_commit), \
                  updated_at = ?4 WHERE task_id = ?5 AND idx = ?6 AND status = ?7",
-                params![to.as_str(), retry, commit, now, id.as_str(), index, from.as_str()],
+                params![
+                    to.as_str(),
+                    retry,
+                    commit,
+                    now,
+                    id.as_str(),
+                    index,
+                    from.as_str()
+                ],
             )?;
             if !ok {
                 return Err(cas_failed(

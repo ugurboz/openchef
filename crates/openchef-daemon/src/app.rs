@@ -142,11 +142,7 @@ async fn services(
         hands,
     ));
     methods.extend(crate::away::away_methods(away));
-    methods.extend(crate::sandbox::check_methods(|| {
-        openchef_sandbox::check()
-            .map(|s| format!("{}: {}", s.mechanism, s.detail))
-            .map_err(|e| e.to_string())
-    }));
+    methods.extend(crate::sandbox::system_check_methods());
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {
@@ -156,6 +152,7 @@ async fn services(
     };
     methods.extend(crate::chat::chat_methods(chat, on_said));
     methods.extend(crate::projects::project_methods(finder));
+    methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
     methods.extend(crate::settings::settings_methods(
         router,
         chef.clone(),
@@ -341,16 +338,6 @@ fn start_chef(
     )
 }
 
-/// Checks a pipeline's verification commands with the task's policy and the risk
-/// classes (#206).
-fn verify_check(
-    policies: &Policies,
-    classes: &openchef_permissions::Classes,
-) -> openchef_engine::CheckVerify {
-    let (policies, classes) = (policies.clone(), classes.clone());
-    Arc::new(move |t: &Task, command: &str| policies.check_verify(t, &classes, command))
-}
-
 /// The unattended risk classes, checked once at start: a bad rule must not surface
 /// only when a task is away. The daemon log warns while the user has taken full
 /// responsibility (D-055).
@@ -423,7 +410,6 @@ fn build(
         ),
         (&cell, &chat_cell),
     );
-    let check_verify = verify_check(&policies, &classes);
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
         exe: exe.clone(),
@@ -432,7 +418,7 @@ fn build(
         pools: cfg.pools.clone(),
         policies: policies.clone(),
         queue: queue.clone(),
-        classes,
+        classes: classes.clone(),
         tokens,
         chef_ready: chef.ready(),
         away: Arc::clone(&away),
@@ -450,7 +436,13 @@ fn build(
     engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
-    engine.check_verify = Some(check_verify);
+    engine.check_verify = Some(crate::verify::check(
+        &policies,
+        &classes,
+        Arc::new(queue.clone()),
+        chef.ready(),
+        Arc::clone(&away),
+    ));
     engine.pool_exhausted = Some({
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
@@ -778,6 +770,7 @@ mod tests {
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
+            retention: openchef_config::Retention::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

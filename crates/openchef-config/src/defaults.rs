@@ -156,6 +156,7 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         workspace: crate::model::Workspace::default(),
         chef: crate::model::Chef::default(),
         sandbox: crate::model::Sandbox::default(),
+        retention: crate::model::Retention::default(),
     }
 }
 
@@ -230,6 +231,37 @@ mod acp_tests {
             },
             path: format!("/bin/{command}").into(),
         }
+    }
+
+    /// D-095/D-096: an ACP agent's card follows what its handshake says its prompts take
+    /// in (audio, image) and keeps the rest of its default; a card that matches the
+    /// default stays unset.
+    #[test]
+    fn acp_handshake_sets_audio_and_image() {
+        use crate::Capability::{Audio, Image, LongContext, Video};
+        let mut cfg = default_config(&[], &BTreeMap::new());
+        with_acp_agents(
+            &mut cfg,
+            &[
+                found("qwen-code", "qwen", &["--acp"]),
+                found("gemini", "gemini", &["--experimental-acp"]),
+                found("goose", "goose", &["acp"]),
+            ],
+        );
+        let agent = |cfg: &mut Config, id: &str| cfg.agents.get_mut(id).unwrap().clone();
+        let mut qwen = agent(&mut cfg, "qwen-code");
+        qwen.with_prompt_capabilities(false, true);
+        assert_eq!(qwen.capabilities, None, "matches the default");
+        qwen.with_prompt_capabilities(true, true);
+        assert_eq!(qwen.capabilities(), [Audio, Image]);
+        let mut gemini = agent(&mut cfg, "gemini");
+        gemini.with_prompt_capabilities(false, true);
+        assert_eq!(gemini.capabilities(), [Video, LongContext, Image]);
+        let mut goose = agent(&mut cfg, "goose");
+        goose.with_prompt_capabilities(false, false);
+        assert_eq!(goose.capabilities, None);
+        goose.with_prompt_capabilities(false, true);
+        assert_eq!(goose.capabilities(), [Image]);
     }
 
     /// D-095: a found ACP agent gets its own pool and comes last in every phase; the

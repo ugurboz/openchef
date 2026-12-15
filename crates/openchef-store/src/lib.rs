@@ -18,6 +18,7 @@ mod findings;
 mod migrate;
 mod quota;
 mod resume;
+mod retention;
 mod sql;
 mod tasks;
 
@@ -32,4 +33,5 @@ pub use findings::FindingRow;
 pub use migrate::Migration;
 pub use quota::{ObservationRow, Spend};
 pub use resume::{Resume, ResumeEnd};
+pub use retention::Pruned;
 pub use tasks::{FolderRow, StepChange, TaskChange, TaskFilter};

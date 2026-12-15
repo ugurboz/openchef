@@ -35,7 +35,7 @@ pub use event::{
     Event, EventBody, Failure, FailureKind, QuotaSignal, QuotaWindow, ToolCall, ToolResult,
     TurnResult, Usage,
 };
-pub use program::{ProgramProblem, resolve_program};
+pub use program::{Launch, ProgramProblem, resolve_launch, resolve_program};
 pub use spec::{
     INVARIANT_DENY_RULES, McpServer, OnSpawn, Runtime, Session, SessionRef, SessionSpec,
     TurnEvents, TurnInput, nearest_effort, parse_mode,

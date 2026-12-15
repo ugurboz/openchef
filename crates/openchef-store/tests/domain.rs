@@ -563,6 +563,44 @@ async fn set_workspace() {
     );
 }
 
+/// #253: retries spent are stored; a failed step the user retries starts with a fresh
+/// budget.
+#[tokio::test]
+async fn retried_failed_step_gets_a_fresh_budget() {
+    let db = open_domain().await;
+    let task = create_run(&db).await;
+    let id = &task.id;
+    let retry = StepChange {
+        verified_commit: None,
+        count_retry: true,
+    };
+    let _running = db
+        .transition_step(
+            id,
+            1,
+            StepStatus::Pending,
+            StepStatus::Running,
+            StepChange::default(),
+        )
+        .await
+        .unwrap();
+    let mut s = db
+        .transition_step(id, 1, StepStatus::Running, StepStatus::Running, retry)
+        .await
+        .unwrap();
+    assert_eq!(s.retries, 1);
+    for (from, to) in [
+        (StepStatus::Running, StepStatus::Failed),
+        (StepStatus::Failed, StepStatus::Pending),
+    ] {
+        s = db
+            .transition_step(id, 1, from, to, StepChange::default())
+            .await
+            .unwrap();
+    }
+    assert_eq!(s.retries, 0);
+}
+
 #[tokio::test]
 async fn transition_step() {
     let db = open_domain().await;
@@ -1521,4 +1559,90 @@ async fn decide_approval_race() {
         }
     }
     assert_eq!(wins, 1, "{wins} decisions won");
+}
+
+/// #252: a finished task's turns and Chef's actions are pruned, a running task's are
+/// not; time-based rows go only before the window; a dry run only counts.
+#[tokio::test]
+async fn prune_finished_tasks_and_old_rows() {
+    let db = open_domain().await;
+    let (done, a) = start_attempt(&db).await;
+    let s = open_session(&db, &a).await;
+    let _ = db.begin_turn(s.id, TurnKind::Prompt, "go").await.unwrap();
+    let _ = db
+        .transition_task(
+            &done.id,
+            TaskStatus::Running,
+            TaskStatus::Cancelled,
+            reason("user"),
+        )
+        .await
+        .unwrap();
+    let row = |message: &str| openchef_store::ChefActionRow {
+        at: datetime!(2026-11-25 10:00:00 UTC),
+        agent: "chef".into(),
+        tool: "cancel".into(),
+        message: message.into(),
+    };
+    db.record_chef_action(&done.id, row("old")).await.unwrap();
+    let (live, b) = start_attempt(&db).await;
+    let t = db
+        .record_session(session(b.id, &b.runtime, 4243))
+        .await
+        .unwrap();
+    db.open_session(t.id, "n2").await.unwrap();
+    let _ = db.begin_turn(t.id, TurnKind::Prompt, "go").await.unwrap();
+    db.record_chef_action(&live.id, row("live")).await.unwrap();
+    db.record_spend("api", 1.0, datetime!(2026-10-01 00:00:00 UTC))
+        .await
+        .unwrap();
+    db.record_spend("api", 1.0, datetime!(2026-12-20 00:00:00 UTC))
+        .await
+        .unwrap();
+
+    let old = db
+        .finished_before(datetime!(2026-12-30 00:00:00 UTC))
+        .await
+        .unwrap();
+    assert_eq!(
+        old.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+        std::slice::from_ref(&done.id)
+    );
+    assert_eq!(
+        db.finished_before(datetime!(2026-11-01 00:00:00 UTC))
+            .await
+            .unwrap(),
+        []
+    );
+    let window = datetime!(2026-12-01 00:00:00 UTC);
+    let counted = db
+        .prune(vec![done.id.clone()], window, 20, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        (counted.turns, counted.chef_actions, counted.spend),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        db.turns(s.id).await.unwrap().len(),
+        1,
+        "a dry run removes nothing"
+    );
+    let pruned = db
+        .prune(vec![done.id.clone()], window, 20, false)
+        .await
+        .unwrap();
+    assert_eq!(pruned, counted);
+    assert_eq!(db.turns(s.id).await.unwrap(), []);
+    assert_eq!(db.chef_actions(&done.id).await.unwrap(), []);
+    assert_eq!(
+        db.turns(t.id).await.unwrap().len(),
+        1,
+        "the live task keeps its turns"
+    );
+    assert_eq!(db.chef_actions(&live.id).await.unwrap().len(), 1);
+    assert_eq!(
+        db.task(&done.id).await.unwrap().status,
+        TaskStatus::Cancelled
+    );
 }
