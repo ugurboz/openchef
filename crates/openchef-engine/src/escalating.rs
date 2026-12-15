@@ -125,6 +125,8 @@ impl Run<'_> {
         ev.step = Some(index);
         ev.attempt = Some(a.id);
         ev.agent = Some(agent.name.clone());
+        // The label names what runs, not the agent's configured model (#528).
+        ev.message = Some(agent.runs());
         ev.message = Some("escalation".into());
         self.publish(ev);
         let failed =

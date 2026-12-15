@@ -2523,3 +2523,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** history and `openchef report` keep working on an old task, with
   fewer details (no event log). Uncommitted changes left in the worktree of a task that
   was cancelled are not checked: a branch with no file change counts as merged.
+
+## D-100 — Chef only reads the user's folders; every change is a task
+*2026-12-14 · maintainer decision · amends D-089*
+
+- **Context:** #527: asked for "a small task, no plan", Chef edited `src/cart.py` in
+  the user's own checkout and ran the tests there, which rewrote three tracked `.pyc`
+  files. The work had no worktree, no step record, no OpenChef verification, no
+  `openchef undo` and no row in the task list. D-089 allowed exactly this ("Chef's
+  edits land directly in the project").
+- **Options:** (a) keep D-089 and only clarify the role; (b) Chef edits itself only
+  when the user says so in the message; (c) Chef only reads the user's folders and
+  every change is a task.
+- **Challenge:** (a) leaves "only checked work lands" true for tasks only, and the
+  user cannot undo Chef's own edits. (b) needs Chef to judge the user's wording, and
+  an injected text could claim it.
+- **Decision:** (c). Chef's own requests are evaluated in plan mode, whatever mode the
+  user chose: reads and read-only commands run; an edit, or any command that writes
+  (tests and builds too), is refused with a hint to start a task. Deny rules, private
+  files and what the rules would ask about (a read outside the project) work as in
+  D-089. The role says every change, a one-line fix too, is a task.
+- **Consequences:** a one-line fix costs a single-step task; in return every change has
+  a worktree, OpenChef's checks, a record and `openchef undo`. Chef's tools never write
+  the user's checkout.
