@@ -296,7 +296,7 @@ impl<'w> Renderer<'w> {
             "running" => Ok(()),
             "done" => self.line("✔ done"),
             "awaiting_approval" if !msg.is_empty() => self.line(&format!("⏸ {msg}")),
-            "waiting_quota" => self.line(&format!("⏸ waiting for quota: {msg}")),
+            "waiting_quota" => self.line(&format!("⏸ {}: {msg}", openchef_api::wait_label(msg))),
             "needs_attention" => self.line(&format!("! needs attention: {msg}")),
             "failed" => self.line(&format!("✖ failed: {msg}")),
             "cancelled" => self.line("✖ cancelled"),
@@ -454,6 +454,21 @@ mod tests {
             render(&events, true),
             "✔ done\n",
             "quiet shows only the outcome"
+        );
+    }
+
+    /// #503: a full pool waits for a free session, not for a quota reset.
+    #[test]
+    fn a_full_pool_waits_for_a_free_session() {
+        let mut full = ev(EventKind::TaskStatus);
+        full.status = Some("waiting_quota".into());
+        full.message = Some("claude is full (1/1 sessions)".into());
+        let mut quota = ev(EventKind::TaskStatus);
+        quota.status = Some("waiting_quota".into());
+        quota.message = Some("claude: 5h limit".into());
+        assert_eq!(
+            render(&[full, quota], true),
+            "⏸ waiting for a free session: claude is full (1/1 sessions)\n⏸ waiting for quota: claude: 5h limit\n"
         );
     }
 

@@ -80,9 +80,15 @@ pub async fn probe(
     wait: Duration,
 ) -> Result<Probe, Error> {
     let name = generic::NAME;
+    let launch = crate::program::start_launch(name, binary)?;
     let spec = Spec {
-        program: crate::program::start_program(name, binary)?,
-        args: args.iter().map(Into::into).collect(),
+        program: launch.program,
+        args: launch
+            .script
+            .into_iter()
+            .map(Into::into)
+            .chain(args.iter().map(Into::into))
+            .collect(),
         dir: Some(dir.to_path_buf()),
         env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
         stderr: Stderr::Discard,

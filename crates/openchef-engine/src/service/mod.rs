@@ -10,6 +10,8 @@ pub use chat::MAX_NAME;
 mod create;
 mod events;
 mod finish;
+mod gc;
+pub use gc::{GcOptions, GcReport};
 mod inner;
 mod plans;
 mod report;
@@ -421,6 +423,12 @@ impl Service {
             }
         }
         Ok(killed)
+    }
+
+    /// Cancelled when the service stops: background work tied to it ends then.
+    #[must_use]
+    pub fn stopping(&self) -> CancellationToken {
+        self.inner.life.clone()
     }
 
     /// Ends every engine run, leaving tasks for recovery on the next start (§5.4), and

@@ -256,6 +256,22 @@ pub struct Config {
     pub chef: Chef,
     /// Normal or sandbox mode for new tasks (`[sandbox]`, D-067).
     pub sandbox: Sandbox,
+    /// How long a finished task's heavy parts are kept (`[retention]`, #252).
+    pub retention: Retention,
+}
+
+/// `[retention]` (#252): what OpenChef keeps of a finished task, and for how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention {
+    /// A done, failed or cancelled task loses its worktrees, logs and table rows this
+    /// many days after it finished; 0 keeps everything.
+    pub days: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self { days: 30 }
+    }
 }
 
 /// `[sandbox]` (D-067): whether new tasks run in OpenChef's OS sandbox.
@@ -443,6 +459,28 @@ impl Agent {
                 Some("qwen-code" | "kimi" | "kimi-code" | "github-copilot-cli") => vec![Image],
                 Some(_) | None => Vec::new(),
             },
+        }
+    }
+
+    /// Takes in what an ACP agent's handshake says its prompts take (D-095): audio and
+    /// image follow `promptCapabilities`; what the handshake cannot tell (video, long
+    /// context, web) keeps the default. Stays unset while it matches the default.
+    pub fn with_prompt_capabilities(&mut self, audio: bool, image: bool) {
+        let default = self.capabilities();
+        let mut told: Vec<Capability> = default
+            .iter()
+            .copied()
+            .filter(|c| !matches!(c, Capability::Audio | Capability::Image))
+            .collect();
+        if audio {
+            told.push(Capability::Audio);
+        }
+        if image {
+            told.push(Capability::Image);
+        }
+        let same = told.len() == default.len() && told.iter().all(|c| default.contains(c));
+        if !same {
+            self.capabilities = Some(told);
         }
     }
 

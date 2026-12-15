@@ -961,3 +961,38 @@ async fn a_squashed_task_merges_with_a_named_merge_commit() {
     assert_eq!(subject, "Merge OpenChef task k3m9x2q7ab: add a");
     assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
 }
+
+/// #520: a tracked file under a folder the repository ignored later (`__pycache__/`
+/// committed by mistake, then added to `.gitignore`) is still committed when the step
+/// changes it; git refuses such a pathspec unless the add is forced.
+#[tokio::test]
+async fn step_commit_takes_a_tracked_file_under_an_ignored_folder() {
+    let mut f = new_repo().await;
+    let (wt, _) = new_worktree(&mut f).await;
+    write(&wt.path.join("__pycache__").join("x.pyc"), "v1");
+    must(&f.git, &wt.path, &["add", "__pycache__/x.pyc"]).await;
+    must(&f.git, &wt.path, &["commit", "-qm", "pyc by mistake"]).await;
+    write(&wt.path.join(".gitignore"), "__pycache__/\n");
+    must(&f.git, &wt.path, &["add", ".gitignore"]).await;
+    must(&f.git, &wt.path, &["commit", "-qm", "ignore"]).await;
+    let base = must(&f.git, &wt.path, &["rev-parse", "HEAD"]).await;
+    write(&wt.path.join("__pycache__").join("x.pyc"), "v2");
+    write(&wt.path.join("__pycache__").join("new.pyc"), "v1");
+    write(&wt.path.join("a.py"), "x = 1\n");
+    let sha = wt
+        .commit_step(base.trim(), &step(1, "gpt", "chatgpt"))
+        .await
+        .unwrap();
+    let mut files: Vec<String> = must(
+        &f.git,
+        &wt.path,
+        &["show", "--name-only", "--format=", &sha],
+    )
+    .await
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect();
+    files.sort();
+    // The ignored new file stays out; the forced add only lets tracked files through.
+    assert_eq!(files, ["__pycache__/x.pyc", "a.py"]);
+}
