@@ -21,9 +21,9 @@ conversation. Tell Chef what you want:
 add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused
 ```
 
-Chef decides how to run it. A quick look, an explanation or a small fix in a file or two
-it does itself, like Claude Code: its own edits land directly, with no task's checks,
-and what its rules would ask about comes to you in a box first. A change like this one
+Chef decides how to run it. A quick look or an explanation it does itself, like Claude
+Code, but it only reads your folder: every change, a one-line fix too, is a task, so it
+gets its own worktree, OpenChef's checks and `openchef undo`. A change like this one
 becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
 first, gets a plan (step 2). Chef says what it started and why:
 
