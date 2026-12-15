@@ -157,14 +157,16 @@ impl Sandboxes {
         self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))
     }
 
-    /// The folder of the program a session of `runtime` starts, read-only (#488): a CLI
+    /// The folders of the program a session of `runtime` starts, read-only (#488): a CLI
     /// that runs its own executable again from inside the sandbox (OpenCode 2.x) works
     /// wherever it is installed. Never the home folder itself; a folder holding
     /// OpenChef's own files fails the session's grant check (closed).
-    fn program_dir(&self, runtime: &str) -> Option<PathBuf> {
-        let binary = runtime.parse::<openchef_config::Runtime>().ok()?.binary();
-        let program = openchef_runtime::resolve_program(Path::new(binary)).ok()?;
-        program_folder(&program, &self.home)
+    fn program_dir(&self, runtime: &str) -> Vec<PathBuf> {
+        let Ok(runtime) = runtime.parse::<openchef_config::Runtime>() else {
+            return Vec::new();
+        };
+        openchef_runtime::resolve_program(Path::new(runtime.binary()))
+            .map_or_default(|program| program_folder(&program, &self.home))
     }
 
     /// The confinement of `t`'s verification commands.
@@ -200,12 +202,36 @@ fn acp_state(command: &Path, home: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
-/// `program`'s folder, unless that is `home` itself or `/`.
-fn program_folder(program: &Path, home: &Path) -> Option<PathBuf> {
+/// `program`'s folder, and when `program` is a link, as npm makes on Linux and macOS,
+/// the folder of the file behind it (#541). Never `home` or a folder above it.
+fn program_folder(program: &Path, home: &Path) -> Vec<PathBuf> {
+    let behind = std::fs::read_link(program)
+        .and_then(|_| std::fs::canonicalize(program))
+        .ok();
+    let real_home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     program
         .parent()
-        .filter(|d| *d != home && d.parent().is_some())
+        .into_iter()
+        .chain(behind.as_deref().and_then(package_folder))
+        .filter(|d| !home.starts_with(d) && !real_home.starts_with(d))
         .map(Path::to_path_buf)
+        .collect()
+}
+
+/// The npm package `file` belongs to (`node_modules/<name>` or
+/// `node_modules/@<scope>/<name>`), since its script loads the rest of the package; the
+/// file's own folder outside npm.
+fn package_folder(file: &Path) -> Option<&Path> {
+    let is_modules = |d: &Path| d.file_name().is_some_and(|n| n == "node_modules");
+    let is_scope = |d: &Path| {
+        d.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('@'))
+            && d.parent().is_some_and(is_modules)
+    };
+    file.ancestors()
+        .skip(1)
+        .find(|d| d.parent().is_some_and(|p| is_modules(p) || is_scope(p)))
+        .or_else(|| file.parent())
 }
 
 /// `env` with `extra` replacing variables of the same name.
@@ -289,13 +315,46 @@ mod tests {
         let home = std::path::Path::new("/home/u");
         assert_eq!(
             program_folder(&home.join("oc251").join("opencode"), home),
-            Some(home.join("oc251"))
+            [home.join("oc251")]
         );
-        assert_eq!(program_folder(&home.join("opencode"), home), None);
+        let none: [std::path::PathBuf; 0] = [];
+        assert_eq!(program_folder(&home.join("opencode"), home), none);
         assert_eq!(
             program_folder(std::path::Path::new("/opencode"), home),
-            None
+            none
         );
+    }
+
+    /// #541: npm links a command to a script of its package, and the session reads that
+    /// package too; a link to a file in the home folder opens nothing more.
+    #[cfg(unix)]
+    #[test]
+    fn the_package_behind_a_link_is_readable() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = std::fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        let bin = home.join("node/bin");
+        let modules = home.join("node/lib/node_modules");
+        let link = |name: &str, file: &std::path::Path| {
+            for d in [Some(bin.as_path()), file.parent()].into_iter().flatten() {
+                std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+            }
+            std::fs::write(file, "").unwrap_or_else(|e| panic!("{e}"));
+            std::os::unix::fs::symlink(file, bin.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            program_folder(&bin.join(name), &home)
+        };
+        assert_eq!(
+            link("qwen", &modules.join("@qwen-code/qwen-code/cli-entry.js")),
+            [bin.clone(), modules.join("@qwen-code/qwen-code")]
+        );
+        assert_eq!(
+            link("cline", &modules.join("cline/dist/cli.js")),
+            [bin.clone(), modules.join("cline")]
+        );
+        assert_eq!(
+            link("goose", &home.join("goose-1/goose")),
+            [bin.clone(), home.join("goose-1")]
+        );
+        assert_eq!(link("loose", &home.join("loose")), [bin.clone()]);
     }
     use crate::policy::tests::test_task;
 
