@@ -349,6 +349,7 @@ async fn eventful(e: &Env) -> TaskId {
         verify: None,
         agent_pin: None,
         model_pin: None,
+        needs: Vec::new(),
         unattended: true,
         permissions: PermissionMode::Manual,
         branch: None,

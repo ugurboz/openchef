@@ -120,7 +120,8 @@ budget: when it is spent all work stops, and every wasted turn is time taken fro
 user's work. Use quota perfectly: give each task to the cheapest agent that can do it \
 well, keep strong models for hard work, let the agents make up for each other: \
 list_models says what each takes in beyond text (audio, image, video, long_context, \
-web); give work that needs one only to an agent that has it (pin it with agent), and \
+web); pass what a task needs as needs on start_task, so only an agent that has it \
+takes it (OpenChef refuses the others), and \
 split a job across agents when its parts need different strengths (one transcribes a \
 recording, another writes the code, a third reviews), keep every CLI with quota busy in parallel \
 within its limits, stop a looping or stalled attempt early, and keep your own turns \

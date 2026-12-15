@@ -60,6 +60,8 @@ pub(super) struct Args {
     /// `start_task`: the command that proves the work (#400); a run checks its step
     /// with it, a pipeline hands it to its planner and runs it at the end.
     pub(super) verify: Option<String>,
+    /// `start_task`: what the work needs its agent to take in beyond text (D-096).
+    pub(super) needs: Option<Vec<String>>,
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
@@ -131,6 +133,38 @@ impl Hands {
             .ok_or("no model list here: leave model out")?;
         let agent = user_agent.or(a.agent.as_deref().filter(|n| !n.is_empty()));
         catalog.choose(model, agent).await.map(Some)
+    }
+
+    /// `start_task`: the user's choices, Chef's model and what the work needs, checked
+    /// before the task exists (D-097, D-096).
+    async fn start(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
+        let chosen = self
+            .chat
+            .as_ref()
+            .zip(a.conversation)
+            .map_or_default(|(c, id)| c.choices(id));
+        let sandbox = self.sandbox_mode().await;
+        let model = self.chef_model(a, chosen.agent.as_deref()).await?;
+        // D-097: Chef chooses every task's model (or agent), not the router.
+        let picked = model.is_some()
+            || chosen.agent.is_some()
+            || a.agent.as_deref().is_some_and(|n| !n.is_empty());
+        if self.catalog.is_some() && !picked {
+            return Err(
+                "start_task: choose the model for this work (see list_models), or an agent"
+                    .to_owned(),
+            );
+        }
+        let needs = needs_of(a)?;
+        if let Some(catalog) = &self.catalog {
+            let agent = chosen
+                .agent
+                .as_deref()
+                .or(a.agent.as_deref().filter(|n| !n.is_empty()));
+            catalog.check_needs(&needs, agent, model.as_ref())?;
+        }
+        let pick = Pick { model, needs };
+        start_task(s, me, a, sandbox, &self.agents, &chosen, pick).await
     }
 
     /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
@@ -257,26 +291,7 @@ impl Hands {
             "set_project" => self.set_project(&a).await,
             "set_away" => self.set_away(&s, &a).await,
             "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
-            "start_task" => {
-                let chosen = self
-                    .chat
-                    .as_ref()
-                    .zip(a.conversation)
-                    .map_or_default(|(c, id)| c.choices(id));
-                let sandbox = self.sandbox_mode().await;
-                let model = self.chef_model(&a, chosen.agent.as_deref()).await?;
-                // D-097: Chef chooses every task's model (or agent), not the router.
-                let picked = model.is_some()
-                    || chosen.agent.is_some()
-                    || a.agent.as_deref().is_some_and(|n| !n.is_empty());
-                if self.catalog.is_some() && !picked {
-                    return Err(
-                        "start_task: choose the model for this work (see list_models), or an agent"
-                            .to_owned(),
-                    );
-                }
-                start_task(&s, &me, &a, sandbox, &self.agents, &chosen, model).await
-            }
+            "start_task" => self.start(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
             "list_models" => {
                 let catalog = self.catalog.as_ref().ok_or("no model list here")?;
@@ -692,9 +707,10 @@ pub(super) async fn start_task(
     sandbox: bool,
     agents: &[String],
     chosen: &crate::chat::Choices,
-    model: Option<(String, String)>,
+    pick: Pick,
 ) -> Result<String, String> {
     pub(super) const TOOL: &str = "start_task";
+    let Pick { model, needs } = pick;
     let pipeline = match a.kind.as_deref() {
         Some("run") => false,
         Some("pipeline") => true,
@@ -730,6 +746,7 @@ pub(super) async fn start_task(
         dir: conv.folder.clone(),
         agent,
         model: model_pin,
+        needs,
         importance: chosen
             .importance
             .or(parsed("importance", a.importance.as_deref())?),
@@ -759,6 +776,25 @@ pub(super) async fn start_task(
     if !summary.is_empty() {
         out.push_str(" with the user's choices: ");
         out.push_str(&summary);
+    }
+    Ok(out)
+}
+
+/// What Chef chose for a new task: the model (agent, `runtime:model`) and what the work
+/// needs its agent to take in (D-096).
+pub(super) struct Pick {
+    pub(super) model: Option<(String, String)>,
+    pub(super) needs: Vec<openchef_core::Capability>,
+}
+
+/// `start_task`'s `needs`, parsed.
+fn needs_of(a: &Args) -> Result<Vec<openchef_core::Capability>, String> {
+    let mut out = Vec::new();
+    for n in a.needs.iter().flatten() {
+        let c = n.parse().map_err(|e| format!("start_task: needs: {e}"))?;
+        if !out.contains(&c) {
+            out.push(c);
+        }
     }
     Ok(out)
 }

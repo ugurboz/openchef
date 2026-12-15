@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use time::OffsetDateTime;
 
 use crate::{
-    AttemptRole, AttemptStatus, Backend, Error, Importance, Kind, Mode, PermissionMode,
+    AttemptRole, AttemptStatus, Backend, Capability, Error, Importance, Kind, Mode, PermissionMode,
     SessionState, StepStatus, TaskId, TaskStatus, TurnKind, TurnStatus, Workspace,
 };
 
@@ -51,6 +51,9 @@ pub struct Task {
     /// The model Chef chose, as `runtime:model` (D-092): an agent of that runtime runs
     /// with it, unless the user pinned a model there.
     pub model_pin: Option<String>,
+    /// What the work needs its agent to take in beyond text (D-096): only an agent that
+    /// has all of it takes the task's steps.
+    pub needs: Vec<Capability>,
     /// After plan approval nothing waits for a person (D-044).
     pub unattended: bool,
     /// The task's permission mode (§9.1).
