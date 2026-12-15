@@ -2516,3 +2516,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** history and `openchef report` keep working on an old task, with
   fewer details (no event log). Uncommitted changes left in the worktree of a task that
   was cancelled are not checked: a branch with no file change counts as merged.
+
+## D-102 — A registry agent asks in its `default` mode, or runs only confined
+*2026-12-15 · maintainer decision (#538) · amends D-095*
+
+- **Context:** #538: Qwen Code starts every ACP session in its own `auto` mode, where
+  its classifier allows edits and commands by itself. OpenChef set only the model, so
+  no `session/request_permission` ever came: the permission rules, the away rules and
+  Chef's decisions (D-094) were never asked. Chef on Qwen edited the user's checkout.
+  Cursor CLI 2026.12.10 (#482) asks for commands but never for edits.
+- **Options:** (a) set the `mode` option to `default` when the session offers it, else
+  keep the agent's mode; (b) a per-agent table of mode names; (c) keep every agent's
+  mode and say so in doctor.
+- **Challenge:** (a) alone leaves an agent with no asking mode deciding for itself on
+  the host. (b) needs an entry per agent. (c) gives up OpenChef's rules for these agents.
+- **Decision:** (a) plus a rule: an agent whose session offers no `default` mode runs
+  only inside OpenChef's sandbox, in its own mode, and is never Chef. The handshake
+  (`doctor`, `init`) measures it; `init` writes `confined_only = true` in the agent's
+  `acp` table; the router never picks such an agent for Chef, as Chef's successor or as
+  a runtime the user chooses for Chef; and a session of it outside the sandbox does not
+  start (closed), whatever the file says.
+- **Consequences:** such an agent's work is bounded by the sandbox only, not by the
+  permission rules; doctor says "decides its own permissions". `default` is the name
+  agy and Qwen Code use; an agent that names its asking mode otherwise counts as
+  confined only until it is measured.

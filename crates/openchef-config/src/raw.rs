@@ -252,6 +252,8 @@ struct RawAcp {
     command: String,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    confined_only: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -366,6 +368,7 @@ const AGENT: Schema = Schema::Keys(&[
             ("id", Schema::Leaf),
             ("command", Schema::Leaf),
             ("args", Schema::Leaf),
+            ("confined_only", Schema::Leaf),
         ]),
     ),
 ]);
@@ -763,6 +766,7 @@ fn validate_acp(
                 id: id.to_owned(),
                 command: a.command.trim().into(),
                 args: a.args.clone(),
+                confined_only: a.confined_only,
             }))
         }
         (Some(_), Some(_)) => {
@@ -1200,6 +1204,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                         id: a.id.clone(),
                         command: a.command.to_string_lossy().into_owned(),
                         args: a.args.clone(),
+                        confined_only: a.confined_only,
                     }),
                 };
                 (name.clone(), raw)

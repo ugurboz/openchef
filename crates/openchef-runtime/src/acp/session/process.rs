@@ -15,10 +15,16 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Actor, CALL_TIMEOUT, Generation, Internal, STDERR_TAIL, lock};
 use crate::Error;
-use crate::acp::protocol::{ConfigOption, SessionResult, find_option, mcp_servers, thought_level};
+use crate::acp::protocol::{
+    ASKING_MODE, ConfigOption, SessionResult, find_option, mcp_servers, offers_asking_mode,
+    thought_level,
+};
 use crate::acp::{Cli, start_error};
 use crate::linerpc::{self, CODE_METHOD_NOT_FOUND, Handler, Notifications, Peer, RpcError};
 use crate::rawlog::{Dir, RawLog};
+
+/// Why a registry agent without an asking mode does not start outside the sandbox.
+pub(crate) const NOT_ASKING: &str = "this agent has no mode that asks before edits and commands, so OpenChef runs it only confined (D-102)";
 
 /// Forwards one generation's notifications in order; updates replayed by
 /// `session/load` are dropped here, before any turn can see them.
@@ -324,7 +330,7 @@ impl Actor {
                 opts = got;
             }
         }
-        if let Some(mode) = self.cli.work_mode() {
+        if let Some(mode) = self.mode(&opts)? {
             let got = set("mode", mode.to_owned()).await?;
             if !got.is_empty() {
                 opts = got;
@@ -334,6 +340,31 @@ impl Actor {
             .map(|m| m.current_value.clone())
             .filter(|m| !m.is_empty());
         Ok(())
+    }
+
+    /// The mode to set: the CLI's working mode; for a registry agent its asking mode
+    /// (#538, D-102). A registry agent without one decides its own edits and commands,
+    /// so it runs only inside OpenChef's sandbox, in the mode it chose itself.
+    pub(in crate::acp) fn mode(
+        &self,
+        opts: &[ConfigOption],
+    ) -> Result<Option<&'static str>, Error> {
+        let name = self.cli.name();
+        if !matches!(*self.cli, Cli::Generic(_)) {
+            return Ok(self.cli.work_mode());
+        }
+        if offers_asking_mode(opts) {
+            return Ok(Some(ASKING_MODE));
+        }
+        if self.spec.confine.is_none() {
+            return Err(start_error(name, NOT_ASKING));
+        }
+        let own = find_option(opts, "mode").map_or("none", |m| m.current_value.as_str());
+        self.log.note(
+            Dir::Note,
+            &format!("{name}: no {ASKING_MODE:?} mode, keeps its own ({own}); confined"),
+        );
+        Ok(None)
     }
 
     /// Stops a generation at once; the next turn starts a new one.

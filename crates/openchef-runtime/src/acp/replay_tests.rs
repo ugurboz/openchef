@@ -464,3 +464,54 @@ async fn a_turn_costs_what_the_session_cost_grew_by() {
     }
     assert_eq!(spent, [Some(0.25), Some(0.5)]);
 }
+
+/// #538, D-102: a registry agent is set to its asking mode when it has one; without one
+/// it keeps its own mode only when confined, and does not start on the host.
+#[test]
+fn a_registry_agent_asks_or_runs_only_confined() {
+    use super::protocol::ConfigOption;
+    let modes = |values: &[&str]| -> Vec<ConfigOption> {
+        serde_json::from_value(serde_json::json!([{
+            "id": "mode",
+            "currentValue": "auto",
+            "options": values.iter().map(|v| serde_json::json!({ "value": v })).collect::<Vec<_>>(),
+        }]))
+        .unwrap()
+    };
+    let actor = |cli: Cli, confined: bool| {
+        let mut spec = fixture_spec(PermissionMode::Manual, Arc::new(ReplayApprover::default()));
+        if confined {
+            spec.confine = Some(Arc::new(Ok));
+        }
+        let session = SessionRef {
+            runtime: crate::generic::NAME.into(),
+            id: String::new(),
+        };
+        Actor::new(Arc::new(cli), spec, RawLog::discard(), session)
+    };
+    let generic = || {
+        Cli::Generic(crate::generic::GenericOptions::new(
+            "qwen".into(),
+            vec!["--acp".into()],
+            "0".into(),
+        ))
+    };
+    let qwen = modes(&["plan", "default", "auto-edit", "auto", "yolo"]);
+    let own = modes(&["agent", "plan", "ask"]);
+    assert_eq!(
+        actor(generic(), false).mode(&qwen).unwrap(),
+        Some("default")
+    );
+    assert_eq!(actor(generic(), true).mode(&own).unwrap(), None);
+    assert_eq!(actor(generic(), true).mode(&[]).unwrap(), None);
+    let host = actor(generic(), false).mode(&own).unwrap_err().to_string();
+    assert!(host.contains("only confined"), "{host}");
+    assert!(actor(generic(), false).mode(&[]).is_err());
+    assert_eq!(
+        actor(Cli::Agy(AgyOptions::default()), false)
+            .mode(&own)
+            .unwrap(),
+        Some("default"),
+        "a native CLI keeps its working mode"
+    );
+}

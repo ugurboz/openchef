@@ -12,11 +12,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::protocol::{SessionResult, find_option};
+use super::protocol::{SessionResult, find_option, offers_asking_mode};
 use crate::linerpc::{self, Peer};
 use crate::{Error, generic};
 
 /// What an agent said in its handshake.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one handshake"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Probe {
     /// The name it gave (`agentInfo.name`), when it gave one.
@@ -33,6 +37,9 @@ pub struct Probe {
     pub problem: Option<String>,
     /// The models its session offers (the `model` config option).
     pub models: Vec<String>,
+    /// Its session offers a mode that asks before edits and commands (#538, D-102);
+    /// without one it runs only confined.
+    pub asks: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -138,6 +145,7 @@ async fn shake(peer: &Peer, dir: &Path, wait: Duration) -> Result<Probe, Error> 
         Ok(v) => {
             let session: SessionResult = serde_json::from_value(v).unwrap_or_default();
             probe.signed_in = !session.session_id.is_empty();
+            probe.asks = offers_asking_mode(&session.config_options);
             probe.models = find_option(&session.config_options, "model")
                 .map_or_else(Vec::new, |o| {
                     o.options.iter().map(|m| m.value.clone()).collect()

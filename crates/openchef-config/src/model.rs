@@ -163,6 +163,10 @@ pub struct AcpCommand {
     pub command: std::path::PathBuf,
     /// The arguments that start its ACP server.
     pub args: Vec<String>,
+    /// It has no mode that asks before edits and commands, so it runs only inside
+    /// OpenChef's sandbox and never as Chef (#538, D-102). `init` sets it from the
+    /// handshake.
+    pub confined_only: bool,
 }
 
 openchef_core::string_enum! {

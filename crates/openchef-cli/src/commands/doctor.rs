@@ -55,6 +55,10 @@ pub(crate) struct Report {
 }
 
 /// An agent of the ACP registry installed here (D-095).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one handshake"
+)]
 #[derive(Debug, Serialize)]
 pub(crate) struct AcpAgent {
     /// The registry id: its runtime name.
@@ -79,7 +83,14 @@ pub(crate) struct AcpAgent {
     pub(crate) audio: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) image: bool,
+    /// Signed in, but its session has no mode that asks before edits and commands: it
+    /// runs only confined, never as Chef (#538, D-102).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) confined_only: bool,
 }
+
+/// What `doctor` says of an agent that decides its own edits and commands (D-102).
+const CONFINED_ONLY: &str = "decides its own permissions: runs only confined, never as Chef";
 
 /// What `doctor` says of a program that did not shake hands.
 const NOT_ACP: &str = "does not answer as an ACP agent";
@@ -120,6 +131,7 @@ fn probe_acp(a: &mut AcpAgent) {
             a.problem = p.problem;
             a.audio = p.audio;
             a.image = p.image;
+            a.confined_only = p.signed_in && !p.asks;
         }
         Err(e) => a.problem = Some(format!("{NOT_ACP}: {e}")),
     }
@@ -144,6 +156,7 @@ pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
                 problem: None,
                 audio: false,
                 image: false,
+                confined_only: false,
             };
             if deps.probe_acp {
                 probe_acp(&mut a);
@@ -415,6 +428,11 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
                 (None, true) if a.models.is_empty() => "ready".to_owned(),
                 (None, true) => format!("ready · {} models", a.models.len()),
                 (None, false) => "found".to_owned(),
+            };
+            let status = if a.confined_only {
+                format!("{status} · {CONFINED_ONLY}")
+            } else {
+                status
             };
             rows.push(vec![
                 a.id.clone(),
