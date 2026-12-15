@@ -15,8 +15,10 @@ where each choice and its reason are written down.
   data out.
 - Chef, the supervising agent, reads text that other agents wrote. Treat it as an
   agent that can be talked into things. Its powers are limited for that reason.
-- Chef also reads, edits and runs commands itself, in the project of the conversation
-  it is handling; its commands start in that folder (D-089). It moves a conversation
+- Chef also reads and runs read-only commands itself, in the project of the
+  conversation it is handling; its commands start in that folder (D-089). It changes
+  nothing there: an edit or a command that writes is refused with a hint to start a
+  task (D-100). It moves a conversation
   to the project you name (`set_project`); its tools then act there. It meets a worker's rules there: the invariants below, your
   deny, ask and allow rules and your permission mode. What those rules would ask you
   about comes to you as a request box from Chef, in that conversation, and waits for

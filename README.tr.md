@@ -49,9 +49,10 @@ tek bir şefin, **Chef**'in yönettiği tek bir mutfak gibi çalıştırır:
 - **Yalnızca kontrol edilmiş iş birleşir.** Bir görevin her adımını OpenChef kendisi
   test eder ve birleşmeden önce başka bir sağlayıcının ajanı inceler.
 
-Chef de Claude Code gibi tam bir ajandır: adını verdiğin projeyi bulur, bir şeye bakar,
-kodu açıklar ve küçük düzeltmeleri orada doğrudan yapar. Daha büyük işi görev olarak
-diğer ajanlara verir, OpenChef bunları kontrol eder, Chef de nedenini söyler.
+Chef de Claude Code gibi tam bir ajandır: adını verdiğin projeyi bulur, bir şeye bakar
+ve kodu açıklar, ama klasörünü kendisi asla değiştirmez. Tek satırlık bir düzeltme
+dahil her değişikliği görev olarak diğer ajanlara verir; OpenChef bunu kontrol eder,
+sen de geri alabilirsin.
 
 Sen bilgisayar başındayken Chef riskli her isteği, kendininkiler dahil, sana getirir.
 Sen yokken görevi sandbox'a alır ve geliştirmeye orada devam eder.
