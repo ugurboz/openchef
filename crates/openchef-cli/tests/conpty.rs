@@ -307,7 +307,7 @@ fn a_pasted_burst_and_a_resize() {
     let cwd = tempfile::tempdir().unwrap();
     let mut t = Term::spawn(home.path(), cwd.path());
     t.wait_for("talk to Chef, or / for commands");
-    t.wait_for("0 agents");
+    t.wait_for("no task running");
 
     // A clipboard's CR LF line ends; under ConPTY each LF is ctrl+enter.
     t.send("/layout\r\ntabs\r\n");
@@ -327,7 +327,7 @@ fn a_pasted_burst_and_a_resize() {
 
     // The header's right end is past column 100 until the TUI redraws at 100.
     t.resize(100, 24);
-    t.wait_for("0 agents");
+    t.wait_for("no task running");
     t.send("\x03");
     t.send("\x03");
     t.exits_ok();
@@ -343,7 +343,7 @@ fn a_paste_with_shifted_keys_at_line_ends() {
     let cwd = tempfile::tempdir().unwrap();
     let mut t = Term::spawn(home.path(), cwd.path());
     t.wait_for("talk to Chef, or / for commands");
-    t.wait_for("0 agents");
+    t.wait_for("no task running");
 
     t.send("/xq iB\r\nuC\r\nab");
     std::thread::sleep(Duration::from_secs(1));
