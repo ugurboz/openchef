@@ -287,6 +287,8 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
         agent: p.agent,
         // Only Chef chooses a model per task (D-092); the user pins one in `/model`.
         model: None,
+        // Chef says what a task needs (D-096); a test start needs nothing.
+        needs: Vec::new(),
         importance: parse_opt(p.importance.as_deref())?,
         mode: parse_opt(p.mode.as_deref())?,
         permissions,

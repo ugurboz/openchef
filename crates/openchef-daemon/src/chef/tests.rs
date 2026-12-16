@@ -396,6 +396,7 @@ async fn waiting_for_a_decision_is_not_a_stall() {
         decided_at: None,
         held_until: None,
         about: None,
+        runs: None,
     };
     let publish = |kind: EventKind, attempt: Option<i64>| {
         let mut ev = Event::new(&r.task, time::OffsetDateTime::now_utc(), kind);
@@ -1065,6 +1066,7 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         decided_at: Some(now),
         held_until: None,
         about: None,
+        runs: None,
     };
     let mut view = super::task_view(&d, &[], None, now);
     super::add_deferred(
@@ -1166,7 +1168,7 @@ async fn task_status_shows_what_the_agent_said() {
         view["agent_said"],
         serde_json::json!([{
             "step": 1,
-            "agent": "opus",
+            "agent": "claude",
             "text": "The write outside the workspace did not work."
         }])
     );
@@ -2889,6 +2891,68 @@ async fn sandbox_task_only_while_away_and_never_against_the_user() {
         d.s.get(&d.task.id).await.unwrap().task.backend,
         openchef_core::Backend::Local,
         "never moved without a sandbox"
+    );
+}
+
+/// D-103: Chef makes a plain folder a repository only on the user's newest message, in
+/// that conversation, and not while a task works there.
+#[tokio::test(flavor = "multi_thread")]
+async fn make_repository_needs_the_users_yes() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "x").unwrap();
+    let (conv, asked) =
+        d.s.user_said(dir.path(), None, "paralel başlat")
+            .await
+            .unwrap();
+    let offer =
+        d.s.chef_said(conv.id, "git deposu yapayım mı?", Vec::new())
+            .await
+            .unwrap();
+    let (_, yes) =
+        d.s.user_said(dir.path(), Some(conv.id), "olur")
+            .await
+            .unwrap();
+    let call = |consent: i64, conversation: i64| {
+        d.hands.act(
+            "make_repository",
+            json!({"conversation": conversation, "consent": consent, "reason": "parallel work"}),
+        )
+    };
+    for (consent, why) in [(offer.id, "not the user's"), (asked.id, "newest")] {
+        let r = call(consent, conv.id).await;
+        assert!(r.refused && r.text.contains(why), "{r:?}");
+    }
+    let elsewhere = call(yes.id, conv.id + 1).await;
+    assert!(elsewhere.refused, "{elsewhere:?}");
+    assert!(!dir.path().join(".git").exists());
+
+    let made = call(yes.id, conv.id).await;
+    assert!(!made.refused, "{made:?}");
+    assert!(dir.path().join(".git").exists());
+    // The conversation goes on in the same project.
+    d.s.user_said(dir.path(), Some(conv.id), "hadi")
+        .await
+        .unwrap();
+}
+
+/// #546: Chef reads what runs, not the config name of the agent that carries it.
+#[tokio::test(flavor = "multi_thread")]
+async fn task_status_names_what_runs() {
+    let d = Desk::open().await;
+    d.running_attempt().await;
+    let attempt = d.s.get(&d.task.id).await.unwrap().attempts[0].clone();
+    let r = d
+        .hands
+        .act(
+            "task_status",
+            serde_json::json!({"task": d.task.id.to_string()}),
+        )
+        .await;
+    assert!(
+        r.text.contains(&format!("running on {}", attempt.runs())),
+        "{r:?}"
     );
 }
 

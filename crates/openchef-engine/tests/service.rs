@@ -393,7 +393,7 @@ async fn report_keeps_the_agents_final_answer() {
         .unwrap();
     e.wait_status(&t.id, TaskStatus::Done).await;
     let report = s.report(&t.id).await.unwrap();
-    let agent = s.get(&t.id).await.unwrap().attempts[0].agent.clone();
+    let agent = s.get(&t.id).await.unwrap().attempts[0].runs();
     let answer = report.steps[0].answer.as_ref().expect("an answer");
     assert_eq!(answer.agent, agent);
     assert!(

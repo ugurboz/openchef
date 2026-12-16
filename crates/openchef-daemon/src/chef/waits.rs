@@ -72,13 +72,13 @@ impl UserWaits {
             );
             let line = if !w.told && now.duration_since(w.since) >= TELL_AFTER {
                 w.told = true;
-                format!("{} waits for your answer on {what}", a.agent)
+                format!("{} waits for your answer on {what}", a.who())
             } else if w.told && !w.reminded && a.expires_at - wall <= REMIND_BEFORE {
                 w.reminded = true;
                 let minutes = (a.expires_at - wall).whole_minutes().max(1);
                 format!(
                     "Reminder: {} still waits; {what} expires in about {minutes} min",
-                    a.agent
+                    a.who()
                 )
             } else {
                 continue;
@@ -116,6 +116,7 @@ mod tests {
             resumed: false,
             held_until: None,
             about: None,
+            runs: None,
             created_at: wall,
             expires_at: wall + expires_in,
             decided_at: None,

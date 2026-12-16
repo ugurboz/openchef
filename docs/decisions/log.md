@@ -2453,6 +2453,13 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   an ACP agent's capabilities come from its `initialize` (`promptCapabilities`); the
   v0.1.1 model comparison (a teammate's research) sets the defaults and the routing
   weights; the agents' track record (#334) refines them.
+- **Amended (2026-12-14, lead decision): `needs`.** `start_task` takes `needs` (a list
+  of capabilities); the task stores it (`tasks.needs`, migration 0020). Before the task
+  exists, Chef is refused when the agent it pins, or every agent of its model's CLI,
+  lacks one, with the agents that have it named; with no such agent at all, Chef is
+  told to split the work or tell the user. The router never gives the task's steps to
+  an agent without all of it, a pin included, and a reassignment to one is refused.
+  Reviewers and critics are not bound: they read the diff, not the input.
 
 ## D-097 — Chef chooses every task's model; the router only guards
 *2026-12-13 · maintainer decision (#500, #501)*
@@ -2539,3 +2546,25 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a one-line fix costs a single-step task; in return every change has
   a worktree, OpenChef's checks, a record and `openchef undo`. Chef's tools never write
   the user's checkout.
+
+## D-103 — Chef makes a plain folder a git repository when the user agrees
+*2026-12-16 · maintainer decision · amends D-100*
+
+- **Context:** a live rehearsal: the user asked for parallel work in a folder that is
+  not a repository. Chef offered three agents, started one, was refused the other two
+  (D-049: one task per plain folder), and then asked the user to type `git init`, `git
+  add .` and `git commit` in a terminal.
+- **Options:** (a) keep the terminal commands; (b) Chef makes the repository after the
+  user's yes; (c) several tasks in one plain folder.
+- **Challenge:** (c) lets tasks take and undo each other's changes. (b) writes the
+  user's folder, which D-100 took from Chef.
+- **Decision:** (b), as one narrow tool, `make_repository(conversation, consent)`.
+  `consent` must be the user's newest message, said in that conversation. It is refused
+  in a repository, in or around OpenChef's own files, while a task works in the folder
+  or around it, when the folder holds another repository, and over the size limits of
+  D-049. What it leaves out (the shadow's excludes, `.env` files, `*.pem`, `*.key`) goes
+  to `.git/info/exclude`; no file of the user is written. A failure removes the `.git`
+  it made. Chef's role says to mention the limit before it promises parallel work.
+- **Consequences:** later tasks there work on branches and need a merge. `openchef undo`
+  of an earlier folder task still uses its own shadow. An excluded `.env` is not in
+  a task's worktree, as in any repository.
