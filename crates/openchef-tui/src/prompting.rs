@@ -21,6 +21,13 @@ impl App {
         match k.code {
             KeyCode::Esc if !menu.is_empty() => self.completion_hidden = true,
             KeyCode::Esc => self.zoom = false,
+            // Terminals that tell them apart: a new line, as in Claude Code.
+            KeyCode::Enter
+                if k.modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                self.edited_with(|l| l.insert('\n'));
+            }
             KeyCode::Enter if !menu.is_empty() => {
                 let (name, arg, _) = *menu[self.completion.min(menu.len() - 1)];
                 // An optional argument (`[…]`) runs the bare command, as a
@@ -67,19 +74,19 @@ impl App {
         Vec::new()
     }
 
-    /// A paste (R6.6): one line, into a question's answer box when one is open,
-    /// otherwise into the input. It never submits and never picks a choice.
+    /// A paste (R6.6): one line into a question's answer box when one is open, otherwise
+    /// into the input with its line breaks. It never submits and never picks a choice.
     pub(crate) fn paste(&mut self, text: &str) -> Vec<Cmd> {
-        let line = crate::keys::one_line(text);
-        if line.is_empty() || self.popup.is_some() {
+        let text = crate::keys::lines(text);
+        if text.is_empty() || self.popup.is_some() {
             return Vec::new();
         }
         if self.modal.is_some() {
-            self.paste_answer(&line);
+            self.paste_answer(&crate::keys::one_line(&text));
             return Vec::new();
         }
         self.focus = Focus::Input;
-        self.edited_with(|l| l.insert_str(&line));
+        self.edited_with(|l| l.insert_str(&text));
         Vec::new()
     }
 
@@ -274,6 +281,7 @@ fn help_popup() -> Popup {
         "Keys: ↑↓ history · pgup pgdn scroll · / commands · tab agents and tasks · esc back"
             .to_owned(),
         "      shift+tab /permissions · ctrl+t /mode · ctrl+l /layout · ctrl+b /side".to_owned(),
+        "      alt+enter new line in the message".to_owned(),
         "      ctrl+s /quick · ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
         "A terminal may keep a ctrl key (VS Code: terminal.integrated".to_owned(),
         ".sendKeybindingsToShell); its command always works.".to_owned(),

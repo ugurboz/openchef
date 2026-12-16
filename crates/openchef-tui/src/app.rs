@@ -22,7 +22,7 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
-    /// Text was pasted (R6.6): it goes into the input as one line and never submits.
+    /// Text was pasted (R6.6): it goes into the input and never submits.
     Paste(String),
     /// The console asks the session to end (`ctrl+break`, its window closing): leave
     /// as `/quit` does, so the terminal is restored (R6.6).

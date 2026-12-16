@@ -18,6 +18,11 @@ impl App {
     pub(crate) fn got_away(&mut self, w: AwayWire) -> Vec<Cmd> {
         if !w.on {
             self.away_asked = false;
+            // Chef turned it off: the box asks nothing any more.
+            if matches!(self.modal, Some(Modal::Away { .. })) {
+                self.modal = None;
+                self.modal_opened = None;
+            }
         }
         self.away = Some(w);
         Vec::new()

@@ -1056,7 +1056,10 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
                 } else {
                     Span::raw(" ".repeat(INPUT_MARK))
                 };
-                Line::from(vec![head, Span::raw(text)])
+                Line::from(vec![
+                    head,
+                    Span::raw(text.trim_end_matches('\n').to_owned()),
+                ])
             })
             .collect()
     };

@@ -352,6 +352,49 @@ async fn an_untold_outcome_reaches_the_user() {
     r.chef.stop().await;
 }
 
+/// A task that ended while Chef's turn ran, and that Chef told of in that turn, is not
+/// told again from the next turn's note (seen live: "I already wrote that").
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outcome_told_in_the_running_turn_is_not_told_twice() {
+    let r = rig(settings(60, 60));
+    r.fake.push([
+        Turn::completed("hello"),
+        Turn::editing("merged", |_| {
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(())
+        }),
+        Turn::completed("already told"),
+    ]);
+    let said = crate::chat::Said {
+        id: 41,
+        conversation: 7,
+        folder: "/p".into(),
+        text: "hi".into(),
+        choices: crate::chat::Choices::default(),
+        name: None,
+    };
+    r.chef.said(said).await;
+    r.until("first turn", |s| s.turns == 1 && s.state == "idle")
+        .await;
+    r.publish(EventKind::StepStarted, None);
+    r.until("second turn runs", |s| s.state == "thinking").await;
+    let mut ev = Event::new(
+        &r.task,
+        time::OffsetDateTime::now_utc(),
+        EventKind::TaskStatus,
+    );
+    ev.status = Some("done".into());
+    ChefTap(r.chef.clone()).publish(ev);
+    // The event reaches the actor before the call does.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let key = format!("say {}", serde_json::json!({ "about": r.task.as_str() }));
+    r.chef.acted(key, "say: said".into()).await;
+    r.until("third turn", |s| s.turns == 3 && s.state == "idle")
+        .await;
+    assert_eq!(*r.told.lock().unwrap(), []);
+    r.chef.stop().await;
+}
+
 /// The heartbeat runs only while an attempt runs, at most once per period; a silent
 /// attempt is reported once as stalled.
 #[tokio::test(flavor = "multi_thread")]

@@ -432,13 +432,31 @@ pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// How wide the mark of a list item is: `- ` or `1. `; 0 for other text.
+fn hang(line: &str) -> usize {
+    match line.trim_start().as_bytes() {
+        [b'-', b' ', ..] => 2,
+        [b'0'..=b'9', b'.' | b')', b' ', ..] => 3,
+        _ => 0,
+    }
+}
+
 /// `text` in rows of at most `width` characters, broken between words where it can
-/// (a longer word is cut); its own line breaks are kept.
+/// (a longer word is cut); its own line breaks are kept, and a list item's next rows
+/// stand under its text.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for para in text.lines() {
+        let hang = hang(para);
+        let width = width.saturating_sub(hang).max(1);
+        let first = rows.len();
         let mut row = String::new();
-        for word in para.split_whitespace() {
+        for word in para
+            .trim_start()
+            .get(hang..)
+            .unwrap_or("")
+            .split_whitespace()
+        {
             let mut word: Vec<char> = word.chars().collect();
             while word.len() > width {
                 if !row.is_empty() {
@@ -457,6 +475,13 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             row.push_str(&word);
         }
         rows.push(row);
+        if hang > 0 {
+            let mark = &para.trim_start()[..hang];
+            for (i, r) in rows[first..].iter_mut().enumerate() {
+                let head = if i == 0 { mark } else { "   " };
+                *r = format!("{head:<hang$.hang$}{r}");
+            }
+        }
     }
     if rows.is_empty() {
         rows.push(String::new());
@@ -485,6 +510,9 @@ mod tests {
         assert_eq!(wrap("add a dark mode", 9), ["add a", "dark mode"]);
         assert_eq!(wrap("abcdefghij x", 4), ["abcd", "efgh", "ij x"]);
         assert_eq!(wrap("one\n\ntwo", 10), ["one", "", "two"]);
+        let list = "- fişe tarih ekle\n2. bir iki üç";
+        let rows = ["- fişe", "  tarih", "  ekle", "2. bir", "   iki", "   üç"];
+        assert_eq!(wrap(list, 8), rows);
     }
 
     fn msg(id: i64, role: &str) -> MessageWire {
