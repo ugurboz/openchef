@@ -7,6 +7,12 @@ use super::*;
 /// The longest reason Chef may give, in characters.
 pub(super) const MAX_REASON: usize = 500;
 
+/// The longest text Chef may give an agent: exact instructions do not fit a reason.
+const MAX_TEXT: usize = 4_000;
+
+/// How often Chef has one stopped task tried again before it is the user's (D-108).
+const MAX_RETRIES: usize = 2;
+
 /// Carries out Chef's tool calls after checking them (D-046): every call names a
 /// reason, touches one existing task or request, and is recorded on that task. No tool
 /// changes permissions, rules, Chef's authority or the debate budget.
@@ -86,13 +92,13 @@ pub(super) struct CommitArg {
     pub(super) message: String,
 }
 
-/// The trimmed text of `field`, 1 to [`MAX_REASON`] characters.
+/// The trimmed `what` of a call: up to [`MAX_TEXT`] characters for a text, else
+/// [`MAX_REASON`].
 pub(super) fn text_of(tool: &str, what: &str, field: Option<&str>) -> Result<String, String> {
+    let max = if what == "text" { MAX_TEXT } else { MAX_REASON };
     let t = field.map_or("", str::trim);
-    if t.is_empty() || t.chars().count() > MAX_REASON {
-        return Err(format!(
-            "{tool} needs a {what} of 1 to {MAX_REASON} characters"
-        ));
+    if t.is_empty() || t.chars().count() > max {
+        return Err(format!("{tool} needs a {what} of 1 to {max} characters"));
     }
     Ok(t.to_owned())
 }
@@ -272,7 +278,11 @@ impl Hands {
             }
             "edit_plan" => edit_plan(&s, &me, &a).await,
             "add_step" | "remove_step" => change_step(&s, &me, tool, &a).await,
-            "reassign" if !self.user_away() && !chef_started(&s, &task_of(tool, &a)?).await? => {
+            "reassign" | "retry"
+                if (tool == "reassign" || moves(&a))
+                    && !self.user_away()
+                    && !chef_started(&s, &task_of(tool, &a)?).await? =>
+            {
                 // D-079: the user's task moves to another agent only with their yes;
                 // while they are away Chef may move it (an agent out of quota).
                 Err("this is the user's task: ask them with say before you move it to another agent".to_owned())
@@ -282,6 +292,7 @@ impl Hands {
                 let model = self.chef_model(&a, None).await?;
                 steer(&s, &me, tool, &a, model).await
             }
+            "retry" => self.retry(&s, &me, &a).await,
             "notify_user" => {
                 let text = text_of(tool, "text", a.text.as_deref())?;
                 let notify = self
@@ -325,7 +336,53 @@ impl Hands {
     }
 }
 
+/// Whether the call names another agent or model.
+fn moves(a: &Args) -> bool {
+    [&a.agent, &a.model]
+        .iter()
+        .any(|v| v.as_deref().is_some_and(|v| !v.trim().is_empty()))
+}
+
 impl Hands {
+    /// `retry` (D-108): a task that stopped goes on with Chef's advice, on another agent
+    /// when Chef names one.
+    async fn retry(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "retry";
+        let id = task_of(TOOL, a)?;
+        let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+        let advice = text_of(TOOL, "text", a.text.as_deref())?;
+        let done = s.get(&id).await.map_err(|e| e.to_string())?.chef;
+        let tried = done
+            .iter()
+            .filter(|c| c.tool == TOOL && !c.message.starts_with("refused: "))
+            .count();
+        if tried >= MAX_RETRIES {
+            return Err(format!(
+                "task {id} was already tried again {tried} times: tell the user with say what \
+                 is wrong and what you suggest"
+            ));
+        }
+        let pick = match self.chef_model(a, None).await? {
+            Some((agent, model)) => Some((agent, Some(model))),
+            None => a
+                .agent
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .map(|agent| (agent, None)),
+        };
+        let on = pick
+            .as_ref()
+            .map_or_else(String::new, |(agent, _)| format!(" on {agent}"));
+        s.rescue(&id, openchef_engine::service::Rescue { advice, pick })
+            .await
+            .map_err(|e| e.to_string())?;
+        record(
+            s.chef_action(&id, me, TOOL, &format!("again{on}: {why}"))
+                .await,
+        );
+        Ok(format!("task {id} goes on{on}"))
+    }
+
     /// `find_project`: the projects a text names, best first, as Chef sees them from
     /// the user's home folder (D-089).
     pub(super) async fn find_project(&self, a: &Args) -> Result<String, String> {
@@ -814,6 +871,7 @@ pub(super) async fn start_task(
     // model pins its CLI, not the agent that carries it, so the user's `/model` pin on
     // that CLI still wins (#484).
     let model_pin = model.map(|(_, pin)| pin);
+    let chef_pick = chosen.agent.is_none();
     let agent = chosen
         .agent
         .clone()
@@ -840,6 +898,7 @@ pub(super) async fn start_task(
         dir: conv.folder.clone(),
         agent,
         model: model_pin,
+        chef_pick,
         needs,
         council: pipeline && a.council.unwrap_or(false),
         importance: chosen

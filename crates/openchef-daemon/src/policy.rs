@@ -252,6 +252,7 @@ pub(crate) mod tests {
             model_pin: None,
             needs: Vec::new(),
             council: false,
+            chef_pick: false,
             unattended: false,
             workspace: openchef_core::Workspace::Git,
             permissions,

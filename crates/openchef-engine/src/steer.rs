@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use openchef_core::TaskId;
 use tokio::sync::Notify;
 
 /// What Chef tells an attempt to do.
@@ -42,6 +43,10 @@ struct State {
     orders: HashMap<i64, Order>,
     /// Attempts past implementing (their step is being reviewed): no order reaches them.
     held: HashSet<i64>,
+    /// Chef's advice for a stopped step's next attempt (D-108).
+    /// shortcut: kept in memory, so a daemon restart in between loses it; a column would
+    /// keep it.
+    advice: HashMap<(TaskId, u32), String>,
 }
 
 impl Board {
@@ -70,6 +75,16 @@ impl Board {
             return None;
         }
         s.orders.remove(&attempt)
+    }
+
+    /// Leaves Chef's `text` for the next attempt at `step` of `task`.
+    pub(crate) fn advise(&self, task: &TaskId, step: u32, text: String) {
+        self.state().advice.insert((task.clone(), step), text);
+    }
+
+    /// Chef's advice for `step` of `task`, removing it.
+    pub(crate) fn advice(&self, task: &TaskId, step: u32) -> Option<String> {
+        self.state().advice.remove(&(task.clone(), step))
     }
 
     /// Drops what is left for an attempt that ended.

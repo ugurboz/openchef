@@ -88,6 +88,16 @@ pub(crate) fn chef_prompt(t: &Task, s: &Step, total: usize, message: &str) -> St
     )
 }
 
+/// The first turn of a step Chef has tried again (D-108).
+pub(crate) fn rescue_prompt(t: &Task, s: &Step, total: usize, advice: &str) -> String {
+    format!(
+        "Your supervisor, Chef, has this step tried again. {advice}\n\nThe earlier changes \
+         are still in the workspace: look at them first, keep what is right and fix the \
+         rest.\n\n{}",
+        restate(t, s, total)
+    )
+}
+
 /// Chef's message added to the turn about to be sent (D-046): the pending prompt, a
 /// retry's test output for example, keeps its place.
 pub(crate) fn chef_note(msg: &str, message: &str) -> String {

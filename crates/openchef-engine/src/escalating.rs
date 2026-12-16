@@ -79,7 +79,7 @@ impl Run<'_> {
         i: usize,
         implementer: &Agent,
     ) -> Result<Result<Agent, String>, Error> {
-        if let Some(pin) = &self.task.agent_pin {
+        if let Some(pin) = self.task.user_pin() {
             return Ok(Err(format!("the task is pinned to {pin}")));
         }
         if !self.debate_left(self.steps[i].index).await? {
@@ -126,8 +126,7 @@ impl Run<'_> {
         ev.attempt = Some(a.id);
         ev.agent = Some(agent.name.clone());
         // The label names what runs, not the agent's configured model (#528).
-        ev.message = Some(agent.runs());
-        ev.message = Some("escalation".into());
+        ev.message = Some(format!("{} (escalation)", agent.runs()));
         self.publish(ev);
         let failed =
             |detail: String| format!("{reason}; the escalation to {} {detail}", agent.name);

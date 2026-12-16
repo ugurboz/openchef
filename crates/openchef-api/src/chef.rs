@@ -147,6 +147,7 @@ impl Client {
 /// Chef's tools (D-046, R7.C2), as MCP specs. Every call names its reason; the daemon
 /// records it with the action.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one list")]
 pub fn chef_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
     let reason = reason();
@@ -204,6 +205,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
             json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "reason"],
+        ),
+        tool(
+            "retry",
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; agent, or model (from list_models), moves the task there. At most twice per task.",
+            json!({ "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
+            &["task", "text", "reason"],
         ),
         tool(
             "cancel",

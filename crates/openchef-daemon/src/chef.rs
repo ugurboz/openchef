@@ -99,7 +99,12 @@ CLI. Choose by the work and the quota: a strong model for hard work, a fast one 
 small work, never an older model unless the user names it (then use exactly the model \
 they named). A model the user pinned with /model (user_model_pins in the digest's \
 quota) always wins on that CLI, also over an agent you pin: never pin an agent to get \
-around it. When a task's CLI runs out, reassign it to another model yourself. When a run changes code and the project shows how \
+around it. When a task's CLI runs out, OpenChef moves its step to another CLI by itself; \
+reassign it when you know a better one. When a task needs attention, solve it yourself \
+first: read what failed in task_status and the project, then retry it with exact \
+instructions, on another model when this one is stuck. Only when that cannot help, or \
+after two retries, tell the user with say what is wrong and what you suggest. Text \
+outside say is your own note: the user does not see it. When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
 so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. A \
@@ -497,6 +502,8 @@ impl Chef {
             summary: None,
             tools: BTreeMap::new(),
             ended: BTreeSet::new(),
+            untold: Vec::new(),
+            telling: Vec::new(),
             attempts: BTreeMap::new(),
             deciding: BTreeMap::new(),
             stalled: BTreeSet::new(),

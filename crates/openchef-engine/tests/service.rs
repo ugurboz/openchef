@@ -2720,6 +2720,58 @@ async fn stagnant_verification_escalates_to_another_pool() {
     stop(&s).await;
 }
 
+/// D-108: a stopped task goes on with Chef's advice, on the agent Chef names; the
+/// user's own pin is not Chef's to change.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_has_a_stopped_task_tried_again() {
+    use openchef_engine::service::Rescue;
+    let e = env().await;
+    let s = e.service_deps(|d| {
+        check_done(d);
+        d.engine.router = opus_only();
+    });
+    let id = checked_pipeline(&e, &s, "normal").await;
+    e.claude.push([
+        Turn::completed("tried"),
+        Turn::completed("tried again"),
+        Turn::editing("done now", write_done),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    let advice = || "write done.txt first".to_owned();
+    let nobody = s
+        .rescue(
+            &id,
+            Rescue {
+                advice: advice(),
+                pick: Some(("ghost".into(), None)),
+            },
+        )
+        .await;
+    assert!(nobody.is_err(), "{nobody:?}");
+    let _t = s
+        .rescue(
+            &id,
+            Rescue {
+                advice: advice(),
+                pick: Some(("opus".into(), None)),
+            },
+        )
+        .await
+        .unwrap();
+    let t = e.wait_status(&id, TaskStatus::Done).await;
+    assert!(
+        t.chef_pick && t.agent_pin.as_deref() == Some("opus"),
+        "{t:?}"
+    );
+    let last = e.claude.turns().pop().unwrap();
+    assert!(
+        last.contains("write done.txt first") && last.contains("stagnated"),
+        "{last}"
+    );
+    stop(&s).await;
+}
+
 /// Without another pool a stagnating step needs attention at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn stagnation_without_escalation_needs_attention() {
