@@ -289,6 +289,7 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
         model: None,
         // Chef says what a task needs (D-096); a test start needs nothing.
         needs: Vec::new(),
+        council: false,
         importance: parse_opt(p.importance.as_deref())?,
         mode: parse_opt(p.mode.as_deref())?,
         permissions,

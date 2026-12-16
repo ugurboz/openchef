@@ -10,6 +10,7 @@ expression: shown
 │ /resume                      an earlier conversation of this folder                              │
 │ /agent <name>|auto           pin an agent for new tasks, or route again                          │
 │ /mode isolated|team          workspace mode of new pipelines                                     │
+│ /council <what to plan>      every CLI plans it, they rank the plans, Chef picks                 │
 │ /importance low|normal|high|critical                                                             │
 │                              debate depth of new tasks                                           │
 │ /permissions manual|acceptEdits|plan|auto|dontAsk|bypassPermissions                              │
