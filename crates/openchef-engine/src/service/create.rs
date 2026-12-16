@@ -110,6 +110,7 @@ impl Service {
             agent_pin: req.agent.filter(|a| !a.is_empty()),
             model_pin: req.model.filter(|m| !m.is_empty()),
             needs: req.needs,
+            chef_pick: req.chef_pick,
             council: req.council && kind == Kind::Pipeline,
             unattended: req.unattended,
             permissions,

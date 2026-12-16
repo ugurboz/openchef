@@ -2721,3 +2721,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** edits are bounded by the sandbox, not by the permission rules; doctor
   says "decides its own permissions: runs only confined, never as Chef". A build that
   moves `index.js` is reported as unusable until it is measured.
+
+## D-108 — A stuck or spent task goes on: Chef's pick fails over, Chef retries, the user hears
+*2026-12-17 · found in a live pipeline run*
+
+- **Context:** since D-097 Chef chooses the model or agent of every task, stored as the
+  same pin the user sets. A pin binds hard, so three things stopped working for every
+  task started in a conversation: a step whose CLI ran out waited for the reset instead
+  of failing over, a stagnating step had no escalation (D-040, "the task is pinned"),
+  and `reassign` to another agent was refused. A task that needed attention was beyond
+  Chef's tools, and what Chef wrote about it outside `say` reached nobody.
+- **Decision:**
+  - A task remembers whose choice its pin is (`tasks.chef_pick`). The user's pin binds
+    as before. Chef's is where the step starts: when that CLI is spent, reserved, ran
+    out on the step or could not start, the router picks as if nothing was pinned. A
+    CLI that is only full is waited for. Escalation and `reassign` are free to leave it.
+  - Chef's tool `retry`: a task that needs attention or waits for quota goes on from its
+    work so far, with the reason it stopped and Chef's instructions, on another agent or
+    model when Chef names one. Twice per task; after that Chef tells the user.
+  - When a task stopped or ended and Chef's turn ends without a `say`, the turn's text is
+    said in the task's conversation.
+  - Chef's texts to agents may be 4000 characters; a reason stays at 500.
+- **Cost:** a user who names a model in words only (not with the pin) can see the work
+  finish on another one when theirs runs out; the failover is shown and reported.

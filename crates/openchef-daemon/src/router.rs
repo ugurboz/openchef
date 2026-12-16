@@ -864,6 +864,22 @@ impl QuotaRouter {
         Ok(self.with_task_model(task, self.effort(a, importance, &view, now)))
     }
 
+    /// Whether Chef's pick for `task` only waits for a free session, which comes soon
+    /// and on the CLI Chef chose.
+    fn pick_is_busy(&self, task: &Task, exclude: &[String]) -> bool {
+        let runtime = task.model_pin.as_deref().and_then(|p| p.split_once(':'));
+        self.agents.iter().any(|a| {
+            let picked = match &task.agent_pin {
+                Some(pin) => *pin == a.name,
+                None => runtime.is_some_and(|(r, _)| r == a.runtime),
+            };
+            picked
+                && !exclude.contains(&a.pool)
+                && self.busy(&a.pool) >= self.capacity(&a.pool)
+                && self.quota.view().health(&a.pool, self.quota.now()).0 != Health::Exhausted
+        })
+    }
+
     /// `a` with the model the user pinned with `/model` on its CLI, also when Chef
     /// pinned the agent (D-097, #500); else with the model Chef chose for `task` when
     /// `a` runs on that model's CLI (D-092).
@@ -890,11 +906,26 @@ impl QuotaRouter {
 
 impl Router for QuotaRouter {
     fn route(&self, task: &Task, step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
-        self.route_among(task, step, exclude, None)
+        let no = match self.route_among(task, step, exclude, None) {
+            Err(no) if task.chef_pick && no.quota && !self.pick_is_busy(task, exclude) => no,
+            done => return done,
+        };
+        // D-108: Chef's pick is spent or cannot run. The step goes on elsewhere, as an
+        // unpinned one does, instead of waiting for the reset.
+        let free = Task {
+            agent_pin: None,
+            model_pin: None,
+            ..task.clone()
+        };
+        self.route_among(&free, step, exclude, None)
+            .map_err(|other| NoAgent {
+                resume_at: [no.resume_at, other.resume_at].into_iter().flatten().min(),
+                ..other
+            })
     }
 
     fn route_runtime(&self, task: &Task, step: &Step, runtime: &str) -> Result<Agent, NoAgent> {
-        let pinned = task.agent_pin.as_deref();
+        let pinned = task.user_pin();
         if let Some(pin) =
             pinned.filter(|p| self.agent_named(p).is_some_and(|a| a.runtime != runtime))
         {
@@ -911,7 +942,11 @@ impl Router for QuotaRouter {
                 false,
             ));
         }
-        self.route_among(task, step, &[], Some(runtime))
+        let unpinned = Task {
+            agent_pin: task.user_pin().map(str::to_owned),
+            ..task.clone()
+        };
+        self.route_among(&unpinned, step, &[], Some(runtime))
             .map_err(|e| NoAgent {
                 reason: format!("no {runtime} agent: {}", e.reason),
                 ..e
@@ -923,7 +958,7 @@ impl Router for QuotaRouter {
     }
 
     fn admit_named(&self, task: &Task, name: &str) -> Result<Agent, String> {
-        if let Some(pin) = task.agent_pin.as_deref().filter(|p| *p != name) {
+        if let Some(pin) = task.user_pin().filter(|p| *p != name) {
             return Err(format!("task {} is pinned to {pin}", task.id));
         }
         let a = self
@@ -1286,6 +1321,38 @@ mod tests {
             r.admit_named(&task, "gpt").unwrap().model.as_deref(),
             Some("gpt-6-luna"),
             "the user's pin wins"
+        );
+    }
+
+    /// D-108: a step whose CLI Chef chose goes on elsewhere when that CLI is spent or
+    /// ran out on it, waits for a busy one, and never leaves the user's own pin.
+    #[test]
+    fn chefs_pick_fails_over_and_the_users_does_not() {
+        let cfg = config(Strategy::Ordered);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let ran_out = ["claude-max".to_owned()];
+        let (by_agent, step) = work(Importance::Normal, Some("opus"));
+        let mut by_model = by_agent.clone();
+        by_model.agent_pin = None;
+        by_model.model_pin = Some("claude:opus".into());
+        for mut task in [by_agent, by_model] {
+            let user = r.route(&task, &step, &ran_out);
+            assert!(user.is_err(), "the user's choice waits: {user:?}");
+            task.chef_pick = true;
+            assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus");
+            assert_eq!(r.route(&task, &step, &ran_out).unwrap().name, "gpt");
+            assert_eq!(r.admit_named(&task, "gpt").unwrap().name, "gpt");
+        }
+        let (mut task, step) = work(Importance::Normal, Some("opus"));
+        task.chef_pick = true;
+        q.set("claude-max", 1.0, H4);
+        assert_eq!(
+            r.route(&task, &step, &[]).unwrap().name,
+            "gpt",
+            "spent before the step started"
         );
     }
 

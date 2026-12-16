@@ -126,6 +126,10 @@ impl std::fmt::Debug for Deps {
 
 /// A request to start a single-step task (`openchef run`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent choices of one request"
+)]
 pub struct RunRequest {
     /// What to do.
     pub prompt: String,
@@ -137,6 +141,8 @@ pub struct RunRequest {
     pub agent: Option<String>,
     /// The model Chef chose, as `runtime:model` (D-092); `None` keeps the agent's.
     pub model: Option<String>,
+    /// `agent` and `model` are Chef's choice, not the user's (D-108).
+    pub chef_pick: bool,
     /// What the work needs its agent to take in beyond text (D-096).
     pub needs: Vec<openchef_core::Capability>,
     /// A pipeline planned by a council (D-101); a run has no plan and ignores it.
@@ -155,6 +161,16 @@ pub struct RunRequest {
     pub unattended: bool,
     /// The conversation Chef starts it from (#446).
     pub conversation: Option<i64>,
+}
+
+/// How Chef has a stopped task tried again (D-108).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rescue {
+    /// What the next agent must know or do otherwise.
+    pub advice: String,
+    /// The agent that goes on and, with it, the model as `runtime:model`; `None` keeps
+    /// the task's.
+    pub pick: Option<(String, Option<String>)>,
 }
 
 /// Where an admitted request works, before a folder gets its shadow (D-049).
@@ -632,6 +648,20 @@ impl Service {
     ///
     /// [`Error::Invalid`] for a task in any other status.
     pub async fn retry(&self, id: &TaskId) -> Result<Task, Error> {
+        self.retry_as(id, None).await
+    }
+
+    /// As [`Service::retry`], by Chef (D-108): the step goes on from the work as it is,
+    /// with Chef's advice and, when it names one, on another agent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::retry`], and for an agent the user's pin or its pool refuses.
+    pub async fn rescue(&self, id: &TaskId, r: Rescue) -> Result<Task, Error> {
+        self.retry_as(id, Some(r)).await
+    }
+
+    async fn retry_as(&self, id: &TaskId, rescue: Option<Rescue>) -> Result<Task, Error> {
         let t = self.inner.store.task(id).await?;
         if !matches!(
             t.status,
@@ -642,6 +672,14 @@ impl Service {
                 t.status
             )));
         }
+        let by = if rescue.is_some() {
+            "retried by Chef"
+        } else {
+            "retried by the user"
+        };
+        if let Some(r) = rescue {
+            self.prepare_rescue(&t, r).await?;
+        }
         let to = self.inner.resume_status(&t).await?;
         let got = self
             .inner
@@ -651,9 +689,47 @@ impl Service {
         if let Some((_, timer)) = self.inner.state().timers.remove(id) {
             timer.cancel();
         }
-        self.inner.status_event(id, to, "retried by the user");
+        self.inner.status_event(id, to, by);
         self.inner.drive(id);
         Ok(got)
+    }
+
+    /// Stores Chef's pick for `t` and leaves its advice for the step that stopped.
+    async fn prepare_rescue(&self, t: &Task, r: Rescue) -> Result<(), Error> {
+        if let Some((agent, model)) = r.pick {
+            let mut moved = t.clone();
+            moved.model_pin.clone_from(&model);
+            self.inner
+                .engine
+                .cfg
+                .router
+                .admit_named(&moved, &agent)
+                .map_err(|why| Error::Invalid(format!("cannot retry on {agent}: {why}")))?;
+            // A model names its CLI, so the user's `/model` pin there still wins (#484).
+            let agent = model.is_none().then_some(agent);
+            self.inner.store.set_chef_pick(&t.id, agent, model).await?;
+        }
+        let steps = self.inner.store.steps(&t.id).await?;
+        let stopped = steps
+            .iter()
+            .find(|s| s.status == openchef_core::StepStatus::Failed)
+            .or_else(|| {
+                steps
+                    .iter()
+                    .find(|s| s.status != openchef_core::StepStatus::Verified)
+            });
+        if let Some(s) = stopped {
+            let why = t.reason.as_deref().unwrap_or("it did not finish");
+            self.inner.engine.board.advise(
+                &t.id,
+                s.index,
+                format!(
+                    "An earlier attempt at this step stopped: {why}. {}",
+                    r.advice
+                ),
+            );
+        }
+        Ok(())
     }
 
     /// Gives a running implementer attempt Chef's order (D-046): its turn loop takes it

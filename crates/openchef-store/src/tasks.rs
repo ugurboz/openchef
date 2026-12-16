@@ -58,7 +58,7 @@ pub struct StepChange {
 }
 
 pub(crate) const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council";
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council, chef_pick";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -93,6 +93,7 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
             .as_deref()
             .map_or_else(|| Ok(Vec::new()), parse_needs)?,
         council: r.get::<_, i64>(24)? != 0,
+        chef_pick: r.get::<_, i64>(25)? != 0,
     })
 }
 
@@ -237,7 +238,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -263,7 +264,8 @@ impl Store {
                     task.conversation,
                     task.model_pin.as_deref().and_then(non_empty),
                     format_needs(&task.needs),
-                    i64::from(task.council)
+                    i64::from(task.council),
+                    i64::from(task.chef_pick)
                 ],
             )?;
             for s in &steps {
@@ -548,6 +550,30 @@ impl Store {
                 tx,
                 "UPDATE tasks SET model_pin = ?1, updated_at = ?2 WHERE id = ?3",
                 params![model.as_deref().and_then(non_empty), now, id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// Moves a task to another agent or model of Chef's choice (D-108).
+    pub async fn set_chef_pick(
+        &self,
+        id: &TaskId,
+        agent: Option<String>,
+        model: Option<String>,
+    ) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET agent_pin = ?1, model_pin = ?2, chef_pick = 1, updated_at = ?3 WHERE id = ?4",
+                params![
+                    agent.as_deref().and_then(non_empty),
+                    model.as_deref().and_then(non_empty),
+                    now,
+                    id.as_str()
+                ],
             )
         })
         .await

@@ -15,8 +15,8 @@ use crate::breakers::Progress;
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
-    chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, resume_prompt,
-    retry_prompt, stall_prompt, step_prompt,
+    chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, rescue_prompt,
+    resume_prompt, retry_prompt, stall_prompt, step_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
@@ -101,6 +101,9 @@ impl Run<'_> {
         );
         if let Some(first) = self.worker.as_mut().and_then(|w| w.first.take()) {
             (kind, msg) = first;
+        }
+        if let Some(advice) = self.e.board.advice(&self.task.id, index) {
+            msg = rescue_prompt(&self.task, &self.steps[i], self.total(), &advice);
         }
         let mut carry = None;
         if let Some(a) = left {

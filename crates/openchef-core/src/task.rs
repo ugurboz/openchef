@@ -16,6 +16,10 @@ pub const MAX_STEPS_WITH_AUDIT: usize = MAX_STEPS + 1;
 
 /// One user request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one row"
+)]
 pub struct Task {
     /// The task's id.
     pub id: TaskId,
@@ -51,6 +55,9 @@ pub struct Task {
     /// The model Chef chose, as `runtime:model` (D-092): an agent of that runtime runs
     /// with it, unless the user pinned a model there.
     pub model_pin: Option<String>,
+    /// `agent_pin` and `model_pin` are Chef's choice, not the user's (D-108): another
+    /// agent may take over when theirs cannot go on.
+    pub chef_pick: bool,
     /// What the work needs its agent to take in beyond text (D-096): only an agent that
     /// has all of it takes the task's steps.
     pub needs: Vec<Capability>,
@@ -75,6 +82,12 @@ pub struct Task {
 }
 
 impl Task {
+    /// The agent the user pinned, which nothing but the user changes.
+    #[must_use]
+    pub fn user_pin(&self) -> Option<&str> {
+        self.agent_pin.as_deref().filter(|_| !self.chef_pick)
+    }
+
     /// Checks the fields a new task must have. Vocabulary fields are enums and cannot be
     /// invalid; this checks the free-form ones.
     pub fn validate(&self) -> Result<(), Error> {

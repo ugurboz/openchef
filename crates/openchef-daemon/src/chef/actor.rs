@@ -123,6 +123,10 @@ pub(super) struct Actor {
     pub(super) tools: BTreeMap<String, VecDeque<String>>,
     /// Tasks that ended since the last digest: shown in it although no longer active.
     pub(super) ended: BTreeSet<String>,
+    /// Tasks that stopped or ended since the last turn, whose outcome the user must hear;
+    /// `telling` are those of the turn under way (D-108).
+    pub(super) untold: Vec<openchef_core::TaskId>,
+    pub(super) telling: Vec<openchef_core::TaskId>,
     /// Running attempts: their task, where they belong (`task step N`) and their agent.
     pub(super) attempts: BTreeMap<i64, (String, String, String)>,
     /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
@@ -246,6 +250,17 @@ impl Actor {
         }
     }
 
+    /// A task ended or waits for someone.
+    fn task_stopped(&mut self, ev: &Event) {
+        self.ended.insert(ev.task.to_string());
+        let status = ev.status.as_deref().unwrap_or_default();
+        // A plan that waits shows itself in a box.
+        if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(&ev.task) {
+            self.untold.push(ev.task.clone());
+        }
+        self.want(format!("task {} {status}", ev.task));
+    }
+
     pub(super) fn event(&mut self, ev: &Event) {
         let place = format!(
             "task {} step {}",
@@ -323,11 +338,7 @@ impl Actor {
                     }
                 }
             }
-            EventKind::TaskStatus if wakes(ev) => {
-                self.ended.insert(ev.task.to_string());
-                let status = ev.status.as_deref().unwrap_or_default();
-                self.want(format!("task {} {status}", ev.task));
-            }
+            EventKind::TaskStatus if wakes(ev) => self.task_stopped(ev),
             EventKind::Notice => self.noticed(ev),
             EventKind::TaskStatus
             | EventKind::VerifyStarted
@@ -485,6 +496,7 @@ impl Actor {
         let brief = self.brief(&said, !matches!(session, Session::Open(_)));
         self.busy = true;
         self.in_flight.clone_from(&said);
+        self.telling = std::mem::take(&mut self.untold);
         self.status.state = "thinking".into();
         self.status.why.clone_from(&why);
         let tools: Recent = self
@@ -774,6 +786,19 @@ impl Actor {
         }
     }
 
+    /// Chef wrote how `tasks` ended but said it to nobody: the user hears it from its
+    /// note (D-108).
+    fn tell_outcome(&self, tasks: Vec<openchef_core::TaskId>, note: &str) {
+        let said = self.acted.keys().any(|k| k.starts_with("say "));
+        if said || note.is_empty() {
+            return;
+        }
+        let text: String = note.chars().take(hands::MAX_SAY).collect();
+        if let Some(task) = tasks.into_iter().next_back() {
+            self.kitchen.announce_task(task, self.talked.clone(), text);
+        }
+    }
+
     pub(super) fn finished(&mut self, done: Done) {
         self.busy = false;
         // A session that answered can take requests; one that failed opening cannot.
@@ -781,8 +806,10 @@ impl Actor {
         self.session = done.session;
         self.status.turns += 1;
         let delivered = std::mem::take(&mut self.in_flight);
+        let telling = std::mem::take(&mut self.telling);
         match done.note {
             Ok(note) => {
+                self.tell_outcome(telling, &note);
                 self.status.note = Some(note);
                 self.wait_until = None;
                 self.told_waiting = false;
@@ -799,6 +826,7 @@ impl Actor {
                 // Older first, then what arrived meanwhile: Chef may answer twice
                 // rather than never.
                 self.said.splice(0..0, delivered);
+                self.untold.splice(0..0, telling);
             }
         }
         if let Some(s) = done.summary {

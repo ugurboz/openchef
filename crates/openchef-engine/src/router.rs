@@ -65,7 +65,7 @@ pub trait Router: Send + Sync {
     ///
     /// Why it may not: no such agent, another pinned agent, or the pool refused.
     fn admit_named(&self, task: &Task, name: &str) -> Result<Agent, String> {
-        if let Some(pin) = task.agent_pin.as_deref().filter(|p| *p != name) {
+        if let Some(pin) = task.user_pin().filter(|p| *p != name) {
             return Err(format!("task {} is pinned to {pin}", task.id));
         }
         self.agent_named(name)

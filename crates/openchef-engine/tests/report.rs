@@ -351,6 +351,7 @@ async fn eventful(e: &Env) -> TaskId {
         model_pin: None,
         needs: Vec::new(),
         council: false,
+        chef_pick: false,
         unattended: true,
         permissions: PermissionMode::Manual,
         branch: None,

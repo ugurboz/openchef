@@ -311,6 +311,47 @@ async fn an_ended_task_wakes_chef_and_reaches_the_digest() {
     r.chef.stop().await;
 }
 
+/// D-108: how a task stopped reaches the user even when Chef only wrote it down; what
+/// Chef said itself is not said twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untold_outcome_reaches_the_user() {
+    let r = rig(settings(60, 60));
+    r.fake.push([
+        Turn::completed("hello"),
+        Turn::completed("the tests fail; I suggest opus"),
+        Turn::completed("nothing new"),
+    ]);
+    r.chef
+        .said(crate::chat::Said {
+            id: 41,
+            conversation: 7,
+            folder: "/p".into(),
+            text: "hi".into(),
+            choices: crate::chat::Choices::default(),
+            name: None,
+        })
+        .await;
+    r.until("first turn", |s| s.turns == 1 && s.state == "idle")
+        .await;
+    let mut ev = Event::new(
+        &r.task,
+        time::OffsetDateTime::now_utc(),
+        EventKind::TaskStatus,
+    );
+    ev.status = Some("needs_attention".into());
+    ChefTap(r.chef.clone()).publish(ev);
+    r.until("second turn", |s| s.turns == 2 && s.state == "idle")
+        .await;
+    r.publish(EventKind::StepFinished, None);
+    r.until("third turn", |s| s.turns == 3 && s.state == "idle")
+        .await;
+    assert_eq!(
+        *r.told.lock().unwrap(),
+        [(7, "the tests fail; I suggest opus".to_owned())]
+    );
+    r.chef.stop().await;
+}
+
 /// The heartbeat runs only while an attempt runs, at most once per period; a silent
 /// attempt is reported once as stalled.
 #[tokio::test(flavor = "multi_thread")]
