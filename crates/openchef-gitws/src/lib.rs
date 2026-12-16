@@ -6,6 +6,7 @@
 //! 2.25 or newer (`--pathspec-from-file`).
 
 mod commit;
+mod create;
 mod git;
 mod integrate;
 mod shadow;
@@ -19,6 +20,7 @@ use std::path::PathBuf;
 pub use commit::{
     StepCommit, TRAILER_AGENT, TRAILER_DEFERRED, TRAILER_POOL, TRAILER_STEP, TRAILER_TASK,
 };
+pub use create::create_repository;
 pub use git::{GitDirs, Repo, linked_git_dirs};
 pub use integrate::{FileChange, Merged, Rebased, SquashCommit};
 pub use shadow::{

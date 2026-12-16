@@ -1017,3 +1017,33 @@ async fn step_commit_takes_a_tracked_file_under_an_ignored_folder() {
     // The ignored new file stays out; the forced add only lets tracked files through.
     assert_eq!(files, ["__pycache__/x.pyc", "a.py"]);
 }
+
+/// D-103: a plain folder becomes a repository tasks can branch from; secrets and build
+/// output stay out, and a refusal leaves the folder as it was.
+#[tokio::test]
+async fn a_folder_becomes_a_repository() {
+    let home = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let g = test_git(home.path());
+    let dir = parent.path().join("shop");
+    write(&dir.join("index.html"), "<h1>\n");
+    write(&dir.join(".env"), "TOKEN=1\n");
+    write(&dir.join("node_modules").join("x.js"), "x\n");
+    write(&dir.join(CONTROL_DIR).join("settings.local.toml"), "x\n");
+
+    crate::create::create_with(&dir, g.clone()).await.unwrap();
+    let repo = Repo::open_with(&dir, g.clone()).await.unwrap();
+    repo.head().await.unwrap();
+    assert_eq!(must(&g, &dir, &["ls-files"]).await, "index.html");
+    assert_eq!(must(&g, &dir, &["status", "--porcelain"]).await, "");
+    let again = crate::create::create_with(&dir, g.clone()).await;
+    assert!(matches!(again, Err(Error::Invalid(_))), "{again:?}");
+    assert!(dir.join(".git").exists(), "the user's repository stays");
+
+    let outer = crate::create::create_with(parent.path(), g).await;
+    assert!(
+        matches!(&outer, Err(Error::Invalid(m)) if m.contains("shop")),
+        "{outer:?}"
+    );
+    assert!(!parent.path().join(".git").exists(), "nothing left behind");
+}
