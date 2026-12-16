@@ -91,6 +91,8 @@ impl Run<'_> {
         ev.step = Some(0);
         ev.attempt = Some(a.id);
         ev.agent = Some(agent.name.clone());
+        // The label names what runs, not the agent's configured model (#528).
+        ev.message = Some(agent.runs());
         ev.message = Some("planning".into());
         self.publish(ev);
         let mut live = match self.open_session(&a, agent, None, None, 1).await {

@@ -605,7 +605,7 @@ fn a_task_streams_live_and_finishes() {
     for want in [
         "task ",
         "▸ Step 1: add out.txt",
-        "  agent opus",
+        "  agent claude",
         "  Adding the file.",
         "● Bash  cargo test",
         "✓ step 1 done",

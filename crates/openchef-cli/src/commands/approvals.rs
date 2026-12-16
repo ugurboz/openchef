@@ -56,7 +56,7 @@ pub(crate) fn list(
             rows.push(vec![
                 a.id.to_string(),
                 a.on(),
-                a.agent.clone(),
+                a.who().to_owned(),
                 a.status.to_string(),
                 since(a.created_at, now),
                 first_line(&what(a), 70),
@@ -145,7 +145,7 @@ pub(crate) fn deferred(
             rows.push(vec![
                 a.id.to_string(),
                 a.on(),
-                a.agent.clone(),
+                a.who().to_owned(),
                 since(a.created_at, now),
                 first_line(&what(a), 50),
                 first_line(a.answer.as_deref().unwrap_or(""), 50),
