@@ -2069,6 +2069,8 @@ async fn the_next_provider_reviews_when_one_cannot_start() {
             ("gem".to_owned(), openchef_core::AttemptStatus::Succeeded)
         ]
     );
+    let r = s.report(&id).await.unwrap();
+    assert!(r.skipped_reviews.is_empty(), "{r:?}");
     stop(&s).await;
 }
 
@@ -2220,6 +2222,15 @@ async fn review_needs_another_provider() {
             .contains("outside providers claude"),
         "{skipped:?}"
     );
+    // The user is told: a done task nobody reviewed must not look reviewed.
+    let r = s.report(&id).await.unwrap();
+    assert_eq!(
+        r.skipped_reviews.first().map(|r| r.step),
+        Some(0),
+        "the audit: {r:?}"
+    );
+    assert!(r.skipped_reviews.iter().any(|r| r.step == 1), "{r:?}");
+    assert!(r.lines().iter().any(|l| l == "Not reviewed"), "{r:?}");
     stop(&s).await;
 }
 

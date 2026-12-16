@@ -35,6 +35,7 @@
       "reason": "every pool is exhausted"
     }
   ],
+  "skippedReviews": [{ "step": 1, "why": "reviewer gem could not start" }],
   "granted": [
     { "id": 2, "agent": "gpt", "tool": "Bash", "summary": "cargo test", "by": "unattended" },
     { "id": 3, "agent": "gpt", "tool": "Bash", "summary": "npm run lint", "by": "chef" }

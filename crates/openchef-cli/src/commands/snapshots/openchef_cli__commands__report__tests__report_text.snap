@@ -45,5 +45,8 @@ Findings
   audit: 1 open
     A1 major open src/limit.rs:12: A1 is wrong
 
+Not reviewed
+  step 1: reviewer gem could not start
+
 Merge
   openchef merge aaaaaaaaa1   (branch openchef/aaaaaaaaa1)

@@ -81,6 +81,14 @@ pub(crate) fn add_answers(
     if !said.is_empty() {
         view["agent_said"] = serde_json::json!(said);
     }
+    let unreviewed: Vec<String> = report
+        .skipped_reviews
+        .iter()
+        .map(|r| one_line(&format!("step {} (0 = the final audit): {}", r.step, r.why)))
+        .collect();
+    if !unreviewed.is_empty() {
+        view["not_reviewed"] = serde_json::json!(unreviewed);
+    }
 }
 
 /// Adds a task's requests deferred while the user was away (D-044) to its view: Chef
