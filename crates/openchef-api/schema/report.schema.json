@@ -29,6 +29,7 @@
     "deferred": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/deferred" } },
     "assumptions": { "$ref": "#/$defs/assumptions" },
     "findings": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/finding" } },
+    "skippedReviews": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/skippedReview" } },
     "merge": { "$ref": "#/$defs/merge" }
   },
   "$defs": {
@@ -77,6 +78,15 @@
         "to": { "type": "string" },
         "outcome": { "type": "string" },
         "at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "skippedReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "why"],
+      "properties": {
+        "step": { "type": "integer", "minimum": 0 },
+        "why": { "type": "string" }
       }
     },
     "quotaWait": {
