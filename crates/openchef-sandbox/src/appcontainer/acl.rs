@@ -19,7 +19,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES,
+    FILE_READ_ATTRIBUTES, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
@@ -35,7 +35,9 @@ pub(crate) enum Access {
     /// Read, write, create, delete and execute ("modify" without changing the ACL).
     Write,
     /// Read attributes, on that directory alone: what PowerShell needs on each ancestor
-    /// of its location (D-087). It reveals no names.
+    /// of its location (D-087). `SYNCHRONIZE` lets a program open the directory to do so
+    /// (`CreateFileW` always asks for it), as Node's native `realpath` does (D-107). It
+    /// reveals no names.
     Attributes,
 }
 
@@ -44,7 +46,7 @@ impl Access {
         match self {
             Self::Read => FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
             Self::Write => FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
-            Self::Attributes => FILE_READ_ATTRIBUTES,
+            Self::Attributes => FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         }
     }
 

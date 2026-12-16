@@ -171,8 +171,10 @@ pub enum AgentCli {
     Agy,
     /// OpenCode.
     OpenCode,
-    /// Cursor's CLI.
+    /// Grok Build, installed as `cursor-agent` (D-091).
     Cursor,
+    /// Cursor CLI, the builds named by date (D-107).
+    CursorDated,
 }
 
 /// What a sandboxed agent CLI may write of its own state (S1 §4).
@@ -190,9 +192,10 @@ pub struct AgentState {
     /// that holds a protected path is split into its existing entries, so the CLI could
     /// not create these there.
     pub dirs: Vec<PathBuf>,
-    /// Read-only directories outside `writable` that the CLI reads at start (its
-    /// settings), made before the session if missing. Unix sandboxes read the home
-    /// anyway; an `AppContainer` reads only what it is granted (#478).
+    /// Read-only paths outside `writable` that the CLI reads at start (its settings or
+    /// login). Unix sandboxes read the home anyway; an `AppContainer` reads only what it
+    /// is granted (#478). A path that does not exist opens nothing itself, but lets the
+    /// CLI resolve the directories above it.
     pub readable: Vec<PathBuf>,
 }
 
@@ -210,7 +213,7 @@ impl AgentState {
         let fail = |p: &Path, e: std::io::Error| {
             Error::Unavailable(format!("prepare {}: {e}", p.display()))
         };
-        for dir in self.dirs.iter().chain(&self.readable) {
+        for dir in &self.dirs {
             std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
         }
         for dir in self.read_only_dirs() {
@@ -361,6 +364,21 @@ const CURSOR_PROTECTED: &[&str] = &[
     ".grok/runtime",
 ];
 
+/// What Cursor CLI reads of the user's (D-107): its login, and on Windows two folders
+/// whose parents it resolves before every edit, because they are on its own list of
+/// protected places. When it cannot resolve one it refuses the edit. Its settings and
+/// sessions are the task's own, so nothing of `~/.cursor` is readable or writable.
+const CURSOR_DATED_READABLE: &[&str] = if cfg!(windows) {
+    &[
+        "AppData/Roaming/Cursor/auth.json",
+        "AppData/Roaming/Cursor/auth.dpapi",
+        ".cursor/sandbox-policies",
+        ".cache/cursor-compile-cache",
+    ]
+} else {
+    &[".config/cursor/auth.json"]
+};
+
 const CURSOR_DIRS: &[&str] = &[".grok/sessions", ".grok/logs"];
 
 const AGY_DIRS: &[&str] = &[
@@ -433,17 +451,24 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
         AgentCli::OpenCode => AgentState {
             writable: under(home, OPENCODE_STATE),
             protected: Vec::new(),
-            dirs: under(home, OPENCODE_STATE),
+            dirs: under(home, OPENCODE_STATE)
+                .into_iter()
+                .chain([home.join(".config").join("opencode")])
+                .collect(),
             readable: vec![home.join(".config").join("opencode")],
+        },
+        AgentCli::CursorDated => AgentState {
+            readable: under(home, CURSOR_DATED_READABLE),
+            ..AgentState::default()
         },
     }
 }
 
 /// Variables an agent CLI needs to find its state inside the sandbox. On Windows the
 /// profile known-folder lookup fails in an `AppContainer`, so Codex is told where its
-/// home is (S3 D.12 item 7). OpenCode runs its commands in `SHELL`, which it finds as
-/// Git Bash, and Git Bash cannot start in an `AppContainer`, so it is given PowerShell
-/// (#505). Elsewhere nothing is needed.
+/// home is (S3 D.12 item 7). OpenCode and Cursor CLI run their commands in `SHELL`, which
+/// they find as Git Bash, and Git Bash cannot start in an `AppContainer`, so they are
+/// given PowerShell (#505). Elsewhere nothing is needed.
 #[must_use]
 pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
     match cli {
@@ -454,7 +479,7 @@ pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
             ),
             ("HOME".to_owned(), home.to_string_lossy().into_owned()),
         ],
-        AgentCli::OpenCode if cfg!(windows) => {
+        AgentCli::OpenCode | AgentCli::CursorDated if cfg!(windows) => {
             let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
             vec![(
                 "SHELL".to_owned(),
@@ -465,7 +490,8 @@ pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
         | AgentCli::Codex
         | AgentCli::Agy
         | AgentCli::OpenCode
-        | AgentCli::Cursor => Vec::new(),
+        | AgentCli::Cursor
+        | AgentCli::CursorDated => Vec::new(),
     }
 }
 
@@ -656,6 +682,28 @@ mod tests {
         assert!(!s.writable.iter().any(|w| config.starts_with(w)));
         s.prepare().unwrap_or_else(|e| panic!("{e}"));
         assert!(config.is_dir());
+    }
+
+    /// D-107: Cursor CLI writes nothing of the user's, reads its login, and preparing a
+    /// session makes no folder or file in the home.
+    #[test]
+    fn cursor_cli_only_reads_its_login() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let s = agent_state(AgentCli::CursorDated, dir.path(), 0);
+        assert!(s.writable.is_empty(), "{s:?}");
+        assert!(
+            s.readable
+                .iter()
+                .any(|p| p.file_name().is_some_and(|n| n == "auth.json")),
+            "{s:?}"
+        );
+        assert!(
+            !s.readable.contains(&dir.path().join(".cursor")),
+            "its MCP servers may hold secrets"
+        );
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        let made = std::fs::read_dir(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(made.count(), 0);
     }
 
     /// #290: before a session the state home gets its session directories and an empty

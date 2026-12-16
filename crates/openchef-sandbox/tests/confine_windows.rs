@@ -561,6 +561,23 @@ fn canonical_name(path: &Path) -> String {
         .to_lowercase()
 }
 
+/// D-107: a confined program may resolve the directories above its paths, which opens
+/// each one as Node's native `realpath` does; a directory beside them stays closed.
+#[test]
+fn directories_above_the_worktree_resolve() {
+    let f = fixture();
+    std::fs::copy(HELPER, f.tools.join("resolve.exe")).unwrap();
+    let beside = f.home.join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    succeeds(
+        &confined(&f, r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%"),
+        "resolving the home",
+    );
+    read_denied(&f, r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%\beside");
+    read_denied(&f, "dir %SBX_HOME%");
+    release(&policy(&f)).unwrap();
+}
+
 /// PowerShell starts in the worktree, not in `C:\` (#406): it reads the attributes of
 /// every directory above it, which the sandbox opens with one non-inherited ACE per
 /// directory (D-087), without the names in them. `release` removes those ACEs.
@@ -613,7 +630,7 @@ fn powershell_starts_in_the_worktree() {
         let aces = ours(a);
         assert_eq!(aces.len(), 1, "{}: {aces:?}", a.display());
         assert!(
-            aces[0].ends_with(":(RA)"),
+            aces[0].ends_with(":(S,RA)"),
             "attributes only, not inherited: {aces:?}"
         );
     }
