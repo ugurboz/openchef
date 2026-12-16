@@ -323,7 +323,10 @@ fn office_tools() -> Vec<serde_json::Value> {
             "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans.",
             json!({
                 "conversation": { "type": "integer" },
-                "prompt": { "type": "string" },
+                "prompt": {
+                    "type": "string",
+                    "description": "The first line is the task's title, for the user's task list and the commit: what the work does, in the user's language, at most 60 characters. Everything the agent needs follows from the second line on.",
+                },
                 "kind": { "type": "string", "enum": ["run", "pipeline"] },
                 "agent": { "type": "string" },
                 "model": { "type": "string" },

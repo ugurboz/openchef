@@ -953,6 +953,11 @@ impl App {
         if let Some(attempt) = ev.attempt {
             let _added = self.streams.entry(attempt).or_default().push(ev);
         }
+        // "its steps run" is over once they do not.
+        if ev.kind == EventKind::TaskStatus && ev.status.as_deref() != Some("running") {
+            let plan = format!("plan of {} ", ev.task);
+            drop(self.notice.take_if(|n| n.starts_with(&plan)));
+        }
         let follows = self.followed(ev.task.as_str());
         let Some(o) = self.opened.as_mut().filter(|o| o.id == ev.task.as_str()) else {
             // A new attempt or a status change of a followed task: read its detail again.
@@ -1038,17 +1043,23 @@ impl App {
     }
 
     /// `/report`: ask for the opened task's report, or go back to its events when it
-    /// is shown.
+    /// is shown. With none open it opens the selected task, the newest at first.
     pub(crate) fn toggle_report(&mut self) -> Vec<Cmd> {
+        let mut cmds = if self.opened.is_none() {
+            self.open()
+        } else {
+            Vec::new()
+        };
         let Some(o) = self.opened.as_mut() else {
-            self.notice = Some("open a task to see its report".to_owned());
-            return Vec::new();
+            self.notice = Some("no task yet to report on".to_owned());
+            return cmds;
         };
         if o.report.take().is_some() {
             o.back = 0;
             return Vec::new();
         }
-        vec![Cmd::Report(o.id.clone())]
+        cmds.push(Cmd::Report(o.id.clone()));
+        cmds
     }
 
     /// A report arrived: shown in the task pane from its top, if its task is still open.
