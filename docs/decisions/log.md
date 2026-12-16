@@ -2547,6 +2547,39 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   a worktree, OpenChef's checks, a record and `openchef undo`. Chef's tools never write
   the user's checkout.
 
+## D-101 — Council: every CLI plans, one anonymous debate round, Chef picks
+*2026-12-14 · maintainer decision (#514), lead design*
+
+- **Context:** the maintainer wants every CLI to bring its own plan for hard work, the
+  members to judge each other's plans, and Chef to pick. D-039's plan council has one
+  planner and critics who only find faults; nobody else proposes a plan.
+- **Decision:** a pipeline task may run as a council (`tasks.council`, migration 0021):
+  Chef sets `council: true` on `start_task` for high or critical work, when it is
+  unsure, or when the user asks (`/council <topic>`, "council this").
+  1. **Plans.** The planner is routed as usual (Chef's model applies); every other
+     member is routed with `route_independent`, one per CLI not yet seated, at most four
+     members, each through quota admission (a pool kept for Chef is refused there). Each
+     member writes its own plan in `plan` mode in its own session, without seeing the
+     others: one plan turn and one repair turn, D-037's schema. A member that fails is
+     dropped; with no plan at all planning falls back to one planner.
+  2. **One debate round.** With two or more plans, each member sees every plan under a
+     letter (A, B, …; its own marked as its own, no model names) and answers with a
+     ranking of all letters, best first, and a short critique (strict JSON, one repair
+     turn). Each turn spends the task's debate budget (D-040); a member out of budget or
+     with no valid answer is left out of the vote.
+  3. **The pick.** A Borda count of the rankings (a plan's own member's vote counts
+     like the others); a tie goes to the earlier letter. The winner is stored as the
+     task's plan and waits for approval as any plan; every plan, its member, score and
+     critique are stored in `council_plans`. Chef reads them with `council_plans(task)`,
+     may merge the best parts into the winner with `edit_plan`, and presents to the user
+     the chosen plan, why it won and where the members disagreed.
+  D-039's critic council does not run on a council's plan: the debate round replaces it.
+- **Bounds:** with four members, 4 plans (+ repairs) and 4 rankings (+ repairs) on top
+  of the plan's own work; the debate budget bounds the rankings.
+- **Next:** `consult` (Chef asks one other model a short question, a council of one
+  without a debate); the TUI council view (Elif, replacing the debate view #73); the
+  economy profile seating two members.
+
 ## D-103 — Chef makes a plain folder a git repository when the user agrees
 *2026-12-16 · maintainer decision · amends D-100*
 

@@ -58,7 +58,7 @@ pub struct StepChange {
 }
 
 pub(crate) const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs";
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -92,6 +92,7 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
         needs: opt(23)?
             .as_deref()
             .map_or_else(|| Ok(Vec::new()), parse_needs)?,
+        council: r.get::<_, i64>(24)? != 0,
     })
 }
 
@@ -236,7 +237,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -261,7 +262,8 @@ impl Store {
                     i64::from(task.plan_approved_by_user),
                     task.conversation,
                     task.model_pin.as_deref().and_then(non_empty),
-                    format_needs(&task.needs)
+                    format_needs(&task.needs),
+                    i64::from(task.council)
                 ],
             )?;
             for s in &steps {

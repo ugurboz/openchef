@@ -62,6 +62,8 @@ pub(super) struct Args {
     pub(super) verify: Option<String>,
     /// `start_task`: what the work needs its agent to take in beyond text (D-096).
     pub(super) needs: Option<Vec<String>>,
+    /// `start_task`: plan the pipeline by council (D-101).
+    pub(super) council: Option<bool>,
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
@@ -96,7 +98,7 @@ pub(super) fn text_of(tool: &str, what: &str, field: Option<&str>) -> Result<Str
 /// What a call is known by across a failed turn and its retry (#206): the tool and its
 /// arguments without the reason, which a retry words anew. `None` for a read.
 pub(super) fn repeat_key(tool: &str, args: &serde_json::Value) -> Option<String> {
-    if tool == "task_status" || tool == "find_project" {
+    if matches!(tool, "task_status" | "find_project" | "council_plans") {
         return None;
     }
     let mut args = args.clone();
@@ -294,6 +296,7 @@ impl Hands {
             "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
             "start_task" => self.start(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
+            "council_plans" => council_plans(&s, &a).await,
             "list_models" => {
                 let catalog = self.catalog.as_ref().ok_or("no model list here")?;
                 Ok(format!(
@@ -791,6 +794,7 @@ pub(super) async fn start_task(
         agent,
         model: model_pin,
         needs,
+        council: pipeline && a.council.unwrap_or(false),
         importance: chosen
             .importance
             .or(parsed("importance", a.importance.as_deref())?),
@@ -852,6 +856,37 @@ where
     v.filter(|v| !v.is_empty())
         .map(|v| v.parse().map_err(|e| format!("{what}: {e}")))
         .transpose()
+}
+
+/// `council_plans`: every member's plan of a council task (D-101), its score, the one
+/// chosen, and each member's ranking and critique.
+pub(super) async fn council_plans(s: &Service, a: &Args) -> Result<String, String> {
+    let id = task_of("council_plans", a)?;
+    let plans = s.council(&id).await.map_err(|e| e.to_string())?;
+    if plans.is_empty() {
+        return Ok(format!("task {id} had no council"));
+    }
+    let mut out = format!("council of task {id} ({} plans):\n", plans.len());
+    for p in &plans {
+        let model = if p.model.is_empty() {
+            "default"
+        } else {
+            p.model.as_str()
+        };
+        let chosen = if p.chosen { ", CHOSEN" } else { "" };
+        for part in [
+            format!(
+                "\n## Plan {} — {} ({} · {model}), score {}{chosen}\n",
+                p.label, p.agent, p.runtime, p.score
+            ),
+            format!("ranking: {}\n", p.ranking.as_deref().unwrap_or("none")),
+            format!("critique: {}\n", p.critique.as_deref().unwrap_or("none")),
+            format!("plan: {}\n", p.plan),
+        ] {
+            out.push_str(&part);
+        }
+    }
+    Ok(out)
 }
 
 /// `task_status`: what a task did so far, without diffs.

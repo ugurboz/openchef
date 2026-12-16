@@ -195,6 +195,9 @@ pub enum Command {
     Chef,
 }
 
+/// How `/council <topic>` reaches Chef (D-101); Chef's role names it.
+pub const COUNCIL: &str = "Council this: ";
+
 /// Every slash command with its argument and what it does, for `/help` and completion.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/new", "", "a new conversation with Chef"),
@@ -205,6 +208,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "pin an agent for new tasks, or route again",
     ),
     ("/mode", "isolated|team", "workspace mode of new pipelines"),
+    (
+        "/council",
+        "<what to plan>",
+        "every CLI plans it, they rank the plans, Chef picks",
+    ),
     (
         "/importance",
         "low|normal|high|critical",
@@ -321,6 +329,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "agent" => need("an agent name or auto")
             .map(|()| Command::Agent((arg != "auto").then(|| arg.to_owned()))),
         "mode" => one_of(arg, &MODES, "/mode").map(Command::Mode),
+        // D-101: a message Chef reads as a request for a council.
+        "council" => need("what to plan").map(|()| Command::Say(format!("{COUNCIL}{arg}"))),
         "importance" => one_of(arg, &IMPORTANCE, "/importance").map(Command::Importance),
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
@@ -436,6 +446,11 @@ mod tests {
             Ok(Command::Agent(Some("opus".into())))
         );
         assert_eq!(parse("/mode team"), Ok(Command::Mode("team".into())));
+        assert_eq!(
+            parse("/council add sign-in"),
+            Ok(Command::Say("Council this: add sign-in".into()))
+        );
+        assert!(parse("/council").is_err());
         assert_eq!(
             parse("/permissions acceptEdits"),
             Ok(Command::Permissions("acceptEdits".into()))
