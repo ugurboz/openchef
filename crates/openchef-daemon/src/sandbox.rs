@@ -10,6 +10,7 @@ use openchef_config::Paths;
 use openchef_core::Task;
 use openchef_gitws::linked_git_dirs;
 use openchef_procs::Confine;
+use openchef_runtime::cursor::is_cursor_cli;
 use openchef_sandbox::{
     AgentCli, Policy, agent_env, agent_state, private_dir, runtime_support, sandbox_env, wrap,
 };
@@ -35,6 +36,9 @@ pub(crate) struct Confinement {
     pub(crate) env: Vec<(String, String)>,
 }
 
+/// The command of the `cursor` runtime: Grok Build or Cursor CLI.
+pub(crate) const CURSOR: &str = openchef_config::Runtime::Cursor.binary();
+
 /// The agent CLI a runtime name stands for.
 fn cli(runtime: &str) -> Option<AgentCli> {
     match runtime {
@@ -53,7 +57,7 @@ fn cli(runtime: &str) -> Option<AgentCli> {
 pub(crate) fn always_confined(runtime: &str) -> bool {
     match cli(runtime) {
         // An ACP agent of the registry (`None`, D-095): its own sandbox is unknown.
-        Some(AgentCli::OpenCode | AgentCli::Cursor) | None => true,
+        Some(AgentCli::OpenCode | AgentCli::Cursor | AgentCli::CursorDated) | None => true,
         Some(AgentCli::Claude | AgentCli::Codex | AgentCli::Agy) => false,
     }
 }
@@ -146,6 +150,10 @@ impl Sandboxes {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
         };
         runtime_support(cli).map_err(|e| e.to_string())?;
+        // Looked at for every session, as the runtime does (D-107).
+        if matches!(cli, AgentCli::Cursor) && is_cursor_cli(Path::new(CURSOR)) {
+            return self.cursor_cli(t, policy, env);
+        }
         let state = agent_state(cli, &self.home, uid_of(&self.home));
         // The CLI cannot create entries itself in a state home that holds protected
         // files: its session directories and SQLite journals are made first.
@@ -157,6 +165,50 @@ impl Sandboxes {
         self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))
     }
 
+    /// The confinement of a Cursor CLI session (D-107). Its settings and sessions are in
+    /// the task's private folder; of the user's it writes only its record of edits.
+    fn cursor_cli(
+        &self,
+        t: &Task,
+        mut policy: Policy,
+        env: Vec<(String, String)>,
+    ) -> Result<Confinement, String> {
+        let own = self.cursor_home(t)?;
+        let env = with_env(env, openchef_runtime::cursor::cli_home_env(&own));
+        let env = with_env(env, acp_env());
+        let state = agent_state(AgentCli::CursorDated, &self.home, uid_of(&self.home));
+        state.prepare().map_err(|e| e.to_string())?;
+        policy.writable.extend(state.writable);
+        policy.readable.extend(state.readable);
+        policy.readable.extend(self.program_dir("cursor"));
+        if cfg!(windows)
+            && let Some(drive) = t.worktree.as_ref().and_then(|w| w.ancestors().last())
+        {
+            // One of the places the CLI protects is `/tmp/node-compile-cache`, which
+            // Windows reads on the current drive: it must resolve `\tmp` if that exists.
+            policy.readable.push(drive.join("tmp/node-compile-cache"));
+        }
+        self.confinement(
+            &policy,
+            with_env(env, agent_env(AgentCli::CursorDated, &self.home)),
+        )
+    }
+
+    /// The folder Cursor CLI keeps `t`'s settings and sessions in. The settings are made
+    /// again for every session: an agent could change there which commands ask.
+    fn cursor_home(&self, t: &Task) -> Result<PathBuf, String> {
+        let tmp = self.paths.home.join("sandbox").join("tmp");
+        let own =
+            private_dir(&tmp.join(t.id.as_str()).join("cursor")).map_err(|e| e.to_string())?;
+        let settings = own.join("cli-config.json");
+        match std::fs::remove_file(&settings) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("remove {}: {e}", settings.display()))
+            }
+            Ok(()) | Err(_) => Ok(own),
+        }
+    }
+
     /// The folders of the program a session of `runtime` starts, read-only (#488): a CLI
     /// that runs its own executable again from inside the sandbox (OpenCode 2.x) works
     /// wherever it is installed. Never the home folder itself; a folder holding
@@ -165,8 +217,9 @@ impl Sandboxes {
         let Ok(runtime) = runtime.parse::<openchef_config::Runtime>() else {
             return Vec::new();
         };
-        openchef_runtime::resolve_program(Path::new(runtime.binary()))
-            .map_or_default(|program| program_folder(&program, &self.home))
+        // The script behind a Node program is the CLI itself (Cursor CLI, D-107).
+        openchef_runtime::resolve_launch(Path::new(runtime.binary()))
+            .map_or_default(|l| program_folder(&l.script.unwrap_or(l.program), &self.home))
     }
 
     /// The confinement of `t`'s verification commands.
@@ -461,6 +514,23 @@ mod tests {
             );
         }
         assert!(s.session(&t, "fake").is_err(), "unknown CLIs fail closed");
+        // D-107: Cursor CLI's settings are the task's own and new for every session; its
+        // sessions stay, so one can be resumed.
+        let own = s.cursor_home(&t).unwrap_or_else(|e| panic!("{e}"));
+        assert!(own.starts_with(&temp), "{}", own.display());
+        for f in ["cli-config.json", "acp-config.json"] {
+            std::fs::write(own.join(f), "{}").unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(s.cursor_home(&t).as_ref(), Ok(&own));
+        assert!(!own.join("cli-config.json").exists() && own.join("acp-config.json").exists());
+        let (policy, env) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
+        let cursor = s
+            .cursor_cli(&t, policy, env)
+            .unwrap_or_else(|e| panic!("{e}"));
+        for var in ["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"] {
+            let value = own.to_string_lossy().into_owned();
+            assert!(cursor.env.contains(&(var.to_owned(), value)), "{var}");
+        }
         let mut none = t.clone();
         none.worktree = None;
         assert!(s.verify(&none).is_err());

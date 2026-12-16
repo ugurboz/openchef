@@ -160,7 +160,8 @@ pub fn runtime_support(cli: AgentCli) -> Result<(), Error> {
         | AgentCli::Claude
         | AgentCli::Codex
         | AgentCli::OpenCode
-        | AgentCli::Cursor => Ok(()),
+        | AgentCli::Cursor
+        | AgentCli::CursorDated => Ok(()),
     }
 }
 

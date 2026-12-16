@@ -4,9 +4,9 @@
 //! `Cli`'s.
 
 mod probe;
-mod protocol;
+pub(crate) mod protocol;
 #[cfg(test)]
-mod replay_tests;
+pub(crate) mod replay_tests;
 mod session;
 
 use std::path::Path;
@@ -30,8 +30,10 @@ pub(crate) enum Cli {
     Agy(AgyOptions),
     /// OpenCode (`opencode acp`, D-090).
     OpenCode(OpenCodeOptions),
-    /// Cursor's CLI (`cursor-agent agent stdio`, D-091).
+    /// Grok Build (`cursor-agent agent stdio`, D-091).
     Cursor(CursorOptions),
+    /// Cursor CLI, the builds named by date (`cursor-agent acp`, D-107).
+    CursorDated(CursorOptions),
     /// Any other agent of the ACP registry (D-095).
     Generic(GenericOptions),
 }
@@ -42,7 +44,7 @@ impl Cli {
         match self {
             Self::Agy(_) => agy::NAME,
             Self::OpenCode(_) => opencode::NAME,
-            Self::Cursor(_) => cursor::NAME,
+            Self::Cursor(_) | Self::CursorDated(_) => cursor::NAME,
             Self::Generic(_) => generic::NAME,
         }
     }
@@ -52,7 +54,7 @@ impl Cli {
         match self {
             Self::Agy(o) => &o.binary,
             Self::OpenCode(o) => &o.binary,
-            Self::Cursor(o) => &o.binary,
+            Self::Cursor(o) | Self::CursorDated(o) => &o.binary,
             Self::Generic(o) => &o.binary,
         }
     }
@@ -66,6 +68,7 @@ impl Cli {
             Self::OpenCode(o) => o.args.clone(),
             // Its own sandbox is off by default and never turned on: OpenChef confines it.
             Self::Cursor(o) => o.args.clone(),
+            Self::CursorDated(_) => cursor::CLI_ARGS.map(str::to_owned).to_vec(),
             // Its own sandbox, if any, is unknown: OpenChef confines it always.
             Self::Generic(o) => o.args.clone(),
         }
@@ -76,7 +79,7 @@ impl Cli {
         match self {
             Self::Agy(o) => &o.client_version,
             Self::OpenCode(o) => &o.client_version,
-            Self::Cursor(o) => &o.client_version,
+            Self::Cursor(o) | Self::CursorDated(o) => &o.client_version,
             Self::Generic(o) => &o.client_version,
         }
     }
@@ -86,7 +89,7 @@ impl Cli {
         match self {
             Self::Agy(o) => o.interrupt_wait,
             Self::OpenCode(o) => o.interrupt_wait,
-            Self::Cursor(o) => o.interrupt_wait,
+            Self::Cursor(o) | Self::CursorDated(o) => o.interrupt_wait,
             Self::Generic(o) => o.interrupt_wait,
         }
     }
@@ -96,7 +99,7 @@ impl Cli {
         match self {
             Self::Agy(o) => o.close_wait,
             Self::OpenCode(o) => o.close_wait,
-            Self::Cursor(o) => o.close_wait,
+            Self::Cursor(o) | Self::CursorDated(o) => o.close_wait,
             Self::Generic(o) => o.close_wait,
         }
     }
@@ -105,7 +108,9 @@ impl Cli {
     pub(crate) const fn effort_option(&self) -> &'static str {
         match self {
             Self::Agy(_) => "thought_level",
-            Self::OpenCode(_) | Self::Cursor(_) | Self::Generic(_) => "effort",
+            Self::OpenCode(_) | Self::Cursor(_) | Self::CursorDated(_) | Self::Generic(_) => {
+                "effort"
+            }
         }
     }
 
@@ -115,6 +120,7 @@ impl Cli {
         match self {
             Self::Agy(_) => Some("default"),
             Self::OpenCode(_) => Some("build"),
+            Self::CursorDated(_) => Some("agent"),
             Self::Cursor(_) | Self::Generic(_) => None,
         }
     }
@@ -123,7 +129,7 @@ impl Cli {
     /// reads it from a file rather than from `session/new`.
     pub(crate) fn mcp_config(&self, server: &McpServer) -> Option<String> {
         match self {
-            Self::Agy(_) | Self::Cursor(_) | Self::Generic(_) => None,
+            Self::Agy(_) | Self::Cursor(_) | Self::CursorDated(_) | Self::Generic(_) => None,
             Self::OpenCode(_) => Some(opencode::mcp_config(server)),
         }
     }
@@ -131,7 +137,7 @@ impl Cli {
     /// The variable that names [`Cli::mcp_config`]'s file.
     pub(crate) const fn mcp_config_var(&self) -> &'static str {
         match self {
-            Self::Agy(_) | Self::Cursor(_) | Self::Generic(_) => "",
+            Self::Agy(_) | Self::Cursor(_) | Self::CursorDated(_) | Self::Generic(_) => "",
             Self::OpenCode(_) => "OPENCODE_CONFIG",
         }
     }
@@ -139,7 +145,7 @@ impl Cli {
     /// Variables the CLI starts with, after the session's own.
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         match self {
-            Self::Agy(_) | Self::Generic(_) => Vec::new(),
+            Self::Agy(_) | Self::CursorDated(_) | Self::Generic(_) => Vec::new(),
             Self::OpenCode(_) => opencode::env(),
             Self::Cursor(_) => cursor::env(),
         }
@@ -150,8 +156,14 @@ impl Cli {
     pub(crate) fn account_problem(&self, text: &str) -> Option<String> {
         match self {
             Self::Agy(_) => agy::account_problem(text),
+            Self::CursorDated(_) => cursor::cli::account_problem(text),
             Self::OpenCode(_) | Self::Cursor(_) | Self::Generic(_) => None,
         }
+    }
+
+    /// Whether this is Cursor CLI, whose tool calls are read its own way (D-107).
+    pub(crate) const fn is_cursor_cli(&self) -> bool {
+        matches!(self, Self::CursorDated(_))
     }
 }
 

@@ -120,6 +120,7 @@ fn detect_all_installed_and_logged_in() {
         login,
         login_detail: Some(detail.to_owned()),
         problem: None,
+        confined_only: false,
     };
     assert_eq!(
         got[&Runtime::Claude],
@@ -212,8 +213,9 @@ fn detect_problems() {
     );
 }
 
-/// #482, #479: a Cursor CLI build named by date and an OpenCode before 2.x are found
-/// but not usable, and nothing past `--version` is run (the fake has no other answer).
+/// D-107, #479: a date build that does not lie beside Cursor CLI's files, and an OpenCode
+/// before 2.x, are found but not usable, and nothing past `--version` is run (the fake has
+/// no other answer).
 #[test]
 fn unmeasured_builds_are_not_supported() {
     let d = fake(
@@ -227,61 +229,94 @@ fn unmeasured_builds_are_not_supported() {
         ],
     );
     let got = by_runtime(d.detect());
-    let cursor = &got[&Runtime::Cursor];
-    assert_eq!(cursor.version.as_deref(), Some("2026.12.10-bbb5732"));
-    assert!(
-        cursor.found
-            && !cursor.usable()
-            && cursor
-                .problem
-                .as_deref()
-                .is_some_and(|p| p.contains("not supported yet")),
-        "{cursor:?}"
-    );
-    let opencode = &got[&Runtime::OpenCode];
-    assert!(
-        !opencode.usable()
-            && opencode
-                .problem
-                .as_deref()
-                .is_some_and(|p| p.contains("too old") && p.contains("2.x")),
-        "{opencode:?}"
-    );
+    for (runtime, version, why) in [
+        (Runtime::Cursor, "2026.12.10-bbb5732", "no index.js"),
+        (Runtime::OpenCode, "1.19.6", "too old"),
+    ] {
+        let st = &got[&runtime];
+        assert_eq!(st.version.as_deref(), Some(version));
+        assert!(
+            st.found && !st.usable() && st.problem.as_deref().is_some_and(|p| p.contains(why)),
+            "{st:?}"
+        );
+    }
 }
 
-/// #507: on Windows Cursor CLI installs only script shims, with its build in a
-/// `versions` folder beside them; doctor names the build and why it is not supported,
-/// and still starts nothing (the runner has no answers).
-#[test]
-fn cursor_shim_names_its_build() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("versions/2026.12.10-bbb5732")).unwrap();
-    std::fs::write(dir.path().join("versions/promote-staged.cmd"), "").unwrap();
-    let shim = dir.path().join("cursor-agent.cmd");
+/// Doctor over the Cursor CLI `program` starts (with `script`), signed in or not.
+fn cursor_cli(
+    resolved: Result<PathBuf, ProgramProblem>,
+    command: &str,
+    status: &str,
+) -> RuntimeStatus {
+    let answers = [
+        ("--version", "2026.12.10-bbb5732\n"),
+        ("status", status),
+        (
+            "about",
+            "About Cursor CLI\n\nCLI Version         2026.12.10-bbb5732\nSubscription Tier   Free\nUser Email          someone@example.com\n",
+        ),
+    ];
     let d = Detector::with_resolver(
         move |bin| match bin {
-            "cursor-agent" => Err(ProgramProblem::ScriptShim { shim: shim.clone() }),
+            "cursor-agent" => resolved.clone(),
             _ => Err(ProgramProblem::NotFound),
         },
-        Table(BTreeMap::new()),
+        Table(
+            answers
+                .iter()
+                .map(|(args, text)| (format!("{command} {args}"), out(text)))
+                .collect(),
+        ),
         Duration::from_secs(1),
     );
-    let got = by_runtime(d.detect());
-    let cursor = &got[&Runtime::Cursor];
+    by_runtime(d.detect()).remove(&Runtime::Cursor).unwrap()
+}
+
+/// D-107: Cursor CLI is usable, only confined; its login and plan come from `status` and
+/// `about` (never `usage`: the fake has no answer), without the account's address.
+#[test]
+fn cursor_cli_is_usable_only_confined() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = dir.path().join("cursor-agent");
+    for f in [&launcher, &dir.path().join("index.js")] {
+        std::fs::write(f, "").unwrap();
+    }
+    let run = launcher.display().to_string();
+    let st = cursor_cli(
+        Ok(launcher.clone()),
+        &run,
+        " \u{2713} Logged in as someone@example.com\n",
+    );
+    assert_eq!(st.version.as_deref(), Some("2026.12.10-bbb5732"));
+    assert!(st.usable() && st.confined_only, "{st:?}");
     assert_eq!(
-        cursor.version.as_deref(),
-        Some("2026.12.10-bbb5732"),
-        "{cursor:?}"
+        (st.login, st.login_detail.as_deref()),
+        (Login::LoggedIn, Some("Free plan"))
     );
-    assert!(
-        cursor.found
-            && !cursor.usable()
-            && cursor
-                .problem
-                .as_deref()
-                .is_some_and(|p| p.contains("not supported yet")),
-        "{cursor:?}"
+    let out = cursor_cli(Ok(launcher), &run, "Not logged in\n");
+    assert_eq!(out.login, Login::LoggedOut, "{out:?}");
+}
+
+/// #507, #482: on Windows Cursor CLI installs only script shims; doctor runs the build
+/// behind them with its own Node.
+#[cfg(windows)]
+#[test]
+fn cursor_shim_runs_its_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = dir.path().join("versions").join("2026.12.10-bbb5732");
+    std::fs::create_dir_all(&build).unwrap();
+    let (node, script) = (build.join("node.exe"), build.join("index.js"));
+    let shim = dir.path().join("cursor-agent.cmd");
+    for f in [&node, &script, &shim] {
+        std::fs::write(f, "").unwrap();
+    }
+    let st = cursor_cli(
+        Err(ProgramProblem::ScriptShim { shim }),
+        &format!("{} {}", node.display(), script.display()),
+        "Logged in\n",
     );
+    assert!(st.usable() && st.confined_only, "{st:?}");
+    assert_eq!(st.path, Some(node));
 }
 
 /// #61: a CLI installed only as a script shim fails its check without being run, and

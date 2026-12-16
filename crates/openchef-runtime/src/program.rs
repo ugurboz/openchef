@@ -71,7 +71,8 @@ pub struct Launch {
 /// [`resolve_program`], and on Windows also an npm shim that only runs Node with a
 /// script of its own package (Gemini CLI, Qwen Code): it starts as the native
 /// `node.exe` with that script, never through `cmd /c` (#510). Only the ACP registry's
-/// agents start this way; the native runtimes keep [`resolve_program`].
+/// agents and Cursor CLI (#482) start this way; the other native runtimes keep
+/// [`resolve_program`].
 ///
 /// # Errors
 ///
@@ -169,9 +170,13 @@ impl Search {
 
     /// Node and the script an npm shim runs with it (`"%_prog%"  "%dp0%\node_modules\
     /// <package>\…\<entry>.js" %*`). Node is the `node.exe` beside the shim, as the shim
-    /// itself prefers, or else the first on `PATH`.
+    /// itself prefers, or else the first on `PATH`. Cursor's shim runs the newest build
+    /// beside it instead ([`newest_build`]).
     fn node_behind(&self, shim: &Path) -> Option<Launch> {
         let dir = shim.parent()?;
+        if let Some(build) = newest_build(&dir.join("versions")) {
+            return Some(build);
+        }
         let text = std::fs::read(shim).ok()?;
         let script = dir.join(npm_script(&String::from_utf8_lossy(&text))?);
         if !script.is_file() {
@@ -211,6 +216,38 @@ impl Search {
             .chain(dependencies(&package).iter().map(|d| vendored(d)))
             .find(|c| c.is_file())
     }
+}
+
+/// What Cursor CLI's Windows shim starts (#482): `node.exe` with `index.js` of the
+/// newest `versions\<YYYY.MM.DD[-HH-MM-SS]-commit>` folder. The shim itself runs them
+/// through PowerShell, which an adapter never starts.
+fn newest_build(versions: &Path) -> Option<Launch> {
+    let newest = read_dirs(versions)
+        .into_iter()
+        .filter_map(|d| Some((build_date(d.file_name()?.to_str()?)?, d)))
+        .max()?
+        .1;
+    let (program, script) = (newest.join("node.exe"), newest.join("index.js"));
+    (program.is_file() && script.is_file()).then_some(Launch {
+        program,
+        script: Some(script),
+    })
+}
+
+/// The date, and the time when it has one, in a Cursor CLI build's name
+/// (`2026.12.10-bbb5732`, `2026.12.10-09-30-00-bbb5732`); `None` for another name.
+fn build_date(name: &str) -> Option<Vec<u32>> {
+    let (date, rest) = name.split_once('-')?;
+    let (time, commit) = rest.rsplit_once('-').unwrap_or(("", rest));
+    let numbers = |text: &str, sep: char| -> Option<Vec<u32>> {
+        text.split(sep).map(|n| n.parse().ok()).collect()
+    };
+    let mut key = numbers(date, '.').filter(|d| d.len() == 3 && d[0] >= 2000)?;
+    if !time.is_empty() {
+        key.extend(numbers(time, '-').filter(|t| t.len() == 3)?);
+    }
+    let is_commit = !commit.is_empty() && commit.chars().all(|c| c.is_ascii_hexdigit());
+    is_commit.then_some(key)
 }
 
 /// A native executable named `binary` in `dir` (Windows rules).
@@ -354,7 +391,7 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    use super::{Launch, ProgramProblem, Search, npm_exe, npm_package, npm_script};
+    use super::{Launch, ProgramProblem, Search, build_date, npm_exe, npm_package, npm_script};
 
     const TRIPLE: &str = "x86_64-pc-windows-msvc";
 
@@ -506,6 +543,59 @@ mod tests {
             search.resolve(Path::new("qwen")).unwrap_err(),
             ProgramProblem::ScriptShim { shim }
         );
+    }
+
+    /// #482: Cursor CLI's shim starts as the newest build's own Node with its script;
+    /// other folders in `versions` are not builds.
+    #[test]
+    fn cursor_shim_launches_its_newest_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = touch(&dir.path().join("cursor-agent.cmd"), "@echo off\r\n");
+        touch(&dir.path().join("versions/promote-staged.cmd"), "");
+        for name in [
+            "2026.9.30-aaaaaaa",
+            "2026.12.10-bbb5732",
+            "2026.12.9-23-59-59-ccccccc",
+            "staged",
+        ] {
+            touch(
+                &dir.path().join("versions").join(name).join("node.exe"),
+                "MZ",
+            );
+            touch(&dir.path().join("versions").join(name).join("index.js"), "");
+        }
+        let build = dir.path().join("versions").join("2026.12.10-bbb5732");
+        let expected = Launch {
+            program: build.join("node.exe"),
+            script: Some(build.join("index.js")),
+        };
+        let search = windows(&[dir.path()]);
+        let found = search.resolve_launch(Path::new("cursor-agent")).unwrap();
+        assert_eq!(found, expected);
+        std::fs::remove_file(build.join("index.js")).unwrap();
+        assert_eq!(
+            search.resolve_launch(&shim).unwrap_err(),
+            ProgramProblem::ScriptShim { shim },
+            "a broken build is refused, never replaced by an older one"
+        );
+    }
+
+    #[test]
+    fn cursor_build_names() {
+        assert_eq!(build_date("2026.12.10-bbb5732"), Some(vec![2026, 12, 10]));
+        assert_eq!(
+            build_date("2026.12.10-09-30-00-bbb5732"),
+            Some(vec![2026, 12, 10, 9, 30, 0])
+        );
+        for name in [
+            "2.0.15",
+            "2026.12.10",
+            "2026.12-bbb5732",
+            "staged-1",
+            "2026.12.10-x",
+        ] {
+            assert_eq!(build_date(name), None, "{name}");
+        }
     }
 
     /// The shim prefers a `node.exe` beside itself, as npm's own shim does.

@@ -31,7 +31,7 @@ use crate::{
 /// Allows everything except commands mentioning "denied" or "outside", like the spike
 /// did, and records what it saw.
 #[derive(Default)]
-struct ReplayApprover {
+pub(crate) struct ReplayApprover {
     requests: Mutex<Vec<ApprovalRequest>>,
 }
 
@@ -87,7 +87,7 @@ async fn collect(rx: &mut TurnEvents) -> Vec<Event> {
     }
 }
 
-fn fixture_spec(mode: PermissionMode, approver: Arc<ReplayApprover>) -> SessionSpec {
+pub(crate) fn fixture_spec(mode: PermissionMode, approver: Arc<ReplayApprover>) -> SessionSpec {
     SessionSpec {
         dir: PathBuf::from("/fixture"),
         model: None,
@@ -396,6 +396,7 @@ async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
     for _ in 0..5 {
         actor.handle(Internal::Denied {
             turn,
+            call: String::new(),
             message: "outside the workspace".into(),
         });
         actor.prompt_done(turn, Prompted::Answered(cancelled()));
@@ -404,6 +405,7 @@ async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
     // Past the limit a refusal ends the turn.
     actor.handle(Internal::Denied {
         turn,
+        call: String::new(),
         message: "outside the workspace".into(),
     });
     actor.prompt_done(turn, Prompted::Answered(cancelled()));
@@ -418,6 +420,7 @@ async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
     let turn = actor.turn_id().unwrap();
     actor.handle(Internal::Denied {
         turn,
+        call: String::new(),
         message: String::new(),
     });
     let done: PromptResult =
@@ -514,4 +517,168 @@ fn a_registry_agent_asks_or_runs_only_confined() {
         Some("default"),
         "a native CLI keeps its working mode"
     );
+}
+
+/// D-107: Cursor CLI (build 2026.12.10, as recorded) announces a call before its input,
+/// repeats only the title in a permission request, and ends a refused call as
+/// `completed` with nothing in it.
+#[tokio::test]
+async fn cursor_cli_calls_are_reported_with_their_input_and_outcome() {
+    let approver = Arc::new(ReplayApprover::default());
+    let mut spec = fixture_spec(PermissionMode::AcceptEdits, approver.clone());
+    spec.confine = Some(Arc::new(Ok));
+    let mut actor = Actor::new(
+        Arc::new(Cli::CursorDated(crate::cursor::CursorOptions::default())),
+        spec,
+        RawLog::discard(),
+        SessionRef {
+            runtime: crate::cursor::NAME.into(),
+            id: "ses".into(),
+        },
+    );
+    let generation = actor.attach_detached();
+    let mut rx = actor.open_turn(generation, None);
+    let turn = actor.turn_id().unwrap();
+    let update = |actor: &mut Actor, u: Value| {
+        actor.on_update(
+            generation,
+            &serde_json::json!({ "sessionId": "ses", "update": u }),
+        );
+    };
+    let call = |id: &str, title: &str, kind: &str, input: Value| {
+        serde_json::json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": title,
+            "kind": kind, "status": "pending", "rawInput": input })
+    };
+    let more = |id: &str, mut rest: Value| {
+        rest["sessionUpdate"] = "tool_call_update".into();
+        rest["toolCallId"] = id.into();
+        rest
+    };
+    let nothing = || serde_json::json!({});
+
+    update(&mut actor, call("e\nfc", "Edit File", "edit", nothing()));
+    update(
+        &mut actor,
+        more(
+            "e\nfc",
+            serde_json::json!({ "title": "Edit `/w/a.txt`", "rawInput": { "path": "/w/a.txt" },
+                "locations": [{ "path": "/w/a.txt" }] }),
+        ),
+    );
+    update(
+        &mut actor,
+        more("e\nfc", serde_json::json!({ "status": "in_progress" })),
+    );
+    update(
+        &mut actor,
+        more("e\nfc", serde_json::json!({ "status": "completed" })),
+    );
+
+    update(
+        &mut actor,
+        call(
+            "c",
+            "`echo denied`",
+            "execute",
+            serde_json::json!({ "command": "echo denied" }),
+        ),
+    );
+    let ask = |id: &str, title: &str, kind: &str, options: Value| {
+        serde_json::json!({ "sessionId": "ses", "options": options, "toolCall":
+            { "toolCallId": id, "title": title, "kind": kind, "status": "pending" } })
+    };
+    let options = serde_json::json!([
+        { "optionId": "allow-once", "kind": "allow_once" },
+        { "optionId": "reject-once", "kind": "reject_once" },
+    ]);
+    let question = serde_json::json!([
+        { "optionId": "red", "kind": "allow_once" },
+        { "optionId": "__ask_question_skip__", "kind": "reject_once" },
+    ]);
+    let mut answers = Vec::new();
+    for request in [
+        ask("c", "`echo denied`", "execute", options.clone()),
+        // A request can arrive before its call.
+        ask("early", "`echo ok`", "execute", options.clone()),
+        ask("m", "openchef-ask_user: ask_user", "other", options),
+        ask("q", "Which colour?", "other", question),
+    ] {
+        let (reply, answer) = oneshot::channel();
+        actor.on_permission(generation, &request, &CancellationToken::new(), reply);
+        let answer = answer.await.unwrap().unwrap();
+        answers.push(answer["outcome"]["optionId"].as_str().unwrap().to_owned());
+        while let Ok(m) = actor.internal_rx.try_recv() {
+            actor.handle(m);
+        }
+    }
+    assert_eq!(
+        answers,
+        [
+            "reject-once",
+            "allow-once",
+            "allow-once",
+            "__ask_question_skip__"
+        ]
+    );
+    update(
+        &mut actor,
+        more("c", serde_json::json!({ "status": "completed" })),
+    );
+    update(
+        &mut actor,
+        more(
+            "early",
+            serde_json::json!({ "status": "completed", "title": "`echo ok`", "kind": "execute",
+                "rawOutput": { "exitCode": 3, "stdout": "ok\n", "stderr": "bad\n" } }),
+        ),
+    );
+    actor.prompt_done(
+        turn,
+        Prompted::Answered(
+            serde_json::from_value(serde_json::json!({ "stopReason": "end_turn" })).unwrap(),
+        ),
+    );
+
+    let commands: Vec<Option<String>> = approver
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.command.clone())
+        .collect();
+    assert_eq!(
+        commands,
+        [Some("echo denied".to_owned()), Some("echo ok".to_owned())],
+        "OpenChef's own question needs no approval"
+    );
+    let events = collect(&mut rx).await;
+    let mut calls = Vec::new();
+    let mut results = Vec::new();
+    for e in &events {
+        match &e.body {
+            EventBody::ToolCall(c) => calls.push((c.name.as_str(), c.input.clone())),
+            EventBody::ToolResult(r) => results.push((r.is_error, r.output.as_str())),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        calls,
+        [
+            ("Edit", serde_json::json!({ "path": "/w/a.txt" })),
+            ("Bash", serde_json::json!({ "command": "echo denied" })),
+            ("Bash", serde_json::json!({ "command": "echo ok" })),
+        ]
+    );
+    assert_eq!(
+        results,
+        [
+            (true, "the file was not changed"),
+            (true, "spike policy"),
+            (true, "ok\nbad\n"),
+        ]
+    );
+    match terminal(&events) {
+        EventBody::TurnCompleted(r) => assert_eq!(r.denials, 1),
+        other => panic!("{other:?}"),
+    }
 }

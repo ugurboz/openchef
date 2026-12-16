@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use openchef_runtime::{ProgramProblem, resolve_program};
+use openchef_runtime::{Launch, ProgramProblem, cursor, resolve_launch, resolve_program};
 
 use crate::Runtime;
 
@@ -50,6 +50,10 @@ pub struct RuntimeStatus {
     /// Why it cannot be used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// It decides its own edits, so it runs only confined and is never Chef (Cursor CLI,
+    /// D-107).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confined_only: bool,
 }
 
 impl RuntimeStatus {
@@ -180,28 +184,30 @@ impl Detector {
             login: Login::Unknown,
             login_detail: None,
             problem: None,
+            confined_only: false,
         };
-        let path = match (self.look_path)(binary) {
-            Ok(path) => path,
+        let found = (self.look_path)(binary).map(|program| Launch {
+            program,
+            script: None,
+        });
+        let found = match found {
+            // Cursor CLI installs only a shim on Windows; its Node starts it (#482).
+            Err(ProgramProblem::ScriptShim { shim }) if runtime == Runtime::Cursor => {
+                resolve_launch(&shim)
+            }
+            found => found,
+        };
+        let cli = match found {
+            Ok(cli) => cli,
             Err(problem) => {
                 // A script shim is installed but cannot be started: found, unusable.
-                st.found = match &problem {
-                    ProgramProblem::NotFound => false,
-                    ProgramProblem::ScriptShim { shim } => {
-                        st.version = shim_build(runtime, shim);
-                        true
-                    }
-                };
-                st.problem = st
-                    .version
-                    .as_deref()
-                    .and_then(|v| unsupported(runtime, v))
-                    .or_else(|| Some(problem.to_string()));
+                st.found = matches!(problem, ProgramProblem::ScriptShim { .. });
+                st.problem = Some(problem.to_string());
                 return st;
             }
         };
         st.found = true;
-        match self.runner.run(&path, &["--version"], self.timeout) {
+        match self.run(&cli, &["--version"]) {
             Err(e) => st.problem = Some(format!("version check failed: {e}")),
             Ok(out) if out.code != 0 => {
                 st.problem = Some(format!("version check exited with code {}", out.code));
@@ -225,27 +231,43 @@ impl Detector {
                     Runtime::Acp => None,
                 }
                 .map(str::to_owned);
-                st.problem = st.version.as_deref().and_then(|v| unsupported(runtime, v));
+                st.confined_only = runtime == Runtime::Cursor && cursor::launches_cursor_cli(&cli);
+                st.problem = st
+                    .version
+                    .as_deref()
+                    .and_then(|v| unsupported(runtime, v, st.confined_only));
                 // A build OpenChef has not measured is never asked anything more: its
                 // commands may mean something else (Cursor CLI reads `usage` as a prompt).
                 if st.problem.is_none() {
-                    let (login, detail) = self.login(runtime, &path);
+                    let (login, detail) = self.login(runtime, &cli, st.confined_only);
                     st.login = login;
                     st.login_detail = detail;
                 }
             }
         }
-        st.path = Some(path);
+        st.path = Some(cli.program);
         st
     }
 
-    fn login(&self, runtime: Runtime, path: &Path) -> (Login, Option<String>) {
+    /// Runs `cli` with `args`, after the script its Node runs when it has one.
+    fn run(&self, cli: &Launch, args: &[&str]) -> Result<CommandOutput, String> {
+        let script = cli.script.as_ref().map(|s| s.to_string_lossy());
+        let args: Vec<&str> = script
+            .as_deref()
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        self.runner.run(&cli.program, &args, self.timeout)
+    }
+
+    fn login(&self, runtime: Runtime, cli: &Launch, cursor_cli: bool) -> (Login, Option<String>) {
         match runtime {
-            Runtime::Claude => match self.runner.run(path, &["auth", "status"], self.timeout) {
+            Runtime::Cursor if cursor_cli => self.cursor_cli_login(cli),
+            Runtime::Claude => match self.run(cli, &["auth", "status"]) {
                 Err(e) => (Login::Unknown, Some(format!("claude auth status: {e}"))),
                 Ok(out) => claude_login(&out),
             },
-            Runtime::Codex => match self.runner.run(path, &["login", "status"], self.timeout) {
+            Runtime::Codex => match self.run(cli, &["login", "status"]) {
                 Err(e) => (Login::Unknown, Some(format!("codex login status: {e}"))),
                 Ok(out) if out.code != 0 => {
                     (Login::LoggedOut, Some("run `codex login`".to_owned()))
@@ -270,14 +292,14 @@ impl Detector {
                 Login::Unknown,
                 Some("agy has no login status command".to_owned()),
             ),
-            Runtime::Cursor => match self.runner.run(path, &["usage"], self.timeout) {
+            Runtime::Cursor => match self.run(cli, &["usage"]) {
                 Err(e) => (Login::Unknown, Some(format!("cursor-agent usage: {e}"))),
                 Ok(out) => cursor_login(&out),
             },
             // OpenCode's own free models need no login; the providers it is signed in
             // to are listed by `opencode auth list`.
             Runtime::Acp => (Login::Unknown, None),
-            Runtime::OpenCode => match self.runner.run(path, &["auth", "list"], self.timeout) {
+            Runtime::OpenCode => match self.run(cli, &["auth", "list"]) {
                 Err(e) => (Login::Unknown, Some(format!("opencode auth list: {e}"))),
                 Ok(out) => opencode_login(&out),
             },
@@ -285,31 +307,19 @@ impl Detector {
     }
 }
 
-/// The build behind Cursor CLI's Windows shim: it installs `cursor-agent.cmd` beside a
-/// `versions\<build>` folder (`node.exe` and `index.js`, #507), newest build last.
-fn shim_build(runtime: Runtime, shim: &Path) -> Option<String> {
-    match runtime {
-        Runtime::Cursor => std::fs::read_dir(shim.parent()?.join("versions"))
-            .ok()?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
-            .max(),
-        Runtime::Claude | Runtime::Codex | Runtime::Agy | Runtime::OpenCode | Runtime::Acp => None,
-    }
-}
-
 /// Why OpenChef cannot drive `runtime` at `version` yet: a build whose protocol it has
-/// not measured. Cursor's CLI changed every command OpenChef uses with its date-named
-/// builds (#482); OpenCode before 2.x sends permission requests without the tool's
+/// not measured. Cursor CLI's builds are named by date and recognised by their files, the
+/// way its sessions recognise them (D-107), so a date build without them would be started
+/// as Grok Build; OpenCode before 2.x sends permission requests without the tool's
 /// name, so Chef's own tools would ask the user (#479).
-fn unsupported(runtime: Runtime, version: &str) -> Option<String> {
+fn unsupported(runtime: Runtime, version: &str, cursor_cli: bool) -> Option<String> {
     let major = version
         .split(['.', '-'])
         .next()
         .and_then(|m| m.parse::<u32>().ok())?;
     match runtime {
-        Runtime::Cursor if major >= 2000 => Some(format!(
-            "Cursor CLI {version} is not supported yet: OpenChef drives Grok Build 2.x as `cursor` (#482)"
+        Runtime::Cursor if major >= 2000 && !cursor_cli => Some(format!(
+            "Cursor CLI {version} has no index.js beside it, so OpenChef does not know how to start it; install it from cursor.com (D-107)"
         )),
         Runtime::OpenCode if major < 2 => Some(format!(
             "OpenCode {version} is too old: install 2.x from github.com/anomalyco/opencode/releases (npm's opencode-ai is 1.x, #479)"
@@ -321,6 +331,16 @@ fn unsupported(runtime: Runtime, version: &str) -> Option<String> {
         | Runtime::OpenCode
         | Runtime::Acp => None,
     }
+}
+
+/// The plan Cursor CLI's `about` names ("Subscription Tier   Free").
+fn cursor_plan(about: &CommandOutput) -> Option<String> {
+    String::from_utf8_lossy(&about.stdout)
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Subscription Tier"))
+        .map(str::trim)
+        .filter(|tier| !tier.is_empty())
+        .map(|tier| format!("{tier} plan"))
 }
 
 /// `cursor-agent usage` prints the account's plan ("Plan: Free") only when signed in.
@@ -374,6 +394,25 @@ fn claude_login(out: &CommandOutput) -> (Login, Option<String>) {
                 out.code
             )),
         ),
+    }
+}
+
+impl Detector {
+    /// Cursor CLI's login: `status` says whether it is signed in (with the account's
+    /// address, which is not repeated) and `about` names the plan. Never `usage`, which
+    /// this CLI reads as a prompt.
+    fn cursor_cli_login(&self, cli: &Launch) -> (Login, Option<String>) {
+        match self.run(cli, &["status"]) {
+            Err(e) => (Login::Unknown, Some(format!("cursor-agent status: {e}"))),
+            Ok(out) if String::from_utf8_lossy(&out.stdout).contains("Logged in") => {
+                let about = self.run(cli, &["about"]).ok();
+                (Login::LoggedIn, about.as_ref().and_then(cursor_plan))
+            }
+            Ok(_) => (
+                Login::LoggedOut,
+                Some("run `cursor-agent login`".to_owned()),
+            ),
+        }
     }
 }
 

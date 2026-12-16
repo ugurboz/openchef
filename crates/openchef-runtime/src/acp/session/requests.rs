@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Actor, CODE_INVALID_PARAMS, Internal};
 use crate::Decision;
 use crate::acp::protocol::{PermissionParams, cancelled, selected};
+use crate::cursor::cli;
 use crate::linerpc::RpcError;
 use crate::rawlog::{Dir, RawLog};
 
@@ -21,7 +22,7 @@ impl Actor {
         peer_closed: &CancellationToken,
         reply: oneshot::Sender<Result<Value, RpcError>>,
     ) {
-        let p: PermissionParams = match serde_json::from_value(raw.clone()) {
+        let mut p: PermissionParams = match serde_json::from_value(raw.clone()) {
             Ok(p) => p,
             Err(e) => {
                 drop(reply.send(Err(RpcError {
@@ -32,6 +33,24 @@ impl Actor {
                 return;
             }
         };
+        if self.cli.is_cursor_cli() {
+            if p.offers(cli::SKIP_QUESTION) {
+                // The CLI's own question: its agent has OpenChef's `ask_user` instead.
+                drop(reply.send(Ok(selected(cli::SKIP_QUESTION))));
+                return;
+            }
+            // The request repeats only the call's title; its input came before, if at all.
+            let call = &mut p.tool_call;
+            let known = self
+                .turn
+                .as_ref()
+                .and_then(|t| t.calls.get(&call.tool_call_id));
+            if let Some(mut whole) = known.cloned() {
+                cli::merge(&mut whole, std::mem::take(call));
+                *call = whole;
+            }
+            cli::describe(call);
+        }
         let request = p.approval_request(self.session.clone(), raw, self.ask_user_name());
         let own_question = self
             .ask_user_name()
@@ -60,6 +79,10 @@ impl Actor {
                 "plan mode is read-only: OpenChef refuses edits and commands outside the sandbox",
             );
             t.refused = Some(d.message.clone());
+            drop(
+                t.refused_calls
+                    .insert(p.tool_call.tool_call_id.clone(), d.message.clone()),
+            );
             drop(reply.send(Ok(answer(&p, &d, &log))));
             return;
         }
@@ -91,6 +114,7 @@ impl Actor {
             if !d.allow {
                 drop(internal.send(Internal::Denied {
                     turn,
+                    call: p.tool_call.tool_call_id.clone(),
                     message: d.message.clone(),
                 }));
             }

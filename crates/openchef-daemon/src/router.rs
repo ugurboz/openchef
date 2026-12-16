@@ -67,6 +67,8 @@ pub(crate) struct QuotaRouter {
     /// Running attempts with their task and pool, for `max_concurrent` (D-064). A
     /// small leaf value, never held across `.await` (D-030).
     running: Mutex<HashMap<i64, (TaskId, String)>>,
+    /// `cursor-agent` is Cursor CLI here, which never asks before it edits (D-107).
+    cursor_cli: bool,
 }
 
 /// How long a step waits before routing again when every pool it may use is full.
@@ -98,7 +100,15 @@ impl QuotaRouter {
             chef_pool: Mutex::new(None),
             chef_runtime: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
+            cursor_cli: false,
         }
+    }
+
+    /// The same router where `cursor-agent` is Cursor CLI or not. It is told what is
+    /// installed, not what the configuration says: that may be older (D-107).
+    pub(crate) fn with_cursor_cli(mut self, cursor_cli: bool) -> Self {
+        self.cursor_cli = cursor_cli;
+        self
     }
 
     /// Counts `attempt` of `task` on `agent`'s pool until it or its task ends (D-064).
@@ -237,8 +247,11 @@ impl QuotaRouter {
     }
 
     /// `a` decides its own edits and commands, so it runs only confined and is never
-    /// Chef (#538, D-102).
+    /// Chef (#538, D-102; Cursor CLI, D-107).
     fn confined_only(&self, a: &Agent) -> bool {
+        if self.cursor_cli && a.runtime == openchef_runtime::cursor::NAME {
+            return true;
+        }
         self.config()
             .agents
             .get(&a.name)
@@ -1956,6 +1969,33 @@ mod tests {
         q.set("claude-max", 1.0, H4);
         q.set("chatgpt", 1.0, H4);
         assert!(r.chef().is_err(), "qwen-code does not step in");
+    }
+
+    /// D-107: Cursor CLI is never Chef, whatever the configuration says; Grok Build under
+    /// the same runtime name still may be.
+    #[test]
+    fn cursor_cli_is_never_chef() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools
+            .insert("cursor".to_owned(), pool(Provider::Cursor, PlanTier::Pro));
+        cfg.agents
+            .insert("grok".to_owned(), agent(Runtime::Cursor, "cursor"));
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 1.0, H4);
+        q.set("chatgpt", 1.0, H4);
+        let router = |cursor_cli| {
+            QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>)
+                .with_cursor_cli(cursor_cli)
+        };
+        assert!(
+            router(false)
+                .set_chef_runtime(Some("cursor".into()))
+                .is_ok()
+        );
+        let dated = router(true);
+        assert!(dated.set_chef_runtime(Some("cursor".into())).is_err());
+        assert!(dated.chef_runtimes().iter().all(|c| c.runtime != "cursor"));
+        assert!(dated.chef().is_err(), "Cursor CLI does not step in");
     }
 
     /// The quick panel's Chef row: a chosen runtime wins while one of its agents may
