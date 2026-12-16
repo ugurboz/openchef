@@ -1973,6 +1973,8 @@ fn the_running_agents_can_be_watched() {
     assert!(!app.board && app.focus == Focus::Input);
     typed(&mut app, "/view");
     assert!(app.board && app.focus == Focus::Agents);
+    let cancel = typed(&mut app, "/cancel");
+    assert_eq!(cancel, [Cmd::Cancel(A.into())], "the chosen agent's task");
 
     app.update(Msg::Tasks(vec![task(
         A,

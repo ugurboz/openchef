@@ -658,7 +658,8 @@ existing rules carry over.
 
 **Modes:** `manual` (Claude Code's former `default`, accepted as an alias),
 `acceptEdits` (OpenChef's default, D-057: every task edits a worktree or a
-shadow-tracked folder, so edits are reviewable and undoable), `plan`, `auto`,
+shadow-tracked folder, so edits are reviewable and undoable), `plan` (a pipeline shows
+its plan first and its approved steps run in `acceptEdits`; a run only reads), `auto`,
 `dontAsk`, `bypassPermissions`.
 
 **Rules:** `allow`, `ask`, `deny` lists with Claude Code syntax, e.g.
