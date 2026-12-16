@@ -19,8 +19,7 @@ expression: shown
 │ /layout grid|tabs|list       how the running agents are arranged                                 │
 │ /watch                       what each agent does right now, live                                │
 │ /side                        show or hide the right column (ctrl+b)                              │
-│ /events                      notable events of every task (ctrl+e)                               │
-└ 1–15 of 38 ──────────────────────────────────────────────────────────────────────────────────────┘
+└ 1–15 of 39 ──────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
