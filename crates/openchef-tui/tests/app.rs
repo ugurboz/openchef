@@ -3813,6 +3813,27 @@ fn the_command_menu_is_a_window() {
     assert!(last.contains("/quit") && !last.contains("/new"), "{last}");
 }
 
+/// `/quota` opens at once; the reading fills it, and does not reopen a closed box.
+#[test]
+fn quota_opens_at_once() {
+    let reading = || {
+        Msg::Quota(Box::new(
+            serde_json::from_value(json!({"pools": [], "probes": []})).unwrap(),
+        ))
+    };
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/quota");
+    assert_eq!(app.popup.as_ref().unwrap().lines, ["reading…"]);
+    app.update(reading());
+    assert_eq!(app.popup.as_ref().unwrap().lines, ["no pools observed yet"]);
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/quota");
+    app.update(key(KeyCode::Esc));
+    app.update(reading());
+    assert!(app.popup.is_none(), "closed before the answer");
+}
+
 /// A box's title says how to close it: a short text does not cut it.
 #[test]
 fn a_small_popup_keeps_its_title() {

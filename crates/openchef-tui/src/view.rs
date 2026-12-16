@@ -1371,7 +1371,7 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     }
     let mut status = vec![
         Span::styled(
-            format!("{} {}", status_icon(&t.status), t.status),
+            format!("{} {}", status_icon(&t.status), t.status.replace('_', " ")),
             status_style(&t.status),
         ),
         Span::styled(format!("  {kind}"), Style::new().fg(Color::DarkGray)),

@@ -748,7 +748,12 @@ impl App {
                 self.refresh()
             }
             Msg::Quota(q) => {
-                if std::mem::take(&mut self.quota_popup) {
+                // A box closed before the fresh reading came stays closed.
+                let open = self
+                    .popup
+                    .as_ref()
+                    .is_some_and(|p| p.title == crate::prompting::QUOTA);
+                if std::mem::take(&mut self.quota_popup) && open {
                     self.popup = Some(crate::prompting::quota_popup(
                         &q,
                         self.now,

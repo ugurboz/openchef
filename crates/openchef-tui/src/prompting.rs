@@ -7,6 +7,9 @@ use openchef_api::QuotaResult;
 use crate::app::{App, Cmd, Focus, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
 
+/// The title of `/quota`'s box: a fresh reading replaces only that box.
+pub(crate) const QUOTA: &str = "quota";
+
 impl App {
     #[allow(
         clippy::wildcard_enum_match_arm,
@@ -187,6 +190,15 @@ impl App {
                 self.options.permissions = Some(p);
             }
             Command::Quota => {
+                // The last reading shows at once; a fresh one replaces it when it comes.
+                self.popup = Some(self.quota.as_ref().map_or_else(
+                    || Popup {
+                        title: QUOTA.to_owned(),
+                        lines: vec!["reading…".to_owned()],
+                        scroll: 0,
+                    },
+                    |q| quota_popup(q, self.now, self.local_offset),
+                ));
                 self.quota_popup = true;
                 return vec![Cmd::Quota];
             }
@@ -346,7 +358,7 @@ pub(crate) fn quota_popup(
         });
     }
     Popup {
-        title: "quota".into(),
+        title: QUOTA.to_owned(),
         lines,
         scroll: 0,
     }
