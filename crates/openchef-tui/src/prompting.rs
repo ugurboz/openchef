@@ -232,7 +232,7 @@ impl App {
             Command::Side => self.side = !self.side,
             Command::View => self.open_view(),
             Command::Events => self.show_happenings(),
-            Command::Debate => self.toggle_debate(),
+            Command::Debate => return self.toggle_debate(),
             Command::Approvals => self.open_approvals(),
             Command::Plan => return self.open_plan(),
             Command::Help => self.popup = Some(help_popup()),
@@ -240,7 +240,7 @@ impl App {
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
             Command::Merge => return self.target("merge").map(Cmd::Merge).into_iter().collect(),
             Command::Report => return self.toggle_report(),
-            Command::Decisions => self.toggle_decisions(),
+            Command::Decisions => return self.toggle_decisions(),
             Command::Quit => self.quit = true,
         }
         Vec::new()

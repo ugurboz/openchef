@@ -2535,11 +2535,8 @@ fn ctrl_keys_have_slash_commands() {
     );
     app.update(key(KeyCode::Esc));
     typed(&mut app, "/debate");
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("open a task to see its debate"),
-        "/debate is ctrl+o"
-    );
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.debate && o.id == A, "/debate is ctrl+o; it opens a task");
 }
 
 /// #502: a pin no agent can take shows a `⊘` that fits its column and says why; a cell
@@ -3329,13 +3326,11 @@ fn the_settings_box_fits_80_columns() {
 #[test]
 fn the_chef_tab_lists_chefs_decisions() {
     let mut app = connected();
+    app.update(Msg::Tasks(Vec::new()));
     typed(&mut app, "/decisions");
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("open a task to see Chef's decisions")
-    );
-    app.focus = Focus::List;
-    app.update(key(KeyCode::Enter)); // open the selected task
+    assert_eq!(app.notice.as_deref(), Some("no task here yet"));
+    let mut app = connected();
+    typed(&mut app, "/decisions"); // opens the selected task
     let mut d = detail(A);
     d.chef = serde_json::from_value(json!([
         {"at": "2026-11-30T10:02:11Z", "agent": "opus", "tool": "approve",
@@ -3345,9 +3340,9 @@ fn the_chef_tab_lists_chefs_decisions() {
     ]))
     .unwrap();
     app.update(Msg::Detail(Box::new(d)));
-    typed(&mut app, "/decisions");
     let o = app.opened.as_ref().unwrap();
     assert!(o.decisions && !o.debate && o.report.is_none());
+    assert_eq!(o.back, 2, "from the top once the detail is here");
     assert_eq!(app.focus, Focus::Task);
     insta::assert_snapshot!("chef_tab", screen(&app, 120, 16));
     app.update(ctrl('o'));

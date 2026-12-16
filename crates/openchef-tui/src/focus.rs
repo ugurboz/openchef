@@ -65,8 +65,7 @@ impl App {
                     return Vec::new();
                 }
                 KeyCode::Char('o') => {
-                    self.toggle_debate();
-                    return Vec::new();
+                    return self.toggle_debate();
                 }
                 _ => {}
             }
