@@ -329,10 +329,10 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
             dim(),
         ));
     }
-    if let Some(since) = app.chat.waiting {
+    if let Some(wait) = app.chat.waiting {
         let secs = app
-            .now
-            .map_or(0, |now| (now - since).whole_seconds().max(0));
+            .since(wait.since)
+            .map_or(0, |d| d.whole_seconds().max(0));
         lines.push(Line::raw(""));
         lines.push(Line::from(vec![
             Span::styled(
@@ -360,17 +360,25 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
         Paragraph::new(lines),
         Rect::new(talk.x, top, talk.width, talk.bottom().saturating_sub(top)),
     );
-    if strip_rows == 0 {
-        return;
+    if strip_rows > 0 {
+        agent_strip(app, &agents, shown, f, strip);
     }
+}
+
+/// One line per running agent under the conversation: what runs, where, for how long and
+/// what it does now.
+fn agent_strip(app: &App, agents: &[Agent<'_>], shown: usize, f: &mut Frame<'_>, strip: Rect) {
+    let width = usize::from(strip.width);
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
     let more = agents.len() - shown;
-    let title = if more > 0 {
-        format!(" watching · {more} more: tab ")
+    let how = if focused { "enter" } else { "tab, enter" };
+    let hidden = if more > 0 {
+        format!(" · {more} more")
     } else {
-        " watching ".to_owned()
+        String::new()
     };
+    let title = format!(" working now{hidden} · {how}: watch live ");
     let rule = format!(
         "──{title}{}",
         "─".repeat(width.saturating_sub(title.chars().count() + 2))
@@ -382,8 +390,13 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
         let (glyph, style) = runtime_mark(&a.attempt.runtime);
         let selected = focused && i == at;
         let mark = if selected { "›" } else { " " };
+        let doing = app
+            .streams
+            .get(&a.attempt.id)
+            .and_then(crate::transcript::Transcript::doing)
+            .unwrap_or_default();
         let text = format!(
-            "{}   {}   {}",
+            "{}   {}   {}   {doing}",
             a.label(),
             a.place(),
             elapsed(app, &a.attempt.started_at)

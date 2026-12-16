@@ -721,6 +721,7 @@ impl App {
             Msg::Disconnected(why) => self.disconnected(why),
             Msg::Tasks(tasks) => {
                 self.set_tasks(tasks);
+                self.leave_empty_board();
                 let mut cmds = self.follow();
                 cmds.extend(self.prompt_waiting());
                 cmds
@@ -747,22 +748,7 @@ impl App {
                 self.notice = Some(text);
                 self.refresh()
             }
-            Msg::Quota(q) => {
-                // A box closed before the fresh reading came stays closed.
-                let open = self
-                    .popup
-                    .as_ref()
-                    .is_some_and(|p| p.title == crate::prompting::QUOTA);
-                if std::mem::take(&mut self.quota_popup) && open {
-                    self.popup = Some(crate::prompting::quota_popup(
-                        &q,
-                        self.now,
-                        self.local_offset,
-                    ));
-                }
-                self.quota = Some(*q);
-                Vec::new()
-            }
+            Msg::Quota(q) => self.got_quota(*q),
             Msg::Chef(c) => {
                 if std::mem::take(&mut self.chef_popup) {
                     self.popup = Some(crate::prompting::chef_popup(&c));
@@ -786,6 +772,37 @@ impl App {
             }
             Msg::Edited { id, result } => self.edited(&id, result),
         }
+    }
+
+    /// After the list: keys never stay on a board without work.
+    fn leave_empty_board(&mut self) {
+        // Nothing is left to watch: the keys go back to the input. Between two
+        // steps no agent runs either, but the task is open and the board stays.
+        if self.focus == Focus::Agents
+            && self.tasks.iter().all(|t| openchef_api::finished(&t.status))
+        {
+            self.focus = Focus::Input;
+            self.board = false;
+            self.zoom = false;
+        }
+    }
+
+    /// A fresh reading of the quota, for the right column and `/quota`'s box.
+    fn got_quota(&mut self, q: QuotaResult) -> Vec<Cmd> {
+        // A box closed before the fresh reading came stays closed.
+        let open = self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.title == crate::prompting::QUOTA);
+        if std::mem::take(&mut self.quota_popup) && open {
+            self.popup = Some(crate::prompting::quota_popup(
+                &q,
+                self.now,
+                self.local_offset,
+            ));
+        }
+        self.quota = Some(q);
+        Vec::new()
     }
 
     /// The periodic refresh: the list, the requests, and the detail of every task the

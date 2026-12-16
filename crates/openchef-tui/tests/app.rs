@@ -1926,6 +1926,44 @@ fn agents_keys_move_zoom_and_switch_layouts() {
     assert!(!app.side, "ctrl+b hides the right column");
 }
 
+/// What each agent does now is on the main screen, and `/watch` opens the live board.
+#[test]
+fn the_running_agents_can_be_watched() {
+    let mut app = with_agents();
+    let id = app.agents()[0].attempt.id;
+    let mut call = ev(A, EventKind::Agent);
+    call.attempt = Some(id);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Edit".into(),
+            input: json!({"file_path": "/h/worktrees/repo-1/x1/src/limit.rs"}),
+            signature: String::new(),
+        }),
+    });
+    app.update(Msg::Event(Box::new(call)));
+    app.update(key(KeyCode::Esc));
+    let shown = screen(&app, 140, 30);
+    assert!(shown.contains("tab, enter: watch live"), "{shown}");
+    assert!(shown.contains("Edit  src/limit.rs"), "{shown}");
+    typed(&mut app, "/watch");
+    assert!(app.board && app.focus == Focus::Agents);
+
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "done",
+        "2026-11-30T08:00:00Z",
+        "x",
+    )]));
+    assert_eq!(app.focus, Focus::Input, "nothing is left to watch");
+    assert!(!app.board);
+
+    let mut idle = App::default();
+    typed(&mut idle, "/watch");
+    assert!(idle.notice.unwrap().contains("no agent works now"));
+}
+
 #[test]
 fn agent_layouts() {
     let mut app = with_agents();

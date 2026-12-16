@@ -213,6 +213,13 @@ impl App {
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
             }
             Command::Side => self.side = !self.side,
+            Command::Watch if self.agents().is_empty() => {
+                self.notice = Some("no agent works now; tab opens a finished task".to_owned());
+            }
+            Command::Watch => {
+                self.focus = Focus::Agents;
+                self.board = true;
+            }
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),
             Command::Approvals => self.open_approvals(),

@@ -32,8 +32,15 @@ pub struct Chat {
     pub title: String,
     /// Rows scrolled up from the newest (`pgup`); 0 follows the conversation.
     pub back: usize,
-    /// When the user's last message reached Chef, until Chef answers here.
-    pub waiting: Option<time::OffsetDateTime>,
+    /// The user's last message has reached Chef and has no answer yet.
+    pub waiting: Option<Waiting>,
+}
+
+/// The wait for Chef's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waiting {
+    /// When it began; `None` without a clock.
+    pub since: Option<time::OffsetDateTime>,
     /// Chef was seen working since then: idle again means it is done, answer or not.
     pub worked: bool,
 }
@@ -99,8 +106,10 @@ impl App {
         }
         self.chat.about(&sent.conversation);
         self.chat.add(sent.message);
-        self.chat.waiting = self.now;
-        self.chat.worked = false;
+        self.chat.waiting = Some(Waiting {
+            since: self.now,
+            worked: false,
+        });
         cmds
     }
 
@@ -157,9 +166,12 @@ impl App {
 
     /// Chef's state arrived: a turn that ended without an answer here ends the wait.
     pub(crate) fn chef_seen(&mut self, state: &str) {
+        let Some(wait) = &mut self.chat.waiting else {
+            return;
+        };
         match state {
-            "thinking" => self.chat.worked = true,
-            "idle" if self.chat.worked => self.chat.waiting = None,
+            "thinking" => wait.worked = true,
+            "idle" if wait.worked => self.chat.waiting = None,
             _ => {}
         }
     }
