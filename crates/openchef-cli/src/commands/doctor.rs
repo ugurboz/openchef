@@ -89,7 +89,7 @@ pub(crate) struct AcpAgent {
     pub(crate) confined_only: bool,
 }
 
-/// What `doctor` says of an agent that decides its own edits and commands (D-102).
+/// What `doctor` says of an agent that decides its own edits (D-102, D-107).
 const CONFINED_ONLY: &str = "decides its own permissions: runs only confined, never as Chef";
 
 /// What `doctor` says of a program that did not shake hands.
@@ -369,12 +369,17 @@ pub(crate) fn state(s: &RuntimeStatus) -> String {
         Some(d) if !d.is_empty() => format!("{text} ({d})"),
         _ => text.to_owned(),
     };
-    match (&s.problem, s.login) {
-        (Some(problem), _) => problem.clone(),
+    let mut state = match (&s.problem, s.login) {
+        (Some(problem), _) => return problem.clone(),
         (None, Login::LoggedIn) => with("logged in"),
         (None, Login::LoggedOut) => with("NOT logged in"),
         (None, Login::Unknown) => with("login unknown"),
+    };
+    if s.confined_only {
+        state.push_str(" · ");
+        state.push_str(CONFINED_ONLY);
     }
+    state
 }
 
 fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {

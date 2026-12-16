@@ -241,8 +241,16 @@ impl Update {
 
     /// A finished tool call; a command that exited non-zero is an error.
     pub(crate) fn result(&self) -> ToolResult {
-        let exit_code = self.raw_output["exit_code"].as_i64();
+        // Cursor CLI names it `exitCode`, beside `stdout` and `stderr`.
+        let exit_code = self.raw_output["exit_code"]
+            .as_i64()
+            .or_else(|| self.raw_output["exitCode"].as_i64());
+        let field = |k: &str| self.raw_output[k].as_str().unwrap_or("");
         let mut text = match &self.raw_output {
+            // Cursor CLI: a command's streams, or the content of a file it read.
+            Value::Object(o) if !o.contains_key("output") => {
+                [field("stdout"), field("stderr"), field("content")].concat()
+            }
             Value::Object(o)
                 if o.get("output")
                     .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
@@ -306,6 +314,10 @@ fn known_tool(name: &str) -> Option<&'static str> {
 pub(crate) fn tool_name(name: &str, kind: &str, input: &Value, ask_user: Option<&str>) -> String {
     if let Some(n) = known_tool(name) {
         return n.to_owned();
+    }
+    // Cursor CLI's, named by `cursor::cli::describe`.
+    if name.starts_with("mcp__") {
+        return name.to_owned();
     }
     // Cursor: `use_tool` (and its request, `variant: "MCPTool"`) with `server__tool`.
     if (name == "use_tool" || input["variant"] == "MCPTool")
@@ -376,6 +388,11 @@ impl PermissionParams {
             .iter()
             .find(|o| o.kind == kind)
             .map(|o| o.option_id.as_str())
+    }
+
+    /// Whether the request has an option with this id.
+    pub(crate) fn offers(&self, id: &str) -> bool {
+        self.options.iter().any(|o| o.option_id == id)
     }
 
     /// The normalized request.

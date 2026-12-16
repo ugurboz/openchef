@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::Cli;
-use super::protocol::PromptResult;
+use super::protocol::{PromptResult, Update};
 use crate::linerpc::{Peer, RpcError};
 use crate::mcpfile::{McpFile, mcp_dir};
 use crate::rawlog::RawLog;
@@ -94,6 +94,8 @@ pub(crate) enum Internal {
     },
     Denied {
         turn: u64,
+        /// The tool call refused.
+        call: String,
         /// What OpenChef told the agent.
         message: String,
     },
@@ -136,6 +138,10 @@ pub(crate) struct TurnState {
     text: String,
     tools: HashSet<String>,
     results: HashSet<String>,
+    /// Cursor CLI's tool calls, as told so far (D-107).
+    calls: HashMap<String, Update>,
+    /// The tool calls OpenChef refused, with the reason.
+    refused_calls: HashMap<String, String>,
     denials: u32,
     /// The reason of the last request OpenChef refused in this turn, until the turn
     /// goes on after it.
@@ -358,9 +364,14 @@ impl Actor {
                 cancel,
                 reply,
             } => self.on_permission(generation, &params, &cancel, reply),
-            Internal::Denied { turn, message } => {
+            Internal::Denied {
+                turn,
+                call,
+                message,
+            } => {
                 if let Some(t) = self.turn.as_mut().filter(|t| t.id == turn) {
                     t.denials += 1;
+                    drop(t.refused_calls.insert(call, message.clone()));
                     t.refused = Some(message);
                 }
             }

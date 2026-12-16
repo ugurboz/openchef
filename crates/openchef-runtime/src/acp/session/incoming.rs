@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use super::{Actor, TurnState};
 use crate::acp::protocol::{UpdateParams, signature, tool_name};
+use crate::cursor::cli;
 use crate::rawlog::Dir;
 use crate::{EventBody, ToolCall};
 
@@ -26,6 +27,7 @@ impl Actor {
             return; // another session
         }
         let ask_user = self.ask_user_name().map(str::to_owned);
+        let cursor_cli = self.cli.is_cursor_cli();
         if p.update.kind == "usage_update"
             && let Some(usd) = p.update.cost_usd()
         {
@@ -41,7 +43,7 @@ impl Actor {
         let Some(t) = self.active(generation) else {
             return;
         }; // outside any turn
-        let u = p.update;
+        let mut u = p.update;
         match u.kind.as_str() {
             "agent_message_chunk" => {
                 let text = u.chunk_text();
@@ -51,6 +53,16 @@ impl Actor {
                 }
             }
             "tool_call" | "tool_call_update" => {
+                if cursor_cli {
+                    let known = t.calls.entry(u.tool_call_id.clone()).or_default();
+                    cli::merge(known, u);
+                    u = known.clone();
+                    cli::describe(&mut u);
+                    if cli::is_waiting(&u) {
+                        t.text.clear();
+                        return; // reported once it says what it does
+                    }
+                }
                 // A tool call is reported once; agent text before it is not the answer.
                 if !u.tool_call_id.is_empty() && t.tools.insert(u.tool_call_id.clone()) {
                     t.text.clear();
@@ -67,7 +79,18 @@ impl Actor {
                     && (u.status == "completed" || u.status == "failed")
                     && t.results.insert(u.tool_call_id.clone())
                 {
-                    t.tx.emit(EventBody::ToolResult(u.result()));
+                    let mut result = u.result();
+                    // Cursor CLI ends a refused call, and a write it could not make, as
+                    // `completed` without output (D-107).
+                    let problem = t.refused_calls.remove(&u.tool_call_id).or_else(|| {
+                        (cursor_cli && cli::made_no_change(&u))
+                            .then(|| "the file was not changed".to_owned())
+                    });
+                    if let Some(problem) = problem.filter(|_| result.output.is_empty()) {
+                        result.is_error = true;
+                        result.output = problem;
+                    }
+                    t.tx.emit(EventBody::ToolResult(result));
                 }
             }
             _ => {}

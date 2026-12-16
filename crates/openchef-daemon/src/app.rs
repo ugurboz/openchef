@@ -251,6 +251,15 @@ fn acp_commands(cfg: &Config) -> Arc<std::collections::BTreeMap<String, std::pat
     )
 }
 
+/// The router over `cfg`'s agents, told which CLI `cursor-agent` is here (D-107).
+fn router(cfg: &Config, quota: &Quota) -> Arc<QuotaRouter> {
+    let cursor = std::path::Path::new(crate::sandbox::CURSOR);
+    Arc::new(
+        QuotaRouter::new(cfg, Arc::new(quota.clone()))
+            .with_cursor_cli(openchef_runtime::cursor::is_cursor_cli(cursor)),
+    )
+}
+
 /// The agent CLIs OpenChef drives: the native ones, and each ACP agent `cfg`
 /// configures under its registry id (D-095).
 fn runtimes(version: &str, cfg: &Config) -> Runtimes {
@@ -388,7 +397,7 @@ fn build(
     let runtimes = runtimes(version, cfg);
     let chef_runtimes = runtimes.clone();
 
-    let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
+    let router = router(cfg, quota);
     let policies = Policies::new(paths)?;
     let classes = unattended_classes(&cfg.unattended)?;
     let queue = LateQueue::default();

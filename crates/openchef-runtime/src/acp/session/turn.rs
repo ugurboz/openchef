@@ -1,7 +1,7 @@
 //! Turn bookkeeping and cancellation: starting a turn, sending its prompt, the prompt's
 //! result, interrupting and ending the turn, and shutting the session down.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -82,6 +82,8 @@ impl Actor {
             text: String::new(),
             tools: HashSet::new(),
             results: HashSet::new(),
+            calls: HashMap::new(),
+            refused_calls: HashMap::new(),
             denials: 0,
             refused: None,
             resumed_after_refusal: 0,

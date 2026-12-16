@@ -20,6 +20,7 @@ use crate::acp::protocol::{
     thought_level,
 };
 use crate::acp::{Cli, start_error};
+use crate::cursor::cli;
 use crate::linerpc::{self, CODE_METHOD_NOT_FOUND, Handler, Notifications, Peer, RpcError};
 use crate::rawlog::{Dir, RawLog};
 
@@ -133,9 +134,11 @@ impl Actor {
         let name = self.cli.name();
         let args = self.cli.args(self.spec.confine.is_some());
         let launch = match *self.cli {
-            // A registry agent may be JavaScript that Node runs (#510); the native
-            // runtimes start only native executables.
-            Cli::Generic(_) => crate::program::start_launch(name, self.cli.binary())?,
+            // A registry agent may be JavaScript that Node runs (#510), and Cursor CLI
+            // always is (#482); the other runtimes start only native executables.
+            Cli::Generic(_) | Cli::CursorDated(_) => {
+                crate::program::start_launch(name, self.cli.binary())?
+            }
             Cli::Agy(_) | Cli::OpenCode(_) | Cli::Cursor(_) => crate::program::Launch {
                 program: crate::program::start_program(name, self.cli.binary())?,
                 script: None,
@@ -318,6 +321,11 @@ impl Actor {
             }
         };
         if let Some(model) = self.spec.model.clone() {
+            let model = if self.cli.is_cursor_cli() {
+                cli::model_value(&model, &opts).map_err(|e| start_error(name, e))?
+            } else {
+                model
+            };
             let got = set("model", model).await?;
             if !got.is_empty() {
                 opts = got;
@@ -337,7 +345,13 @@ impl Actor {
             }
         }
         self.model = find_option(&opts, "model")
-            .map(|m| m.current_value.clone())
+            .map(|m| {
+                if self.cli.is_cursor_cli() {
+                    cli::bare_model(&m.current_value).to_owned()
+                } else {
+                    m.current_value.clone()
+                }
+            })
             .filter(|m| !m.is_empty());
         Ok(())
     }

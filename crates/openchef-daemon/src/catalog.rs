@@ -89,11 +89,30 @@ impl std::fmt::Debug for Catalog {
     }
 }
 
+/// Cursor CLI's models, from a handshake on this machine (D-107): called on a blocking
+/// thread, as every [`Lister`] is.
+fn cursor_cli_models(binary: &Path) -> Result<Vec<String>, String> {
+    let dir = std::env::temp_dir().join("openchef-models-cursor");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
+    let models = runtime.block_on(openchef_runtime::cursor::cli_models(
+        binary,
+        &dir,
+        LIST_TIMEOUT,
+    ));
+    // A folder left behind is harmless; the next listing reuses it.
+    drop(std::fs::remove_dir_all(&dir));
+    models.map_err(|e| e.to_string())
+}
+
 /// The CLIs' own listings, run on this machine.
 pub(crate) fn system_lister() -> Lister {
     Arc::new(|runtime: Runtime| {
-        let path = openchef_runtime::resolve_program(Path::new(runtime.binary()))
-            .map_err(|e| e.to_string())?;
+        let binary = Path::new(runtime.binary());
+        if runtime == Runtime::Cursor && openchef_runtime::cursor::is_cursor_cli(binary) {
+            return cursor_cli_models(binary);
+        }
+        let path = openchef_runtime::resolve_program(binary).map_err(|e| e.to_string())?;
         listed_models(runtime, &path, &openchef_config::SystemRunner, LIST_TIMEOUT)
     })
 }
