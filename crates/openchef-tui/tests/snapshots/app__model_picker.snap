@@ -2,27 +2,27 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · repo                                                                                  ● 1 task · 0 agents
+ ◉ OpenChef · repo                                                                             ● 1 open task · 0 agents
                                                                                     │ Quota
-                  ┌ /model — model and effort per profile and CLI ──────────────────────────────────┐
-                  │                                                                                 │
-                  │    profile     auto   minimal   economy   balanced   quality    per pool        │
-                  │    selection   auto   weighted   ordered                                        │d rate limiting
-                  │                                                                                 │der but finished
-                  │               economy             balanced            quality                   │
-                  │               model     effort    model     effort    model     effort          │
-                  │    chef       opus      medium    opus      high      opus      max             │
-         What shou│    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      │
-                  │  › claude     sonnet    low       sonnet    medium    opus      high            │
-                  │    codex      default   low       default   medium    default   high            │
-                  │                                                                                 │
-                  │    dim = auto, OpenChef chooses   bright = your pin                             │
-                  │    ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close   │
-                  └─────────────────────────────────────────────────────────────────────────────────┘
+┌ /model — model and effort per profile and CLI ──────────────────────────────────┐ │ reading…
+│                                                                                 │ │
+│    profile     auto   minimal   economy   balanced   quality    per pool        │ │ Tasks
+│    selection   auto   weighted   ordered                                        │ │ ● add rate limiting · r
+│                                                                                 │ │ ✓ older but finished · r
+│               economy             balanced            quality                   │ │
+│               model     effort    model     effort    model     effort          │ │
+│    chef       opus      medium    opus      high      opus      max             │ │
+│    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      │ │
+│  › claude     sonnet    low       sonnet    medium    opus      high            │ │
+│    codex      default   low       default   medium    default   high            │ │
+│                                                                                 │ │
+│    dim = auto, OpenChef chooses   bright = your pin                             │ │
+│    ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close   │ │
+└─────────────────────────────────────────────────────────────────────────────────┘ │
                                                                                     │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
- ◉ Chef — · grid · 0 agents
+ ◉ Chef —

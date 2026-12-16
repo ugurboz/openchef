@@ -472,6 +472,8 @@ pub struct App {
     pub request_scroll_max: std::cell::Cell<usize>,
     /// The plan box's furthest scroll and the rows it gives the plan, as last drawn.
     pub plan_scroll: std::cell::Cell<(usize, usize)>,
+    /// The conversation's furthest scroll and its page, as last drawn.
+    pub chat_scroll: std::cell::Cell<(usize, usize)>,
     /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
     /// (#393).
     pub request_page: std::cell::Cell<usize>,
@@ -564,6 +566,7 @@ impl Default for App {
             request_scroll: (0, 0),
             request_scroll_max: std::cell::Cell::new(0),
             plan_scroll: std::cell::Cell::new((0, 1)),
+            chat_scroll: std::cell::Cell::new((0, 1)),
             request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
@@ -746,7 +749,11 @@ impl App {
             }
             Msg::Quota(q) => {
                 if std::mem::take(&mut self.quota_popup) {
-                    self.popup = Some(crate::prompting::quota_popup(&q));
+                    self.popup = Some(crate::prompting::quota_popup(
+                        &q,
+                        self.now,
+                        self.local_offset,
+                    ));
                 }
                 self.quota = Some(*q);
                 Vec::new()
@@ -755,6 +762,7 @@ impl App {
                 if std::mem::take(&mut self.chef_popup) {
                     self.popup = Some(crate::prompting::chef_popup(&c));
                 }
+                self.chef_seen(&c.state);
                 self.chef = Some(*c);
                 Vec::new()
             }
@@ -1000,9 +1008,7 @@ impl App {
         o.report = None;
         // The log reads from the top, the events from the newest.
         o.back = if o.decisions {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::decisions::lines(d).len())
+            o.detail.as_ref().map_or(0, |d| d.chef.len().max(1))
         } else {
             0
         };
@@ -1073,6 +1079,8 @@ impl App {
                 // A change Chef or another window made shows up in the open panel.
                 cmds.extend([Cmd::GetSettings, Cmd::GetConfig]);
             }
+        } else if !cmds.is_empty() && self.chat.waiting.is_some() && self.ticks.is_multiple_of(2) {
+            cmds.push(Cmd::Chef);
         }
         cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {

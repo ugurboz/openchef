@@ -53,9 +53,15 @@ pub(crate) fn right_column(app: &App, f: &mut Frame<'_>, area: Rect) {
     f.render_widget(Paragraph::new(tree), tree_area);
 }
 
-/// The task whose stage tree shows: the opened one, else the newest the centre follows.
+/// The task whose stage tree shows: the opened one while it is on screen or still
+/// works, else the newest the centre follows. A finished task the user left must not
+/// stand for the work that runs now.
 fn stage_task(app: &App) -> Option<&openchef_api::TaskDetail> {
-    if let Some(d) = app.opened.as_ref().and_then(|o| o.detail.as_ref()) {
+    if let Some(d) = app.opened.as_ref().and_then(|o| o.detail.as_ref())
+        && (app.focus == crate::app::Focus::Task
+            || app.chat.messages.is_empty()
+            || !openchef_api::finished(&d.task.status))
+    {
         return Some(d);
     }
     app.tasks.iter().find_map(|t| app.details.get(&t.id))

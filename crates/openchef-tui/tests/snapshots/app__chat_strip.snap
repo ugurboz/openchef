@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · repo                                                                                  ● 1 task · 3 agents
+ ◉ OpenChef · repo                                                                             ● 1 open task · 3 agents
                                                                                     │ Quota
                                                                                     │ reading…
                                                                                     │
@@ -13,8 +13,8 @@ expression: "screen(&app, 120, 24)"
                                                                                     │ Stage tree · aaaaaaaaa1
                                                                                     │                 ○
                                                                                     │         ╭───────┴───────╮
-                                                                                    │         ●               ○
- you  › add rate limiting                                                           │     ╭───┴───╮       ╭───┴───╮
+ you  › add rate limiting                                                           │         ●               ○
+                                                                                    │     ╭───┴───╮       ╭───┴───╮
  chef › Started: three agents are on it.                                            │     ●       ●       ○       ○
 ── watching ────────────────────────────────────────────────────────────────────────│   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
 ›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                              │   ●   ●   ●   ●   ●   ◉   ○   ○

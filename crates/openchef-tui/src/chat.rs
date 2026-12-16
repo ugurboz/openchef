@@ -30,6 +30,12 @@ pub struct Chat {
     pub name: Option<String>,
     /// The start of its first message.
     pub title: String,
+    /// Rows scrolled up from the newest (`pgup`); 0 follows the conversation.
+    pub back: usize,
+    /// When the user's last message reached Chef, until Chef answers here.
+    pub waiting: Option<time::OffsetDateTime>,
+    /// Chef was seen working since then: idle again means it is done, answer or not.
+    pub worked: bool,
 }
 
 impl Chat {
@@ -64,6 +70,7 @@ impl App {
     /// `text` said to Chef in `conversation`; its answer opens that conversation here.
     pub(crate) fn say_in(&mut self, conversation: Option<i64>, text: String) -> Vec<Cmd> {
         self.chat.sending = true;
+        self.chat.back = 0;
         self.ask_away();
         vec![Cmd::ChatSend {
             dir: self.cwd.clone(),
@@ -92,6 +99,8 @@ impl App {
         }
         self.chat.about(&sent.conversation);
         self.chat.add(sent.message);
+        self.chat.waiting = self.now;
+        self.chat.worked = false;
         cmds
     }
 
@@ -127,6 +136,9 @@ impl App {
         if m.name.is_some() {
             self.chat.name.clone_from(&m.name);
         }
+        if m.role == "chef" {
+            self.chat.waiting = None;
+        }
         let moved = m.moved_to.clone();
         self.chat.add(m);
         // Chef moved the work to another project (D-089): the screen follows it there,
@@ -141,6 +153,36 @@ impl App {
             crate::view::short_dir(&to.folder)
         ));
         cmds
+    }
+
+    /// Chef's state arrived: a turn that ended without an answer here ends the wait.
+    pub(crate) fn chef_seen(&mut self, state: &str) {
+        match state {
+            "thinking" => self.chat.worked = true,
+            "idle" if self.chat.worked => self.chat.waiting = None,
+            _ => {}
+        }
+    }
+
+    /// What Chef does now, for the status line: the daemon's word, which is some seconds
+    /// old, or `thinking` from the moment the user's message is on its way.
+    #[must_use]
+    pub fn chef_state(&self) -> &str {
+        let state = self.chef.as_ref().map_or("idle", |c| c.state.as_str());
+        if state == "idle" && (self.chat.sending || self.chat.waiting.is_some()) {
+            return "thinking";
+        }
+        state
+    }
+
+    /// `pgup` (`up`) and `pgdn` in the conversation, by the page last drawn.
+    pub(crate) fn scroll_chat(&mut self, up: bool) {
+        let (last, page) = self.chat_scroll.get();
+        self.chat.back = if up {
+            (self.chat.back + page).min(last)
+        } else {
+            self.chat.back.min(last).saturating_sub(page)
+        };
     }
 
     /// Back on the daemon: watches end with a connection, so the open one starts again.
@@ -340,6 +382,9 @@ pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     for m in &chat.messages {
         let chef = m.role == "chef";
+        if !out.is_empty() {
+            out.push(Line::raw(""));
+        }
         let (label, style) = if chef {
             (
                 "chef › ",

@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/side.rs
 expression: "screen(&app, 140, 34)"
 ---
- ◉ OpenChef · repo                                                                                                     ● 2 tasks · 2 agents
+ ◉ OpenChef · repo                                                                                                ● 2 open tasks · 2 agents
                                                                                                         │ Quota
                                                                                                         │ claude  5h ███████░░░  68% ↻ 1h42m
                                                                                                         │         7d ████░░░░░░  41% ↻ 3d
@@ -10,10 +10,10 @@ expression: "screen(&app, 140, 34)"
                                                                                                         │ agy     no data yet
                                                                                                         │
                                                                                                         │ Tasks
-                                                                                                        │ ● aaaaaaaaa1 cancel a booking w…
+                                                                                                        │ ● cancel a booking with a r… · r
                                                                                                         │   step 2 implement ✻ claude
                                                                                                         │   step 1 review    ◆ codex
-                                                                                                        │ ⏸ bbbbbbbbb2 cancel a booking w…
+                                                                                                        │ ⏸ cancel a booking with a r… · r
                                                                                                         │   ⏸ quota · 1h12m
                                                                                                         │
                                                                                                         │

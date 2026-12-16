@@ -2,13 +2,13 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 26)"
 ---
- ◉ OpenChef                                                                                         ● 1 task · 0 agents
+ ◉ OpenChef                                                                                    ● 1 open task · 0 agents
  task aaaaaaaaa1 · report                                                           │ Quota
 ● running  pipeline, team, high importance                                          │ reading…
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │
 add rate limiting                                                                   │ Tasks
-Task aaaaaaaaa1 — Add rate limiting                                                 │ ● aaaaaaaaa1 add rate limiting
-done · unattended                                                                   │ ✓ bbbbbbbbb2 older but finished
+Task aaaaaaaaa1 — Add rate limiting                                                 │ ● add rate limiting
+done · unattended                                                                   │ ✓ older but finished
                                                                                     │
 Steps                                                                               │
   1 Add the limiter — verified; cargo test: passed after 2 runs; commit 1111111     │
@@ -27,4 +27,4 @@ Quota waits                                                                     
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
- ◉ Chef — · grid · 0 agents
+ ◉ Chef —
