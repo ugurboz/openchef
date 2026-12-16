@@ -2669,3 +2669,19 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the user is asked less, and in Chef's words. A question may wait for
   Chef's window before the user sees it as theirs; they can answer it at any time. The
   request box also shows what the agent says a command is for, marked as its word.
+
+## D-106 — A judge that fails is replaced, not skipped
+*2026-12-16 · maintainer decision · amends D-038, D-042*
+
+- **Context:** in a live pipeline the reviewer of a critical step could not start. The
+  round was recorded as skipped and the step was committed unreviewed, with two other
+  providers free. Implementers and plan critics already made room for the next agent;
+  the reviewer, the arbiter and the integration auditor did not.
+- **Options:** (a) skip, as before; (b) stop the task; (c) ask the next independent
+  provider.
+- **Challenge:** (b) lets a broken CLI hold up work that passed its check. (c) costs
+  another turn after an unusable answer.
+- **Decision:** (c). A reviewer, arbiter or auditor that cannot start, runs out or gives
+  no valid answer is recorded as failed, and the next independent one is asked, within
+  the task's debate budget. With nobody left the round is skipped with the last reason,
+  as before.

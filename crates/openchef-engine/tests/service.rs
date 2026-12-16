@@ -2028,6 +2028,50 @@ async fn review_blocker_is_fixed_before_commit() {
     stop(&s).await;
 }
 
+/// A reviewer that cannot start leaves its place to the next provider (a live pipeline
+/// once committed a critical step unreviewed).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_provider_reviews_when_one_cannot_start() {
+    let e = env().await;
+    let s = e.three_providers_with(|d| without_audit(&mut d.engine.debate));
+    let id = approved_pipeline(&e, &s, "normal").await;
+    e.claude.push([
+        Turn::editing("first try", write_file),
+        Turn::completed("fixed it\nFIXED F1"),
+    ]);
+    e.codex
+        .fail_next_open(openchef_runtime::Error::SessionClosed);
+    e.agy.push([Turn::completed(review_answer(&[(
+        "F1",
+        "blocker",
+        Some("out.txt"),
+    )]))]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let findings = e.store.findings(&id).await.unwrap();
+    assert!(
+        findings.len() == 1 && findings[0].status == "fixed",
+        "{findings:?}"
+    );
+    let reviewers: Vec<_> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Review)
+        .map(|a| (a.agent, a.status))
+        .collect();
+    assert_eq!(
+        reviewers,
+        [
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Failed),
+            ("gem".to_owned(), openchef_core::AttemptStatus::Succeeded)
+        ]
+    );
+    stop(&s).await;
+}
+
 /// A rebuttal marks the finding disputed; unlocated blockers and nits cost no turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn review_rebuttals_and_unlocated_findings() {
@@ -3293,6 +3337,44 @@ async fn audit_events(s: &Service, id: &TaskId) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// An auditor without a valid answer leaves its place to the next provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_provider_audits_when_one_gives_no_answer() {
+    let e = env().await;
+    let s = e.three_providers();
+    let id = audited_pipeline(&e, &s, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed("all good"),
+        Turn::completed("really"),
+    ]);
+    e.agy.push([Turn::completed(review_answer(&[]))]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let auditors: Vec<_> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Audit)
+        .map(|a| (a.agent, a.status))
+        .collect();
+    assert_eq!(
+        auditors,
+        [
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Failed),
+            ("gem".to_owned(), openchef_core::AttemptStatus::Succeeded)
+        ]
+    );
+    assert_eq!(
+        e.store.audit(&id).await.unwrap(),
+        Some(openchef_core::Audit::Clean)
+    );
+    stop(&s).await;
 }
 
 /// After the last step of a `high` pipeline, a provider that implemented no step reads

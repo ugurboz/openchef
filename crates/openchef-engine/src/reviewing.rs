@@ -48,8 +48,8 @@ enum Round {
         attempt: i64,
         review: Review,
     },
-    /// No review this round: no other provider, quota, the budget, or an invalid
-    /// answer twice.
+    /// No review this round: the budget, or no other provider left that has quota,
+    /// starts and gives a valid answer.
     Skipped,
 }
 
@@ -399,7 +399,9 @@ impl Run<'_> {
     }
 
     /// One review round: route a reviewer of another provider, ask for findings in
-    /// `plan` mode, repair once. The reviewer's pool may lower `level`.
+    /// `plan` mode, repair once. One that cannot start or gives no usable answer makes
+    /// room for the next provider; the round is skipped when none is left. The
+    /// reviewer's pool may lower `level`.
     async fn review_round(
         &mut self,
         i: usize,
@@ -409,30 +411,71 @@ impl Run<'_> {
         level: &mut Level,
     ) -> Result<Round, Error> {
         let index = self.steps[i].index;
-        if !self.debate_left(index).await? {
-            self.review_finished(index, None, None, "skipped", &self.budget_reason());
-            return Ok(Round::Skipped);
-        }
-        let reviewer = match self.e.cfg.router.route_independent(
-            &self.task,
-            &self.steps[i],
-            &Avoid::runtimes([implementer.runtime.as_str()]),
-        ) {
-            Ok(r) => r,
-            Err(no) => {
-                self.review_finished(index, None, None, "skipped", &skip_reason(&no));
+        let mut avoid = Avoid::runtimes([implementer.runtime.as_str()]);
+        // The last reviewer that did not work out: its attempt, its name and why.
+        let mut lost: Option<(i64, String, String)> = None;
+        loop {
+            if !self.debate_left(index).await? {
+                self.review_finished(index, None, None, "skipped", &self.budget_reason());
                 return Ok(Round::Skipped);
             }
-        };
-        if self.lower_for(level, index, &reviewer.pool) && round > self.depth(*level).review_rounds
-        {
-            let why = format!(
-                "the lowered debate has {} round(s)",
-                self.depth(*level).review_rounds
-            );
-            self.review_finished(index, None, None, "skipped", &why);
-            return Ok(Round::Skipped);
+            let routed = self
+                .e
+                .cfg
+                .router
+                .route_independent(&self.task, &self.steps[i], &avoid);
+            let reviewer = match (routed, &lost) {
+                (Ok(r), _) => r,
+                (Err(_), Some((attempt, name, why))) => {
+                    self.review_finished(index, Some(*attempt), Some(name), "skipped", why);
+                    return Ok(Round::Skipped);
+                }
+                (Err(no), None) => {
+                    self.review_finished(index, None, None, "skipped", &skip_reason(&no));
+                    return Ok(Round::Skipped);
+                }
+            };
+            if self.lower_for(level, index, &reviewer.pool)
+                && round > self.depth(*level).review_rounds
+            {
+                let why = format!(
+                    "the lowered debate has {} round(s)",
+                    self.depth(*level).review_rounds
+                );
+                self.review_finished(index, None, None, "skipped", &why);
+                return Ok(Round::Skipped);
+            }
+            if let Some((attempt, _, why)) = &lost {
+                let next = format!("{why}; {} reviews instead", reviewer.name);
+                self.notice(index, Some(*attempt), next);
+            }
+            let (attempt, answered) = self.ask_reviewer(i, &reviewer, round, open).await?;
+            match answered {
+                Ok(review) => {
+                    return Ok(Round::Reviewed {
+                        reviewer,
+                        attempt,
+                        review,
+                    });
+                }
+                Err(why) => {
+                    avoid.runtimes.push(reviewer.runtime);
+                    lost = Some((attempt, reviewer.name, why));
+                }
+            }
         }
+    }
+
+    /// `reviewer`'s recorded attempt at step `i`'s review: its id, and its findings or
+    /// why there are none.
+    async fn ask_reviewer(
+        &self,
+        i: usize,
+        reviewer: &Agent,
+        round: u32,
+        open: &[Finding],
+    ) -> Result<(i64, Result<Review, String>), Error> {
+        let index = self.steps[i].index;
         let a = self
             .store()
             .start_attempt(NewAttempt {
@@ -454,42 +497,27 @@ impl Run<'_> {
         let diff = self.worktree()?.diff(review::MAX_DIFF + 1).await?;
         let prompt =
             review::reviewer_prompt(&self.steps[i], &review::bounded_diff(&diff), open, round);
-        let mut live = match self.open_session(&a, &reviewer, None, None, 1).await {
-            Ok(l) => Some(l),
+        let answered = match self.open_session(&a, reviewer, None, None, 1).await {
+            Ok(l) => {
+                let mut live = Some(l);
+                let answered = self
+                    .review_turns(index, &a, reviewer, &prompt, &mut live)
+                    .await;
+                self.close_quietly(live, index, a.id).await;
+                answered?
+            }
             Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
-            Err(e) => {
-                let why = format!("reviewer {} could not start: {e}", reviewer.name);
-                self.store()
-                    .end_attempt(a.id, AttemptStatus::Failed, &why)
-                    .await?;
-                self.review_finished(index, Some(a.id), Some(&reviewer.name), "skipped", &why);
-                return Ok(Round::Skipped);
-            }
+            Err(e) => Err(format!("reviewer {} could not start: {e}", reviewer.name)),
         };
-        let answered = self
-            .review_turns(index, &a, &reviewer, &prompt, &mut live)
-            .await;
-        self.close_quietly(live, index, a.id).await;
-        match answered? {
-            Ok(review) => {
-                self.store()
-                    .end_attempt(a.id, AttemptStatus::Succeeded, "reviewed")
-                    .await?;
-                self.report_review(index, a.id, &reviewer.name, &review);
-                Ok(Round::Reviewed {
-                    reviewer,
-                    attempt: a.id,
-                    review,
-                })
-            }
-            Err(why) => {
-                self.store()
-                    .end_attempt(a.id, AttemptStatus::Failed, &why)
-                    .await?;
-                self.review_finished(index, Some(a.id), Some(&reviewer.name), "skipped", &why);
-                Ok(Round::Skipped)
-            }
+        let (status, outcome) = match &answered {
+            Ok(_) => (AttemptStatus::Succeeded, "reviewed"),
+            Err(why) => (AttemptStatus::Failed, why.as_str()),
+        };
+        self.store().end_attempt(a.id, status, outcome).await?;
+        if let Ok(review) = &answered {
+            self.report_review(index, a.id, &reviewer.name, review);
         }
+        Ok((a.id, answered))
     }
 
     /// The review turn and its one repair turn. `Ok(Err(why))` when the review cannot be
