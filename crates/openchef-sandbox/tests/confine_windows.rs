@@ -569,11 +569,16 @@ fn directories_above_the_worktree_resolve() {
     std::fs::copy(HELPER, f.tools.join("resolve.exe")).unwrap();
     let beside = f.home.join("beside");
     std::fs::create_dir(&beside).unwrap();
-    succeeds(
-        &confined(&f, r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%"),
-        "resolving the home",
-    );
-    read_denied(&f, r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%\beside");
+    let home = confined(&f, r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%");
+    // The Windows Server images open the directory but refuse an AppContainer its full
+    // name; `check` refuses those machines anyway (D-051).
+    let only_unnamed = |o: &Output| text(&o.stderr).starts_with("name: ");
+    if !(null_device_closed() && only_unnamed(&home)) {
+        succeeds(&home, "resolving the home");
+    }
+    let script = r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%\beside";
+    read_denied(&f, script);
+    assert!(!only_unnamed(&confined(&f, script)), "beside opened");
     read_denied(&f, "dir %SBX_HOME%");
     release(&policy(&f)).unwrap();
 }
