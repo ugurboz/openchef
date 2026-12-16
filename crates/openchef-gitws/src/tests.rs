@@ -459,6 +459,27 @@ async fn state_identifies_content() {
     );
 }
 
+/// Git refuses to `add` with an ignored control directory named in an exclude pathspec,
+/// which stopped every step in a folder whose permissions had been saved.
+#[tokio::test]
+async fn an_ignored_control_dir_does_not_stop_state_or_patches() {
+    let mut f = new_repo().await;
+    let (wt, _base) = new_worktree(&mut f).await;
+    write(&wt.path.join(".gitignore"), "*.log\n.openchef/\n");
+    write(
+        &wt.path.join(CONTROL_DIR).join("settings.local.toml"),
+        "x\n",
+    );
+    let before = wt.state().await.unwrap();
+    write(&wt.path.join("a.txt"), "one\n");
+    assert_ne!(wt.state().await.unwrap(), before);
+
+    let patch = wt.path.join(CONTROL_DIR).join("step-1.patch");
+    assert!(wt.capture_patch(&patch).await.unwrap());
+    let body = read(&patch);
+    assert!(body.contains("a.txt") && !body.contains("settings.local"));
+}
+
 #[tokio::test]
 async fn reset_moves_back_to_verified_commit() {
     let mut f = new_repo().await;
