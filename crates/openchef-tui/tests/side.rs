@@ -194,7 +194,7 @@ fn right_column_console() {
 fn quota_popup_only_when_asked() {
     let mut app = column_app(&["running"]);
     assert!(app.popup.is_none(), "the periodic refresh opens no box");
-    app.quota_popup = true;
+    typed_quota(&mut app);
     app.update(Msg::Quota(Box::new(quota())));
     assert!(app.popup.is_some() && !app.quota_popup);
 }
@@ -336,4 +336,12 @@ fn a_wait_for_a_free_session_is_not_a_quota_wait() {
         "   ⏸ quota · 1h12m",
         "a real quota wait keeps its countdown"
     );
+}
+
+/// `/quota`, typed and entered.
+fn typed_quota(app: &mut App) {
+    for c in "/quota".chars() {
+        app.update(Msg::Key(crossterm::event::KeyCode::Char(c).into()));
+    }
+    app.update(Msg::Key(crossterm::event::KeyCode::Enter.into()));
 }

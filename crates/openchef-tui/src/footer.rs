@@ -44,7 +44,7 @@ fn keys(app: &App) -> &'static str {
     match app.focus {
         Focus::Agents if app.zoom => "esc all agents · tab tasks",
         Focus::Agents if app.board => "←→ agent · enter full · tab tasks · esc chat",
-        Focus::Agents => "↑↓ agent · enter board · tab tasks · esc chat",
+        Focus::Agents => "↑↓ agent · enter watch live · tab tasks · esc chat",
         Focus::List => "↑↓ select · enter open · tab next · esc input",
         Focus::Task => "↑↓ scroll · ctrl+o debate · ← tasks · esc input",
         Focus::Input if !app.menu().is_empty() => "↑↓ choose · tab complete · enter run · esc hide",
@@ -126,10 +126,11 @@ fn chef(app: &App) -> String {
         .economy
         .as_ref()
         .map_or_else(String::new, |e| format!(" · saving quota: {e}"));
-    format!("{who} {}{economy}", c.state)
+    format!("{who} {}{economy}", app.chef_state())
 }
 
-/// `◉ Chef <model·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046).
+/// `◉ Chef <model·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046); the
+/// layout and the count only while agents run.
 #[must_use]
 pub fn status_line(app: &App) -> Line<'static> {
     let dim = Style::new().fg(DIM);
@@ -138,14 +139,17 @@ pub fn status_line(app: &App) -> Line<'static> {
     let mut spans = vec![
         Span::styled(" ◉ Chef", Style::new().fg(ACCENT)),
         Span::styled(chef(app), dim),
-        sep(),
-        Span::styled(app.layout.to_string(), dim),
-        sep(),
-        Span::styled(
+    ];
+    if agents > 0 {
+        // The layout arranges running agents: it says nothing without one.
+        spans.push(sep());
+        spans.push(Span::styled(app.layout.to_string(), dim));
+        spans.push(sep());
+        spans.push(Span::styled(
             format!("{agents} agent{}", if agents == 1 { "" } else { "s" }),
             dim,
-        ),
-    ];
+        ));
+    }
     for extra in [
         app.options.agent.as_deref(),
         app.options.importance.as_deref(),

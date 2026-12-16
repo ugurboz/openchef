@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/side.rs
 expression: "screen(&app, 140, 34)"
 ---
- ◉ OpenChef · repo                                                                                                     ● 2 tasks · 2 agents
+ ◉ OpenChef · repo                                                                                                ● 2 open tasks · 2 agents
                                                                                                         │ Quota
                                                                                                         │ claude  5h ███████░░░  68% ↻ 1h42m
                                                                                                         │         7d ████░░░░░░  41% ↻ 3d
@@ -10,10 +10,10 @@ expression: "screen(&app, 140, 34)"
                                                                                                         │ agy     no data yet
                                                                                                         │
                                                                                                         │ Tasks
-                                                                                                        │ ● aaaaaaaaa1 cancel a booking w…
+                                                                                                        │ ● cancel a booking with a r… · r
                                                                                                         │   step 2 implement ✻ claude
                                                                                                         │   step 1 review    ◆ codex
-                                                                                                        │ ⏸ bbbbbbbbb2 cancel a booking w…
+                                                                                                        │ ⏸ cancel a booking with a r… · r
                                                                                                         │   ⏸ quota · 1h12m
                                                                                                         │
                                                                                                         │
@@ -27,7 +27,7 @@ expression: "screen(&app, 140, 34)"
                                                                                                         │     ╭───┴───╮       ╭───┴───╮
                                                                                                         │     ●       ●       ○       ○
  say something to Chef below; tab watches an agent                                                      │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
-── watching ────────────────────────────────────────────────────────────────────────────────────────────│   ●   ●   ●   ●   ◉   ○   ○   ○
+── working now · tab, enter: watch live ────────────────────────────────────────────────────────────────│   ●   ●   ●   ●   ◉   ○   ○   ○
  ✻ claude · m   aaaaaaaaa1 › step 2/3 › implement   2h00m                                               │ ◉ delivery › implement › first st…
  ◆ codex · m   aaaaaaaaa1 › step 1/3 › review   2h00m                                                   │ 7/15 stages
 

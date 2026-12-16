@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: shown
 ---
- ◉ OpenChef                                                                     ● 1 task · 0 agents
+ ◉ OpenChef                                                                ● 1 open task · 0 agents
 ┌ help — ↑↓ pgup pgdn scroll · other keys close ───────────────────────────────────────────────────┐
 │ Type to talk to Chef; it plans the work with you.                                                │
 │                                                                                                  │
@@ -17,12 +17,12 @@ expression: shown
 │                              permission mode of new tasks                                        │
 │ /quota                       each pool's health and resets                                       │
 │ /layout grid|tabs|list       how the running agents are arranged                                 │
+│ /watch                       what each agent does right now, live                                │
 │ /side                        show or hide the right column (ctrl+b)                              │
-│ /events                      notable events of every task (ctrl+e)                               │
-└ 1–15 of 38 ──────────────────────────────────────────────────────────────────────────────────────┘
+└ 1–15 of 39 ──────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
- ◉ Chef — · grid · 0 agents
+ ◉ Chef —

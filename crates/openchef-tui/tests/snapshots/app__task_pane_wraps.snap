@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: shown
 ---
- ◉ OpenChef                                                 ● 1 task · 0 agents
+ ◉ OpenChef                                            ● 1 open task · 0 agents
  task aaaaaaaaa1 · Chef's decisions
 ● running  pipeline, team, high importance
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8
@@ -25,4 +25,4 @@ add rate limiting
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate
- ◉ Chef — · grid · 0 agents
+ ◉ Chef —

@@ -41,6 +41,38 @@ impl Line {
         self.recall = None;
     }
 
+    /// The text in rows at most `width` columns wide, and the cursor's row and column. A
+    /// full row breaks after its last space, or inside a word as wide as the row; no
+    /// character is dropped, so the cursor is always on its own character.
+    #[must_use]
+    pub fn rows(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+        let columns = |s: &str| ratatui::text::Span::raw(s).width();
+        // The last column stays free for the cursor; a wide character needs two.
+        let room = width.max(3) - 1;
+        let mut rows = vec![String::new()];
+        for c in self.text.chars() {
+            let Some(row) = rows.last_mut() else { break };
+            row.push(c);
+            if columns(row) > room {
+                let last = row.len() - c.len_utf8();
+                let cut = row[..last].rfind(' ').map_or(last, |at| at + 1);
+                let rest = row.split_off(cut);
+                rows.push(rest);
+            }
+        }
+        let mut left = self.cursor;
+        let end = rows.len() - 1;
+        for (i, row) in rows.iter().enumerate() {
+            let chars = row.chars().count();
+            if left < chars || i == end {
+                let before: String = row.chars().take(left).collect();
+                return (rows.clone(), (i, columns(&before)));
+            }
+            left -= chars;
+        }
+        (rows, (0, 0))
+    }
+
     fn byte(&self, chars: usize) -> usize {
         self.text
             .char_indices()
@@ -159,6 +191,8 @@ pub enum Command {
     Layout(openchef_config::Layout),
     /// `/side`: shows or hides the right column, as `ctrl+b` does.
     Side,
+    /// `/watch`: the running agents' live board.
+    Watch,
     /// `/events`: notable events of every task, as `ctrl+e` does.
     Events,
     /// `/debate`: the opened task's debate or its events, as `ctrl+o` does.
@@ -229,6 +263,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "grid|tabs|list",
         "how the running agents are arranged",
     ),
+    ("/watch", "", "what each agent does right now, live"),
     ("/side", "", "show or hide the right column (ctrl+b)"),
     ("/events", "", "notable events of every task (ctrl+e)"),
     (
@@ -357,6 +392,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         },
         "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
+        "watch" => Ok(Command::Watch),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),
         "approvals" => Ok(Command::Approvals),
@@ -400,6 +436,25 @@ mod tests {
         assert_eq!(l.text(), "çb");
         l.step(10);
         assert_eq!(l.cursor(), 2);
+    }
+
+    /// Nothing typed is dropped, and the cursor stays on its character: at the end, at a
+    /// break, and after characters two columns wide.
+    #[test]
+    fn rows_keep_every_character_and_the_cursor() {
+        let mut l = Line::default();
+        l.set("add a dark mode");
+        let (rows, at) = l.rows(8);
+        assert_eq!(rows, ["add a ", "dark ", "mode"]);
+        assert_eq!(at, (2, 4));
+        l.edge(false);
+        assert_eq!(l.rows(8).1, (0, 0));
+        l.step(6);
+        assert_eq!(l.rows(8).1, (1, 0), "the first of the second row");
+        l.set("日本語日本語");
+        let (rows, at) = l.rows(7);
+        assert_eq!((rows.concat(), at), (l.text().to_owned(), (1, 6)));
+        assert_eq!(Line::default().rows(0), (vec![String::new()], (0, 0)));
     }
 
     /// #206: a paste goes in as one piece at the cursor, counted in characters.

@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 90, 14)"
 ---
- ◉ OpenChef                                                           ● 1 task · 0 agents
+ ◉ OpenChef                                                      ● 1 open task · 0 agents
                                              ○
                                          ╭───┴───╮
                                          ○       ○
@@ -15,4 +15,4 @@ expression: "screen(&app, 90, 14)"
  › /m
 ──────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ choose · tab complete · enter run
- ◉ Chef — · grid · 0 agents
+ ◉ Chef —

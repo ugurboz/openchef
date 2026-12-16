@@ -183,9 +183,7 @@ impl App {
         let max = if let Some(r) = &o.report {
             crate::report::lines(r).len()
         } else if o.decisions {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::decisions::lines(d).len())
+            o.detail.as_ref().map_or(0, |d| d.chef.len().max(1))
         } else if o.debate {
             o.detail
                 .as_ref()

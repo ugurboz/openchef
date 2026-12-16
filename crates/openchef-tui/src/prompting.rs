@@ -7,6 +7,9 @@ use openchef_api::QuotaResult;
 use crate::app::{App, Cmd, Focus, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
 
+/// The title of `/quota`'s box: a fresh reading replaces only that box.
+pub(crate) const QUOTA: &str = "quota";
+
 impl App {
     #[allow(
         clippy::wildcard_enum_match_arm,
@@ -51,6 +54,8 @@ impl App {
             KeyCode::Right => self.input.step(1),
             KeyCode::Home => self.input.edge(false),
             KeyCode::End => self.input.edge(true),
+            KeyCode::PageUp => self.scroll_chat(true),
+            KeyCode::PageDown => self.scroll_chat(false),
             KeyCode::Up => self.input.recall(true),
             KeyCode::Down => self.input.recall(false),
             _ => {}
@@ -185,6 +190,15 @@ impl App {
                 self.options.permissions = Some(p);
             }
             Command::Quota => {
+                // The last reading shows at once; a fresh one replaces it when it comes.
+                self.popup = Some(self.quota.as_ref().map_or_else(
+                    || Popup {
+                        title: QUOTA.to_owned(),
+                        lines: vec!["reading…".to_owned()],
+                        scroll: 0,
+                    },
+                    |q| quota_popup(q, self.now, self.local_offset),
+                ));
                 self.quota_popup = true;
                 return vec![Cmd::Quota];
             }
@@ -199,6 +213,13 @@ impl App {
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
             }
             Command::Side => self.side = !self.side,
+            Command::Watch if self.agents().is_empty() => {
+                self.notice = Some("no agent works now; tab opens a finished task".to_owned());
+            }
+            Command::Watch => {
+                self.focus = Focus::Agents;
+                self.board = true;
+            }
             Command::Events => self.show_happenings(),
             Command::Debate => self.toggle_debate(),
             Command::Approvals => self.open_approvals(),
@@ -252,7 +273,8 @@ fn help_popup() -> Popup {
     }
     lines.extend([
         String::new(),
-        "Keys: ↑↓ history · / commands · tab agents and tasks · esc back".to_owned(),
+        "Keys: ↑↓ history · pgup pgdn scroll · / commands · tab agents and tasks · esc back"
+            .to_owned(),
         "      shift+tab /permissions · ctrl+t /mode · ctrl+l /layout · ctrl+b /side".to_owned(),
         "      ctrl+s /quick · ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
         "A terminal may keep a ctrl key (VS Code: terminal.integrated".to_owned(),
@@ -265,19 +287,24 @@ fn help_popup() -> Popup {
     }
 }
 
-/// `/quota` as lines: each pool's health and, when exhausted, its reset.
 /// Chef's state, agent, last note and what triggered it (D-046).
 pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     let agent = match (&c.agent, &c.model, &c.effort) {
         (Some(a), Some(m), Some(e)) => format!("{a} ({m}, {e})"),
         (Some(a), _, _) => a.clone(),
-        (None, _, _) => "none yet".to_owned(),
+        (None, _, _) => "none yet: it starts with your first message".to_owned(),
     };
     let mut lines = vec![
         format!("state     {}", c.state),
         format!("agent     {agent}"),
-        format!("turns     {} ({} rotations)", c.turns, c.rotations),
+        format!("turns     {}", c.turns),
     ];
+    if c.rotations > 0 {
+        lines.push(format!(
+            "sessions  {} replaced: their context was full",
+            c.rotations
+        ));
+    }
     if let Some(note) = &c.note {
         lines.push(String::new());
         lines.extend(note.lines().map(str::to_owned));
@@ -294,21 +321,42 @@ pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     }
 }
 
-pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
-    let mut lines: Vec<String> = q
-        .pools
-        .iter()
-        .map(|p| {
-            let reset = p
-                .reset_at
-                .and_then(|t| {
-                    t.format(&time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .map_or_else(String::new, |t| format!("  resets {t}"));
-            format!("{:<20} {}{reset}", p.state.pool, p.health)
-        })
-        .collect();
+/// `/quota` as lines: each pool's health, then every window's use and its reset, on the
+/// user's clock.
+pub(crate) fn quota_popup(
+    q: &QuotaResult,
+    now: Option<time::OffsetDateTime>,
+    offset: time::UtcOffset,
+) -> Popup {
+    let mut lines = Vec::new();
+    for p in &q.pools {
+        lines.push(format!("{:<12} {}", p.state.pool, p.health));
+        for w in &p.state.windows {
+            let reset = w.resets_at.map_or_else(String::new, |at| {
+                let clock = at
+                    .to_offset(offset)
+                    .format(time::macros::format_description!(
+                        "[month]-[day] [hour]:[minute]"
+                    ))
+                    .unwrap_or_default();
+                format!(
+                    "  resets in {} ({clock})",
+                    crate::side::countdown(now, Some(at))
+                )
+            });
+            lines.push(format!(
+                "  {:<10} {:>3.0}% used{reset}",
+                w.name.replace('_', " "),
+                w.utilization * 100.0
+            ));
+        }
+        if p.state.windows.is_empty() {
+            lines.push(p.reset_at.map_or_else(
+                || "  no data yet: it comes with the first session".to_owned(),
+                |at| format!("  resets in {}", crate::side::countdown(now, Some(at))),
+            ));
+        }
+    }
     if lines.is_empty() {
         lines.push(if q.probes.is_empty() {
             "no pools observed yet".into()
@@ -317,7 +365,7 @@ pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
         });
     }
     Popup {
-        title: "quota".into(),
+        title: QUOTA.to_owned(),
         lines,
         scroll: 0,
     }

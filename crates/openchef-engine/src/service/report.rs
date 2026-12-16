@@ -513,7 +513,7 @@ fn granted(a: &Approval) -> Option<Granted> {
     let by = a.decided_by.filter(|by| by_openchef(*by))?;
     (a.status == ApprovalStatus::Allowed).then(|| Granted {
         id: a.id,
-        agent: a.agent.clone(),
+        agent: a.who().to_owned(),
         tool: a.tool.clone(),
         summary: a.summary.clone(),
         by,

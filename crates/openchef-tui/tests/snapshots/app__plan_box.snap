@@ -2,27 +2,27 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 24)"
 ---
- ◉ OpenChef                                                                     ● 1 task · 0 agents
- task aaaaaaaaa1           ┌ plan · aaaaaaaaa1 — ↑↓ enter · esc later ──┐
-⏸ awaiting_approval  pipeli│ Rate limiting                              │…
-/plan to review the plan  o│                                            │
-add rate limiting          │ 1. middleware  [high]                      │
-waiting for events…        │    files   src/limit.rs                    │aaaa1 add rate limiting
-                           │    verify  cargo test                      │bbbb2 older but finished
-                           │    why     the core of it                  │
-                           │                                            │ree · aaaaaaaaa1
-                           │ Open council findings:                     │         ○
-                           │   gpt/F1 [major] no burst limit            │ ╭───────┴───────╮
-                           │                                            │ ●               ○
-                           │ Would you like to proceed?                 │─┴───╮       ╭───┴───╮
-                           │ ❯ 1. Yes, start the work                   │     ●       ○       ○
-                           │   2. Edit the plan in your editor          │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
-                           │   3. No, tell Chef what to change          │   ●   ●   ●   ◉   ○   ○
-                           └────────────────────────────────────────────┘ery › implement › last ste…
+ ◉ OpenChef                                                                ● 1 open task · 0 agents
+ task aaa┌ plan · aaaaaaaaa1 — ↑↓ enter · esc later ──┐         │ Quota
+⏸ awaitin│ Rate limiting                              │         │ reading…
+/plan to │                                            │2  debat…│
+add rate │ 1. middleware  [high]                      │         │ Tasks
+waiting f│    files   src/limit.rs                    │         │ ● add rate limiting
+         │    verify  cargo test                      │         │ ✓ older but finished
+         │    why     the core of it                  │         │
+         │                                            │         │ Stage tree · aaaaaaaaa1
+         │ Open council findings:                     │         │                 ○
+         │   gpt/F1 [major] no burst limit            │         │         ╭───────┴───────╮
+         │                                            │         │         ●               ○
+         │ Would you like to proceed?                 │         │     ╭───┴───╮       ╭───┴───╮
+         │ ❯ 1. Yes, start the work                   │         │     ●       ●       ○       ○
+         │   2. Edit the plan in your editor          │         │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+         │   3. No, tell Chef what to change          │         │   ●   ●   ●   ●   ●   ◉   ○   ○
+         └────────────────────────────────────────────┘         │ ◉ delivery › implement › last ste…
                                                                 │ 8/15 stages
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ scroll · ctrl+o debate · ← tasks · esc input
- ◉ Chef — · grid · 0 agents
+ ◉ Chef —
