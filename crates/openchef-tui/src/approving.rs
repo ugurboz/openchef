@@ -786,6 +786,14 @@ pub fn request_lines(
             .lines()
             .map(|l| format!("  {}", crate::transcript::sanitize(l))),
     );
+    if let Some(purpose) = a.purpose.as_deref().filter(|p| !p.trim().is_empty()) {
+        out.push(String::new());
+        out.push(format!(
+            "  What for, says {}: {}",
+            a.who(),
+            crate::transcript::first_line(purpose, 200)
+        ));
+    }
     out.push(String::new());
     if a.kind == ApprovalKind::Question {
         for (i, o) in a.options.iter().enumerate() {

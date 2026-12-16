@@ -629,7 +629,12 @@ impl Approver for PolicyApprover {
             summary: question.text,
             options: question.options,
             raw: None,
-            chef: false,
+            // Chef knows what the user asked for and what OpenChef's own rules are; the
+            // user gets what Chef hands over or leaves unanswered (D-105).
+            chef: self
+                .chef
+                .as_ref()
+                .is_some_and(|c| c.ready.load(std::sync::atomic::Ordering::Relaxed)),
             undecided: None,
         };
         if self.away_classes().is_some() {
@@ -813,6 +818,7 @@ pub(crate) mod tests {
                     held_until: None,
                     about: None,
                     runs: None,
+                    purpose: None,
                 }),
             };
             self.asked
@@ -849,6 +855,7 @@ pub(crate) mod tests {
                     held_until: None,
                     about: None,
                     runs: None,
+                    purpose: None,
                 }),
             };
             self.recorded
@@ -1488,6 +1495,7 @@ pub(crate) mod tests {
             held_until: None,
             about: None,
             runs: None,
+            purpose: None,
         }
     }
 

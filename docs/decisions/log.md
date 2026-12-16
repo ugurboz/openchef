@@ -2626,3 +2626,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a host that builds from the repository (Vercel, Netlify) updates the
   site at each publish. Without `gh`, or signed out, Chef tells the user the one command
   to sign in. Other forges work once the project has a remote.
+
+## D-105 — Agents' questions go to Chef first
+*2026-12-16 · maintainer decision · extends D-094*
+
+- **Context:** in the same first-time test a working agent asked the user whether a rule
+  of OpenChef's could be lifted. They could not know; Chef could. Permission requests
+  already go to Chef first (D-046, D-094), questions did not.
+- **Options:** (a) forbid agents to ask; (b) Chef first, the user for what is theirs.
+- **Challenge:** (a) makes agents guess where a choice changes the result. (b) lets Chef
+  answer something the user wanted to decide.
+- **Decision:** (b). While Chef is on and can work, `ask_user` is marked Chef's. Chef
+  uses `answer`, or `hand_over` for a choice of taste, money or risk, which makes it the
+  user's. One Chef does not settle in its window goes to the user as before. The answer
+  is recorded as Chef's. While the user is away nothing changes: questions are still
+  answered at once. The digest now gives Chef the whole text of what it decides (up to
+  4,000 characters) instead of its first 120.
+- **Consequences:** the user is asked less, and in Chef's words. A question may wait for
+  Chef's window before the user sees it as theirs; they can answer it at any time. The
+  request box also shows what the agent says a command is for, marked as its word.

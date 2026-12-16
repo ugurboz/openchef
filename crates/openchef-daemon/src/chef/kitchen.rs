@@ -161,17 +161,7 @@ impl Kitchen for DaemonKitchen {
                     .await
                     .unwrap_or_default()
                     .iter()
-                    .map(|a| {
-                        let whose = if a.chef { "yours" } else { "user's" };
-                        let on = a.task_id.as_ref().map_or_else(
-                            || format!("your own, conversation {}", a.conversation.unwrap_or(0)),
-                            |t| format!("task {t}"),
-                        );
-                        one_line(&format!(
-                            "{} ({whose}) {on} {}: {}",
-                            a.id, a.kind, a.summary
-                        ))
-                    })
+                    .map(pending_line)
                     .collect();
             }
             let pools = quota.report(false).await.map_or_else(
@@ -355,4 +345,23 @@ pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> 
     }
     out.push('\n');
     out
+}
+
+/// A pending request in the digest. Chef decides its own on all of it, not on its
+/// beginning; a request of the user's is one short line.
+fn pending_line(a: &openchef_core::Approval) -> String {
+    let whose = if a.chef { "yours" } else { "user's" };
+    let on = a.task_id.as_ref().map_or_else(
+        || format!("your own, conversation {}", a.conversation.unwrap_or(0)),
+        |t| format!("task {t}"),
+    );
+    let head = format!("{} ({whose}) {on} {}: ", a.id, a.kind);
+    if !a.chef {
+        return one_line(&format!("{head}{}", a.summary));
+    }
+    let mut said = a.summary.lines().collect::<Vec<_>>().join(" ⏎ ");
+    if a.kind == openchef_core::ApprovalKind::Question && !a.options.is_empty() {
+        said = format!("{said} (suggested: {})", a.options.join(" / "));
+    }
+    format!("{head}{}", short(&said, DECIDED_ON))
 }

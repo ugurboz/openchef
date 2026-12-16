@@ -3886,3 +3886,22 @@ fn a_small_popup_keeps_its_title() {
     let shown = screen(&app, 120, 24);
     assert!(shown.contains("events — any key closes"), "{shown}");
 }
+
+/// What the command is for, in the agent's words, stands with the command; and a message
+/// to Chef brings the conversation back from the board.
+#[test]
+fn a_request_says_what_it_is_for() {
+    let mut app = with_agents();
+    let mut asks = request(7, "command", "curl -s https://blog.example", &[]);
+    asks.purpose = Some("Check that the page opens".into());
+    app.update(Msg::Approvals(vec![asks]));
+    let shown = screen(&app, 140, 30);
+    assert!(shown.contains("Check that the page opens"), "{shown}");
+
+    let mut app = with_agents();
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/view");
+    assert!(app.board);
+    typed(&mut app, "evet");
+    assert!(!app.board);
+}

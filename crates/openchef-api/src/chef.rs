@@ -176,6 +176,18 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["request", "reason"],
         ),
         tool(
+            "answer",
+            "Answer an agent's question from the digest that is marked yours, for the user: text goes to the agent.",
+            json!({ "request": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
+            &["request", "text", "reason"],
+        ),
+        tool(
+            "hand_over",
+            "Pass an agent's question marked yours on to the user, when only they can choose. First say in their words, without technical terms, what has to be chosen and what you suggest.",
+            json!({ "request": { "type": "integer" }, "reason": reason }),
+            &["request", "reason"],
+        ),
+        tool(
             "message",
             "Stop a running implementer's turn and give it a message; it continues with it.",
             json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
@@ -231,6 +243,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
     ];
     tools.extend(office_tools());
+    tools.extend(project_tools());
     tools
 }
 
@@ -253,6 +266,38 @@ fn tool(
 /// Every call names its reason; the daemon records it with the action.
 fn reason() -> serde_json::Value {
     serde_json::json!({ "type": "string", "description": "Why, in one sentence; recorded." })
+}
+
+/// The tools for the conversation's project: where it is, its repository, its remote.
+fn project_tools() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let reason = reason();
+    vec![
+        tool(
+            "find_project",
+            "The projects a request names, best first: folders OpenChef worked in and projects under the user's project folders. Any case, Turkish letters and suffixes (openchef'e, sahabookta) match. An empty text lists the projects worked in, most recent first.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
+        tool(
+            "set_project",
+            "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
+            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
+            &["conversation", "path", "reason"],
+        ),
+        tool(
+            "make_repository",
+            "Make the conversation's folder a git repository with a first commit of its files, so tasks there run in parallel, each on its own branch. Writes the user's folder: ask with say first. consent: the id of the user's newest message, which agreed or asked for it.",
+            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["conversation", "consent", "reason"],
+        ),
+        tool(
+            "publish",
+            "Send the project's checked-out branch to GitHub: a push to its remote, never forced. A project without one needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished work first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
+            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
+            &["conversation", "consent", "reason"],
+        ),
+    ]
 }
 
 /// The office's tools (R7.O2): the conversation and the work it asks for.
@@ -289,30 +334,6 @@ fn office_tools() -> Vec<serde_json::Value> {
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
-        ),
-        tool(
-            "find_project",
-            "The projects a request names, best first: folders OpenChef worked in and projects under the user's project folders. Any case, Turkish letters and suffixes (openchef'e, sahabookta) match. An empty text lists the projects worked in, most recent first.",
-            json!({ "text": { "type": "string" } }),
-            &["text"],
-        ),
-        tool(
-            "set_project",
-            "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
-            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
-            &["conversation", "path", "reason"],
-        ),
-        tool(
-            "make_repository",
-            "Make the conversation's folder a git repository with a first commit of its files, so tasks there run in parallel, each on its own branch. Writes the user's folder: ask with say first. consent: the id of the user's newest message, which agreed or asked for it.",
-            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "reason": reason }),
-            &["conversation", "consent", "reason"],
-        ),
-        tool(
-            "publish",
-            "Send the project's checked-out branch to GitHub: a push to its remote, never forced. A project without one needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished work first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
-            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
-            &["conversation", "consent", "reason"],
         ),
         tool(
             "list_models",

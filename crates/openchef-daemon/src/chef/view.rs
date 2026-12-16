@@ -188,6 +188,9 @@ pub(super) fn already_ran(acted: &BTreeMap<String, String>) -> String {
     out
 }
 
+/// The most characters of a request Chef decides that the digest shows.
+pub(super) const DECIDED_ON: usize = 4_000;
+
 /// One line, at most 120 characters, for the digest.
 pub(super) fn one_line(s: &str) -> String {
     short(s, 120)

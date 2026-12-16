@@ -77,7 +77,9 @@ pub(crate) const APPROVAL_COLUMNS: &str = "id, task_id, agent, kind, status, too
      decided_by, created_at, expires_at, decided_at, chef, resume IS NOT NULL, conversation_id, \
      (SELECT CASE WHEN COALESCE(t.model, '') = '' THEN t.runtime ELSE t.runtime || ' · ' || t.model END \
       FROM attempts t WHERE t.task_id = approvals.task_id AND t.agent = approvals.agent \
-      AND t.runtime <> '' ORDER BY t.id DESC LIMIT 1)";
+      AND t.runtime <> '' ORDER BY t.id DESC LIMIT 1), \
+     CASE WHEN json_valid(request) AND json_type(request, '$.request.input.description') = 'text' \
+      THEN json_extract(request, '$.request.input.description') END";
 
 pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
     let options: String = r.get(7)?;
@@ -112,6 +114,7 @@ pub(crate) fn scan_approval(r: &Row<'_>) -> Result<Approval, Error> {
         held_until: None,
         about: None,
         runs: r.get(16)?,
+        purpose: r.get(17)?,
     })
 }
 

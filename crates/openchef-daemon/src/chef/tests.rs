@@ -397,6 +397,7 @@ async fn waiting_for_a_decision_is_not_a_stall() {
         held_until: None,
         about: None,
         runs: None,
+        purpose: None,
     };
     let publish = |kind: EventKind, attempt: Option<i64>| {
         let mut ev = Event::new(&r.task, time::OffsetDateTime::now_utc(), kind);
@@ -1067,6 +1068,7 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         held_until: None,
         about: None,
         runs: None,
+        purpose: None,
     };
     let mut view = super::task_view(&d, &[], None, now);
     super::add_deferred(
@@ -2935,6 +2937,52 @@ async fn make_repository_needs_the_users_yes() {
     d.s.user_said(dir.path(), Some(conv.id), "hadi")
         .await
         .unwrap();
+}
+
+/// D-105: an agent's question marked Chef's is answered by Chef or handed to the user,
+/// and then it is theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_answers_agents_questions() {
+    use openchef_core::{ApprovalKind, ApprovalStatus};
+    use serde_json::json;
+    let d = Desk::open().await;
+    let (id, waiting) = d.ask(ApprovalKind::Question, true).await;
+    let silent = d
+        .hands
+        .act("answer", json!({"request": id, "reason": "settled"}))
+        .await;
+    assert!(silent.refused && silent.text.contains("text"), "{silent:?}");
+    let done = d
+        .hands
+        .act(
+            "answer",
+            json!({"request": id, "text": "leave the push out", "reason": "OpenChef pushes"}),
+        )
+        .await;
+    assert!(!done.refused, "{done:?}");
+    let got = waiting.await.unwrap();
+    assert_eq!(got.answer.as_deref(), Some("leave the push out"));
+    assert_eq!(got.decided_by, Some(openchef_core::DecidedBy::Chef));
+
+    let (id, waiting) = d.ask(ApprovalKind::Question, true).await;
+    let passed = d
+        .hands
+        .act("hand_over", json!({"request": id, "reason": "their taste"}))
+        .await;
+    assert!(!passed.refused, "{passed:?}");
+    assert!(!d.s.approval(id).await.unwrap().chef);
+    let late = d
+        .hands
+        .act(
+            "answer",
+            json!({"request": id, "text": "blue", "reason": "guess"}),
+        )
+        .await;
+    assert!(late.refused && late.text.contains("user's"), "{late:?}");
+    d.s.decide(id, ApprovalStatus::Answered, Some("green".into()))
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().answer.as_deref(), Some("green"));
 }
 
 /// D-104: Chef publishes only on a message of the user in that conversation.

@@ -117,6 +117,7 @@ mod tests {
             held_until: None,
             about: None,
             runs: None,
+            purpose: None,
             created_at: wall,
             expires_at: wall + expires_in,
             decided_at: None,

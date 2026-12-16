@@ -252,6 +252,7 @@ impl Hands {
         let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
         match tool {
             "approve" | "deny" => decide(&s, &me, tool, &a).await,
+            "answer" | "hand_over" => answer(&s, &me, tool, &a).await,
             "cancel" => {
                 let (id, why) = (
                     task_of(tool, &a)?,
@@ -1043,7 +1044,9 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
         return superseded(s, me, tool, id, &why).await;
     };
     if req.kind == openchef_core::ApprovalKind::Question {
-        return Err(format!("request {id} is a question for the user"));
+        return Err(format!(
+            "request {id} is a question: use answer or hand_over"
+        ));
     }
     // Chef's own request (D-089) has no task and is never Chef's to decide.
     let (true, Some(task)) = (req.chef, req.task_id.clone()) else {
@@ -1072,6 +1075,45 @@ pub(super) async fn decide(s: &Service, me: &str, tool: &str, a: &Args) -> Resul
         }
         Err(e) => return Err(e.to_string()),
     }
+    record(
+        s.chef_action(&task, me, tool, &format!("request {id}: {why}"))
+            .await,
+    );
+    Ok(format!("request {id} {done}"))
+}
+
+/// `answer` and `hand_over` (D-105): an agent's question marked Chef's, answered for the
+/// user or passed on to them.
+pub(super) async fn answer(s: &Service, me: &str, tool: &str, a: &Args) -> Result<String, String> {
+    let why = text_of(tool, "reason", a.reason.as_deref())?;
+    let id = a
+        .request
+        .ok_or_else(|| format!("{tool} needs a request id"))?;
+    let asked = s.approval(id).await.map_err(|e| e.to_string())?;
+    if asked.kind != openchef_core::ApprovalKind::Question {
+        return Err(format!("request {id} is no question: use approve or deny"));
+    }
+    if asked.status != openchef_core::ApprovalStatus::Pending {
+        return superseded(s, me, tool, id, &why).await;
+    }
+    let (true, Some(task)) = (asked.chef, asked.task_id) else {
+        return Err(format!("request {id} is the user's to answer"));
+    };
+    let done = if tool == "answer" {
+        let text = text_of(tool, "text", a.text.as_deref())?;
+        s.decide_as(
+            id,
+            openchef_core::ApprovalStatus::Answered,
+            Some(text),
+            openchef_core::DecidedBy::Chef,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        "answered"
+    } else {
+        s.hand_over(id).await.map_err(|e| e.to_string())?;
+        "with the user now"
+    };
     record(
         s.chef_action(&task, me, tool, &format!("request {id}: {why}"))
             .await,
