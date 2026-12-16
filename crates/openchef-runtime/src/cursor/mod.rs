@@ -62,8 +62,9 @@ pub fn cli_home_env(dir: &Path) -> Vec<(String, String)> {
 }
 
 /// The models Cursor CLI's ACP session offers, without their parameters. Its `models`
-/// command lists other ids, which the session does not take. No prompt is sent, and what
-/// the CLI writes stays in `dir`.
+/// command lists other ids, which the session does not take. No prompt is sent. The CLI's
+/// settings and sessions stay in `dir`; it also refreshes its built-in skills in
+/// `~/.cursor`, as every start of it does.
 ///
 /// # Errors
 ///

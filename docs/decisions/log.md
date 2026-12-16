@@ -2685,3 +2685,39 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   no valid answer is recorded as failed, and the next independent one is asked, within
   the task's debate budget. With nobody left the round is skipped with the last reason,
   as before.
+
+## D-107 — Cursor CLI's date builds run as a confined-only worker
+*2026-12-16 · maintainer decision (#482, option B) · amends D-091, D-102, D-087*
+
+- **Context:** Cursor's installer now gives Windows and Linux Cursor CLI 2026.12.10, a
+  Node program that differs from the Grok Build of D-091 in everything OpenChef relies
+  on. Over ACP (`cursor-agent acp`) it asks before commands but never before edits.
+- **Options:** (a) show the build as not supported; (b) drive it over ACP, confined only
+  and never as Chef; (c) write `~/.cursor/cli-config.json` so that edits ask.
+- **Challenge:** (c) changes a file the user shares with the Cursor IDE. (b) leaves edits
+  to the sandbox alone, as D-102 does for a registry agent without an asking mode.
+- **Decision:** (b), for the `cursor` runtime. The build is recognised for every session
+  by the `index.js` beside the program, not by the configuration: the runtime refuses a
+  session outside the sandbox, and the router never picks it for Chef. Grok Build 2.x
+  keeps D-091. The login is read from `status`, the plan from `about`; `usage` is a
+  prompt on this build and is never run.
+- **State:** each task has its own settings and sessions (`CURSOR_CONFIG_DIR`,
+  `CURSOR_DATA_DIR` in the task's private folder), and the settings are made again for
+  every session, so an agent cannot allow itself commands for the next one. Of the user's
+  files a session reads only the login and writes only `~/.cursor/ai-tracking`, whose path
+  the CLI does not let us move. The user's Cursor rules, skills and MCP servers are
+  therefore not used. This is narrower than the writable list on the issue.
+- **Protocol:** tools are known by `kind` and `rawInput`. A refused call, and an edit that
+  changed nothing, end as `completed`; OpenChef reports both as errors. Models carry their
+  parameters in brackets: the bare id is shown, the full value is sent. The work mode is
+  `agent` in every role, so a planner or reviewer is also held by the sandbox only.
+- **Measured** (2026.12.10-bbb5732, Windows 11 and Linux with Landlock):
+  - Windows: before an edit the CLI resolves the parents of its own protected places, and
+    refuses the edit when it cannot. Node opens each directory above a path with
+    `SYNCHRONIZE`, so D-087's entry on those directories now carries it as well. It still
+    reveals no names. Both login files open in the AppContainer.
+  - Linux: without write access to `ai-tracking` the file is edited but the call never
+    ends, and the turn hangs until somebody stops it.
+- **Consequences:** edits are bounded by the sandbox, not by the permission rules; doctor
+  says "decides its own permissions: runs only confined, never as Chef". A build that
+  moves `index.js` is reported as unusable until it is measured.
