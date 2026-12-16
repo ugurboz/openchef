@@ -26,7 +26,9 @@ fn restate(t: &Task, s: &Step, total: usize) -> String {
     }
     b.push_str(
         "\nOpenChef commits your changes after verification. Do not run git commands that create commits or \
-         move refs (commit, reset, rebase, checkout, switch, merge, push, tag).\n",
+         move refs (commit, reset, rebase, checkout, switch, merge, push, tag). OpenChef also sends finished work to \
+         GitHub: when the step asks for any of these, leave it out, do the rest and say so in your answer; do not \
+         ask the user about it.\n",
     );
     if t.kind == Kind::Pipeline {
         let _w = write!(b, "\nOverall request: {}\n", t.prompt.trim());

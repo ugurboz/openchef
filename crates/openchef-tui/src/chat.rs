@@ -78,6 +78,9 @@ impl App {
     pub(crate) fn say_in(&mut self, conversation: Option<i64>, text: String) -> Vec<Cmd> {
         self.chat.sending = true;
         self.chat.back = 0;
+        // Who talks to Chef sees the answer, not the agents' board in front of it.
+        self.board = false;
+        self.zoom = false;
         self.ask_away();
         vec![Cmd::ChatSend {
             dir: self.cwd.clone(),

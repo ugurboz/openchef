@@ -191,8 +191,8 @@ pub enum Command {
     Layout(openchef_config::Layout),
     /// `/side`: shows or hides the right column, as `ctrl+b` does.
     Side,
-    /// `/watch`: the running agents' live board.
-    Watch,
+    /// `/view`: the running agents' live board.
+    View,
     /// `/events`: notable events of every task, as `ctrl+e` does.
     Events,
     /// `/debate`: the opened task's debate or its events, as `ctrl+o` does.
@@ -263,7 +263,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "grid|tabs|list",
         "how the running agents are arranged",
     ),
-    ("/watch", "", "what each agent does right now, live"),
+    ("/view", "", "what each agent does right now, live (↓)"),
     ("/side", "", "show or hide the right column (ctrl+b)"),
     ("/events", "", "notable events of every task (ctrl+e)"),
     (
@@ -392,7 +392,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         },
         "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
-        "watch" => Ok(Command::Watch),
+        "view" => Ok(Command::View),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),
         "approvals" => Ok(Command::Approvals),

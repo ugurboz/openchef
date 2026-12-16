@@ -778,10 +778,10 @@ impl App {
     fn leave_empty_board(&mut self) {
         // Nothing is left to watch: the keys go back to the input. Between two
         // steps no agent runs either, but the task is open and the board stays.
-        if self.focus == Focus::Agents
-            && self.tasks.iter().all(|t| openchef_api::finished(&t.status))
-        {
-            self.focus = Focus::Input;
+        if self.tasks.iter().all(|t| openchef_api::finished(&t.status)) {
+            if self.focus == Focus::Agents {
+                self.focus = Focus::Input;
+            }
             self.board = false;
             self.zoom = false;
         }
@@ -1061,6 +1061,16 @@ impl App {
         o.decisions = false;
         o.report = Some(r);
         self.focus = Focus::Task;
+    }
+
+    /// `↓` on an empty input, or `/view`: the running agents' live board.
+    pub(crate) fn open_view(&mut self) {
+        if self.agents().is_empty() {
+            self.notice = Some("no agent works now; tab opens a finished task".to_owned());
+        } else {
+            self.focus = Focus::Agents;
+            self.board = true;
+        }
     }
 
     /// `tab` on an empty input: into the board, where the arrows move.

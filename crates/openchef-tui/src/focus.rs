@@ -222,8 +222,10 @@ impl App {
             KeyCode::Enter if count > 0 && !self.board => self.board = true,
             KeyCode::Enter if count > 0 => self.zoom = true,
             KeyCode::Esc if self.zoom => self.zoom = false,
-            KeyCode::Esc if self.board => self.board = false,
-            KeyCode::Esc => self.focus = Focus::Input,
+            KeyCode::Esc => {
+                self.board = false;
+                self.focus = Focus::Input;
+            }
             KeyCode::Tab => self.focus = Focus::List,
             _ => {}
         }

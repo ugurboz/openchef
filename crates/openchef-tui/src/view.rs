@@ -372,13 +372,12 @@ fn agent_strip(app: &App, agents: &[Agent<'_>], shown: usize, f: &mut Frame<'_>,
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
     let more = agents.len() - shown;
-    let how = if focused { "enter" } else { "tab, enter" };
     let hidden = if more > 0 {
         format!(" · {more} more")
     } else {
         String::new()
     };
-    let title = format!(" working now{hidden} · {how}: watch live ");
+    let title = format!(" working now{hidden} ");
     let rule = format!(
         "──{title}{}",
         "─".repeat(width.saturating_sub(title.chars().count() + 2))
@@ -707,14 +706,19 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     let shown: Vec<Line<'_>> = if lines.is_empty() {
         vec![Line::styled("  waiting for output…", dim())]
     } else {
-        lines[lines.len().saturating_sub(height)..]
-            .iter()
-            .map(|l| {
-                let mut spans = vec![Span::raw("  ")];
-                spans.extend(l.spans.iter().cloned());
-                Line::from(spans)
-            })
-            .collect()
+        // Wrapped: the end of a line is where an error says why.
+        page_of_rows(
+            lines,
+            0,
+            height,
+            usize::from(stream.width).saturating_sub(2),
+        )
+        .into_iter()
+        .map(|mut l| {
+            l.spans.insert(0, Span::raw("  "));
+            l
+        })
+        .collect()
     };
     f.render_widget(Paragraph::new(shown), stream);
 }

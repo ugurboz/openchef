@@ -219,6 +219,8 @@ fn first_run_yes_reads_the_init_answers() {
     t.send("n\r");
     t.wait_for("Choose [1]:");
     t.send("\r");
+    t.wait_for("Use these limits? [Y/n]");
+    t.send("n\r");
     t.wait_for("plan) [");
     t.send("\r");
     t.wait_for("Chef's reserve in %");

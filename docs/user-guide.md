@@ -153,6 +153,10 @@ OpenChef runs the step's `verify` command itself after the agent says it is done
 counts as done only when it passes. An agent of a different provider reviews the step,
 and the branch is checked and audited as a whole at the end.
 
+In the TUI each running agent has a line under the conversation that says what it does
+at this moment. Press `↓` on an empty input, or type `/view`, to watch all of them live;
+`enter` fills the screen with one, `esc` goes back.
+
 ### 4. The result
 
 With the default `[chef] merge = "auto"`, Chef merges finished, verified work into your
@@ -181,6 +185,16 @@ Set `[chef] merge = "ask"` in `config.toml` to have Chef wait for you, then brin
 branch in yourself with `openchef merge 7yerregphb`. `openchef report 7yerregphb` sums
 up what the task did: its steps, verifications, failovers and anything still waiting for
 you.
+
+### 5. Put it online
+
+Ask for it, at the start or at any time later ("put it on GitHub", "publish it"). Chef
+pushes the merged work to the project's remote. A project that has none gets a new GitHub
+repository, private unless you say public; this uses GitHub's own program, signed in once
+with `gh auth login`. Tasks themselves never push.
+
+For a website, connect that repository once at its host (on Vercel:
+<https://vercel.com/new>, *Import*, *Deploy*). Each later publish then updates the site.
 
 ## Away: let the work finish while you are gone
 

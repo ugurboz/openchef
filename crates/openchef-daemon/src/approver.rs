@@ -534,6 +534,10 @@ pub(crate) fn decision(got: &Approval) -> Decision {
     let answer = got.answer.as_deref().unwrap_or_default();
     match got.status {
         ApprovalStatus::Allowed => Decision::allow(),
+        // Chef decides for the user: the user reads this too, and denied nothing.
+        ApprovalStatus::Denied if got.decided_by == Some(DecidedBy::Chef) => {
+            Decision::deny(format!("Denied. {answer}").trim_end().to_owned())
+        }
         ApprovalStatus::Denied if answer.is_empty() => Decision::deny("The user denied this."),
         ApprovalStatus::Denied => {
             Decision::deny(format!("The user denied this. They said: {answer}"))
@@ -625,7 +629,12 @@ impl Approver for PolicyApprover {
             summary: question.text,
             options: question.options,
             raw: None,
-            chef: false,
+            // Chef knows what the user asked for and what OpenChef's own rules are; the
+            // user gets what Chef hands over or leaves unanswered (D-105).
+            chef: self
+                .chef
+                .as_ref()
+                .is_some_and(|c| c.ready.load(std::sync::atomic::Ordering::Relaxed)),
             undecided: None,
         };
         if self.away_classes().is_some() {
@@ -809,6 +818,7 @@ pub(crate) mod tests {
                     held_until: None,
                     about: None,
                     runs: None,
+                    purpose: None,
                 }),
             };
             self.asked
@@ -845,6 +855,7 @@ pub(crate) mod tests {
                     held_until: None,
                     about: None,
                     runs: None,
+                    purpose: None,
                 }),
             };
             self.recorded
@@ -1484,6 +1495,7 @@ pub(crate) mod tests {
             held_until: None,
             about: None,
             runs: None,
+            purpose: None,
         }
     }
 
@@ -1841,6 +1853,17 @@ pub(crate) mod tests {
             2,
             "a deny rule decides first, nobody asked"
         );
+    }
+
+    /// What Chef refused is not said to come from the user, who reads it too.
+    #[test]
+    fn a_refusal_names_who_refused() {
+        let mut a = approval(ApprovalKind::Command, ApprovalStatus::Denied, "curl x");
+        a.answer = Some("Chef: too broad".into());
+        a.decided_by = Some(DecidedBy::Chef);
+        assert_eq!(super::decision(&a).message, "Denied. Chef: too broad");
+        a.decided_by = Some(DecidedBy::User);
+        assert!(super::decision(&a).message.contains("The user denied this"));
     }
 
     #[tokio::test]

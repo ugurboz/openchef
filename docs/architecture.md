@@ -711,7 +711,7 @@ rejected before parsing (a deeper line would abort the daemon), and parsing runs
 dedicated thread with an 8 MiB stack (D-031). A bare redirection (`> file`) is a write.
 (The prototype's `fnmatch("pytest*")` allowed `pytest; curl … | sh`.)
 
-Questions (`ask_user`) and approvals go to one queue, shown in the TUI, answerable from
+Questions (`ask_user`) and approvals go to one queue (Chef sees both first, D-105), shown in the TUI, answerable from
 the CLI (`openchef approve|deny|answer <id>`), with an OS notification when no TUI is
 attached. Unanswered requests time out after 15 min as **deny**.
 

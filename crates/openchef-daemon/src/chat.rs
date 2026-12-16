@@ -37,6 +37,8 @@ const DEFAULT_CONVERSATIONS: u32 = 50;
 /// A message the user said to Chef (R7.O1): Chef's top-priority trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
+    /// The message's id: what Chef names as the user's consent.
+    pub id: i64,
     /// The conversation.
     pub conversation: i64,
     /// Its project folder.
@@ -327,6 +329,7 @@ impl Hub {
         self.chat.publish(&message);
         self.chat.chose(conv.id, choices.clone());
         (self.on_said)(Said {
+            id: msg.id,
             conversation: conv.id,
             folder: conv.folder.display().to_string(),
             text: msg.text.clone(),

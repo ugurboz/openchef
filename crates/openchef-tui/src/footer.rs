@@ -44,7 +44,7 @@ fn keys(app: &App) -> &'static str {
     match app.focus {
         Focus::Agents if app.zoom => "esc all agents · tab tasks",
         Focus::Agents if app.board => "←→ agent · enter full · tab tasks · esc chat",
-        Focus::Agents => "↑↓ agent · enter watch live · tab tasks · esc chat",
+        Focus::Agents => "↑↓ agent · enter view · tab tasks · esc chat",
         Focus::List => "↑↓ select · enter open · tab next · esc input",
         Focus::Task => "↑↓ scroll · ctrl+o debate · ← tasks · esc input",
         Focus::Input if !app.menu().is_empty() => "↑↓ choose · tab complete · enter run · esc hide",
@@ -149,6 +149,21 @@ pub fn status_line(app: &App) -> Line<'static> {
             format!("{agents} agent{}", if agents == 1 { "" } else { "s" }),
             dim,
         ));
+        if !app.board {
+            // A button: it stands out, and says its own key.
+            let key = if app.input.text().is_empty() {
+                " ↓ view "
+            } else {
+                " /view "
+            };
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(
+                key,
+                Style::new()
+                    .fg(ACCENT)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
+            ));
+        }
     }
     for extra in [
         app.options.agent.as_deref(),
