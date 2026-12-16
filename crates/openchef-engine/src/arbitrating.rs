@@ -50,19 +50,28 @@ impl Run<'_> {
         judged: &Avoid,
     ) -> Result<Ruled, Error> {
         let index = self.steps[i].index;
-        if !self.debate_left(index).await? {
-            self.arbitration_finished(index, None, None, "skipped", &self.budget_reason());
-            return Ok(Ruled::Done);
-        }
-        let arbiter = match self.route_arbiter(i, judged) {
-            Ok(agent) => agent,
-            Err(why) => {
-                self.arbitration_finished(index, None, None, "skipped", &why);
+        let mut avoid = judged.clone();
+        let mut lost = false;
+        // An arbiter that cannot start or rule makes room for the next one.
+        let (arbiter, verdicts) = loop {
+            if !self.debate_left(index).await? {
+                self.arbitration_finished(index, None, None, "skipped", &self.budget_reason());
                 return Ok(Ruled::Done);
             }
-        };
-        let Some(verdicts) = self.rulings(i, &arbiter, disputes).await? else {
-            return Ok(Ruled::Done);
+            let arbiter = match self.route_arbiter(i, &avoid) {
+                Ok(agent) => agent,
+                Err(_) if lost => return Ok(Ruled::Done), // why is recorded already
+                Err(why) => {
+                    self.arbitration_finished(index, None, None, "skipped", &why);
+                    return Ok(Ruled::Done);
+                }
+            };
+            if let Some(verdicts) = self.rulings(i, &arbiter, disputes).await? {
+                break (arbiter, verdicts);
+            }
+            lost = true;
+            avoid.runtimes.push(arbiter.runtime);
+            avoid.pools.push(arbiter.pool);
         };
         let upheld = self.apply_rulings(index, disputes, &verdicts).await?;
         if upheld.is_empty() || !self.spend_debate_turn(index).await? {

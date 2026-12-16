@@ -153,7 +153,7 @@ fn usable(name: &str) -> bool {
 fn same_repository(url: &str, name: &str) -> bool {
     let url = url.trim_end_matches('/').trim_end_matches(".git");
     url.strip_suffix(name)
-        .is_some_and(|rest| rest.ends_with(['/', ':']))
+        .is_some_and(|rest| rest.ends_with(['/', ':', '\\']))
 }
 
 /// `https://user:token@host/…` without the part before `@`.

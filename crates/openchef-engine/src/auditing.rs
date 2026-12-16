@@ -188,35 +188,58 @@ impl Run<'_> {
         if let Some(found) = self.reviewed_before().await? {
             return Ok(Reviewed::Findings(found));
         }
-        if !self.debate_left(0).await? {
-            let why = self.budget_reason();
-            self.audit_skipped(&why);
-            return Ok(Reviewed::Skipped(why));
-        }
-        let last = self.steps.len() - 1;
-        let avoid = self.implementers().await?;
-        let auditor =
-            match self
-                .e
-                .cfg
-                .router
-                .route_independent(&self.task, &self.steps[last], &avoid)
-            {
+        let final_step = self.steps.len() - 1;
+        let mut avoid = self.implementers().await?;
+        // Why the last auditor asked did not work out; the next provider takes over.
+        let mut lost: Option<String> = None;
+        loop {
+            if !self.debate_left(0).await? {
+                let why = self.budget_reason();
+                self.audit_skipped(&why);
+                return Ok(Reviewed::Skipped(why));
+            }
+            let routed =
+                self.e
+                    .cfg
+                    .router
+                    .route_independent(&self.task, &self.steps[final_step], &avoid);
+            let auditor = match routed {
                 Ok(a) => a,
                 Err(no) => {
-                    let why = format!(
-                        "no provider that implemented none of the steps: {}",
-                        skip_reason(&no)
-                    );
+                    let why = lost.unwrap_or_else(|| {
+                        format!(
+                            "no provider that implemented none of the steps: {}",
+                            skip_reason(&no)
+                        )
+                    });
                     self.audit_skipped(&why);
                     return Ok(Reviewed::Skipped(why));
                 }
             };
-        if self.lower_for(level, 0, &auditor.pool) && !self.depth(*level).audit {
-            let why = format!("the lowered debate ({}) has no audit", level.importance());
-            self.audit_skipped(&why);
-            return Ok(Reviewed::Skipped(why));
+            if self.lower_for(level, 0, &auditor.pool) && !self.depth(*level).audit {
+                let why = format!("the lowered debate ({}) has no audit", level.importance());
+                self.audit_skipped(&why);
+                return Ok(Reviewed::Skipped(why));
+            }
+            if let Some(why) = &lost {
+                self.notice(0, None, format!("{why}; {} audits instead", auditor.name));
+            }
+            match self.ask_auditor(&auditor, commands).await? {
+                Ok(findings) => return Ok(Reviewed::Findings(findings)),
+                Err(why) => {
+                    avoid.runtimes.push(auditor.runtime);
+                    lost = Some(why);
+                }
+            }
         }
+    }
+
+    /// `auditor`'s recorded attempt: its findings, or why there are none.
+    async fn ask_auditor(
+        &self,
+        auditor: &Agent,
+        commands: &[String],
+    ) -> Result<Result<Vec<Finding>, String>, Error> {
         let a = self
             .store()
             .start_attempt(NewAttempt {
@@ -233,7 +256,7 @@ impl Run<'_> {
         ev.attempt = Some(a.id);
         ev.agent = Some(auditor.name.clone());
         self.publish(ev);
-        match self.audit_turns(&a, &auditor, commands).await? {
+        match self.audit_turns(&a, auditor, commands).await? {
             Ok(r) => {
                 self.store()
                     .end_attempt(a.id, AttemptStatus::Succeeded, "audited")
@@ -241,14 +264,13 @@ impl Run<'_> {
                 self.store()
                     .record_findings(self.audit_finding_rows(Some(a.id), &r.findings))
                     .await?;
-                Ok(Reviewed::Findings(r.findings))
+                Ok(Ok(r.findings))
             }
             Err(why) => {
                 self.store()
                     .end_attempt(a.id, AttemptStatus::Failed, &why)
                     .await?;
-                self.audit_skipped(&why);
-                Ok(Reviewed::Skipped(why))
+                Ok(Err(why))
             }
         }
     }
