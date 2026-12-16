@@ -2568,3 +2568,28 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** later tasks there work on branches and need a merge. `openchef undo`
   of an earlier folder task still uses its own shadow. An excluded `.env` is not in
   a task's worktree, as in any repository.
+
+## D-104 — Chef publishes a project to GitHub on the user's word
+*2026-12-16 · maintainer decision · completes D-081*
+
+- **Context:** a first-time user asked for a small blog, online. The site was built in
+  minutes, then the work stuck: tasks may not push (§8.2), D-081 calls pushing
+  "OpenChef's own step, so it is Chef's to start", and Chef had no tool for it. Chef gave
+  a task a `verify` that needed a push, the agent met the ban, and the user was asked
+  whether to lift a rule they had never heard of.
+- **Options:** (a) let tasks push; (b) tell the user the git commands; (c) a narrow tool
+  of Chef's.
+- **Challenge:** (a) lets any agent send history anywhere and move refs under OpenChef;
+  (b) is what the user came to avoid. (c) sends data out of the machine.
+- **Decision:** (c), `publish(conversation, consent, name?, public?)`. It pushes the
+  branch checked out in the project to `origin`, never by force and never another
+  branch. A project without a remote needs a name: the user's signed-in `gh` makes the
+  GitHub repository, private unless the user said public. `consent` is a message of the
+  user in that conversation that asked for it; unlike `make_repository` it need not be
+  the newest, since "put it online" is said before the work that takes a while. A push
+  that fails after the repository was made can be repeated. Only merged work is in the
+  branch, so only checked work is sent. Step prompts say that OpenChef pushes, so an
+  agent leaves it out and does not ask the user about it.
+- **Consequences:** a host that builds from the repository (Vercel, Netlify) updates the
+  site at each publish. Without `gh`, or signed out, Chef tells the user the one command
+  to sign in. Other forges work once the project has a remote.
