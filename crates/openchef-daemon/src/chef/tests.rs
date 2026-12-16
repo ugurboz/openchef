@@ -2937,6 +2937,39 @@ async fn make_repository_needs_the_users_yes() {
         .unwrap();
 }
 
+/// D-104: Chef publishes only on a message of the user in that conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn publish_needs_the_user_to_have_asked() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "x").unwrap();
+    let (conv, asked) =
+        d.s.user_said(dir.path(), None, "siteyi yap, github'a koy")
+            .await
+            .unwrap();
+    let chef =
+        d.s.chef_said(conv.id, "yayınlayayım mı?", Vec::new())
+            .await
+            .unwrap();
+    let call = |consent: i64, conversation: i64| {
+        d.hands.act(
+            "publish",
+            json!({"conversation": conversation, "consent": consent, "reason": "the user asked"}),
+        )
+    };
+    for (consent, conversation) in [(chef.id, conv.id), (asked.id, conv.id + 1)] {
+        let r = call(consent, conversation).await;
+        assert!(r.refused && r.text.contains("not the user's in"), "{r:?}");
+    }
+    // Allowed, but there is no repository yet: git's answer reaches Chef.
+    let r = call(asked.id, conv.id).await;
+    assert!(
+        r.refused && r.text.contains("not a git repository"),
+        "{r:?}"
+    );
+}
+
 /// #546: Chef reads what runs, not the config name of the agent that carries it.
 #[tokio::test(flavor = "multi_thread")]
 async fn task_status_names_what_runs() {

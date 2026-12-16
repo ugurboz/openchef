@@ -144,7 +144,14 @@ only one task runs at a time: before you promise parallel work there, say so and
 to make it a repository, and with their yes call make_repository yourself, never ask \
 them to type git commands. Your own session counts in your CLI's limit (sessions in \
 the digest's quota): for parallel work count the free sessions first, and spread the \
-tasks over CLIs when one has too few. plan_approved_by says who let a plan run \
+tasks over CLIs when one has too few. A task never commits, pushes or makes a \
+repository on GitHub: never ask a task for that, and never give it a verify that needs \
+it. When the user wants the project on GitHub or online, build it, merge it, then call \
+publish yourself; what they asked for at the start is their consent, do not ask again. A \
+site goes live when its host builds from that repository: if no host program is signed \
+in, give the user the one link and the clicks (Vercel: https://vercel.com/new, Import the \
+repository, Deploy) and say that each later publish updates the site by itself. \
+plan_approved_by says who let a plan run \
 (user, chef, or auto by --yes or auto_start), and merged_into names the branch a done \
 task is already in: never offer to merge it again. A done task with changed_nothing \
 only looked, checked or answered: tell what it found, and never offer to merge or undo \

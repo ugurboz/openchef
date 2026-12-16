@@ -73,6 +73,8 @@ pub(super) struct Args {
     pub(super) commits: Option<Vec<CommitArg>>,
     /// `set_project`: the project folder the conversation moves to (D-089).
     pub(super) path: Option<String>,
+    /// `publish`: anyone may read the GitHub repository it makes (D-104).
+    pub(super) public: Option<bool>,
 }
 
 /// One commit of `merge_task` (D-078).
@@ -291,6 +293,7 @@ impl Hands {
             "set_project" => self.set_project(&a).await,
             "set_away" => self.set_away(&s, &a).await,
             "make_repository" => self.make_repository(&s, &a).await,
+            "publish" => self.publish(&s, &a).await,
             "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
             "start_task" => self.start(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
@@ -483,6 +486,49 @@ impl Hands {
         Ok(format!(
             "{} is a git repository now, with its files in a first commit (dependencies, build output and .env files are left out). New tasks there work on their own branches and can run in parallel; their work needs merge_task",
             root.display()
+        ))
+    }
+
+    /// `publish` (D-104): the project's branch goes to its remote, or to a GitHub
+    /// repository made for it. `consent` is any message of the user in this conversation
+    /// that asked for it: "put it online" still stands when the work is done.
+    pub(super) async fn publish(&self, s: &Service, a: &Args) -> Result<String, String> {
+        text_of("publish", "reason", a.reason.as_deref())?;
+        let conversation = a.conversation.ok_or("publish needs a conversation")?;
+        let id = a
+            .consent
+            .ok_or("publish needs consent: the id of the user's message that asked for it")?;
+        let asked = s.message(id).await.map_err(|e| e.to_string())?;
+        if asked.role != openchef_store::Role::User || asked.conversation != conversation {
+            return Err(format!(
+                "message {id} is not the user's in conversation {conversation}"
+            ));
+        }
+        let (talk, _) = s
+            .conversation(conversation, 1)
+            .await
+            .map_err(|e| e.to_string())?;
+        let new = a.name.as_ref().map(|name| openchef_gitws::NewRemote {
+            name: name.trim().to_owned(),
+            public: a.public.unwrap_or(false),
+        });
+        let done = s
+            .publish(&talk.folder, new.as_ref())
+            .await
+            .map_err(|e| e.to_string())?;
+        let made = match (&new, done.created) {
+            (Some(made), true) if made.public => "made the public GitHub repository and ",
+            (_, true) => "made the private GitHub repository and ",
+            (_, false) => "",
+        };
+        let left = if done.uncommitted {
+            "; the folder has changes in no commit, which were not sent"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "{made}pushed branch {} to {}{left}",
+            done.branch, done.remote
         ))
     }
 
