@@ -35,6 +35,9 @@ pub(crate) struct Judge<'p, T> {
     pub parse: Parse<'p, T>,
     /// The repair turn's instructions for the problems found.
     pub repair: fn(&[String]) -> String,
+    /// Whether each turn spends the task's debate budget (D-040); a council member's
+    /// own plan does not (D-101).
+    pub spends: bool,
 }
 
 /// What one review round produced.
@@ -504,6 +507,7 @@ impl Run<'_> {
             schema: review::schema(),
             parse: &review::parse,
             repair: review::repair_prompt,
+            spends: true,
         };
         self.judge_turns(index, a, reviewer, prompt, live, &judge)
             .await
@@ -523,7 +527,7 @@ impl Run<'_> {
     ) -> Result<Result<T, String>, Error> {
         let (mut kind, mut msg) = (TurnKind::Prompt, prompt.to_owned());
         for turn in 0..2 {
-            if !self.spend_debate_turn(index).await? {
+            if judge.spends && !self.spend_debate_turn(index).await? {
                 return Ok(Err(self.budget_reason()));
             }
             let Some(l) = live.as_mut() else {

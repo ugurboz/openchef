@@ -139,6 +139,8 @@ pub struct RunRequest {
     pub model: Option<String>,
     /// What the work needs its agent to take in beyond text (D-096).
     pub needs: Vec<openchef_core::Capability>,
+    /// A pipeline planned by a council (D-101); a run has no plan and ignores it.
+    pub council: bool,
     /// Defaults to normal.
     pub importance: Option<Importance>,
     /// The task's permission mode; `None` uses the repository's default.
@@ -455,6 +457,15 @@ impl Service {
         let waited = tokio::time::timeout(timeout, self.inner.tracker.wait()).await;
         self.inner.events.close();
         waited.map_err(|_| Error::StopTimeout)
+    }
+
+    /// A council task's plans (D-101) in letter order; empty without a council.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    pub async fn council(&self, id: &TaskId) -> Result<Vec<openchef_store::CouncilPlan>, Error> {
+        Ok(self.inner.store.council(id).await?)
     }
 
     /// A task's detail.
