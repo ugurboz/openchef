@@ -190,7 +190,7 @@ impl Drop for Admission<'_> {
 /// The refusal of a folder that task `id` works in, at or around `folder`.
 fn folder_busy(id: &TaskId, folder: &Path) -> Error {
     Error::Invalid(format!(
-        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes)",
+        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes; in a git repository tasks run side by side)",
         folder.display()
     ))
 }

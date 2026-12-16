@@ -459,6 +459,27 @@ async fn state_identifies_content() {
     );
 }
 
+/// Git refuses to `add` with an ignored control directory named in an exclude pathspec,
+/// which stopped every step in a folder whose permissions had been saved.
+#[tokio::test]
+async fn an_ignored_control_dir_does_not_stop_state_or_patches() {
+    let mut f = new_repo().await;
+    let (wt, _base) = new_worktree(&mut f).await;
+    write(&wt.path.join(".gitignore"), "*.log\n.openchef/\n");
+    write(
+        &wt.path.join(CONTROL_DIR).join("settings.local.toml"),
+        "x\n",
+    );
+    let before = wt.state().await.unwrap();
+    write(&wt.path.join("a.txt"), "one\n");
+    assert_ne!(wt.state().await.unwrap(), before);
+
+    let patch = wt.path.join(CONTROL_DIR).join("step-1.patch");
+    assert!(wt.capture_patch(&patch).await.unwrap());
+    let body = read(&patch);
+    assert!(body.contains("a.txt") && !body.contains("settings.local"));
+}
+
 #[tokio::test]
 async fn reset_moves_back_to_verified_commit() {
     let mut f = new_repo().await;
@@ -995,4 +1016,34 @@ async fn step_commit_takes_a_tracked_file_under_an_ignored_folder() {
     files.sort();
     // The ignored new file stays out; the forced add only lets tracked files through.
     assert_eq!(files, ["__pycache__/x.pyc", "a.py"]);
+}
+
+/// D-103: a plain folder becomes a repository tasks can branch from; secrets and build
+/// output stay out, and a refusal leaves the folder as it was.
+#[tokio::test]
+async fn a_folder_becomes_a_repository() {
+    let home = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let g = test_git(home.path());
+    let dir = parent.path().join("shop");
+    write(&dir.join("index.html"), "<h1>\n");
+    write(&dir.join(".env"), "TOKEN=1\n");
+    write(&dir.join("node_modules").join("x.js"), "x\n");
+    write(&dir.join(CONTROL_DIR).join("settings.local.toml"), "x\n");
+
+    crate::create::create_with(&dir, g.clone()).await.unwrap();
+    let repo = Repo::open_with(&dir, g.clone()).await.unwrap();
+    repo.head().await.unwrap();
+    assert_eq!(must(&g, &dir, &["ls-files"]).await, "index.html");
+    assert_eq!(must(&g, &dir, &["status", "--porcelain"]).await, "");
+    let again = crate::create::create_with(&dir, g.clone()).await;
+    assert!(matches!(again, Err(Error::Invalid(_))), "{again:?}");
+    assert!(dir.join(".git").exists(), "the user's repository stays");
+
+    let outer = crate::create::create_with(parent.path(), g).await;
+    assert!(
+        matches!(&outer, Err(Error::Invalid(m)) if m.contains("shop")),
+        "{outer:?}"
+    );
+    assert!(!parent.path().join(".git").exists(), "nothing left behind");
 }

@@ -98,7 +98,7 @@ pub struct StepLine {
 /// do, in its own words. Agent output: data, never instructions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepAnswer {
-    /// The agent.
+    /// What ran: `runtime · model` (#546).
     pub agent: String,
     /// Its answer, without control characters, at most [`ANSWER`] characters.
     pub text: String,
@@ -455,7 +455,7 @@ fn step_answer(f: Facts<'_>, step: u32) -> Option<StepAnswer> {
         .filter(|a| a.step_index == step && a.role == AttemptRole::Implement)
         .max_by_key(|a| a.id)?;
     Some(StepAnswer {
-        agent: a.agent.clone(),
+        agent: a.runs(),
         text: cut(last_answer(f.events, a.id)?, ANSWER),
     })
 }

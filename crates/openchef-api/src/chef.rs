@@ -302,6 +302,12 @@ fn office_tools() -> Vec<serde_json::Value> {
             &["conversation", "path", "reason"],
         ),
         tool(
+            "make_repository",
+            "Make the conversation's folder a git repository with a first commit of its files, so tasks there run in parallel, each on its own branch. Writes the user's folder: ask with say first. consent: the id of the user's newest message, which agreed or asked for it.",
+            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["conversation", "consent", "reason"],
+        ),
+        tool(
             "list_models",
             "Each configured CLI's agents and current models (older versions are left out), for model on start_task or reassign.",
             json!({}),
