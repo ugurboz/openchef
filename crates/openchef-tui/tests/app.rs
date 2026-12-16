@@ -1365,6 +1365,13 @@ fn a_message_while_away_asks_to_turn_it_off() {
         [Cmd::SetAway(off)],
         "Yes turns it off"
     );
+
+    app.update(Msg::Away(off));
+    app.update(Msg::Away(on));
+    typed(&mut app, "I am back");
+    assert!(app.modal.is_some());
+    app.update(Msg::Away(off));
+    assert!(app.modal.is_none(), "Chef turned it off: nothing to ask");
 }
 
 /// A finished task the user started stays in view with its events, instead of an
