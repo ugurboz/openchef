@@ -154,7 +154,9 @@ pub(super) fn user_messages(said: &[crate::chat::Said]) -> String {
         out.push_str(&m.conversation.to_string());
         out.push_str(" (");
         out.push_str(&m.folder);
-        out.push_str(")\n");
+        out.push_str("), message ");
+        out.push_str(&m.id.to_string());
+        out.push('\n');
         if m.name.is_none() {
             out.push_str("[this conversation has no name yet: pass name with your say]\n");
         }
@@ -187,6 +189,9 @@ pub(super) fn already_ran(acted: &BTreeMap<String, String>) -> String {
     out.push('\n');
     out
 }
+
+/// The most characters of a request Chef decides that the digest shows.
+pub(super) const DECIDED_ON: usize = 4_000;
 
 /// One line, at most 120 characters, for the digest.
 pub(super) fn one_line(s: &str) -> String {

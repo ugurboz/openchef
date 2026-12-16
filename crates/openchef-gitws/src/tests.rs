@@ -1047,3 +1047,92 @@ async fn a_folder_becomes_a_repository() {
     );
     assert!(!parent.path().join(".git").exists(), "nothing left behind");
 }
+
+/// D-104: the checked-out branch goes to `origin`, never by force and without
+/// credentials in the answer; without a remote a name is needed.
+#[tokio::test]
+async fn publish_pushes_the_branch() {
+    use crate::publish::{NewRemote, publish_with};
+    let f = new_repo().await;
+    let gh = Path::new("openchef-no-such-gh");
+    let blog = NewRemote {
+        name: "blog".into(),
+        public: false,
+    };
+    let alone = publish_with(&f.repo.root, None, &f.git, gh).await;
+    assert!(
+        matches!(&alone, Err(Error::Invalid(m)) if m.contains("name")),
+        "{alone:?}"
+    );
+    let no_gh = publish_with(&f.repo.root, Some(&blog), &f.git, gh).await;
+    assert!(
+        matches!(&no_gh, Err(Error::Invalid(m)) if m.contains("gh auth login")),
+        "{no_gh:?}"
+    );
+
+    let away = tempfile::tempdir().unwrap();
+    let bare = away.path().join("blog.git");
+    let bare_arg = bare.to_string_lossy().into_owned();
+    must(
+        &f.git,
+        away.path(),
+        &["init", "--quiet", "--bare", &bare_arg],
+    )
+    .await;
+    let root = &f.repo.root;
+    must(&f.git, root, &["remote", "add", "origin", &bare_arg]).await;
+    write(&root.join("draft.txt"), "not committed\n");
+    // The name of the remote it has: a push that failed after `gh` is tried again.
+    let done = publish_with(root, Some(&blog), &f.git, gh).await.unwrap();
+    assert!(!done.created && done.uncommitted, "{done:?}");
+    let sent = format!("refs/heads/{}", done.branch);
+    assert_eq!(
+        must(&f.git, &bare, &["rev-parse", &sent]).await,
+        must(&f.git, root, &["rev-parse", "HEAD"]).await
+    );
+    let other = NewRemote {
+        name: "shop".into(),
+        public: false,
+    };
+    let refused = publish_with(root, Some(&other), &f.git, gh).await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(m)) if m.contains("already")),
+        "{refused:?}"
+    );
+}
+
+/// D-104: without a remote, `gh` makes the repository, private unless asked otherwise.
+#[cfg(unix)]
+#[tokio::test]
+async fn publish_makes_the_github_repository() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::publish::{NewRemote, publish_with};
+    let f = new_repo().await;
+    let away = tempfile::tempdir().unwrap();
+    let bare = away.path().join("blog.git");
+    let said = away.path().join("said");
+    let gh = away.path().join("gh");
+    write(
+        &gh,
+        &format!(
+            "#!/bin/sh\necho \"$@\" > '{}'\ngit init --quiet --bare '{bare}' && git remote add origin '{bare}'\n",
+            said.display(),
+            bare = bare.display(),
+        ),
+    );
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let blog = NewRemote {
+        name: "blog".into(),
+        public: false,
+    };
+    let done = publish_with(&f.repo.root, Some(&blog), &f.git, &gh)
+        .await
+        .unwrap();
+    assert!(done.created && !done.uncommitted, "{done:?}");
+    assert_eq!(
+        read(&said).trim(),
+        "repo create blog --private --source . --remote origin"
+    );
+    assert!(bare.join("refs").join("heads").join(&done.branch).exists());
+}

@@ -60,6 +60,23 @@ impl Service {
         }
     }
 
+    /// Pushes the branch checked out in `dir`'s repository to its remote, or to the GitHub
+    /// repository `new` made for it (D-104).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] outside a repository, without a remote or a name, when `gh`
+    /// or the push fails.
+    pub async fn publish(
+        &self,
+        dir: &Path,
+        new: Option<&openchef_gitws::NewRemote>,
+    ) -> Result<openchef_gitws::Published, Error> {
+        openchef_gitws::publish(dir, new)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))
+    }
+
     /// Records what the user said in `conversation`, or in a new conversation of
     /// `folder`'s project when `conversation` is `None`.
     ///

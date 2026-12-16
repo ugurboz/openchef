@@ -158,6 +158,10 @@ pub struct Approval {
     /// #528). Read with the request, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<String>,
+    /// What the agent says the command is for (the `description` Claude Code gives with
+    /// it): its word, not a fact. Read from the recorded request, never stored apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
 }
 
 impl Approval {

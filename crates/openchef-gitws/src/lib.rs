@@ -9,6 +9,7 @@ mod commit;
 mod create;
 mod git;
 mod integrate;
+mod publish;
 mod shadow;
 mod size;
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub use commit::{
 pub use create::create_repository;
 pub use git::{GitDirs, Repo, linked_git_dirs};
 pub use integrate::{FileChange, Merged, Rebased, SquashCommit};
+pub use publish::{NewRemote, Published, publish};
 pub use shadow::{
     DEFAULT_EXCLUDES, MAX_BYTES, MAX_FILES, Tracked, is_root, open_folder, track_folder,
 };

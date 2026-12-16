@@ -827,7 +827,7 @@ fn a_lost_daemon_takes_its_live_state_with_it() {
     assert!(app.approvals.is_empty() && app.agents().is_empty());
     let shown = screen(&app, 120, 24);
     assert!(
-        shown.contains("◉ Chef stopped") && shown.contains("0 agents"),
+        shown.contains("◉ Chef stopped") && !shown.contains("agents ·"),
         "{shown}"
     );
     assert!(
@@ -1894,9 +1894,8 @@ fn agents_keys_move_zoom_and_switch_layouts() {
     assert!(!app.zoom && app.board);
     assert_eq!(app.focus, Focus::Agents, "esc left full screen first");
     app.update(key(KeyCode::Esc));
-    assert!(!app.board, "then the board, back to the conversation");
-    app.update(key(KeyCode::Esc));
-    assert_eq!(app.focus, Focus::Input, "then goes back to the input");
+    assert!(!app.board, "then the board");
+    assert_eq!(app.focus, Focus::Input, "straight back to the conversation");
     app.update(key(KeyCode::Tab));
     app.update(key(KeyCode::Char('x')));
     assert_eq!(
@@ -1924,6 +1923,50 @@ fn agents_keys_move_zoom_and_switch_layouts() {
     assert!(app.side);
     app.update(ctrl('b'));
     assert!(!app.side, "ctrl+b hides the right column");
+}
+
+/// What each agent does now is on the main screen, and `↓` or `/view` opens the live
+/// board, and one `esc` leaves it.
+#[test]
+fn the_running_agents_can_be_watched() {
+    let mut app = with_agents();
+    let id = app.agents()[0].attempt.id;
+    let mut call = ev(A, EventKind::Agent);
+    call.attempt = Some(id);
+    call.runtime = Some(openchef_runtime::Event {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        body: openchef_runtime::EventBody::ToolCall(openchef_runtime::ToolCall {
+            id: String::new(),
+            name: "Edit".into(),
+            input: json!({"file_path": "/h/worktrees/repo-1/x1/src/limit.rs"}),
+            signature: String::new(),
+        }),
+    });
+    app.update(Msg::Event(Box::new(call)));
+    app.update(key(KeyCode::Esc));
+    let shown = screen(&app, 140, 30);
+    assert!(shown.contains("↓ view"), "{shown}");
+    assert!(shown.contains("Edit  src/limit.rs"), "{shown}");
+    app.update(key(KeyCode::Down));
+    assert!(app.board && app.focus == Focus::Agents);
+    assert!(!screen(&app, 140, 30).contains("↓ view"), "it is open");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.board && app.focus == Focus::Input);
+    typed(&mut app, "/view");
+    assert!(app.board && app.focus == Focus::Agents);
+
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "done",
+        "2026-11-30T08:00:00Z",
+        "x",
+    )]));
+    assert_eq!(app.focus, Focus::Input, "nothing is left to watch");
+    assert!(!app.board);
+
+    let mut idle = App::default();
+    typed(&mut idle, "/view");
+    assert!(idle.notice.unwrap().contains("no agent works now"));
 }
 
 #[test]
@@ -2795,14 +2838,15 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     assert!(hint.ends_with("enter open"), "whole items only: {hint:?}");
 
     app.update(key(KeyCode::Char('/')));
-    // Tall enough that the whole command list fits; only the width matters here.
-    let s = screen(&app, 80, 40);
+    let s = screen(&app, 80, 24);
     let long = s.lines().find(|l| l.contains("/agent")).unwrap();
     assert!(
         long.ends_with('…') && long.chars().count() <= 80,
         "{long:?}"
     );
-    let help = s.lines().find(|l| l.contains("/help")).unwrap();
+    app.update(key(KeyCode::Up));
+    let s = screen(&app, 80, 24);
+    let help = s.lines().find(|l| l.contains("this list")).unwrap();
     assert!(
         help.ends_with("this list"),
         "a short one stays whole: {help:?}"
@@ -3708,4 +3752,156 @@ fn a_full_pool_waits_for_a_free_session() {
         openchef_tui::footer::happening(&quota, utc).as_deref(),
         Some(format!("00:00 {A} waiting for quota: claude: 5h limit").as_str())
     );
+}
+
+/// A conversation of `n` exchanges, as a resumed one.
+fn long_conversation(n: i64) -> App {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "a long one"),
+        message: said(1, 4, "user", "message 1"),
+    })));
+    for id in 2..=n {
+        app.update(Msg::ChatMessage(Box::new(said(
+            id,
+            4,
+            if id % 2 == 0 { "chef" } else { "user" },
+            &format!("message {id}"),
+        ))));
+    }
+    app
+}
+
+/// What was said earlier can be read again; a new message returns to the newest.
+#[test]
+fn the_conversation_scrolls() {
+    let mut app = long_conversation(40);
+    let newest = screen(&app, 80, 24);
+    assert!(newest.contains("message 40"), "{newest}");
+    app.update(key(KeyCode::PageUp));
+    let up = screen(&app, 80, 24);
+    assert!(!up.contains("message 40") && up.contains("pgdn"), "{up}");
+    for _ in 0..20 {
+        app.update(key(KeyCode::PageUp));
+    }
+    let top = screen(&app, 80, 24);
+    assert!(top.lines().any(|l| l.ends_with("message 1")), "{top}");
+    app.update(key(KeyCode::PageDown));
+    assert_ne!(screen(&app, 80, 24), top, "the top is not overshot");
+    typed(&mut app, "and now?");
+    assert_eq!(app.chat.back, 0);
+}
+
+/// From the message on its way to the answer the user sees that Chef works, whatever
+/// the last, older state said.
+#[test]
+fn chef_is_seen_working_at_once() {
+    let chef = |state: &str| {
+        Msg::Chef(Box::new(openchef_api::ChefWire {
+            state: state.into(),
+            ..Default::default()
+        }))
+    };
+    let mut app = long_conversation(2);
+    app.update(chef("idle"));
+    assert_eq!(app.chef_state(), "idle");
+    app.now = Some(time::OffsetDateTime::UNIX_EPOCH);
+    typed(&mut app, "go");
+    assert_eq!(app.chef_state(), "thinking", "before the daemon has it");
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "a long one"),
+        message: said(3, 4, "user", "go"),
+    })));
+    app.update(chef("idle"));
+    app.now = Some(time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(7));
+    assert_eq!(app.chef_state(), "thinking", "idle from before the turn");
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains("thinking… 7s"), "{shown}");
+    app.update(Msg::ChatMessage(Box::new(said(4, 4, "chef", "done"))));
+    assert_eq!(app.chef_state(), "idle");
+    // A turn that ends without an answer does not leave it thinking for ever.
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "a long one"),
+        message: said(5, 4, "user", "again"),
+    })));
+    app.update(chef("thinking"));
+    app.update(chef("idle"));
+    assert_eq!(app.chef_state(), "idle");
+}
+
+/// A message longer than the screen is wide stays whole in view while it is typed.
+#[test]
+fn a_long_message_wraps_in_the_input() {
+    let mut app = connected();
+    app.update(Msg::Paste(format!("{} END", "word ".repeat(30))));
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("END"), "{shown}");
+    assert_eq!(shown.matches("word").count(), 30, "{shown}");
+}
+
+/// The `/` menu leaves the conversation in view and follows the selection.
+#[test]
+fn the_command_menu_is_a_window() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Char('/')));
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains("/new") && !shown.contains("/quit"),
+        "{shown}"
+    );
+    app.update(key(KeyCode::Up));
+    let last = screen(&app, 80, 24);
+    assert!(last.contains("/quit") && !last.contains("/new"), "{last}");
+}
+
+/// `/quota` opens at once; the reading fills it, and does not reopen a closed box.
+#[test]
+fn quota_opens_at_once() {
+    let reading = || {
+        Msg::Quota(Box::new(
+            serde_json::from_value(json!({"pools": [], "probes": []})).unwrap(),
+        ))
+    };
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/quota");
+    assert_eq!(app.popup.as_ref().unwrap().lines, ["reading…"]);
+    app.update(reading());
+    assert_eq!(app.popup.as_ref().unwrap().lines, ["no pools observed yet"]);
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/quota");
+    app.update(key(KeyCode::Esc));
+    app.update(reading());
+    assert!(app.popup.is_none(), "closed before the answer");
+}
+
+/// A box's title says how to close it: a short text does not cut it.
+#[test]
+fn a_small_popup_keeps_its_title() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/events");
+    let shown = screen(&app, 120, 24);
+    assert!(shown.contains("events — any key closes"), "{shown}");
+}
+
+/// What the command is for, in the agent's words, stands with the command; and a message
+/// to Chef brings the conversation back from the board.
+#[test]
+fn a_request_says_what_it_is_for() {
+    let mut app = with_agents();
+    let mut asks = request(7, "command", "curl -s https://blog.example", &[]);
+    asks.purpose = Some("Check that the page opens".into());
+    app.update(Msg::Approvals(vec![asks]));
+    let shown = screen(&app, 140, 30);
+    assert!(shown.contains("Check that the page opens"), "{shown}");
+
+    let mut app = with_agents();
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/view");
+    assert!(app.board);
+    typed(&mut app, "evet");
+    assert!(!app.board);
 }

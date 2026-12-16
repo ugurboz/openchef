@@ -24,7 +24,10 @@ where each choice and its reason are written down.
   about comes to you as a request box from Chef, in that conversation, and waits for
   your answer, as a worker's request does. While you are away it runs only when it is
   routine (see Away); anything critical is refused and Chef starts a task for it.
-  Chef never decides its own request. One of its tools writes your folder itself:
+  Chef never decides its own request. One of its tools sends your project out:
+  `publish` pushes the checked-out branch to its remote, never by force, or to a GitHub
+  repository it makes with your signed-in `gh` (private unless you said public), only
+  when you asked for it in that conversation (D-104). Another writes your folder itself:
   `make_repository` runs `git init` and a first commit in a folder that is not a
   repository, only on your newest message in that conversation, never while a task works
   there. It leaves out build output, `.env` files and keys (D-103). Chef runs on the host, never in the sandbox.

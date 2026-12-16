@@ -139,6 +139,11 @@ fn ask(out: &mut dyn Write, prompt: &str) -> anyhow::Result<String> {
     Ok(answer.trim().to_owned())
 }
 
+/// Shown before the limits: the first time the user hears of Chef.
+const CHEF_EXPLAINED: &str =
+    "\nYou talk to Chef, an agent that plans your work, hands it to the other agents and
+tells you the result. These limits fit your plans:";
+
 /// Shown before asking how many sessions each CLI runs at once (R7.O5, D-064).
 const SESSIONS_EXPLAINED: &str =
     "\nHow many sessions may each CLI run at once? Chef's session counts too. More is
@@ -172,8 +177,8 @@ fn reserve_answer(answer: &str, default: f64) -> Result<f64, String> {
     }
 }
 
-/// Asks each pool's sessions at once and Chef's reserve on a terminal; elsewhere the
-/// suggestions stay. A bad answer keeps the suggestion and says so.
+/// Shows each pool's sessions at once and Chef's reserve on a terminal and asks once
+/// whether they are fine; only a no asks for each. Elsewhere the suggestions stay. A bad answer keeps the suggestion and says so.
 fn capacity_choices(
     out: &mut dyn Write,
     deps: &Deps,
@@ -181,6 +186,24 @@ fn capacity_choices(
     dry_run: bool,
 ) -> anyhow::Result<()> {
     if dry_run || !deps.interactive {
+        return Ok(());
+    }
+    writeln!(out, "{CHEF_EXPLAINED}")?;
+    for (name, pool) in &config.pools {
+        let many = if pool.max_concurrent == 1 { "" } else { "s" };
+        writeln!(
+            out,
+            "  {name}: {} session{many} at once",
+            pool.max_concurrent
+        )?;
+    }
+    writeln!(
+        out,
+        "  {:.0} % of its CLI's quota kept for Chef, so it can always answer you",
+        config.chef.reserve * 100.0
+    )?;
+    let fine = ask(out, "Use these limits? [Y/n] ")?.to_lowercase();
+    if matches!(fine.as_str(), "" | "y" | "yes") {
         return Ok(());
     }
     writeln!(out, "{SESSIONS_EXPLAINED}")?;

@@ -10,6 +10,11 @@ use crate::app::{App, Focus};
 use crate::transcript::first_line;
 use crate::view::{dim, status_icon, status_style, title};
 
+/// A folder's own name.
+fn project(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 pub(crate) fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let mut heading = title("Tasks", app.focus == Focus::List);
@@ -30,18 +35,31 @@ pub(crate) fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
         return;
     }
     let width = usize::from(area.width.saturating_sub(2));
+    // The narrow column is for names; a list as wide as the screen has room for ids.
+    let ids = width >= 60;
+    let here = std::path::Path::new(&app.cwd);
     let items: Vec<ListItem<'_>> = app
         .tasks
         .iter()
         .map(|t| {
-            let title = first_line(&t.prompt, width.saturating_sub(14).max(8));
+            // The list holds every project's tasks: another project's says which.
+            let place = Some(project(&t.repo))
+                .filter(|p| !app.cwd.is_empty() && !p.is_empty() && !here.starts_with(&t.repo))
+                .map_or_else(String::new, |p| format!(" · {}", first_line(p, 12)));
+            let id = if ids {
+                format!("{} ", t.id)
+            } else {
+                String::new()
+            };
+            let used = 3 + id.chars().count() + place.chars().count();
             let mut lines = vec![Line::from(vec![
                 Span::styled(
                     format!(" {} ", status_icon(&t.status)),
                     status_style(&t.status),
                 ),
-                Span::styled(format!("{} ", t.id), dim()),
-                Span::raw(title),
+                Span::styled(id, dim()),
+                Span::raw(first_line(&t.prompt, width.saturating_sub(used).max(8))),
+                Span::styled(place, dim()),
             ])];
             lines.extend(crate::side::task_lines(t, app.details.get(&t.id), app.now));
             ListItem::new(lines)

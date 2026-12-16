@@ -472,6 +472,8 @@ pub struct App {
     pub request_scroll_max: std::cell::Cell<usize>,
     /// The plan box's furthest scroll and the rows it gives the plan, as last drawn.
     pub plan_scroll: std::cell::Cell<(usize, usize)>,
+    /// The conversation's furthest scroll and its page, as last drawn.
+    pub chat_scroll: std::cell::Cell<(usize, usize)>,
     /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
     /// (#393).
     pub request_page: std::cell::Cell<usize>,
@@ -564,6 +566,7 @@ impl Default for App {
             request_scroll: (0, 0),
             request_scroll_max: std::cell::Cell::new(0),
             plan_scroll: std::cell::Cell::new((0, 1)),
+            chat_scroll: std::cell::Cell::new((0, 1)),
             request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
@@ -718,6 +721,7 @@ impl App {
             Msg::Disconnected(why) => self.disconnected(why),
             Msg::Tasks(tasks) => {
                 self.set_tasks(tasks);
+                self.leave_empty_board();
                 let mut cmds = self.follow();
                 cmds.extend(self.prompt_waiting());
                 cmds
@@ -744,17 +748,12 @@ impl App {
                 self.notice = Some(text);
                 self.refresh()
             }
-            Msg::Quota(q) => {
-                if std::mem::take(&mut self.quota_popup) {
-                    self.popup = Some(crate::prompting::quota_popup(&q));
-                }
-                self.quota = Some(*q);
-                Vec::new()
-            }
+            Msg::Quota(q) => self.got_quota(*q),
             Msg::Chef(c) => {
                 if std::mem::take(&mut self.chef_popup) {
                     self.popup = Some(crate::prompting::chef_popup(&c));
                 }
+                self.chef_seen(&c.state);
                 self.chef = Some(*c);
                 Vec::new()
             }
@@ -773,6 +772,37 @@ impl App {
             }
             Msg::Edited { id, result } => self.edited(&id, result),
         }
+    }
+
+    /// After the list: keys never stay on a board without work.
+    fn leave_empty_board(&mut self) {
+        // Nothing is left to watch: the keys go back to the input. Between two
+        // steps no agent runs either, but the task is open and the board stays.
+        if self.tasks.iter().all(|t| openchef_api::finished(&t.status)) {
+            if self.focus == Focus::Agents {
+                self.focus = Focus::Input;
+            }
+            self.board = false;
+            self.zoom = false;
+        }
+    }
+
+    /// A fresh reading of the quota, for the right column and `/quota`'s box.
+    fn got_quota(&mut self, q: QuotaResult) -> Vec<Cmd> {
+        // A box closed before the fresh reading came stays closed.
+        let open = self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.title == crate::prompting::QUOTA);
+        if std::mem::take(&mut self.quota_popup) && open {
+            self.popup = Some(crate::prompting::quota_popup(
+                &q,
+                self.now,
+                self.local_offset,
+            ));
+        }
+        self.quota = Some(q);
+        Vec::new()
     }
 
     /// The periodic refresh: the list, the requests, and the detail of every task the
@@ -1000,9 +1030,7 @@ impl App {
         o.report = None;
         // The log reads from the top, the events from the newest.
         o.back = if o.decisions {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::decisions::lines(d).len())
+            o.detail.as_ref().map_or(0, |d| d.chef.len().max(1))
         } else {
             0
         };
@@ -1033,6 +1061,16 @@ impl App {
         o.decisions = false;
         o.report = Some(r);
         self.focus = Focus::Task;
+    }
+
+    /// `↓` on an empty input, or `/view`: the running agents' live board.
+    pub(crate) fn open_view(&mut self) {
+        if self.agents().is_empty() {
+            self.notice = Some("no agent works now; tab opens a finished task".to_owned());
+        } else {
+            self.focus = Focus::Agents;
+            self.board = true;
+        }
     }
 
     /// `tab` on an empty input: into the board, where the arrows move.
@@ -1073,6 +1111,8 @@ impl App {
                 // A change Chef or another window made shows up in the open panel.
                 cmds.extend([Cmd::GetSettings, Cmd::GetConfig]);
             }
+        } else if !cmds.is_empty() && self.chat.waiting.is_some() && self.ticks.is_multiple_of(2) {
+            cmds.push(Cmd::Chef);
         }
         cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {

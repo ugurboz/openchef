@@ -108,3 +108,25 @@ async fn live_probe() {
     println!("{line}: {got:#?}");
     assert!(got.is_ok(), "{got:?}");
 }
+
+/// #535: a program that prints a line and exits (VS Code's Copilot stub) fails the
+/// handshake with its own words in the reason, from stdout and stderr.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_handshake_keeps_what_the_program_said() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let stub = dir.path().join("copilot");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\necho 'GitHub Copilot CLI was not found. Run copilot to install it'\necho 'stub' >&2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = probe(&stub, &[], dir.path(), Vec::new(), Duration::from_secs(5))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("GitHub Copilot CLI was not found"), "{err}");
+    assert!(err.contains("stub"), "{err}");
+}

@@ -44,7 +44,23 @@ fn tool_summary(tc: &ToolCall) -> String {
     ["command", "file_path", "path", "pattern", "url", "query"]
         .iter()
         .find_map(|k| tc.input[*k].as_str().filter(|v| !v.is_empty()))
-        .map_or_else(String::new, |v| first_line(v, 100))
+        .map_or_else(String::new, |v| first_line(in_worktree(v), 100))
+}
+
+/// A path in a task's worktree (`…/worktrees/<project>/<task>/src/a.rs`) as the project
+/// sees it; anything else, such as a command, stays as it is.
+fn in_worktree(path: &str) -> &str {
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    if !path.starts_with(SEPARATORS) && path.get(1..2) != Some(":") {
+        return path;
+    }
+    let Some((_, rest)) = path
+        .split_once("/worktrees/")
+        .or_else(|| path.split_once("\\worktrees\\"))
+    else {
+        return path;
+    };
+    rest.splitn(3, SEPARATORS).nth(2).unwrap_or(path)
 }
 
 /// What an approval event asks: the tool and the request's summary.
@@ -117,6 +133,19 @@ impl Transcript {
 
     fn text(&mut self, s: &str, style: Style) -> usize {
         self.add(Line::styled(sanitize(s), style))
+    }
+
+    /// What the agent does now: its newest tool call or check (`Edit  src/a.rs`).
+    #[must_use]
+    pub fn doing(&self) -> Option<String> {
+        self.lines.iter().rev().find_map(|l| {
+            let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+            let text = text.trim_start();
+            ["● ", "▶ "]
+                .iter()
+                .find_map(|mark| text.strip_prefix(mark))
+                .map(str::to_owned)
+        })
     }
 
     /// Appends `ev`; returns how many lines were added.
@@ -426,5 +455,18 @@ impl Transcript {
                 Style::new().fg(Color::Yellow),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A worktree's path says nothing to the user: the file in it does.
+    #[test]
+    fn paths_in_a_worktree_are_the_projects() {
+        let at = super::in_worktree;
+        assert_eq!(at("/h/worktrees/shop-9d/dqa84/src/a.rs"), "src/a.rs");
+        assert_eq!(at(r"C:\h\worktrees\shop-9d\dqa84\src\a.rs"), r"src\a.rs");
+        assert_eq!(at("/work/repo/src/a.rs"), "/work/repo/src/a.rs");
+        assert_eq!(at("cat /h/worktrees/a/b/c"), "cat /h/worktrees/a/b/c");
     }
 }

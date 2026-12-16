@@ -2625,3 +2625,47 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** later tasks there work on branches and need a merge. `openchef undo`
   of an earlier folder task still uses its own shadow. An excluded `.env` is not in
   a task's worktree, as in any repository.
+
+## D-104 — Chef publishes a project to GitHub on the user's word
+*2026-12-16 · maintainer decision · completes D-081*
+
+- **Context:** a first-time user asked for a small blog, online. The site was built in
+  minutes, then the work stuck: tasks may not push (§8.2), D-081 calls pushing
+  "OpenChef's own step, so it is Chef's to start", and Chef had no tool for it. Chef gave
+  a task a `verify` that needed a push, the agent met the ban, and the user was asked
+  whether to lift a rule they had never heard of.
+- **Options:** (a) let tasks push; (b) tell the user the git commands; (c) a narrow tool
+  of Chef's.
+- **Challenge:** (a) lets any agent send history anywhere and move refs under OpenChef;
+  (b) is what the user came to avoid. (c) sends data out of the machine.
+- **Decision:** (c), `publish(conversation, consent, name?, public?)`. It pushes the
+  branch checked out in the project to `origin`, never by force and never another
+  branch. A project without a remote needs a name: the user's signed-in `gh` makes the
+  GitHub repository, private unless the user said public. `consent` is a message of the
+  user in that conversation that asked for it; unlike `make_repository` it need not be
+  the newest, since "put it online" is said before the work that takes a while. A push
+  that fails after the repository was made can be repeated. Only merged work is in the
+  branch, so only checked work is sent. Step prompts say that OpenChef pushes, so an
+  agent leaves it out and does not ask the user about it.
+- **Consequences:** a host that builds from the repository (Vercel, Netlify) updates the
+  site at each publish. Without `gh`, or signed out, Chef tells the user the one command
+  to sign in. Other forges work once the project has a remote.
+
+## D-105 — Agents' questions go to Chef first
+*2026-12-16 · maintainer decision · extends D-094*
+
+- **Context:** in the same first-time test a working agent asked the user whether a rule
+  of OpenChef's could be lifted. They could not know; Chef could. Permission requests
+  already go to Chef first (D-046, D-094), questions did not.
+- **Options:** (a) forbid agents to ask; (b) Chef first, the user for what is theirs.
+- **Challenge:** (a) makes agents guess where a choice changes the result. (b) lets Chef
+  answer something the user wanted to decide.
+- **Decision:** (b). While Chef is on and can work, `ask_user` is marked Chef's. Chef
+  uses `answer`, or `hand_over` for a choice of taste, money or risk, which makes it the
+  user's. One Chef does not settle in its window goes to the user as before. The answer
+  is recorded as Chef's. While the user is away nothing changes: questions are still
+  answered at once. The digest now gives Chef the whole text of what it decides (up to
+  4,000 characters) instead of its first 120.
+- **Consequences:** the user is asked less, and in Chef's words. A question may wait for
+  Chef's window before the user sees it as theirs; they can answer it at any time. The
+  request box also shows what the agent says a command is for, marked as its word.

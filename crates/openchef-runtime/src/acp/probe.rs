@@ -3,8 +3,9 @@
 //! whether it is signed in and which models it offers. No prompt is sent, so no quota
 //! is spent; the process is closed at once.
 
+use std::io::{BufRead as _, BufReader};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openchef_procs::{Process, Spec, Stderr};
@@ -98,7 +99,7 @@ pub async fn probe(
             .collect(),
         dir: Some(dir.to_path_buf()),
         env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
-        stderr: Stderr::Discard,
+        stderr: Stderr::Piped,
     };
     let mut process = tokio::task::spawn_blocking(move || Process::start(spec))
         .await
@@ -107,6 +108,11 @@ pub async fn probe(
         drop(process.close().await);
         return Err(start("no stdout"));
     };
+    // What the agent printed besides JSON-RPC, kept for a failed handshake (#535):
+    // VS Code's Copilot stub says on stdout what to install and exits.
+    let said = Arc::new(Mutex::new(Vec::<String>::new()));
+    let read = read_stderr(process.take_stderr(), Arc::clone(&said));
+    let heard = Arc::clone(&said);
     let (peer, _notifications) = Peer::new(
         stdout,
         Arc::new(process.stdin()),
@@ -114,13 +120,71 @@ pub async fn probe(
             log: None,
             handler: None,
             max_line: None,
-            on_protocol_error: None,
+            on_protocol_error: Some(Arc::new(move |line: &[u8], _: &str| {
+                keep(&heard, &String::from_utf8_lossy(line));
+            })),
         },
     );
     let result = shake(&peer, dir, wait).await;
     // The probe's process is done either way; a close error changes nothing it said.
     drop(process.close().await);
-    result
+    let Err(mut e) = result else { return result };
+    // A child that keeps stderr open must not hold the probe up.
+    drop(tokio::time::timeout(Duration::from_millis(500), read.cancelled()).await);
+    let words = said
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .join(" / ");
+    if let Error::Start { message, .. } = &mut e
+        && !words.is_empty()
+    {
+        *message = format!("{message} (output: {words})");
+    }
+    Err(e)
+}
+
+/// The agent's last lines kept for a failed handshake.
+const KEPT_LINES: usize = 3;
+/// The longest line kept, in characters.
+const KEPT_CHARS: usize = 300;
+
+/// Keeps `line`, trimmed and cut, among the last [`KEPT_LINES`].
+fn keep(said: &Mutex<Vec<String>>, line: &str) {
+    let line = line.trim();
+    if line.is_empty() {
+        return;
+    }
+    let mut said = said.lock().unwrap_or_else(PoisonError::into_inner);
+    said.push(line.chars().take(KEPT_CHARS).collect());
+    if said.len() > KEPT_LINES {
+        drop(said.remove(0));
+    }
+}
+
+/// Reads `pipe` into `said` on a thread; the token is cancelled when it ends.
+fn read_stderr(
+    pipe: Option<std::process::ChildStderr>,
+    said: Arc<Mutex<Vec<String>>>,
+) -> CancellationToken {
+    let done = CancellationToken::new();
+    let Some(pipe) = pipe else {
+        done.cancel();
+        return done;
+    };
+    let finished = done.clone();
+    let spawned = std::thread::Builder::new()
+        .name("openchef-acp-probe-stderr".to_owned())
+        .spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                keep(&said, &line);
+            }
+            finished.cancel();
+        });
+    if spawned.is_err() {
+        // Without the reader the probe still answers; it only says less.
+        done.cancel();
+    }
+    done
 }
 
 async fn shake(peer: &Peer, dir: &Path, wait: Duration) -> Result<Probe, Error> {
