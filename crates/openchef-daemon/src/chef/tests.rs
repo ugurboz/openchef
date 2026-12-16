@@ -441,6 +441,7 @@ async fn chef_follows_the_project_and_is_briefed_once_per_session() {
         Turn::completed("d"),
     ]);
     let said = |conversation: i64, folder: &str| crate::chat::Said {
+        id: 41,
         conversation,
         folder: folder.into(),
         text: "hi".into(),
@@ -487,6 +488,7 @@ async fn an_empty_pool_hands_chef_to_its_successor() {
         Turn::completed("second"),
     ]);
     let said = |text: &str| crate::chat::Said {
+        id: 41,
         conversation: 7,
         folder: "/p".into(),
         text: text.into(),
@@ -524,6 +526,7 @@ async fn failing_turns_back_off() {
     let r = rig(settings(60, 60));
     r.chef
         .said(crate::chat::Said {
+            id: 41,
             conversation: 1,
             folder: "/p".into(),
             text: "hi".into(),
@@ -548,6 +551,7 @@ async fn the_ladder_lowers_effort_then_model_and_comes_back() {
     r.fake
         .push((0..12).map(|i| Turn::completed(format!("t{i}"))));
     let say = |text: &str| crate::chat::Said {
+        id: 41,
         conversation: 4,
         folder: "/p".into(),
         text: text.into(),
@@ -605,6 +609,7 @@ async fn with_no_agent_left_chef_waits_and_says_so() {
     let r = rig(settings(60, 60));
     r.fake.push([Turn::completed("first")]);
     let said = |text: &str| crate::chat::Said {
+        id: 41,
         conversation: 9,
         folder: "/p".into(),
         text: text.into(),
@@ -641,6 +646,7 @@ async fn a_failed_turn_keeps_the_users_message() {
     ]);
     r.chef
         .said(crate::chat::Said {
+            id: 41,
             conversation: 5,
             folder: "/p/app".into(),
             text: "fix the login".into(),
@@ -687,6 +693,7 @@ async fn chefs_own_turns_reach_quota_tracking() {
         },
     ]);
     let said = |text: &str| crate::chat::Said {
+        id: 41,
         conversation: 2,
         folder: "/p".into(),
         text: text.into(),
@@ -725,6 +732,7 @@ async fn a_user_message_starts_a_turn_and_comes_first() {
     r.publish(EventKind::StepStarted, None);
     r.chef
         .said(crate::chat::Said {
+            id: 41,
             conversation: 3,
             folder: "/p/app".into(),
             text: "add a dark mode".into(),
@@ -741,7 +749,7 @@ async fn a_user_message_starts_a_turn_and_comes_first() {
     let (before, _) = turn.split_once("DIGEST").unwrap();
     assert!(
         before.contains(
-            "--- conversation 3 (/p/app)\n[this conversation has no name yet: pass name with your say]\nadd a dark mode"
+            "--- conversation 3 (/p/app), message 41\n[this conversation has no name yet: pass name with your say]\nadd a dark mode"
         ),
         "the message comes before the digest: {turn}"
     );
@@ -1865,7 +1873,10 @@ async fn chef_starts_work_with_the_users_choices() {
     .await;
     let chosen = "agent opus, mode team, importance high, permissions plan";
     assert_eq!(said.choices.summary(), chosen);
+    let header = format!("message {}\n", said.id);
     let prompt = super::user_messages(&[said]);
+    // Chef names the message as the user's consent: without its id it would guess.
+    assert!(prompt.contains(&header), "{prompt}");
     assert!(
         prompt.contains(&format!(
             "[the user's choices for work started here: {chosen}]\ntidy up"
@@ -2338,6 +2349,7 @@ async fn a_failed_turn_does_not_run_its_tools_again() {
     d.rig
         .chef
         .said(crate::chat::Said {
+            id: 41,
             conversation: conv.id,
             folder: other.display().to_string(),
             text: "tidy up".into(),
@@ -3053,6 +3065,7 @@ async fn a_move_continues_in_a_turn_in_the_new_project() {
     r.fake.push([Turn::completed("a"), Turn::completed("b")]);
     r.chef
         .said(crate::chat::Said {
+            id: 41,
             conversation: 1,
             folder: "/p/a".into(),
             text: "continue b".into(),

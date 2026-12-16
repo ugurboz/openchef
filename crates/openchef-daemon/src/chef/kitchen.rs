@@ -314,9 +314,10 @@ pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> 
         // Writing to a String cannot fail.
         let _written = writeln!(
             out,
-            "- {}: {}",
+            "- message {}, {}: {}",
+            m.id,
             m.role,
-            short(&one_line(&m.text), MEMORY_CHARS)
+            short(&m.text.lines().collect::<Vec<_>>().join(" "), MEMORY_CHARS)
         );
     }
     let filter = openchef_store::TaskFilter {
