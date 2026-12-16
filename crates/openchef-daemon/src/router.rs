@@ -404,6 +404,9 @@ impl QuotaRouter {
             best = Some((c.tier, a.clone(), pin));
         }
         let Some((_, a, pin)) = best else {
+            if self.agents.iter().all(|a| self.confined_only(a)) {
+                return Err(no_agent(NEVER_CHEF.into(), &[], false));
+            }
             return Err(no_agent("no agent can be Chef now".into(), &refused, true));
         };
         Ok(Agent {
@@ -705,6 +708,10 @@ fn quota_bound(cands: &[Candidate]) -> bool {
             .iter()
             .all(|c| c.excluded || c.health == Health::Exhausted)
 }
+
+/// Why no agent can be Chef when each one decides its own permissions (D-102, D-107):
+/// waiting for quota would not help.
+pub(crate) const NEVER_CHEF: &str = "every agent set up here runs only confined, so none can be Chef: install and sign in to Claude Code, Codex or OpenCode, then run `openchef init --force`";
 
 fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
     let resume_at = refused.iter().filter_map(|r| r.reset).min();
@@ -1996,6 +2003,14 @@ mod tests {
         assert!(dated.set_chef_runtime(Some("cursor".into())).is_err());
         assert!(dated.chef_runtimes().iter().all(|c| c.runtime != "cursor"));
         assert!(dated.chef().is_err(), "Cursor CLI does not step in");
+        cfg.agents.retain(|name, _| name == "grok");
+        let alone =
+            QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>).with_cursor_cli(true);
+        assert_eq!(
+            alone.chef().unwrap_err().reason,
+            super::NEVER_CHEF,
+            "not quota"
+        );
     }
 
     /// The quick panel's Chef row: a chosen runtime wins while one of its agents may
