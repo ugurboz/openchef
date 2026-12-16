@@ -126,6 +126,13 @@ pub async fn probe(
         },
     );
     let result = shake(&peer, dir, wait).await;
+    if result.is_err() {
+        // A program that printed its reason and left breaks the pipe before its words are
+        // read: let stdout end first. One that stays open must not hold the probe up.
+        drop(
+            tokio::time::timeout(Duration::from_millis(500), peer.closed().cancelled_owned()).await,
+        );
+    }
     // The probe's process is done either way; a close error changes nothing it said.
     drop(process.close().await);
     let Err(mut e) = result else { return result };

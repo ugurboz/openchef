@@ -606,6 +606,10 @@ impl Actor {
         self.wait_until = Some(Instant::now() + delay);
         if !self.told_waiting {
             self.told_waiting = true;
+            if reason == crate::router::NEVER_CHEF {
+                self.tell(&format!("I cannot answer: {reason}."));
+                return;
+            }
             let when = at.map_or_else(
                 || "as soon as an agent has quota again".to_owned(),
                 |t| {
