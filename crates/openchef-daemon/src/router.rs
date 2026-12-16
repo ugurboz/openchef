@@ -236,6 +236,16 @@ impl QuotaRouter {
         *self.models.lock().unwrap_or_else(PoisonError::into_inner) = models;
     }
 
+    /// `a` decides its own edits and commands, so it runs only confined and is never
+    /// Chef (#538, D-102).
+    fn confined_only(&self, a: &Agent) -> bool {
+        self.config()
+            .agents
+            .get(&a.name)
+            .and_then(|c| c.acp.as_ref())
+            .is_some_and(|acp| acp.confined_only)
+    }
+
     /// The `/model` column agent `a`'s pool runs in now.
     fn column(
         &self,
@@ -311,9 +321,12 @@ impl QuotaRouter {
     /// A runtime no configured agent uses.
     pub(crate) fn set_chef_runtime(&self, runtime: Option<String>) -> Result<(), String> {
         if let Some(r) = &runtime
-            && !self.agents.iter().any(|a| &a.runtime == r)
+            && !self
+                .agents
+                .iter()
+                .any(|a| &a.runtime == r && !self.confined_only(a))
         {
-            return Err(format!("no configured agent runs on {r}"));
+            return Err(format!("no configured agent that can be Chef runs on {r}"));
         }
         *self
             .chef_runtime
@@ -328,7 +341,7 @@ impl QuotaRouter {
     pub(crate) fn chef_runtimes(&self) -> Vec<openchef_api::ChefRuntimeWire> {
         let mut out: Vec<openchef_api::ChefRuntimeWire> = Vec::new();
         for a in &self.agents {
-            if out.iter().any(|c| c.runtime == a.runtime) {
+            if self.confined_only(a) || out.iter().any(|c| c.runtime == a.runtime) {
                 continue;
             }
             let pick = self.chef_among(Some(&a.runtime));
@@ -356,7 +369,7 @@ impl QuotaRouter {
         let mut refused = Vec::new();
         let mut best: Option<(openchef_core::Tier, Agent, Option<openchef_config::Pin>)> = None;
         for a in &self.agents {
-            if runtime.is_some_and(|r| a.runtime != r) {
+            if runtime.is_some_and(|r| a.runtime != r) || self.confined_only(a) {
                 continue;
             }
             let pin = self
@@ -409,7 +422,7 @@ impl QuotaRouter {
         let mut refused = Vec::new();
         let mut best: Option<(bool, f64, Agent, Option<openchef_config::Pin>)> = None;
         for a in &self.agents {
-            if a.pool == leaving_pool {
+            if a.pool == leaving_pool || self.confined_only(a) {
                 continue;
             }
             let pin = self
@@ -458,7 +471,7 @@ impl QuotaRouter {
         for a in self
             .agents
             .iter()
-            .filter(|a| a.pool == current.pool && a.name != current.name)
+            .filter(|a| a.pool == current.pool && a.name != current.name && !self.confined_only(a))
         {
             let c = tier_of(a);
             if c.excluded || c.tier >= ceiling || best.is_some_and(|(t, _)| t >= c.tier) {
@@ -500,7 +513,7 @@ impl QuotaRouter {
                 let allowed = openchef_router::allowed_tiers(importance);
                 let chosen = self.agents.iter().find(|a| {
                     let of_row = match target {
-                        Target::Chef => true,
+                        Target::Chef => !self.confined_only(a),
                         Target::Runtime(r) => a.runtime == r.as_str(),
                     };
                     let model_ok = pin
@@ -1907,6 +1920,42 @@ mod tests {
         q.set("gemini", 1.0, H4);
         let none = next(None).unwrap_err();
         assert!(none.resume_at.is_some(), "{none:?}");
+    }
+
+    /// #538, D-102: an ACP agent with no asking mode is never Chef, nor its successor,
+    /// nor a runtime the user can choose for Chef, however much quota it has.
+    #[test]
+    fn a_confined_only_agent_is_never_chef() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools
+            .insert("qwen-code".to_owned(), pool(Provider::Acp, PlanTier::Pro));
+        cfg.agents.insert(
+            "qwen-code".to_owned(),
+            AgentConfig {
+                acp: Some(openchef_config::AcpCommand {
+                    id: "qwen-code".into(),
+                    command: "qwen".into(),
+                    args: vec!["--acp".into()],
+                    confined_only: true,
+                }),
+                ..agent(Runtime::Acp, "qwen-code")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.90, H4);
+        q.set("qwen-code", 0.0, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        assert_eq!(r.chef_successor("claude-max", None).unwrap().name, "gpt");
+        assert!(
+            r.chef_successor("claude-max", Some("qwen-code"))
+                .is_ok_and(|a| a.name == "gpt")
+        );
+        assert!(r.set_chef_runtime(Some("qwen-code".into())).is_err());
+        assert!(r.chef_runtimes().iter().all(|c| c.runtime != "qwen-code"));
+        q.set("claude-max", 1.0, H4);
+        q.set("chatgpt", 1.0, H4);
+        assert!(r.chef().is_err(), "qwen-code does not step in");
     }
 
     /// The quick panel's Chef row: a chosen runtime wins while one of its agents may

@@ -38,7 +38,10 @@ async fn a_signed_in_agent_says_who_it_is_and_its_models() {
         (got.name.as_deref(), got.version.as_deref()),
         (Some("fake-agy"), Some("0.0.1"))
     );
-    assert!(got.audio && got.image && got.signed_in, "{got:?}");
+    assert!(
+        got.audio && got.image && got.signed_in && got.asks,
+        "{got:?}"
+    );
     assert!(!got.models.is_empty(), "{got:?}");
     assert_eq!(got.problem, None);
 }

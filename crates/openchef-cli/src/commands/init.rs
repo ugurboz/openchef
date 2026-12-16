@@ -262,6 +262,9 @@ fn signed_in_acp(deps: &Deps, config: &mut Config) -> Vec<(String, String)> {
     for a in &checked {
         if let Some(agent) = config.agents.get_mut(&a.id).filter(|g| g.acp.is_some()) {
             agent.with_prompt_capabilities(a.audio, a.image);
+            if let Some(acp) = agent.acp.as_mut() {
+                acp.confined_only = a.confined_only;
+            }
         }
     }
     skipped

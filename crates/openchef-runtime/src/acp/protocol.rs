@@ -38,6 +38,15 @@ pub(crate) fn find_option<'a>(opts: &'a [ConfigOption], id: &str) -> Option<&'a 
     opts.iter().find(|o| o.id == id)
 }
 
+/// The ACP mode in which an agent asks before edits and commands (#538, D-102): the
+/// name every ACP agent measured so far gives it (agy, Qwen Code).
+pub(crate) const ASKING_MODE: &str = "default";
+
+/// Whether the session's `mode` option offers [`ASKING_MODE`].
+pub(crate) fn offers_asking_mode(opts: &[ConfigOption]) -> bool {
+    find_option(opts, "mode").is_some_and(|m| m.options.iter().any(|v| v.value == ASKING_MODE))
+}
+
 /// agy's thinking levels on the normalized scale; `xhigh` is agy's highest.
 fn thought_effort(value: &str) -> Option<Effort> {
     match value {

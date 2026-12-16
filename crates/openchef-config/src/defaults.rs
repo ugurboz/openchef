@@ -192,6 +192,7 @@ pub fn with_acp_agents(config: &mut Config, found: &[crate::acp_registry::Found]
                 id: id.clone(),
                 command: f.path.clone(),
                 args: f.agent.args.clone(),
+                confined_only: false,
             }),
             capabilities: None,
         };
@@ -284,6 +285,21 @@ mod acp_tests {
         }
         let back = Config::parse(&cfg.to_toml().unwrap()).unwrap();
         assert_eq!(back.agents["qwen-code"], *qwen);
+        // D-102: an agent with no asking mode keeps that through the file.
+        let mut own = cfg.clone();
+        own.agents
+            .get_mut("qwen-code")
+            .unwrap()
+            .acp
+            .as_mut()
+            .unwrap()
+            .confined_only = true;
+        let text = own.to_toml().unwrap();
+        assert!(text.contains("confined_only = true"), "{text}");
+        assert_eq!(
+            Config::parse(&text).unwrap().agents["qwen-code"],
+            own.agents["qwen-code"]
+        );
 
         let mut alone = default_config(&[], &BTreeMap::new());
         with_acp_agents(&mut alone, &[found("goose", "goose", &["acp"])]);
