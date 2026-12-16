@@ -20,7 +20,7 @@ pub(crate) fn task_view(
         .attempts
         .iter()
         .filter(|a| a.status == openchef_core::AttemptStatus::Running)
-        .map(|a| format!("{} {} on {} ({})", a.role, a.id, a.agent, a.pool))
+        .map(|a| format!("{} {} on {} ({})", a.role, a.id, a.runs(), a.pool))
         .collect::<Vec<_>>();
     let open: Vec<String> = d
         .findings

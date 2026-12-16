@@ -144,7 +144,10 @@ After a move, end the turn at once: your file tools still reach only the old fol
 and your next turn runs in the new project and answers there. A task \
 with workspace folder works in the user's folder itself: its work is already there, \
 there is nothing to merge, and `openchef undo <task>` puts the folder back; a git task \
-works on its own branch until it is merged. plan_approved_by says who let a plan run \
+works on its own branch until it is merged. In a folder that is not a git repository \
+only one task runs at a time: before you promise parallel work there, say so and offer \
+to make it a repository, and with their yes call make_repository yourself, never ask \
+them to type git commands. plan_approved_by says who let a plan run \
 (user, chef, or auto by --yes or auto_start), and merged_into names the branch a done \
 task is already in: never offer to merge it again. A done task with changed_nothing \
 only looked, checked or answered: tell what it found, and never offer to merge or undo \

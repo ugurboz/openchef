@@ -2579,3 +2579,25 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Next:** `consult` (Chef asks one other model a short question, a council of one
   without a debate); the TUI council view (Elif, replacing the debate view #73); the
   economy profile seating two members.
+
+## D-103 — Chef makes a plain folder a git repository when the user agrees
+*2026-12-16 · maintainer decision · amends D-100*
+
+- **Context:** a live rehearsal: the user asked for parallel work in a folder that is
+  not a repository. Chef offered three agents, started one, was refused the other two
+  (D-049: one task per plain folder), and then asked the user to type `git init`, `git
+  add .` and `git commit` in a terminal.
+- **Options:** (a) keep the terminal commands; (b) Chef makes the repository after the
+  user's yes; (c) several tasks in one plain folder.
+- **Challenge:** (c) lets tasks take and undo each other's changes. (b) writes the
+  user's folder, which D-100 took from Chef.
+- **Decision:** (b), as one narrow tool, `make_repository(conversation, consent)`.
+  `consent` must be the user's newest message, said in that conversation. It is refused
+  in a repository, in or around OpenChef's own files, while a task works in the folder
+  or around it, when the folder holds another repository, and over the size limits of
+  D-049. What it leaves out (the shadow's excludes, `.env` files, `*.pem`, `*.key`) goes
+  to `.git/info/exclude`; no file of the user is written. A failure removes the `.git`
+  it made. Chef's role says to mention the limit before it promises parallel work.
+- **Consequences:** later tasks there work on branches and need a merge. `openchef undo`
+  of an earlier folder task still uses its own shadow. An excluded `.env` is not in
+  a task's worktree, as in any repository.

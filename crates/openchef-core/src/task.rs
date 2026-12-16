@@ -173,6 +173,19 @@ pub struct Attempt {
     pub ended_at: Option<OffsetDateTime>,
 }
 
+impl Attempt {
+    /// What runs, as people and Chef read it: `runtime · model`, or the runtime with its
+    /// default model. A task may run another model than its agent's own (D-097, #546).
+    #[must_use]
+    pub fn runs(&self) -> String {
+        if self.model.is_empty() {
+            self.runtime.clone()
+        } else {
+            format!("{} · {}", self.runtime, self.model)
+        }
+    }
+}
+
 /// One agent CLI process and the conversation it hosts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {

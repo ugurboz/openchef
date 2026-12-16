@@ -47,6 +47,8 @@ const QUEUE: usize = 1024;
 /// Daemon calls waiting for the actor at most; more wait in the session, never dropped
 /// (#206). Refreshes queue apart, see [`Outbox`].
 const CMD_QUEUE: usize = 64;
+/// How long leaving waits for the input thread, which looks at `stop` every 100 ms.
+const INPUT_STOP: Duration = Duration::from_secs(1);
 /// The slowest redial.
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
@@ -893,10 +895,20 @@ fn system_editor(paused: Arc<AtomicBool>) -> Editor {
 impl Drop for Input {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            // A panicked input thread has nothing left to clean up.
-            drop(t.join());
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // Once the terminal is gone, crossterm reads its end of file for ever and never
+        // returns to see `stop`; the process is about to exit and ends that thread.
+        let deadline = Instant::now() + INPUT_STOP;
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        // A panicked input thread has nothing left to clean up.
+        drop(thread.join());
     }
 }
 

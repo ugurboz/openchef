@@ -192,9 +192,14 @@ pub fn happening(ev: &openchef_engine::Event, offset: time::UtcOffset) -> Option
         EventKind::StepIntegrated => format!("{step} integrated ({status})"),
         EventKind::Stagnated => format!("{step} stagnated: {msg}"),
         // Approval events carry the request itself, not a message (#316).
+        // #545: what runs for the task (`claude · haiku`), else the event's agent.
         EventKind::ApprovalRequested => format!(
             " {} asks: {}",
-            ev.agent.as_deref().unwrap_or("an agent"),
+            ev.approval
+                .as_ref()
+                .and_then(|a| a.runs.as_deref())
+                .or(ev.agent.as_deref())
+                .unwrap_or("an agent"),
             crate::transcript::asked(ev, msg)
         ),
         EventKind::ApprovalDecided => {

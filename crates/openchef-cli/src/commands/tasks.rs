@@ -328,7 +328,13 @@ fn write_attempts(
         if a.role != AttemptRole::Implement.as_str() {
             write!(out, "{} ", a.role)?;
         }
-        write!(out, "{} on {}: {}", a.agent, a.pool, a.status)?;
+        // #545: what runs (D-097), else the agent from an older daemon.
+        let runs = match (a.runtime.as_str(), a.model.as_str()) {
+            ("", _) => a.agent.clone(),
+            (runtime, "") => runtime.to_owned(),
+            (runtime, model) => format!("{runtime} · {model}"),
+        };
+        write!(out, "{runs} on {}: {}", a.pool, a.status)?;
         if let Some(outcome) = a.outcome.as_deref().filter(|o| !o.is_empty())
             && a.status != AttemptStatus::Succeeded.as_str()
         {
@@ -587,6 +593,47 @@ mod tests {
         assert!(
             quota.starts_with("status   waiting_quota: claude: 5h limit (resumes "),
             "{quota}"
+        );
+    }
+
+    /// #545: an attempt names what runs (`claude · haiku`), not the agent's config name,
+    /// and an older daemon's attempt with no runtime keeps the agent.
+    #[test]
+    fn status_names_what_runs_for_an_attempt() {
+        let detail = |runtime: &str, model: &str| -> TaskDetail {
+            serde_json::from_value(serde_json::json!({
+                "task": {"id": "vh3dsdn5jn", "kind": "run", "status": "running",
+                         "prompt": "p", "repo": "/r", "permissionMode": "acceptEdits",
+                         "createdAt": "2026-12-16T00:00:00Z",
+                         "updatedAt": "2026-12-16T00:00:00Z"},
+                "steps": [],
+                "attempts": [{"id": 16, "step": 0, "role": "implement", "agent": "opus",
+                              "runtime": runtime, "model": model, "pool": "claude",
+                              "status": "running", "startedAt": "2026-12-16T00:00:00Z"}],
+                "driving": false
+            }))
+            .unwrap()
+        };
+        let attempt = |d: &TaskDetail| {
+            let mut out = Vec::new();
+            write_detail(&mut out, d).unwrap();
+            let s = String::from_utf8(out).unwrap();
+            s.lines()
+                .find(|l| l.starts_with("  attempt"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            attempt(&detail("claude", "haiku")),
+            "  attempt 16  claude · haiku on claude: running"
+        );
+        assert_eq!(
+            attempt(&detail("claude", "")),
+            "  attempt 16  claude on claude: running"
+        );
+        assert_eq!(
+            attempt(&detail("", "")),
+            "  attempt 16  opus on claude: running"
         );
     }
 

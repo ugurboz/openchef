@@ -3664,6 +3664,13 @@ fn events_name_what_runs_not_the_agents_config_name() {
             "  ? claude · claude-haiku-5-5 asks: Bash python3 -m unittest",
         ]
     );
+    // #545: the event line too.
+    assert_eq!(
+        openchef_tui::footer::happening(&asked, time::UtcOffset::UTC).as_deref(),
+        Some(
+            format!("00:00 {A} claude · claude-haiku-5-5 asks: Bash python3 -m unittest").as_str()
+        )
+    );
 }
 
 /// #503: the transcript and the event line say a full pool waits for a free session,
