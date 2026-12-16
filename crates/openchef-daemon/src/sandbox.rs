@@ -166,7 +166,7 @@ impl Sandboxes {
     }
 
     /// The confinement of a Cursor CLI session (D-107). Its settings and sessions are in
-    /// the task's private folder, so it writes nothing of the user's.
+    /// the task's private folder; of the user's it writes only its record of edits.
     fn cursor_cli(
         &self,
         t: &Task,
@@ -176,9 +176,10 @@ impl Sandboxes {
         let own = self.cursor_home(t)?;
         let env = with_env(env, openchef_runtime::cursor::cli_home_env(&own));
         let env = with_env(env, acp_env());
-        policy
-            .readable
-            .extend(agent_state(AgentCli::CursorDated, &self.home, 0).readable);
+        let state = agent_state(AgentCli::CursorDated, &self.home, uid_of(&self.home));
+        state.prepare().map_err(|e| e.to_string())?;
+        policy.writable.extend(state.writable);
+        policy.readable.extend(state.readable);
         policy.readable.extend(self.program_dir("cursor"));
         if cfg!(windows)
             && let Some(drive) = t.worktree.as_ref().and_then(|w| w.ancestors().last())

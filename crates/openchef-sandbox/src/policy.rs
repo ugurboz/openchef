@@ -367,7 +367,7 @@ const CURSOR_PROTECTED: &[&str] = &[
 /// What Cursor CLI reads of the user's (D-107): its login, and on Windows two folders
 /// whose parents it resolves before every edit, because they are on its own list of
 /// protected places. When it cannot resolve one it refuses the edit. Its settings and
-/// sessions are the task's own, so nothing of `~/.cursor` is readable or writable.
+/// sessions are the task's own, so of `~/.cursor` only [`CURSOR_DATED_TRACKING`] is open.
 const CURSOR_DATED_READABLE: &[&str] = if cfg!(windows) {
     &[
         "AppData/Roaming/Cursor/auth.json",
@@ -378,6 +378,10 @@ const CURSOR_DATED_READABLE: &[&str] = if cfg!(windows) {
 } else {
     &[".config/cursor/auth.json"]
 };
+
+/// Where Cursor CLI records which lines an agent wrote, always under the user's home. When
+/// it cannot open the database there, an edit is written but its call never ends (D-107).
+const CURSOR_DATED_TRACKING: &[&str] = &[".cursor/ai-tracking"];
 
 const CURSOR_DIRS: &[&str] = &[".grok/sessions", ".grok/logs"];
 
@@ -458,8 +462,10 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
             readable: vec![home.join(".config").join("opencode")],
         },
         AgentCli::CursorDated => AgentState {
+            writable: under(home, CURSOR_DATED_TRACKING),
+            protected: Vec::new(),
+            dirs: under(home, CURSOR_DATED_TRACKING),
             readable: under(home, CURSOR_DATED_READABLE),
-            ..AgentState::default()
         },
     }
 }
@@ -687,10 +693,11 @@ mod tests {
     /// D-107: Cursor CLI writes nothing of the user's, reads its login, and preparing a
     /// session makes no folder or file in the home.
     #[test]
-    fn cursor_cli_only_reads_its_login() {
+    fn cursor_cli_reads_its_login_and_writes_its_edit_tracking() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let s = agent_state(AgentCli::CursorDated, dir.path(), 0);
-        assert!(s.writable.is_empty(), "{s:?}");
+        let tracking = dir.path().join(".cursor/ai-tracking");
+        assert_eq!(s.writable, std::slice::from_ref(&tracking));
         assert!(
             s.readable
                 .iter()
@@ -702,8 +709,7 @@ mod tests {
             "its MCP servers may hold secrets"
         );
         s.prepare().unwrap_or_else(|e| panic!("{e}"));
-        let made = std::fs::read_dir(dir.path()).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(made.count(), 0);
+        assert!(tracking.is_dir());
     }
 
     /// #290: before a session the state home gets its session directories and an empty
