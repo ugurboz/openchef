@@ -1315,7 +1315,7 @@ fn fit(line: Line<'static>, width: usize) -> Line<'static> {
 
 /// Agents write `**words**` for bold: the plain text between such marks is bold and the
 /// marks go. Marks inside a word (`2**3**4` in a command) are text.
-fn emphasised(cells: Vec<(char, Style)>) -> Vec<(char, Style)> {
+fn emphasised(cells: &[(char, Style)]) -> Vec<(char, Style)> {
     let plain = Style::default();
     let at = |i: usize| cells.get(i).map(|(c, _)| *c);
     let mark = |i: usize| at(i) == Some('*') && at(i + 1) == Some('*');
@@ -1362,12 +1362,12 @@ fn spans_of(cells: &[(char, Style)]) -> Vec<Span<'static>> {
 // column at the edge; measure with unicode-width if that shows.
 fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
-    let cells = emphasised(
-        line.spans
-            .iter()
-            .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
-            .collect(),
-    );
+    let cells: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
+        .collect();
+    let cells = emphasised(&cells);
     let lead = cells.iter().take_while(|(c, _)| *c == ' ').count();
     let indent = if (lead + 2) * 2 < width { lead + 2 } else { 0 };
     let mut rows = Vec::new();
@@ -1464,6 +1464,7 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
 mod tests {
     use std::path::{MAIN_SEPARATOR, Path};
 
+    use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span};
 
     use super::{emphasised, fit, short_dir_in, spans_of, wrap_line, wrapped};
@@ -1474,10 +1475,11 @@ mod tests {
 
     #[test]
     fn double_stars_are_bold_and_code_keeps_its_own() {
-        let cells = |t: &str| t.chars().map(|c| (c, Style::default())).collect();
-        let spans = spans_of(&emphasised(cells(
-            "- **Fiş:** `a` ve **iki söz**, 2**3**4 ** x",
-        )));
+        let cells: Vec<_> = "- **Fiş:** `a` ve **iki söz**, 2**3**4 ** x"
+            .chars()
+            .map(|c| (c, Style::default()))
+            .collect();
+        let spans = spans_of(&emphasised(&cells));
         let bold: Vec<&str> = spans
             .iter()
             .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
