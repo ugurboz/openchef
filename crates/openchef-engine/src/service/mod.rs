@@ -137,6 +137,8 @@ pub struct RunRequest {
     pub agent: Option<String>,
     /// The model Chef chose, as `runtime:model` (D-092); `None` keeps the agent's.
     pub model: Option<String>,
+    /// What the work needs its agent to take in beyond text (D-096).
+    pub needs: Vec<openchef_core::Capability>,
     /// Defaults to normal.
     pub importance: Option<Importance>,
     /// The task's permission mode; `None` uses the repository's default.
@@ -188,7 +190,7 @@ impl Drop for Admission<'_> {
 /// The refusal of a folder that task `id` works in, at or around `folder`.
 fn folder_busy(id: &TaskId, folder: &Path) -> Error {
     Error::Invalid(format!(
-        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes)",
+        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes; in a git repository tasks run side by side)",
         folder.display()
     ))
 }

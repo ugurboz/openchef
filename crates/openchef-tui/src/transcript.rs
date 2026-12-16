@@ -130,7 +130,11 @@ impl Transcript {
             EventKind::StepStarted => {
                 self.text(&format!("▸ Step {step}: {msg}"), bold(Color::Cyan))
             }
-            EventKind::AttemptStarted => self.text(&format!("  agent {agent}"), dim()),
+            EventKind::AttemptStarted => {
+                // #528: what runs (`claude · haiku`); the bare name from an older daemon.
+                let runs = Some(msg).filter(|m| !m.is_empty()).unwrap_or(agent);
+                self.text(&format!("  agent {runs}"), dim())
+            }
             EventKind::Agent => match &ev.runtime {
                 Some(r)
                     if matches!(r.body, EventBody::Text(_))
@@ -219,6 +223,12 @@ impl Transcript {
     /// A request: to Chef first, to the user, or handed from Chef to the user.
     fn requested(&mut self, ev: &Event, agent: &str, msg: &str) -> usize {
         let first = ev.approval.as_ref().is_none_or(|a| self.asked.insert(a.id));
+        // #528: what runs for the task, else the event's agent.
+        let agent = ev
+            .approval
+            .as_ref()
+            .and_then(|a| a.runs.as_deref())
+            .unwrap_or(agent);
         let to = match &ev.approval {
             Some(a) if a.chef => "asks Chef",
             Some(_) if !first => "asks you (Chef passed it on)",

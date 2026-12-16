@@ -60,6 +60,8 @@ pub(super) struct Args {
     /// `start_task`: the command that proves the work (#400); a run checks its step
     /// with it, a pipeline hands it to its planner and runs it at the end.
     pub(super) verify: Option<String>,
+    /// `start_task`: what the work needs its agent to take in beyond text (D-096).
+    pub(super) needs: Option<Vec<String>>,
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
@@ -131,6 +133,38 @@ impl Hands {
             .ok_or("no model list here: leave model out")?;
         let agent = user_agent.or(a.agent.as_deref().filter(|n| !n.is_empty()));
         catalog.choose(model, agent).await.map(Some)
+    }
+
+    /// `start_task`: the user's choices, Chef's model and what the work needs, checked
+    /// before the task exists (D-097, D-096).
+    async fn start(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
+        let chosen = self
+            .chat
+            .as_ref()
+            .zip(a.conversation)
+            .map_or_default(|(c, id)| c.choices(id));
+        let sandbox = self.sandbox_mode().await;
+        let model = self.chef_model(a, chosen.agent.as_deref()).await?;
+        // D-097: Chef chooses every task's model (or agent), not the router.
+        let picked = model.is_some()
+            || chosen.agent.is_some()
+            || a.agent.as_deref().is_some_and(|n| !n.is_empty());
+        if self.catalog.is_some() && !picked {
+            return Err(
+                "start_task: choose the model for this work (see list_models), or an agent"
+                    .to_owned(),
+            );
+        }
+        let needs = needs_of(a)?;
+        if let Some(catalog) = &self.catalog {
+            let agent = chosen
+                .agent
+                .as_deref()
+                .or(a.agent.as_deref().filter(|n| !n.is_empty()));
+            catalog.check_needs(&needs, agent, model.as_ref())?;
+        }
+        let pick = Pick { model, needs };
+        start_task(s, me, a, sandbox, &self.agents, &chosen, pick).await
     }
 
     /// Whether new tasks run in the sandbox now (`[sandbox] default`); normal mode when
@@ -256,27 +290,9 @@ impl Hands {
             "find_project" => self.find_project(&a).await,
             "set_project" => self.set_project(&a).await,
             "set_away" => self.set_away(&s, &a).await,
+            "make_repository" => self.make_repository(&s, &a).await,
             "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
-            "start_task" => {
-                let chosen = self
-                    .chat
-                    .as_ref()
-                    .zip(a.conversation)
-                    .map_or_default(|(c, id)| c.choices(id));
-                let sandbox = self.sandbox_mode().await;
-                let model = self.chef_model(&a, chosen.agent.as_deref()).await?;
-                // D-097: Chef chooses every task's model (or agent), not the router.
-                let picked = model.is_some()
-                    || chosen.agent.is_some()
-                    || a.agent.as_deref().is_some_and(|n| !n.is_empty());
-                if self.catalog.is_some() && !picked {
-                    return Err(
-                        "start_task: choose the model for this work (see list_models), or an agent"
-                            .to_owned(),
-                    );
-                }
-                start_task(&s, &me, &a, sandbox, &self.agents, &chosen, model).await
-            }
+            "start_task" => self.start(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
             "list_models" => {
                 let catalog = self.catalog.as_ref().ok_or("no model list here")?;
@@ -421,27 +437,10 @@ impl Hands {
         let id = a
             .consent
             .ok_or("set_away needs consent: the id of the user's message that asked for it")?;
-        let m = s.message(id).await.map_err(|e| e.to_string())?;
-        if m.role != openchef_store::Role::User {
-            return Err(format!("message {id} is not the user's"));
-        }
+        let m = newest_user_message(s, TOOL, id).await?;
         if crate::away::millis(m.at) <= away.changed_at() {
             return Err(format!(
                 "message {id} is older than the switch's last change; only a new message from the user can change it"
-            ));
-        }
-        let (_, recent) = s
-            .conversation(m.conversation, CONSENT_WINDOW)
-            .await
-            .map_err(|e| e.to_string())?;
-        let newest = recent
-            .iter()
-            .filter(|r| r.role == openchef_store::Role::User)
-            .map(|r| r.id)
-            .max();
-        if newest != Some(id) {
-            return Err(format!(
-                "{TOOL}: message {id} is not the user's newest message; act only on what they just said"
             ));
         }
         let state = away.set(crate::away::AwayState {
@@ -453,6 +452,38 @@ impl Hands {
             (true, true) => "away on, new tasks in the sandbox".to_owned(),
             (true, false) => "away on, new tasks without the sandbox".to_owned(),
         })
+    }
+
+    /// `make_repository` (D-103): the conversation's plain folder becomes a git
+    /// repository, so tasks there can run side by side. Only on the user's own newest
+    /// message in that conversation: it writes their folder.
+    pub(super) async fn make_repository(&self, s: &Service, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "make_repository";
+        text_of(TOOL, "reason", a.reason.as_deref())?;
+        let conversation = a
+            .conversation
+            .ok_or("make_repository needs a conversation")?;
+        let id = a
+            .consent
+            .ok_or("make_repository needs consent: the id of the user's message that agreed")?;
+        let m = newest_user_message(s, TOOL, id).await?;
+        if m.conversation != conversation {
+            return Err(format!(
+                "message {id} was not said in conversation {conversation}"
+            ));
+        }
+        let (c, _) = s
+            .conversation(conversation, 1)
+            .await
+            .map_err(|e| e.to_string())?;
+        let root = s
+            .make_repository(&c.folder)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{} is a git repository now, with its files in a first commit (dependencies, build output and .env files are left out). New tasks there work on their own branches and can run in parallel; their work needs merge_task",
+            root.display()
+        ))
     }
 
     /// `sandbox_task` (D-085): while the user is away, a task on the host moves into
@@ -605,6 +636,34 @@ impl Hands {
     }
 }
 
+/// Message `id`, when it is the user's and the newest they said in its conversation:
+/// what `tool` may act on without a task to present first.
+async fn newest_user_message(
+    s: &Service,
+    tool: &str,
+    id: i64,
+) -> Result<openchef_store::MessageRow, String> {
+    let m = s.message(id).await.map_err(|e| e.to_string())?;
+    if m.role != openchef_store::Role::User {
+        return Err(format!("message {id} is not the user's"));
+    }
+    let (_, recent) = s
+        .conversation(m.conversation, CONSENT_WINDOW)
+        .await
+        .map_err(|e| e.to_string())?;
+    let newest = recent
+        .iter()
+        .filter(|r| r.role == openchef_store::Role::User)
+        .map(|r| r.id)
+        .max();
+    if newest != Some(id) {
+        return Err(format!(
+            "{tool}: message {id} is not the user's newest message; act only on what they just said"
+        ));
+    }
+    Ok(m)
+}
+
 /// How a spent consent is recorded in the task's `chef_action`; [`spent_consent`] reads
 /// it back.
 pub(super) const CONSENT_MARK: &str = "the user said (message ";
@@ -692,9 +751,10 @@ pub(super) async fn start_task(
     sandbox: bool,
     agents: &[String],
     chosen: &crate::chat::Choices,
-    model: Option<(String, String)>,
+    pick: Pick,
 ) -> Result<String, String> {
     pub(super) const TOOL: &str = "start_task";
+    let Pick { model, needs } = pick;
     let pipeline = match a.kind.as_deref() {
         Some("run") => false,
         Some("pipeline") => true,
@@ -730,6 +790,7 @@ pub(super) async fn start_task(
         dir: conv.folder.clone(),
         agent,
         model: model_pin,
+        needs,
         importance: chosen
             .importance
             .or(parsed("importance", a.importance.as_deref())?),
@@ -763,6 +824,25 @@ pub(super) async fn start_task(
     Ok(out)
 }
 
+/// What Chef chose for a new task: the model (agent, `runtime:model`) and what the work
+/// needs its agent to take in (D-096).
+pub(super) struct Pick {
+    pub(super) model: Option<(String, String)>,
+    pub(super) needs: Vec<openchef_core::Capability>,
+}
+
+/// `start_task`'s `needs`, parsed.
+fn needs_of(a: &Args) -> Result<Vec<openchef_core::Capability>, String> {
+    let mut out = Vec::new();
+    for n in a.needs.iter().flatten() {
+        let c = n.parse().map_err(|e| format!("start_task: needs: {e}"))?;
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
 /// `v` parsed, if given.
 pub(super) fn parsed<T>(what: &str, v: Option<&str>) -> Result<Option<T>, String>
 where
@@ -789,7 +869,11 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
         .map(|at| {
             format!(
                 "{} {} {} on {}: {}",
-                at.id, at.role, at.status, at.agent, at.pool
+                at.id,
+                at.role,
+                at.status,
+                at.runs(),
+                at.pool
             )
         })
         .collect();

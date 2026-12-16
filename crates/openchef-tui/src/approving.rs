@@ -727,7 +727,7 @@ fn heading(a: &Approval, here: Option<i64>) -> String {
         (None, Some(c)) if Some(c) == here => "this conversation".to_owned(),
         (None, _) => a.about.clone().unwrap_or_else(|| a.on()),
     };
-    format!("{what} · {} · {on}{deciding}", a.agent)
+    format!("{what} · {} · {on}{deciding}", a.who())
 }
 
 /// A request Chef allowed and holds (D-068): what it allowed and why, and the seconds
@@ -806,7 +806,7 @@ pub fn request_lines(
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Choice::No => format!("No, and tell {} what to do differently (esc)", a.agent),
+            Choice::No => format!("No, and tell {} what to do differently (esc)", a.who()),
             Choice::Everything => "Yes, and never ask again (any project)".to_owned(),
             // Only a held request offers these, in `held_lines`.
             Choice::LetRun => "Let it run".to_owned(),

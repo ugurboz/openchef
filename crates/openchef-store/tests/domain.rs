@@ -80,6 +80,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         verify: None,
         agent_pin: None,
         model_pin: None,
+        needs: Vec::new(),
         unattended: false,
         workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,
@@ -187,6 +188,11 @@ async fn create_and_read_task() {
     let (mut task, steps) = new_run_task();
     task.agent_pin = Some("opus".to_owned());
     task.conversation = Some(7);
+    // D-096: what the work needs survives the store.
+    task.needs = vec![
+        openchef_core::Capability::Audio,
+        openchef_core::Capability::LongContext,
+    ];
     let (created, _) = db.create_task(task, steps).await.unwrap();
     assert_ne!(created.created_at, OffsetDateTime::UNIX_EPOCH);
     assert_eq!(created.created_at, created.updated_at);
@@ -1552,6 +1558,23 @@ async fn decide_approval_race() {
         }
     }
     assert_eq!(wins, 1, "{wins} decisions won");
+}
+
+/// #528: a task's request names what runs for it, from the agent's latest attempt on
+/// the task, when it is queued and when it is read; with no attempt it names nobody.
+#[tokio::test]
+async fn a_request_names_what_runs_for_its_task() {
+    let db = open_domain().await;
+    let (task, _) = start_attempt(&db.store).await;
+    let asked = queue(&db.store, &task.id, ApprovalKind::Command).await;
+    assert_eq!(asked.runs.as_deref(), Some("claude · claude-opus-5-5"));
+    assert_eq!(asked.who(), "claude · claude-opus-5-5");
+    let read = db.store.approval(asked.id).await.unwrap();
+    assert_eq!(read.runs, asked.runs);
+    let other = create_run(&db.store).await;
+    let none = queue(&db.store, &other.id, ApprovalKind::Command).await;
+    assert!(none.runs.is_none());
+    assert_eq!(none.who(), "opus");
 }
 
 /// #252: a finished task's turns and Chef's actions are pruned, a running task's are

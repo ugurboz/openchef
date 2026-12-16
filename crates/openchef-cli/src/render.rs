@@ -52,9 +52,13 @@ impl<'w> Renderer<'w> {
         match ev.kind {
             EventKind::TaskStatus => self.status(ev),
             EventKind::StepStarted => self.line(&format!("▸ Step {step}: {msg}")),
-            EventKind::AttemptStarted => {
-                self.line(&format!("  agent {}", ev.agent.as_deref().unwrap_or("")))
-            }
+            // #528: what runs (`claude · haiku`); the bare name from an older daemon.
+            EventKind::AttemptStarted => self.line(&format!(
+                "  agent {}",
+                Some(msg)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or(ev.agent.as_deref().unwrap_or(""))
+            )),
             EventKind::Agent => match &ev.runtime {
                 Some(r) => self.agent(&r.body),
                 None => Ok(()),
@@ -260,7 +264,7 @@ impl<'w> Renderer<'w> {
             // Every line of a multi-line command stays visible: a person approves
             // exactly what runs.
             let what = sanitize(&what(a)).trim_end().replace('\n', "\n      ");
-            self.line(&format!("  ? #{} {} {what}", a.id, a.agent))?;
+            self.line(&format!("  ? #{} {} {what}", a.id, a.who()))?;
             return if a.kind == ApprovalKind::Question {
                 self.line(&format!("    answer: openchef answer {} \"…\"", a.id))
             } else {

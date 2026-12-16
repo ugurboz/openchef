@@ -14,6 +14,8 @@ use crate::{Error, Policy, Rule, pathguard};
 
 /// The rule name of a command line that only reads and prints (D-056).
 pub(crate) const READ_ONLY: &str = "read-only command";
+/// The reason plan mode gives when it refuses anything but reading.
+pub const PLAN_READ_ONLY: &str = "plan mode is read-only";
 
 /// The evaluator's answer, from most to least permissive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -203,7 +205,7 @@ impl Evaluator {
             return v;
         }
         if mode == PermissionMode::Plan && !read {
-            return Verdict::new(Decision::Deny, "plan mode is read-only");
+            return Verdict::new(Decision::Deny, PLAN_READ_ONLY);
         }
         let refuse = |v: Verdict| Verdict {
             decision: Decision::Deny,

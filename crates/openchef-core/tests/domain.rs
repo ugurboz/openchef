@@ -268,6 +268,7 @@ fn valid_task() -> Task {
         verify: None,
         agent_pin: None,
         model_pin: None,
+        needs: Vec::new(),
         unattended: false,
         workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,

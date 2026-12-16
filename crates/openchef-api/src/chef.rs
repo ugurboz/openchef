@@ -268,7 +268,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "start_task",
-            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes.",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task.",
             json!({
                 "conversation": { "type": "integer" },
                 "prompt": { "type": "string" },
@@ -278,6 +278,13 @@ fn office_tools() -> Vec<serde_json::Value> {
                 "importance": { "type": "string" },
                 "mode": { "type": "string" },
                 "verify": { "type": "string" },
+                "needs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": openchef_core::Capability::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+                    },
+                },
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
@@ -293,6 +300,12 @@ fn office_tools() -> Vec<serde_json::Value> {
             "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
             json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
             &["conversation", "path", "reason"],
+        ),
+        tool(
+            "make_repository",
+            "Make the conversation's folder a git repository with a first commit of its files, so tasks there run in parallel, each on its own branch. Writes the user's folder: ask with say first. consent: the id of the user's newest message, which agreed or asked for it.",
+            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["conversation", "consent", "reason"],
         ),
         tool(
             "list_models",

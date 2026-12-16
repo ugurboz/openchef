@@ -441,6 +441,8 @@ impl Run<'_> {
             ev.step = Some(index);
             ev.attempt = Some(a.id);
             ev.agent = Some(agent.name.clone());
+            // The label names what runs, not the agent's configured model (#528).
+            ev.message = Some(agent.runs());
             self.publish(ev);
             match self.open_session(&a, agent, None, None, 1).await {
                 Ok(live) => (a, 1, live),
