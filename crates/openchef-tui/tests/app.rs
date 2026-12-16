@@ -2744,15 +2744,20 @@ fn altgr_characters_reach_a_question_answer() {
     assert_eq!(answer.text(), r"C:\data @prod");
 }
 
-/// R6.6 risk 2: a paste becomes one line in the input and starts nothing.
+/// R6.6 risk 2: a paste goes into the input with its lines and starts nothing.
 #[test]
-fn a_paste_is_one_line_and_never_submits() {
+fn a_paste_keeps_its_lines_and_never_submits() {
     let mut app = connected();
     assert_eq!(app.update(Msg::Paste("a\nb\r\nc\n".into())), Vec::new());
-    assert_eq!(app.input.text(), "a b c");
+    assert_eq!(app.input.text(), "a\nb\nc");
+    app.update(Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)));
+    assert_eq!(app.input.text(), "a\nb\nc\n", "alt+enter: a new line");
+    app.update(key(KeyCode::Backspace));
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains(" › a\n   b\n   c\n"), "{shown}");
     app.focus = Focus::List;
     assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
-    assert_eq!(app.input.text(), "a b c d", "from another focus too");
+    assert_eq!(app.input.text(), "a\nb\nc d", "from another focus too");
     assert_eq!(app.focus, Focus::Input);
 
     // The box waits while the input holds text.

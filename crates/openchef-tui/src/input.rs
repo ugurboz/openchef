@@ -43,7 +43,8 @@ impl Line {
 
     /// The text in rows at most `width` columns wide, and the cursor's row and column. A
     /// full row breaks after its last space, or inside a word as wide as the row; no
-    /// character is dropped, so the cursor is always on its own character.
+    /// character is dropped, so the cursor is always on its own character; a line break
+    /// is its row's last character.
     #[must_use]
     pub fn rows(&self, width: usize) -> (Vec<String>, (usize, usize)) {
         let columns = |s: &str| ratatui::text::Span::raw(s).width();
@@ -53,7 +54,9 @@ impl Line {
         for c in self.text.chars() {
             let Some(row) = rows.last_mut() else { break };
             row.push(c);
-            if columns(row) > room {
+            if c == '\n' {
+                rows.push(String::new());
+            } else if columns(row) > room {
                 let last = row.len() - c.len_utf8();
                 let cut = row[..last].rfind(' ').map_or(last, |at| at + 1);
                 let rest = row.split_off(cut);
@@ -454,6 +457,12 @@ mod tests {
         l.set("日本語日本語");
         let (rows, at) = l.rows(7);
         assert_eq!((rows.concat(), at), (l.text().to_owned(), (1, 6)));
+        l.set("ab\n\nc");
+        assert_eq!(l.rows(8).0, ["ab\n", "\n", "c"]);
+        l.step(-1);
+        assert_eq!(l.rows(8).1, (2, 0));
+        l.step(-2);
+        assert_eq!(l.rows(8).1, (0, 2), "before the break");
         assert_eq!(Line::default().rows(0), (vec![String::new()], (0, 0)));
     }
 
