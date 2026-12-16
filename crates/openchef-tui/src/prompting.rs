@@ -136,9 +136,15 @@ impl App {
         cmds
     }
 
-    /// The opened task, or a notice that one is needed.
+    /// The opened task, or the chosen agent's while the agents are in view; a notice
+    /// when there is neither.
     fn target(&mut self, verb: &str) -> Option<String> {
-        let id = self.opened.as_ref().map(|o| o.id.clone());
+        let chosen = || {
+            let agents = self.agents();
+            let a = agents.get(self.cell_index(agents.len()))?;
+            self.board.then(|| a.task.task.id.clone())
+        };
+        let id = self.opened.as_ref().map(|o| o.id.clone()).or_else(chosen);
         if id.is_none() {
             self.notice = Some(format!("open a task to {verb} it"));
         }

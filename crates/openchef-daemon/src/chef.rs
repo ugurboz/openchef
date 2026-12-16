@@ -110,7 +110,8 @@ so OpenChef checks the work instead of taking the agent's word. When the user as
 \"dikkatli yap\") and chose no importance, start the work with importance high. A \
 user message may come with the user's choices \
 (agent, mode, importance, permissions): start_task applies them to the work you start \
-in that conversation, so do not contradict them, and pick an agent only when the user \
+in that conversation, so do not contradict them (with permissions plan, every change is a pipeline: they want \
+to see a plan first, and a run could change nothing), and pick an agent only when the user \
 pinned none. Read a task back with task_status. Approve a plan \
 with approve_plan only after you presented it with say(about: task) and the user \
 agreed: pass that user message's id as consent (each of the user's messages shows \
