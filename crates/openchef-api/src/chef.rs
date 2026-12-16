@@ -268,7 +268,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "start_task",
-            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task.",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans.",
             json!({
                 "conversation": { "type": "integer" },
                 "prompt": { "type": "string" },
@@ -285,6 +285,7 @@ fn office_tools() -> Vec<serde_json::Value> {
                         "enum": openchef_core::Capability::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
                     },
                 },
+                "council": { "type": "boolean" },
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
@@ -312,6 +313,12 @@ fn office_tools() -> Vec<serde_json::Value> {
             "Each configured CLI's agents and current models (older versions are left out), for model on start_task or reassign.",
             json!({}),
             &[],
+        ),
+        tool(
+            "council_plans",
+            "Every member's plan of a council task: who wrote it, its score, the one chosen, and each member's ranking and critique. Read it when a council's plan waits for approval.",
+            json!({ "task": { "type": "string" } }),
+            &["task"],
         ),
         tool(
             "task_status",

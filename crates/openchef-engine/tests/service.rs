@@ -2280,6 +2280,96 @@ async fn council_revises_a_high_plan() {
     stop(&s).await;
 }
 
+/// D-101: a council task gets a plan from every CLI, each member ranks both plans
+/// with its own marked, and the best-ranked plan (here the second CLI's) is stored and
+/// waits for approval; every plan, score and ranking is kept for Chef.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_council_stores_the_best_ranked_plan_and_keeps_them_all() {
+    let e = env().await;
+    let s = e.service();
+    let ranking = r#"{"ranking": ["B", "A"], "critique": "B checks its work"}"#;
+    e.claude.push([
+        Turn::completed(plan_doc("normal", "first")),
+        Turn::completed(ranking.to_owned()),
+    ]);
+    e.codex.push([
+        Turn::completed(plan_doc("normal", "second")),
+        Turn::completed(ranking.to_owned()),
+    ]);
+    let mut req = e.run("plan it together");
+    req.council = true;
+    let t = s.pipeline(req, false).await.unwrap();
+    assert!(t.council);
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let asked = e.claude.turns();
+    assert!(
+        asked[1].contains("### Plan A (your own plan)") && asked[1].contains("### Plan B\n"),
+        "{asked:?}"
+    );
+    assert!(e.codex.turns()[1].contains("### Plan B (your own plan)"));
+    let steps = e.store.steps(&t.id).await.unwrap();
+    assert_eq!(
+        steps[0].title, "second",
+        "the best-ranked plan is the task's plan"
+    );
+    let plans = s.council(&t.id).await.unwrap();
+    let got: Vec<(&str, &str, u32, bool)> = plans
+        .iter()
+        .map(|p| (p.label.as_str(), p.agent.as_str(), p.score, p.chosen))
+        .collect();
+    assert_eq!(got, [("A", "opus", 0, false), ("B", "gpt", 2, true)]);
+    assert_eq!(plans[0].critique.as_deref(), Some("B checks its work"));
+    let done = events_of(&s, &t.id, EventKind::CouncilFinished).await;
+    assert_eq!(done.last().unwrap().status.as_deref(), Some("council"));
+    let ended: Vec<_> = e
+        .store
+        .attempts(&t.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| (a.role, a.status))
+        .collect();
+    assert!(
+        ended
+            .iter()
+            .all(|(_, st)| *st == openchef_core::AttemptStatus::Succeeded),
+        "{ended:?}"
+    );
+    stop(&s).await;
+}
+
+/// D-101: a member whose plan stays invalid after its repair turn is dropped; with one
+/// plan left there is no debate round and that plan waits for approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_council_member_without_a_valid_plan_is_dropped() {
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::completed(plan_doc("normal", "only"))]);
+    e.codex.push([
+        Turn::completed("no plan here".to_owned()),
+        Turn::completed("still none".to_owned()),
+    ]);
+    let mut req = e.run("plan it together");
+    req.council = true;
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    assert_eq!(e.claude.turns().len(), 1, "no ranking with one plan");
+    assert_eq!(e.store.steps(&t.id).await.unwrap()[0].title, "only");
+    let plans = s.council(&t.id).await.unwrap();
+    assert_eq!(plans.len(), 1);
+    assert!(plans[0].chosen && plans[0].ranking.is_none());
+    let codex = e
+        .store
+        .attempts(&t.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.agent == "gpt")
+        .unwrap();
+    assert_eq!(codex.status, openchef_core::AttemptStatus::Failed);
+    stop(&s).await;
+}
+
 /// A `critical` plan gets two critics on two other providers and at most three rounds;
 /// what they still report after the last round stays open for approval.
 #[tokio::test(flavor = "multi_thread")]

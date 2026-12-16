@@ -190,6 +190,7 @@ impl Run<'_> {
             schema: arbiter::schema(),
             parse: &parse,
             repair: arbiter::repair_prompt,
+            spends: true,
         };
         let answered = self
             .judge_turns(index, &att, arbiter, &prompt, &mut live, &judge)
