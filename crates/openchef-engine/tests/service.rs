@@ -1764,6 +1764,74 @@ async fn planner_out_of_quota_fails_over() {
     stop(&s).await;
 }
 
+/// A planner that goes silent: Chef moves planning to another agent at once, and
+/// without Chef the idle limit does; the task does not wait for the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_planner_is_replaced() {
+    use openchef_core::AttemptStatus::{Failed, Interrupted, Succeeded};
+    use openchef_engine::Order;
+    let hang = || Turn {
+        hang: true,
+        ..Turn::default()
+    };
+    for by_chef in [true, false] {
+        let e = env().await;
+        let s = e.service_deps(|d| {
+            if !by_chef {
+                d.engine.limits.idle_timeout = Duration::from_secs(2);
+            }
+        });
+        e.claude.push([hang()]);
+        e.codex
+            .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+        let t = s.pipeline(e.run("plan it"), false).await.unwrap();
+        if by_chef {
+            wait_for(async || e.claude.turns().len() == 1).await;
+            let first = s.get(&t.id).await.unwrap().attempts[0].id;
+            let refused = s.steer(&t.id, first, Order::Message("hurry".into())).await;
+            assert!(refused.is_err(), "a planner only moves");
+            let to = s.route_runtime(&t.id, first, "codex").await.unwrap();
+            let order = Order::Reassign {
+                agent: to,
+                reason: "it is silent".into(),
+                model: None,
+            };
+            s.steer(&t.id, first, order).await.unwrap();
+        }
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+        let d = s.get(&t.id).await.unwrap();
+        let planners: Vec<_> = d
+            .attempts
+            .iter()
+            .map(|a| (a.agent.as_str(), a.status))
+            .collect();
+        let left = if by_chef { Interrupted } else { Failed };
+        assert_eq!(planners, [("opus", left), ("gpt", Succeeded)]);
+        stop(&s).await;
+    }
+}
+
+/// A planner that crashes is replaced too; with nobody left the task says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crashed_planner_is_replaced() {
+    let e = env().await;
+    let s = e.service();
+    e.claude
+        .push([Turn::failing(FailureKind::Crashed, "it broke")]);
+    e.codex
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let t = s.pipeline(e.run("plan it"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+
+    for cli in [&e.claude, &e.codex] {
+        cli.push([Turn::failing(FailureKind::Crashed, "it broke")]);
+    }
+    let t = s.pipeline(e.run("plan again"), false).await.unwrap();
+    let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    assert!(t.reason.as_deref().unwrap().contains("it broke"), "{t:?}");
+    stop(&s).await;
+}
+
 /// `plan edit` stores a valid edit and refuses an invalid one; `reject` cancels; `--yes`
 /// runs a valid plan without stopping.
 #[tokio::test(flavor = "multi_thread")]

@@ -2,7 +2,9 @@
 //! mode, answers with a plan; OpenChef validates it, allows one repair turn, stores it
 //! and waits for the user's approval.
 
-use openchef_core::{Attempt, AttemptRole, AttemptStatus, Step, StepStatus, TaskStatus, TurnKind};
+use openchef_core::{
+    Attempt, AttemptRole, AttemptStatus, Step, StepStatus, Task, TaskStatus, TurnKind,
+};
 use openchef_runtime::FailureKind;
 use openchef_store::NewAttempt;
 use time::OffsetDateTime;
@@ -12,6 +14,8 @@ use crate::events::EventKind;
 use crate::plan::{self, Plan};
 use crate::router::Agent;
 use crate::session::Live;
+use crate::steer::Order;
+use crate::step::MAX_CHEF_RESTARTS;
 use crate::turn::TurnEnd;
 
 /// How a planning attempt ended.
@@ -25,6 +29,27 @@ enum Planned {
         pool: String,
         resets_at: Option<OffsetDateTime>,
     },
+    /// The planner went silent, crashed or kept repeating itself; another pool plans.
+    Stuck { pool: String, why: String },
+    /// Chef moved planning to this agent, with the model it chose.
+    Moved(String, Option<String>),
+}
+
+/// The routing request for `task`'s planner: the task's importance, no files.
+pub(crate) fn planning_step(task: &Task, now: OffsetDateTime) -> Step {
+    Step {
+        task_id: task.id.clone(),
+        index: 0,
+        title: "plan".into(),
+        prompt: task.prompt.clone(),
+        files: Vec::new(),
+        verify: None,
+        importance: task.importance,
+        status: StepStatus::Pending,
+        retries: 0,
+        verified_commit: None,
+        updated_at: now,
+    }
 }
 
 impl Run<'_> {
@@ -39,15 +64,28 @@ impl Run<'_> {
         }
         let mut exclude: Vec<String> = Vec::new();
         let mut earliest_reset: Option<OffsetDateTime> = None;
+        let mut stuck: Option<String> = None;
+        let mut chosen: Option<(String, Option<String>)> = None;
+        let mut moves = 0;
         loop {
-            let agent = match self
-                .e
-                .cfg
-                .router
-                .route(&self.task, &self.planning_step(), &exclude)
-            {
-                Ok(a) => a,
-                Err(no) => {
+            let named = chosen.take().and_then(|c| self.reassigned(c));
+            let routed = named.map_or_else(
+                || {
+                    self.e
+                        .cfg
+                        .router
+                        .route(&self.task, &self.planning_step(), &exclude)
+                },
+                Ok,
+            );
+            let agent = match (routed, &stuck) {
+                (Ok(a), _) => a,
+                // No quota to wait for: nobody else can plan this.
+                (Err(_), Some(why)) if earliest_reset.is_none() => {
+                    self.park(TaskStatus::NeedsAttention, why, None).await?;
+                    return Ok(false);
+                }
+                (Err(no), _) => {
                     self.no_agent(no, earliest_reset).await?;
                     return Ok(false);
                 }
@@ -67,6 +105,17 @@ impl Run<'_> {
                     );
                     exclude.push(pool);
                 }
+                Some(Planned::Stuck { pool, why }) => {
+                    self.notice(0, None, format!("{why}; trying another agent"));
+                    stuck = Some(why);
+                    exclude.push(pool);
+                }
+                // Bounded like a step's restarts (D-046).
+                Some(Planned::Moved(to, model)) if moves < MAX_CHEF_RESTARTS => {
+                    moves += 1;
+                    chosen = Some((to, model));
+                }
+                Some(Planned::Moved(..)) => exclude.push(agent.pool.clone()),
                 Some(Planned::Plan(_) | Planned::Parked) | None => return Ok(false),
             }
         }
@@ -105,35 +154,28 @@ impl Run<'_> {
         };
         let planned = match self.planning_turns(&a, agent, &mut live).await {
             // The council runs while the planner's session is open: it revises there.
-            Ok(Planned::Plan(p)) => self
-                .council(&a, agent, &mut live, p)
-                .await
-                .map(Planned::Plan),
+            Ok(Planned::Plan(p)) => {
+                // Its plan is made: a move now would be lost in the critics' rounds.
+                let _held = self.e.board.hold(a.id);
+                self.council(&a, agent, &mut live, p)
+                    .await
+                    .map(Planned::Plan)
+            }
             other => other,
         };
         self.close_quietly(live, 0, a.id).await;
         match planned? {
             Planned::Parked => Ok(None),
             Planned::Plan(p) => self.store_plan(&a, &p).await.map(|()| None),
-            failover @ Planned::Failover { .. } => Ok(Some(failover)),
+            elsewhere @ (Planned::Failover { .. } | Planned::Stuck { .. } | Planned::Moved(..)) => {
+                Ok(Some(elsewhere))
+            }
         }
     }
 
     /// The routing request for the planner: the task's importance, no files.
     pub(crate) fn planning_step(&self) -> Step {
-        Step {
-            task_id: self.task.id.clone(),
-            index: 0,
-            title: "plan".into(),
-            prompt: self.task.prompt.clone(),
-            files: Vec::new(),
-            verify: None,
-            importance: self.task.importance,
-            status: StepStatus::Pending,
-            retries: 0,
-            verified_commit: None,
-            updated_at: self.e.now(),
-        }
+        planning_step(&self.task, self.e.now())
     }
 
     /// Ends whatever a previous daemon left of planning (the planner's and the critics'
@@ -206,13 +248,33 @@ impl Run<'_> {
                         f.kind.as_str(),
                         f.message
                     );
+                    // A CLI that broke off says nothing about the task: another one plans.
+                    // One that answers no interrupt either ends here too.
+                    if matches!(
+                        f.kind,
+                        FailureKind::Crashed
+                            | FailureKind::Protocol
+                            | FailureKind::Interrupted
+                            | FailureKind::Timeout
+                    ) {
+                        return self.stuck(a, agent, why).await;
+                    }
                     self.planning_failed(a, live.take(), &why).await?;
                     return Ok(Planned::Parked);
                 }
+                TurnEnd::Steered(Order::Reassign {
+                    agent: to,
+                    reason,
+                    model,
+                }) => {
+                    let why = format!("planning moved to {to} by Chef: {reason}");
+                    self.planning_ended(a, AttemptStatus::Interrupted, &why)
+                        .await?;
+                    return Ok(Planned::Moved(to, model));
+                }
                 TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
                     let why = format!("planner {} stopped making progress", agent.name);
-                    self.planning_failed(a, live.take(), &why).await?;
-                    return Ok(Planned::Parked);
+                    return self.stuck(a, agent, why).await;
                 }
             };
             match plan::parse(result.structured.as_ref(), &result.final_text) {
@@ -254,17 +316,35 @@ impl Run<'_> {
         why: &str,
     ) -> Result<(), Error> {
         self.close_quietly(live, 0, a.id).await;
-        self.store()
-            .end_attempt(a.id, AttemptStatus::Failed, why)
-            .await?;
+        self.planning_ended(a, AttemptStatus::Failed, why).await?;
+        self.park(TaskStatus::NeedsAttention, why, None).await
+    }
+
+    /// Ends a planner's attempt that broke off; another pool plans.
+    async fn stuck(&self, a: &Attempt, agent: &Agent, why: String) -> Result<Planned, Error> {
+        self.planning_ended(a, AttemptStatus::Failed, &why).await?;
+        Ok(Planned::Stuck {
+            pool: agent.pool.clone(),
+            why,
+        })
+    }
+
+    /// Ends the planner's attempt, which gave no plan.
+    async fn planning_ended(
+        &self,
+        a: &Attempt,
+        status: AttemptStatus,
+        why: &str,
+    ) -> Result<(), Error> {
+        self.store().end_attempt(a.id, status, why).await?;
         let mut ev = self.event(EventKind::AttemptEnded);
         ev.step = Some(0);
         ev.attempt = Some(a.id);
         ev.agent = Some(a.agent.clone());
-        ev.status = Some(AttemptStatus::Failed.to_string());
+        ev.status = Some(status.to_string());
         ev.message = Some(why.to_owned());
         self.publish(ev);
-        self.park(TaskStatus::NeedsAttention, why, None).await
+        Ok(())
     }
 
     /// Stores a valid plan and hands the task to the user.

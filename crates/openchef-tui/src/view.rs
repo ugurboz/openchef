@@ -1313,6 +1313,36 @@ fn fit(line: Line<'static>, width: usize) -> Line<'static> {
     Line::from(spans).style(line.style)
 }
 
+/// Agents write `**words**` for bold: the plain text between such marks is bold and the
+/// marks go. Marks inside a word (`2**3**4` in a command) are text.
+fn emphasised(cells: &[(char, Style)]) -> Vec<(char, Style)> {
+    let plain = Style::default();
+    let at = |i: usize| cells.get(i).map(|(c, _)| *c);
+    let mark = |i: usize| at(i) == Some('*') && at(i + 1) == Some('*');
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let mut out = Vec::with_capacity(cells.len());
+    let mut i = 0;
+    while i < cells.len() {
+        let opens = mark(i) && !space(at(i + 2)) && (i == 0 || !word(at(i - 1)));
+        let close = opens
+            .then(|| {
+                (i + 3..cells.len()).find(|&j| mark(j) && !space(at(j - 1)) && !word(at(j + 2)))
+            })
+            .flatten()
+            .filter(|&j| cells[i..j + 2].iter().all(|(_, s)| *s == plain));
+        if let Some(j) = close {
+            let bold = plain.add_modifier(Modifier::BOLD);
+            out.extend(cells[i + 2..j].iter().map(|(c, _)| (*c, bold)));
+            i = j + 2;
+        } else {
+            out.push(cells[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Styled characters back into spans, one per run of a style.
 fn spans_of(cells: &[(char, Style)]) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -1337,6 +1367,7 @@ fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
         .iter()
         .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
         .collect();
+    let cells = emphasised(&cells);
     let lead = cells.iter().take_while(|(c, _)| *c == ' ').count();
     let indent = if (lead + 2) * 2 < width { lead + 2 } else { 0 };
     let mut rows = Vec::new();
@@ -1433,12 +1464,32 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
 mod tests {
     use std::path::{MAIN_SEPARATOR, Path};
 
+    use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span};
 
-    use super::{fit, short_dir_in, wrap_line, wrapped};
+    use super::{emphasised, fit, short_dir_in, spans_of, wrap_line, wrapped};
 
     fn text(l: &Line<'_>) -> String {
         l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn double_stars_are_bold_and_code_keeps_its_own() {
+        let cells: Vec<_> = "- **Fiş:** `a` ve **iki söz**, 2**3**4 ** x"
+            .chars()
+            .map(|c| (c, Style::default()))
+            .collect();
+        let spans = spans_of(&emphasised(&cells));
+        let bold: Vec<&str> = spans
+            .iter()
+            .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(bold, ["Fiş:", "iki söz"]);
+        assert_eq!(
+            text(&Line::from(spans)),
+            "- Fiş: `a` ve iki söz, 2**3**4 ** x"
+        );
     }
 
     /// #317: a one-row line that does not fit ends in `…`; one that fits is kept.

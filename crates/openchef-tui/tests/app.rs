@@ -1776,11 +1776,23 @@ fn report_view() {
     );
 
     let mut none = connected();
-    assert_eq!(typed(&mut none, "/report"), Vec::new());
-    assert_eq!(
-        none.notice.as_deref(),
-        Some("open a task to see its report")
-    );
+    let cmds = typed(&mut none, "/report");
+    assert_eq!(cmds.last(), Some(&Cmd::Report(A.into())), "{cmds:?}");
+    assert_eq!(none.opened.as_ref().unwrap().id, A, "the newest task opens");
+}
+
+/// What the plan box answered is over once the task is.
+#[test]
+fn an_approved_plans_line_leaves_with_its_task() {
+    let mut app = connected();
+    app.update(Msg::Acted(format!("plan of {A} approved; its steps run")));
+    let mut status = ev(A, EventKind::TaskStatus);
+    status.status = Some("running".into());
+    app.update(Msg::Event(Box::new(status.clone())));
+    assert!(app.notice.is_some(), "still true");
+    status.status = Some("done".into());
+    app.update(Msg::Event(Box::new(status)));
+    assert_eq!(app.notice, None);
 }
 
 /// R6.4: an edit in the stream shows its diff, cut to a few lines a side.

@@ -11,6 +11,10 @@ use time::OffsetDateTime;
 
 /// The longest step prompt accepted, in characters.
 const MAX_PROMPT: usize = 8000;
+/// What the user reads in the plan box is in their language.
+const TITLE_LANGUAGE: &str =
+    "Short and imperative, in the language of the goal's first line, for the user to read.";
+
 /// The longest title accepted, in characters.
 const MAX_TITLE: usize = 120;
 
@@ -67,7 +71,7 @@ pub fn schema() -> Value {
         "additionalProperties": false,
         "required": ["title", "steps"],
         "properties": {
-            "title": { "type": "string", "maxLength": MAX_TITLE },
+            "title": { "type": "string", "maxLength": MAX_TITLE, "description": TITLE_LANGUAGE },
             "steps": {
                 "type": "array",
                 "minItems": 1,
@@ -77,7 +81,7 @@ pub fn schema() -> Value {
                     "additionalProperties": false,
                     "required": ["title", "prompt", "files", "verify", "size", "importance", "reason"],
                     "properties": {
-                        "title": { "type": "string", "maxLength": MAX_TITLE },
+                        "title": { "type": "string", "maxLength": MAX_TITLE, "description": TITLE_LANGUAGE },
                         "prompt": { "type": "string", "maxLength": MAX_PROMPT },
                         "files": { "type": "array", "items": { "type": "string" } },
                         "verify": { "type": ["string", "null"] },
