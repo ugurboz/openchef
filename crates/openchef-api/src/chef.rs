@@ -208,7 +208,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "retry",
-            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; agent, or model (from list_models), moves the task there. At most twice per task.",
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. At most twice per task.",
             json!({ "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "text", "reason"],
         ),
