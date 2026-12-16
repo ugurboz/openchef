@@ -10,7 +10,7 @@
 //!
 //! The same command name is also Cursor CLI (builds named by date, `cursor-agent acp`,
 //! D-107): another program with another protocol. It never asks before it edits, so it
-//! runs only inside OpenChef's sandbox. What is its own is in [`cli`].
+//! runs only inside OpenChef's sandbox. What is its own is in `cli`.
 
 pub(crate) mod cli;
 
