@@ -2742,5 +2742,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   - When a task stopped or ended and Chef's turn ends without a `say`, the turn's text is
     said in the task's conversation.
   - Chef's texts to agents may be 4000 characters; a reason stays at 500.
+  - (later the same day) Planning goes on too: a planner that goes silent, crashes or
+    loops hands planning to another CLI as one out of quota does, and Chef's `reassign`
+    moves a silent planner at once. Found live: a planner stopped mid-answer, Chef saw
+    it after three minutes and its `reassign` was refused.
 - **Cost:** a user who names a model in words only (not with the pin) can see the work
   finish on another one when theirs runs out; the failover is shown and reported.

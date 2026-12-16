@@ -202,7 +202,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "reassign",
-            "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
+            "As restart, but the next attempt goes to the named agent (a silent planner can be moved too), or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
             json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "reason"],
         ),
