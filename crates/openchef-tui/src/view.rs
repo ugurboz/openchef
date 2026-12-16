@@ -372,13 +372,12 @@ fn agent_strip(app: &App, agents: &[Agent<'_>], shown: usize, f: &mut Frame<'_>,
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
     let more = agents.len() - shown;
-    let how = if focused { "enter" } else { "tab, enter" };
     let hidden = if more > 0 {
         format!(" · {more} more")
     } else {
         String::new()
     };
-    let title = format!(" working now{hidden} · {how}: watch live ");
+    let title = format!(" working now{hidden} ");
     let rule = format!(
         "──{title}{}",
         "─".repeat(width.saturating_sub(title.chars().count() + 2))

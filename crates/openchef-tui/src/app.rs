@@ -1063,6 +1063,16 @@ impl App {
         self.focus = Focus::Task;
     }
 
+    /// `↓` on an empty input, or `/view`: the running agents' live board.
+    pub(crate) fn open_view(&mut self) {
+        if self.agents().is_empty() {
+            self.notice = Some("no agent works now; tab opens a finished task".to_owned());
+        } else {
+            self.focus = Focus::Agents;
+            self.board = true;
+        }
+    }
+
     /// `tab` on an empty input: into the board, where the arrows move.
     pub(crate) fn enter_board(&mut self) {
         self.focus = if !self.agents().is_empty() {

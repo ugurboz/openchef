@@ -1894,9 +1894,8 @@ fn agents_keys_move_zoom_and_switch_layouts() {
     assert!(!app.zoom && app.board);
     assert_eq!(app.focus, Focus::Agents, "esc left full screen first");
     app.update(key(KeyCode::Esc));
-    assert!(!app.board, "then the board, back to the conversation");
-    app.update(key(KeyCode::Esc));
-    assert_eq!(app.focus, Focus::Input, "then goes back to the input");
+    assert!(!app.board, "then the board");
+    assert_eq!(app.focus, Focus::Input, "straight back to the conversation");
     app.update(key(KeyCode::Tab));
     app.update(key(KeyCode::Char('x')));
     assert_eq!(
@@ -1926,7 +1925,8 @@ fn agents_keys_move_zoom_and_switch_layouts() {
     assert!(!app.side, "ctrl+b hides the right column");
 }
 
-/// What each agent does now is on the main screen, and `/watch` opens the live board.
+/// What each agent does now is on the main screen, and `↓` or `/view` opens the live
+/// board, and one `esc` leaves it.
 #[test]
 fn the_running_agents_can_be_watched() {
     let mut app = with_agents();
@@ -1945,9 +1945,14 @@ fn the_running_agents_can_be_watched() {
     app.update(Msg::Event(Box::new(call)));
     app.update(key(KeyCode::Esc));
     let shown = screen(&app, 140, 30);
-    assert!(shown.contains("tab, enter: watch live"), "{shown}");
+    assert!(shown.contains("↓ view"), "{shown}");
     assert!(shown.contains("Edit  src/limit.rs"), "{shown}");
-    typed(&mut app, "/watch");
+    app.update(key(KeyCode::Down));
+    assert!(app.board && app.focus == Focus::Agents);
+    assert!(!screen(&app, 140, 30).contains("↓ view"), "it is open");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.board && app.focus == Focus::Input);
+    typed(&mut app, "/view");
     assert!(app.board && app.focus == Focus::Agents);
 
     app.update(Msg::Tasks(vec![task(
@@ -1960,7 +1965,7 @@ fn the_running_agents_can_be_watched() {
     assert!(!app.board);
 
     let mut idle = App::default();
-    typed(&mut idle, "/watch");
+    typed(&mut idle, "/view");
     assert!(idle.notice.unwrap().contains("no agent works now"));
 }
 
