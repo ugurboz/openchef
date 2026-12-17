@@ -1938,6 +1938,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the files stay in the task's worktree, uncommitted, and never
   reach a merge. The list is fixed in `openchef-gitws`; a project needing more adds a
   `.gitignore`.
+- **Later (2026-12-17):** the reviewer's diff leaves the same files out. Found live: the
+  reviewer reported `__pycache__`, the implementer deleted it, the next verify run made
+  it again, and the finding stayed open until the rounds ran out.
 
 ## D-075 — Variables that cannot pick the code to run keep a command static
 *2026-12-07 · #345 · amends D-021*
@@ -2742,5 +2745,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   - When a task stopped or ended and Chef's turn ends without a `say`, the turn's text is
     said in the task's conversation.
   - Chef's texts to agents may be 4000 characters; a reason stays at 500.
+  - (later the same day) Planning goes on too: a planner that goes silent, crashes or
+    loops hands planning to another CLI as one out of quota does, and Chef's `reassign`
+    moves a silent planner at once. Found live: a planner stopped mid-answer, Chef saw
+    it after three minutes and its `reassign` was refused.
 - **Cost:** a user who names a model in words only (not with the pin) can see the work
   finish on another one when theirs runs out; the failover is shown and reported.
+
+## D-109 — Any working task keeps the machine awake
+*2026-12-17 · found in a live run · amends D-050*
+
+- **Context:** only unattended tasks held the machine awake. A user who starts a task and
+  leaves the desk without a word came back to an idle-slept Mac: the planner and Chef's
+  turn were frozen in the middle for half an hour.
+- **Decision:** a task in planning, running or reviewing holds the machine, whoever
+  watches. `waiting_quota` still holds it only for an unattended task: a present user's
+  laptop should not stay awake for a weekly reset.
+- **Cost:** on battery a long task uses more power. Closing the lid still sleeps it.

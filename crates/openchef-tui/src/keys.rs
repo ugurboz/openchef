@@ -266,15 +266,23 @@ fn pasted(keys: &[KeyEvent], tail: bool) -> Option<String> {
     paste.then_some(text)
 }
 
-/// Pasted text as one line for the input: line breaks and tabs become spaces (the
-/// input has one line), trailing line breaks and other control characters go.
+/// Pasted text as one line, for an answer box: [`lines`] with spaces for its line
+/// breaks.
 #[must_use]
 pub fn one_line(text: &str) -> String {
+    lines(text).replace('\n', " ")
+}
+
+/// Pasted text for the message to Chef: it keeps its line breaks; tabs become spaces,
+/// trailing line breaks and other control characters go.
+#[must_use]
+pub fn lines(text: &str) -> String {
     text.trim_end_matches(['\r', '\n'])
         .replace("\r\n", "\n")
         .chars()
         .filter_map(|c| match c {
-            '\n' | '\r' | '\t' => Some(' '),
+            '\n' | '\r' => Some('\n'),
+            '\t' => Some(' '),
             c if c.is_control() => None,
             c => Some(c),
         })

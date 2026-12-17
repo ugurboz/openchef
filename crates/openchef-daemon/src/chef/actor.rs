@@ -202,6 +202,11 @@ impl Actor {
                     Some(Command::Acted(key, done, reply)) => {
                         // Only a turn's calls can be repeated by its retry.
                         if self.busy {
+                            // A task that ended while this turn ran is told now; the
+                            // next turn's note would only say so again.
+                            if key.starts_with("say ") {
+                                self.untold.retain(|t| !key.contains(t.as_str()));
+                            }
                             self.acted.insert(key, done);
                         }
                         // The caller may have gone; the call is recorded either way.

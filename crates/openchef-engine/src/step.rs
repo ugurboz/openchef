@@ -25,7 +25,7 @@ use crate::turn::TurnEnd;
 use crate::verify::{self, Outcome};
 
 /// Restarts Chef may order on one step; later ones become messages (D-046).
-const MAX_CHEF_RESTARTS: u32 = 3;
+pub(crate) const MAX_CHEF_RESTARTS: u32 = 3;
 
 /// What the step loop does after an attempt.
 pub(crate) enum AttemptEnd {
@@ -697,10 +697,8 @@ impl Run<'_> {
         }
     }
 
-    /// Chef restarts the step (D-046): the attempt ends, its unverified work is
-    /// discarded, and the step routes again — to `to` when Chef named an agent.
     /// Chef's reassign: its agent, with the model it chose where allowed (D-092).
-    fn reassigned(&self, (name, model): (String, Option<String>)) -> Option<Agent> {
+    pub(crate) fn reassigned(&self, (name, model): (String, Option<String>)) -> Option<Agent> {
         let a = self.e.cfg.router.agent_named(&name)?;
         Some(match model {
             Some(m) => Agent {
@@ -711,6 +709,8 @@ impl Run<'_> {
         })
     }
 
+    /// Chef restarts the step (D-046): the attempt ends, its unverified work is
+    /// discarded, and the step routes again — to `to` when Chef named an agent.
     async fn steered(
         &mut self,
         i: usize,

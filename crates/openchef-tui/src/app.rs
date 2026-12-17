@@ -22,7 +22,7 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
-    /// Text was pasted (R6.6): it goes into the input as one line and never submits.
+    /// Text was pasted (R6.6): it goes into the input and never submits.
     Paste(String),
     /// The console asks the session to end (`ctrl+break`, its window closing): leave
     /// as `/quit` does, so the terminal is restored (R6.6).
@@ -367,6 +367,22 @@ pub struct Opened {
     pub report: Option<Box<Report>>,
     /// Chef's decisions on the task instead of the events (`/decisions`, R7.C4).
     pub decisions: bool,
+}
+
+impl Opened {
+    /// The debate and Chef's decisions read from the top, the events from the newest.
+    fn show_top(&mut self) {
+        let lines = |d: &TaskDetail| {
+            if self.debate {
+                crate::debate::lines(d).len()
+            } else if self.decisions {
+                d.chef.len().max(1)
+            } else {
+                0
+            }
+        };
+        self.back = self.detail.as_ref().map_or(0, lines);
+    }
 }
 
 /// The whole TUI state.
@@ -863,7 +879,10 @@ impl App {
     fn got_detail(&mut self, d: TaskDetail) -> Vec<Cmd> {
         self.set_detail(&d);
         if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
-            o.detail = Some(d);
+            let first = o.detail.replace(d).is_none();
+            if first && (o.debate || o.decisions) {
+                o.show_top();
+            }
         }
         self.prompt_waiting()
     }
@@ -953,6 +972,11 @@ impl App {
         if let Some(attempt) = ev.attempt {
             let _added = self.streams.entry(attempt).or_default().push(ev);
         }
+        // "its steps run" is over once they do not.
+        if ev.kind == EventKind::TaskStatus && ev.status.as_deref() != Some("running") {
+            let plan = format!("plan of {} ", ev.task);
+            drop(self.notice.take_if(|n| n.starts_with(&plan)));
+        }
         let follows = self.followed(ev.task.as_str());
         let Some(o) = self.opened.as_mut().filter(|o| o.id == ev.task.as_str()) else {
             // A new attempt or a status change of a followed task: read its detail again.
@@ -1000,55 +1024,57 @@ impl App {
     }
 
     /// `ctrl+o`: the opened task's debate view instead of its events, and back.
-    pub(crate) fn toggle_debate(&mut self) {
-        let Some(o) = self.opened.as_mut() else {
-            self.notice = Some("open a task to see its debate".to_owned());
-            return;
-        };
-        o.debate = !o.debate;
-        o.report = None;
-        o.decisions = false;
-        // The debate reads from the top, the events from the newest.
-        o.back = if o.debate {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::debate::lines(d).len())
-        } else {
-            0
-        };
+    pub(crate) fn toggle_debate(&mut self) -> Vec<Cmd> {
+        let cmds = self.open_newest();
+        if let Some(o) = self.opened.as_mut() {
+            o.debate = !o.debate;
+            o.report = None;
+            o.decisions = false;
+            o.show_top();
+        }
+        cmds
     }
 
     /// `/decisions`: Chef's decisions on the opened task instead of its events, and
     /// back.
-    pub(crate) fn toggle_decisions(&mut self) {
-        let Some(o) = self.opened.as_mut() else {
-            self.notice = Some("open a task to see Chef's decisions".to_owned());
-            return;
-        };
-        o.decisions = !o.decisions;
-        o.debate = false;
-        o.report = None;
-        // The log reads from the top, the events from the newest.
-        o.back = if o.decisions {
-            o.detail.as_ref().map_or(0, |d| d.chef.len().max(1))
-        } else {
-            0
-        };
-        self.focus = Focus::Task;
+    pub(crate) fn toggle_decisions(&mut self) -> Vec<Cmd> {
+        let cmds = self.open_newest();
+        if let Some(o) = self.opened.as_mut() {
+            o.decisions = !o.decisions;
+            o.debate = false;
+            o.report = None;
+            o.show_top();
+            self.focus = Focus::Task;
+        }
+        cmds
     }
 
     /// `/report`: ask for the opened task's report, or go back to its events when it
     /// is shown.
     pub(crate) fn toggle_report(&mut self) -> Vec<Cmd> {
+        let mut cmds = self.open_newest();
         let Some(o) = self.opened.as_mut() else {
-            self.notice = Some("open a task to see its report".to_owned());
-            return Vec::new();
+            return cmds;
         };
         if o.report.take().is_some() {
             o.back = 0;
             return Vec::new();
         }
-        vec![Cmd::Report(o.id.clone())]
+        cmds.push(Cmd::Report(o.id.clone()));
+        cmds
+    }
+
+    /// For the task views: with no task open, opens the selected one, the newest at
+    /// first; a notice when there is none.
+    fn open_newest(&mut self) -> Vec<Cmd> {
+        if self.opened.is_some() {
+            return Vec::new();
+        }
+        let cmds = self.open();
+        if self.opened.is_none() {
+            self.notice = Some("no task here yet".to_owned());
+        }
+        cmds
     }
 
     /// A report arrived: shown in the task pane from its top, if its task is still open.

@@ -170,7 +170,7 @@ pub fn about(app: &App, row: Row, value: &str) -> String {
         (Row::Agent, name) => return format!("new tasks go to {name}"),
         (Row::Permissions, "manual") => "agents ask before edits and commands",
         (Row::Permissions, "acceptEdits") => "edits in the task's worktree pass; commands ask",
-        (Row::Permissions, "plan") => "agents read and plan only; nothing changes",
+        (Row::Permissions, "plan") => "you see the plan first; nothing changes until you approve",
         (Row::Permissions, "auto") => "routine requests pass on their own; risky ones ask",
         (Row::Permissions, _) => "as set; shift+tab cycles the usual modes",
         (Row::Mode, "team") => "independent steps side by side, merged one at a time",

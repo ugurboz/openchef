@@ -370,9 +370,9 @@ impl Hands {
                 .filter(|n| !n.trim().is_empty())
                 .map(|agent| (agent, None)),
         };
-        let on = pick
-            .as_ref()
-            .map_or_else(String::new, |(agent, _)| format!(" on {agent}"));
+        let on = pick.as_ref().map_or_else(String::new, |(agent, model)| {
+            format!(" on {}", model.as_deref().unwrap_or(agent))
+        });
         s.rescue(&id, openchef_engine::service::Rescue { advice, pick })
             .await
             .map_err(|e| e.to_string())?;

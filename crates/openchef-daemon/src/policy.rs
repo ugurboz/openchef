@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use openchef_config::Paths;
-use openchef_core::{AttemptRole, Backend, Mode, PermissionMode, Task, Workspace};
+use openchef_core::{AttemptRole, Backend, Kind, Mode, PermissionMode, Task, Workspace};
 use openchef_permissions::{Classes, Classifier, Decision, Evaluator, Request, Risk, Scope};
 use openchef_runtime::INVARIANT_DENY_RULES;
 
@@ -103,10 +103,14 @@ impl Policies {
             return Err(BYPASS_OUTSIDE_WORKTREE.into());
         }
         // The task's mode, chosen when it was created, wins over defaultMode.
-        let mode = if role == AttemptRole::Implement {
-            t.permissions
-        } else {
-            PermissionMode::Plan
+        let mode = match (role, t.kind, t.permissions) {
+            // `plan` asks to see the plan first. A pipeline's implementer starts once the
+            // plan is approved and edits then, as Claude Code leaves plan mode.
+            (AttemptRole::Implement, Kind::Pipeline, PermissionMode::Plan) => {
+                PermissionMode::AcceptEdits
+            }
+            (AttemptRole::Implement, _, mode) => mode,
+            _ => PermissionMode::Plan,
         };
         policy.mode = mode;
         let deny_rules = INVARIANT_DENY_RULES
@@ -414,6 +418,22 @@ ask = [\"Bash(npm publish:*)\"]
                 "{role} may not edit"
             );
         }
+    }
+
+    /// `plan` mode shows the plan first; the approved steps are then written. A run in
+    /// `plan` mode has no plan to approve: it only looks.
+    #[test]
+    fn an_approved_plan_may_edit() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let mut t = test_task(&ws, PermissionMode::Plan);
+        let mode = |t: &Task, role| pols.session(t, role).map(|p| p.mode);
+        let implement = openchef_core::AttemptRole::Implement;
+        assert_eq!(mode(&t, implement), Ok(PermissionMode::Plan));
+        t.kind = Kind::Pipeline;
+        assert_eq!(mode(&t, implement), Ok(PermissionMode::AcceptEdits));
+        let planner = openchef_core::AttemptRole::Plan;
+        assert_eq!(mode(&t, planner), Ok(PermissionMode::Plan));
     }
 
     /// D-049: a folder task's agent may change files outside its folder; a git task's

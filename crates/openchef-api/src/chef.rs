@@ -202,13 +202,13 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "reassign",
-            "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
+            "As restart, but the next attempt goes to the named agent (a silent planner can be moved too), or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
             json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "reason"],
         ),
         tool(
             "retry",
-            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; agent, or model (from list_models), moves the task there. At most twice per task.",
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. At most twice per task.",
             json!({ "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "text", "reason"],
         ),
@@ -323,7 +323,10 @@ fn office_tools() -> Vec<serde_json::Value> {
             "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans.",
             json!({
                 "conversation": { "type": "integer" },
-                "prompt": { "type": "string" },
+                "prompt": {
+                    "type": "string",
+                    "description": "The first line is the task's title, for the user's task list and the commit: what the work does, in the user's language, at most 60 characters. Everything the agent needs follows from the second line on.",
+                },
                 "kind": { "type": "string", "enum": ["run", "pipeline"] },
                 "agent": { "type": "string" },
                 "model": { "type": "string" },

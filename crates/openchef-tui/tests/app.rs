@@ -1365,6 +1365,13 @@ fn a_message_while_away_asks_to_turn_it_off() {
         [Cmd::SetAway(off)],
         "Yes turns it off"
     );
+
+    app.update(Msg::Away(off));
+    app.update(Msg::Away(on));
+    typed(&mut app, "I am back");
+    assert!(app.modal.is_some());
+    app.update(Msg::Away(off));
+    assert!(app.modal.is_none(), "Chef turned it off: nothing to ask");
 }
 
 /// A finished task the user started stays in view with its events, instead of an
@@ -1776,11 +1783,23 @@ fn report_view() {
     );
 
     let mut none = connected();
-    assert_eq!(typed(&mut none, "/report"), Vec::new());
-    assert_eq!(
-        none.notice.as_deref(),
-        Some("open a task to see its report")
-    );
+    let cmds = typed(&mut none, "/report");
+    assert_eq!(cmds.last(), Some(&Cmd::Report(A.into())), "{cmds:?}");
+    assert_eq!(none.opened.as_ref().unwrap().id, A, "the newest task opens");
+}
+
+/// What the plan box answered is over once the task is.
+#[test]
+fn an_approved_plans_line_leaves_with_its_task() {
+    let mut app = connected();
+    app.update(Msg::Acted(format!("plan of {A} approved; its steps run")));
+    let mut status = ev(A, EventKind::TaskStatus);
+    status.status = Some("running".into());
+    app.update(Msg::Event(Box::new(status.clone())));
+    assert!(app.notice.is_some(), "still true");
+    status.status = Some("done".into());
+    app.update(Msg::Event(Box::new(status)));
+    assert_eq!(app.notice, None);
 }
 
 /// R6.4: an edit in the stream shows its diff, cut to a few lines a side.
@@ -1954,6 +1973,8 @@ fn the_running_agents_can_be_watched() {
     assert!(!app.board && app.focus == Focus::Input);
     typed(&mut app, "/view");
     assert!(app.board && app.focus == Focus::Agents);
+    let cancel = typed(&mut app, "/cancel");
+    assert_eq!(cancel, [Cmd::Cancel(A.into())], "the chosen agent's task");
 
     app.update(Msg::Tasks(vec![task(
         A,
@@ -2514,11 +2535,8 @@ fn ctrl_keys_have_slash_commands() {
     );
     app.update(key(KeyCode::Esc));
     typed(&mut app, "/debate");
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("open a task to see its debate"),
-        "/debate is ctrl+o"
-    );
+    let o = app.opened.as_ref().unwrap();
+    assert!(o.debate && o.id == A, "/debate is ctrl+o; it opens a task");
 }
 
 /// #502: a pin no agent can take shows a `⊘` that fits its column and says why; a cell
@@ -2725,15 +2743,20 @@ fn altgr_characters_reach_a_question_answer() {
     assert_eq!(answer.text(), r"C:\data @prod");
 }
 
-/// R6.6 risk 2: a paste becomes one line in the input and starts nothing.
+/// R6.6 risk 2: a paste goes into the input with its lines and starts nothing.
 #[test]
-fn a_paste_is_one_line_and_never_submits() {
+fn a_paste_keeps_its_lines_and_never_submits() {
     let mut app = connected();
     assert_eq!(app.update(Msg::Paste("a\nb\r\nc\n".into())), Vec::new());
-    assert_eq!(app.input.text(), "a b c");
+    assert_eq!(app.input.text(), "a\nb\nc");
+    app.update(Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)));
+    assert_eq!(app.input.text(), "a\nb\nc\n", "alt+enter: a new line");
+    app.update(key(KeyCode::Backspace));
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains(" › a\n   b\n   c\n"), "{shown}");
     app.focus = Focus::List;
     assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
-    assert_eq!(app.input.text(), "a b c d", "from another focus too");
+    assert_eq!(app.input.text(), "a\nb\nc d", "from another focus too");
     assert_eq!(app.focus, Focus::Input);
 
     // The box waits while the input holds text.
@@ -3303,13 +3326,11 @@ fn the_settings_box_fits_80_columns() {
 #[test]
 fn the_chef_tab_lists_chefs_decisions() {
     let mut app = connected();
+    app.update(Msg::Tasks(Vec::new()));
     typed(&mut app, "/decisions");
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("open a task to see Chef's decisions")
-    );
-    app.focus = Focus::List;
-    app.update(key(KeyCode::Enter)); // open the selected task
+    assert_eq!(app.notice.as_deref(), Some("no task here yet"));
+    let mut app = connected();
+    typed(&mut app, "/decisions"); // opens the selected task
     let mut d = detail(A);
     d.chef = serde_json::from_value(json!([
         {"at": "2026-11-30T10:02:11Z", "agent": "opus", "tool": "approve",
@@ -3319,9 +3340,9 @@ fn the_chef_tab_lists_chefs_decisions() {
     ]))
     .unwrap();
     app.update(Msg::Detail(Box::new(d)));
-    typed(&mut app, "/decisions");
     let o = app.opened.as_ref().unwrap();
     assert!(o.decisions && !o.debate && o.report.is_none());
+    assert_eq!(o.back, 2, "from the top once the detail is here");
     assert_eq!(app.focus, Focus::Task);
     insta::assert_snapshot!("chef_tab", screen(&app, 120, 16));
     app.update(ctrl('o'));

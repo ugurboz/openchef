@@ -86,7 +86,8 @@ pub fn parse(runtime: Runtime, text: &str) -> Vec<String> {
     }
 }
 
-/// `codex debug models`: a JSON list; only the models Codex lists to users.
+/// `codex debug models`: a JSON list, plain or under `models`; only the models Codex
+/// lists to users.
 fn codex(text: &str) -> Vec<String> {
     #[derive(serde::Deserialize)]
     struct Entry {
@@ -94,8 +95,18 @@ fn codex(text: &str) -> Vec<String> {
         #[serde(default)]
         visibility: String,
     }
-    serde_json::from_str::<Vec<Entry>>(text)
-        .unwrap_or_default()
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Listing {
+        Wrapped { models: Vec<Entry> },
+        Plain(Vec<Entry>),
+    }
+    let entries = match serde_json::from_str(text) {
+        Ok(Listing::Wrapped { models } | Listing::Plain(models)) => models,
+        // The caller says that nothing was listed.
+        Err(_) => Vec::new(),
+    };
+    entries
         .into_iter()
         .filter(|e| e.visibility == "list")
         .map(|e| e.slug)
@@ -207,6 +218,11 @@ mod tests {
         let codex = r#"[{"slug":"gpt-reserve","visibility":"hide"},{"slug":"gpt-6-luna","visibility":"list"},{"slug":"gpt-5.6-luna","visibility":"list"}]"#;
         assert_eq!(
             parse(Runtime::Codex, codex),
+            ids(&["gpt-6-luna", "gpt-5.6-luna"])
+        );
+        let wrapped = format!(r#"{{"models":{codex}}}"#);
+        assert_eq!(
+            parse(Runtime::Codex, &wrapped),
             ids(&["gpt-6-luna", "gpt-5.6-luna"])
         );
         let opencode = "github-copilot/auto\ngoogle/gemini-3.8-flash\nopencode/big-pickle\n";

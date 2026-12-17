@@ -753,11 +753,23 @@ impl Service {
             .iter()
             .find(|a| a.id == attempt)
             .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
-        if a.status != openchef_core::AttemptStatus::Running
-            || a.role != openchef_core::AttemptRole::Implement
-        {
+        // A planner only moves: it has no work to steer. A council's members plan beside
+        // each other, so a silent one is dropped, not moved.
+        let takes = match a.role {
+            openchef_core::AttemptRole::Implement => true,
+            openchef_core::AttemptRole::Plan => {
+                matches!(order, crate::steer::Order::Reassign { .. })
+                    && !self.inner.store.task(task).await?.council
+            }
+            openchef_core::AttemptRole::Review
+            | openchef_core::AttemptRole::Council
+            | openchef_core::AttemptRole::Arbiter
+            | openchef_core::AttemptRole::Audit => false,
+        };
+        if a.status != openchef_core::AttemptStatus::Running || !takes {
             return Err(Error::Invalid(format!(
-                "attempt {attempt} is not a running implementer ({} {})",
+                "attempt {attempt} cannot take this order ({} {}): message, restart and \
+                 reassign reach a running implementer, reassign also a running planner",
                 a.role, a.status
             )));
         }
@@ -781,7 +793,7 @@ impl Service {
         }
         if !self.inner.engine.board.post(attempt, order) {
             return Err(Error::Invalid(format!(
-                "attempt {attempt} has finished implementing (its step is in review)"
+                "attempt {attempt} has finished its work (it is in review)"
             )));
         }
         Ok(())
@@ -842,7 +854,8 @@ impl Service {
             .find(|a| a.id == attempt)
             .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
         let t = self.inner.store.task(task).await?;
-        let steps = self.inner.store.steps(task).await?;
+        let mut steps = self.inner.store.steps(task).await?;
+        steps.push(crate::planning::planning_step(&t, self.inner.now()));
         let step = steps
             .iter()
             .find(|s| s.index == a.step_index)
