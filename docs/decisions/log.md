@@ -2748,3 +2748,14 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     it after three minutes and its `reassign` was refused.
 - **Cost:** a user who names a model in words only (not with the pin) can see the work
   finish on another one when theirs runs out; the failover is shown and reported.
+
+## D-109 — Any working task keeps the machine awake
+*2026-12-17 · found in a live run · amends D-050*
+
+- **Context:** only unattended tasks held the machine awake. A user who starts a task and
+  leaves the desk without a word came back to an idle-slept Mac: the planner and Chef's
+  turn were frozen in the middle for half an hour.
+- **Decision:** a task in planning, running or reviewing holds the machine, whoever
+  watches. `waiting_quota` still holds it only for an unattended task: a present user's
+  laptop should not stay awake for a weekly reset.
+- **Cost:** on battery a long task uses more power. Closing the lid still sleeps it.
