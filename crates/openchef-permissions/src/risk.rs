@@ -544,8 +544,12 @@ const READ_ONLY: &[&str] = &[
     "pwd",
     "echo",
     "printf",
-    // `test` only looks at files and strings and sets an exit status (#486).
+    // These only look at files and strings and set an exit status (#486).
     "test",
+    "[",
+    "true",
+    "false",
+    "exit",
     // `command -v`/`-V` only: every other `command` line is unwrapped (D-073).
     "command",
     "find",
@@ -680,7 +684,9 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "sed" => return sed(rest),
         // These only print, or only test files and strings (#486); a redirect is
         // checked as a write on its own.
-        "echo" | "printf" | "command" | "test" => return Ok(args::Parsed::default()),
+        "echo" | "printf" | "command" | "test" | "[" | "true" | "false" | "exit" => {
+            return Ok(args::Parsed::default());
+        }
         "cd" => {
             return cd_target(s)
                 .map(|dir| args::Parsed {

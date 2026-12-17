@@ -628,6 +628,10 @@ impl Walker {
         reason = "brush-parser's enum: any piece not listed, today or in a later version, needs expansion and fails closed"
     )]
     fn reading(&self, word: &str, posix: bool) -> Option<String> {
+        // A lone bracket opens no pattern: it is the `[` command.
+        if word == "[" {
+            return Some(word.to_owned());
+        }
         let pieces = brush_parser::word::parse(word, &self.options).ok()?;
         let mut out = String::new();
         for (i, p) in pieces.iter().enumerate() {
