@@ -15,6 +15,33 @@ use crate::app::{App, Cmd};
 use crate::click::Target;
 use crate::view::{ACCENT, dim};
 
+/// What a check found: the CLIs OpenChef drives itself, then the registry's agents
+/// installed here (id, name), whose sign-in is checked when they first run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Detected {
+    /// Claude Code, Codex, Antigravity, OpenCode, Cursor CLI.
+    pub native: Vec<RuntimeStatus>,
+    /// ACP agents of the registry (D-095), such as Qwen Code.
+    pub acp: Vec<(String, String)>,
+}
+
+impl Detected {
+    /// Detects every CLI on this computer: runs each one's version and sign-in check.
+    #[must_use]
+    pub fn now() -> Self {
+        let detector = openchef_config::Detector::system();
+        let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
+        Self {
+            native: detector.detect(),
+            acp: detector
+                .acp_agents(&registry)
+                .into_iter()
+                .map(|f| (f.agent.id, f.agent.name))
+                .collect(),
+        }
+    }
+}
+
 /// How one CLI stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Standing {
@@ -61,6 +88,36 @@ impl App {
             .find(|p| p.state.pool == name)
     }
 
+    /// An ACP agent: installed; its pool says whether it can work.
+    fn acp_standing(&self, id: &str) -> Standing {
+        match self.pool_quota(id) {
+            Some(q) if q.health == Health::Exhausted => self.out_of_quota(q),
+            _ => Standing {
+                mark: "●",
+                style: Style::new().fg(Color::Green),
+                summary: "Installed · its sign-in is checked when it first runs".to_owned(),
+                fix: None,
+            },
+        }
+    }
+
+    fn out_of_quota(&self, q: &openchef_api::PoolQuota) -> Standing {
+        let reset = crate::side::countdown(self.now, q.reset_at);
+        let when = if reset.is_empty() {
+            " Its plan may have none: check the account.".to_owned()
+        } else {
+            format!(" It resets in {reset}.")
+        };
+        Standing {
+            mark: "!",
+            style: Style::new().fg(Color::Yellow),
+            summary: "No quota left".to_owned(),
+            fix: Some(format!(
+                "Its plan has no quota left now.{when} Chef gives its steps to the others meanwhile."
+            )),
+        }
+    }
+
     fn standing(&self, s: &RuntimeStatus) -> Standing {
         let bad = |summary: String, fix: Option<String>| Standing {
             mark: "!",
@@ -97,18 +154,7 @@ impl App {
         }
         let quota = pool(s.runtime).and_then(|p| self.pool_quota(p));
         if let Some(q) = quota.filter(|q| q.health == Health::Exhausted) {
-            let reset = crate::side::countdown(self.now, q.reset_at);
-            let when = if reset.is_empty() {
-                String::new()
-            } else {
-                format!(" It resets in {reset}.")
-            };
-            return bad(
-                "Signed in, but no quota left".to_owned(),
-                Some(format!(
-                    "Its plan has no quota left now.{when} Chef gives its steps to the others meanwhile."
-                )),
-            );
+            return self.out_of_quota(q);
         }
         if s.confined_only {
             return Standing {
@@ -136,10 +182,18 @@ impl App {
     /// How many installed CLIs cannot work now: the bottom line asks for a look.
     #[must_use]
     pub fn clis_needing_a_look(&self) -> usize {
-        self.clis.as_ref().map_or(0, |list| {
-            list.iter()
+        self.clis.as_ref().map_or(0, |d| {
+            let native = d
+                .native
+                .iter()
                 .filter(|s| s.found && self.standing(s).mark == "!")
-                .count()
+                .count();
+            let acp = d
+                .acp
+                .iter()
+                .filter(|(id, _)| self.acp_standing(id).mark == "!")
+                .count();
+            native + acp
         })
     }
 
@@ -186,23 +240,37 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
     );
     f.render_widget(Paragraph::new(head), Rect::new(x, y, width, 1));
     y += 2;
-    let Some(list) = &app.clis else {
+    let Some(found) = &app.clis else {
         f.render_widget(
             Paragraph::new(Line::styled(" checking each CLI…", dim())),
             Rect::new(x, y, width, 1),
         );
         return;
     };
-    for (i, s) in list.iter().enumerate() {
-        let st = app.standing(s);
+    let rows = found
+        .native
+        .iter()
+        .map(|s| {
+            (
+                name(s.runtime).to_owned(),
+                s.version.clone(),
+                pool(s.runtime).map(str::to_owned),
+                app.standing(s),
+            )
+        })
+        .chain(
+            found
+                .acp
+                .iter()
+                .map(|(id, n)| (n.clone(), None, Some(id.clone()), app.acp_standing(id))),
+        );
+    for (i, (title, version, pool_name, st)) in rows.enumerate() {
         let open = app.cli_row == Some(i) && st.fix.is_some();
         let mut lines = vec![Line::from(vec![
             Span::styled(format!(" {} ", st.mark), st.style),
-            Span::styled(name(s.runtime), Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
             Span::styled(
-                s.version
-                    .as_deref()
-                    .map_or_else(String::new, |v| format!("  {v}")),
+                version.map_or_else(String::new, |v| format!("  {v}")),
                 dim(),
             ),
             Span::styled(
@@ -214,7 +282,8 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
                 Style::new().fg(ACCENT),
             ),
         ])];
-        let quota = pool(s.runtime)
+        let quota = pool_name
+            .as_deref()
             .and_then(|p| app.pool_quota(p))
             .and_then(|q| {
                 q.state

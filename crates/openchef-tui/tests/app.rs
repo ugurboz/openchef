@@ -4026,20 +4026,26 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
         problem: problem.map(str::to_owned),
         confined_only: false,
     };
-    app.update(Msg::Clis(vec![
-        cli(Runtime::Claude, true, Login::LoggedIn, None),
-        cli(Runtime::Codex, true, Login::LoggedOut, None),
-        cli(Runtime::Cursor, false, Login::Unknown, None),
-    ]));
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: vec![
+            cli(Runtime::Claude, true, Login::LoggedIn, None),
+            cli(Runtime::Codex, true, Login::LoggedOut, None),
+            cli(Runtime::Cursor, false, Login::Unknown, None),
+        ],
+        acp: vec![("qwen-code".to_owned(), "Qwen Code".to_owned())],
+    })));
     assert_eq!(app.clis_needing_a_look(), 1, "not installed is no problem");
     let (column, row) = spot(&app, "1 CLI needs a look");
     assert_eq!(app.update(Msg::Click(column, row)), [Cmd::Clis, Cmd::Quota]);
     assert!(app.clis_open && app.clis.is_none(), "it checks again");
-    app.update(Msg::Clis(vec![
-        cli(Runtime::Claude, true, Login::LoggedIn, None),
-        cli(Runtime::Codex, true, Login::LoggedOut, None),
-        cli(Runtime::Cursor, false, Login::Unknown, None),
-    ]));
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: vec![
+            cli(Runtime::Claude, true, Login::LoggedIn, None),
+            cli(Runtime::Codex, true, Login::LoggedOut, None),
+            cli(Runtime::Cursor, false, Login::Unknown, None),
+        ],
+        acp: vec![("qwen-code".to_owned(), "Qwen Code".to_owned())],
+    })));
     let shown = screen(&app, 120, 30);
     assert!(
         shown.contains("Claude Code") && shown.contains("Signed in"),
@@ -4048,6 +4054,10 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
     assert!(
         shown.contains("Not signed in") && shown.contains("Not installed"),
         "{shown}"
+    );
+    assert!(
+        shown.contains("Qwen Code"),
+        "the registry's agents too: {shown}"
     );
     let (column, row) = spot(&app, "Not signed in");
     app.update(Msg::Click(column, row));
