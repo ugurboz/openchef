@@ -2762,3 +2762,43 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   watches. `waiting_quota` still holds it only for an unattended task: a present user's
   laptop should not stay awake for a weekly reset.
 - **Cost:** on battery a long task uses more power. Closing the lid still sleeps it.
+
+## D-110 — Work lands on the branch it began on
+*2026-12-18 · found in a live run*
+
+- **Context:** `merge` went into whatever branch was open. A user who opened another
+  branch while a task ran got the work there, with the commits of the branch it began on,
+  and Chef told them it was on main.
+- **Decision:** a task remembers the branch that was open when its work began
+  (`tasks.base_branch`), and its result goes there. When another branch is open that one
+  moves without a file of the user's being touched: a fast-forward, or a merge commit made
+  with `git merge-tree` (git 2.38; an older one asks the user to switch). When the branch
+  is gone, or HEAD was detached, the open branch is used as before. Every result names the
+  branch. The task that resolves a conflict begins on the same branch.
+- **Also:** a merge is held up only by uncommitted changes in files the task changed too,
+  and by staged changes, over which git does not merge. Any unrelated edit stopped it.
+- **Cost:** after a merge the work is not in the open folder when another branch is open;
+  Chef says which branch has it.
+
+## D-111 — A changed request stays with the task
+*2026-12-18 · found in a live run*
+
+- **Context:** the user changed a requirement while a task ran. Chef's `message` told the
+  agent at work, nobody else: the reviewer and the auditor judged correct code by the old
+  request and called it a blocker.
+- **Decision:** Chef's tool `change_request` adds the change to the task's request, under
+  its own heading. The agents at work hear it at once; later steps, reviewers, the arbiter
+  and the auditor read it, and are told that it wins over the plan. A task that is over
+  refuses it. `message` stays for hints to one attempt.
+- **Cost:** steps that were finished are not done again by themselves; the audit of a
+  `high` task sees what is missing, otherwise Chef checks the result.
+
+## D-112 — The audit's majors are fixed too
+*2026-12-18 · found in a live run · amends D-042*
+
+- **Context:** only blockers got the fix step, but an open major keeps Chef from merging,
+  and a finished task cannot be retried: the work was stuck. Blockers stayed open after
+  their fix step too.
+- **Decision:** blockers and majors go to the one fix step, and are `fixed` once it is
+  verified. Nits go to the report.
+- **Cost:** a fix turn for audits that find only majors.

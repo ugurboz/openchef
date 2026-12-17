@@ -71,11 +71,12 @@ pub(crate) enum Command {
     Cancel(TaskArgs),
     /// Retry a task that needs attention or waits for quota.
     Retry(TaskArgs),
-    /// Bring a done task's branch into your current branch.
+    /// Bring a done task's branch into the branch it began on.
     ///
-    /// Fast-forwards your branch to the task's branch when it can, else makes a merge
-    /// commit. Refuses a detached HEAD or uncommitted changes to tracked files; a
-    /// conflict is aborted and its files listed, leaving your branch as it was.
+    /// The branch you had open when the work began, also when another one is open now
+    /// (your files then stay as they are); the open one when that branch is gone.
+    /// Fast-forwards when it can, else makes a merge commit. Refuses staged changes and
+    /// uncommitted changes to the files the task changed; a conflict is aborted and its files listed, leaving your branch as it was.
     Merge(TaskArgs),
     /// Put a folder back as it was before a task.
     ///

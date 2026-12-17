@@ -113,9 +113,11 @@ pub fn parse(
     }
 }
 
-/// The arbiter's instructions: every dispute of the step at once.
+/// The arbiter's instructions: every dispute of the step at once, and of the task's
+/// `request` what the user changed since (D-111).
 #[must_use]
-pub fn prompt(step_title: &str, diff: &str, disputes: &[Dispute]) -> String {
+pub fn prompt(request: &str, step_title: &str, diff: &str, disputes: &[Dispute]) -> String {
+    let changes = crate::prompts::changes(request);
     let list: Vec<String> = disputes
         .iter()
         .map(|d| {
@@ -145,7 +147,7 @@ pub fn prompt(step_title: &str, diff: &str, disputes: &[Dispute]) -> String {
          `dismiss` when the rebuttal is right. Judge the evidence, not who argues better. \
          Answer with the JSON verdicts only, one per finding, each with its reason.\n\
          \n\
-         Step: {step_title}\n\nDisputed findings:\n\n{}\n\nDiff:\n{diff}\n",
+         Step: {step_title}\n{changes}\nDisputed findings:\n\n{}\n\nDiff:\n{diff}\n",
         list.join("\n\n")
     )
 }

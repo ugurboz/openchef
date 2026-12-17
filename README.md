@@ -138,7 +138,7 @@ From the shell:
 
 ```sh
 openchef status                     # tasks and their steps
-openchef merge <task>               # bring a finished task into your branch
+openchef merge <task>               # bring a finished task into the branch it began on
 openchef away on                    # you leave: routine requests pass, new tasks sandboxed
 openchef deferred                   # what waited for you while you were away
 openchef report <task>              # what a task did

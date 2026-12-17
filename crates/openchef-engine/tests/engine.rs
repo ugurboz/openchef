@@ -264,6 +264,7 @@ impl Harness {
             needs: Vec::new(),
             council: false,
             chef_pick: false,
+            base_branch: None,
             unattended: false,
             workspace: openchef_core::Workspace::Git,
             permissions: PermissionMode::AcceptEdits,

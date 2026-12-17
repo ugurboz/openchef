@@ -148,31 +148,137 @@ impl Repo {
         self.merge_rev(commit, Some(message)).await
     }
 
+    /// [`Repo::merge_squashed`] into `onto`, the branch the task started on, whatever
+    /// the user has checked out meanwhile: another branch than the open one moves
+    /// without a file of the user's being touched.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::merge_into_current`]; [`Error::Invalid`] when `onto` is open in
+    /// another worktree, whose files would fall behind.
+    pub async fn merge_onto(
+        &self,
+        onto: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<Merged, Error> {
+        if self.current_branch().await.as_deref() == Some(onto) {
+            return self.merge_squashed(commit, message).await;
+        }
+        let full = format!("refs/heads/{onto}");
+        let open = self
+            .git
+            .line(&self.root, &["worktree", "list", "--porcelain"])
+            .await?;
+        if open.lines().any(|l| l == format!("branch {full}")) {
+            return Err(Error::Invalid(format!(
+                "{onto} is checked out in another worktree; merge it there"
+            )));
+        }
+        let tip = self
+            .git
+            .line(&self.root, &["rev-parse", "--verify", &full])
+            .await?;
+        if self.changed_between(&tip, commit).await?.is_empty() {
+            return Ok(Merged::Nothing);
+        }
+        let ahead = ["merge-base", "--is-ancestor", &tip, commit];
+        let merged = if self.git.run(&self.root, None, &ahead).await.is_ok() {
+            Merged::FastForward(commit.to_owned())
+        } else {
+            let tree = match self
+                .git
+                .line(&self.root, &["merge-tree", "--write-tree", &tip, commit])
+                .await
+            {
+                Ok(tree) => tree,
+                // A conflict says nothing and exits with 1; anything else says why.
+                Err(Error::Git { stderr, .. })
+                    if stderr.starts_with("exit ") && stderr.ends_with(": 1") =>
+                {
+                    let theirs = self.changed_between(&tip, commit).await?;
+                    let mut both = self.changed_between(commit, &tip).await?;
+                    both.retain(|f| theirs.contains(f));
+                    return Ok(Merged::Conflict(both));
+                }
+                Err(e) => {
+                    return Err(Error::Invalid(format!(
+                        "cannot merge into {onto} while another branch is open; \
+                         `git switch {onto}`, then merge again ({e})"
+                    )));
+                }
+            };
+            let mut args = self.identity().await;
+            args.extend(["commit-tree", &tree, "-p", &tip, "-p", commit, "-F", "-"]);
+            let made = self
+                .git
+                .run(&self.root, Some(message.as_bytes()), &args)
+                .await?;
+            Merged::Merge(String::from_utf8_lossy(&made).trim().to_owned())
+        };
+        if let Merged::FastForward(new) | Merged::Merge(new) = &merged {
+            // The old tip: a commit made meanwhile is never lost.
+            self.git
+                .run(&self.root, None, &["update-ref", &full, new, &tip])
+                .await?;
+        }
+        Ok(merged)
+    }
+
+    /// The files `rev` changed since it left `from`.
+    async fn changed_between(&self, from: &str, rev: &str) -> Result<Vec<String>, Error> {
+        let since = format!("{from}...{rev}");
+        let out = self
+            .git
+            .line(&self.root, &["diff", "--name-only", "--no-renames", &since])
+            .await?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+
+    /// The arguments that name a committer when the user's git names none.
+    async fn identity(&self) -> Vec<&'static str> {
+        let name = self.git.line(&self.root, &["config", "user.name"]).await;
+        let email = self.git.line(&self.root, &["config", "user.email"]).await;
+        if matches!((name, email), (Ok(n), Ok(e)) if !n.is_empty() && !e.is_empty()) {
+            Vec::new()
+        } else {
+            FALLBACK_IDENTITY.to_vec()
+        }
+    }
+
     async fn merge_rev(&self, branch: &str, message: Option<&str>) -> Result<Merged, Error> {
         let current = self
             .git
             .line(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
             .await
             .map_err(|_| Error::Invalid("HEAD is detached; check out a branch first".into()))?;
-        let since = format!("HEAD...{branch}");
-        if self
-            .git
-            .line(&self.root, &["diff", "--name-only", "--no-renames", &since])
-            .await?
-            .is_empty()
-        {
+        let changes = self.changed_between("HEAD", branch).await?;
+        if changes.is_empty() {
             return Ok(Merged::Nothing);
+        }
+        // git merges over unstaged changes of other files, never over staged ones.
+        let staged = self
+            .git
+            .line(&self.root, &["diff", "--cached", "--name-only"])
+            .await?;
+        if !staged.is_empty() {
+            return Err(Error::Invalid(format!(
+                "{current} has uncommitted changes that are staged; commit or stash them first"
+            )));
         }
         let dirty = self
             .git
-            .line(
-                &self.root,
-                &["status", "--porcelain", "--untracked-files=no"],
-            )
+            .line(&self.root, &["diff", "--name-only", "--no-renames"])
             .await?;
+        let dirty: Vec<&str> = dirty
+            .lines()
+            .filter(|f| changes.iter().any(|c| c == f))
+            .collect();
         if !dirty.is_empty() {
             return Err(Error::Invalid(format!(
-                "{current} has uncommitted changes; commit or stash them first"
+                "{current} has uncommitted changes in {}, which the task changed too; \
+                 commit or stash them first",
+                dirty.join(", ")
             )));
         }
         if self
@@ -183,12 +289,7 @@ impl Repo {
         {
             return Ok(Merged::FastForward(self.head().await?));
         }
-        let mut args: Vec<&str> = Vec::new();
-        let name = self.git.line(&self.root, &["config", "user.name"]).await;
-        let email = self.git.line(&self.root, &["config", "user.email"]).await;
-        if !matches!((name, email), (Ok(n), Ok(e)) if !n.is_empty() && !e.is_empty()) {
-            args.extend(FALLBACK_IDENTITY);
-        }
+        let mut args: Vec<&str> = self.identity().await;
         args.extend(["merge", "--no-ff", "--quiet"]);
         match message {
             Some(m) => args.extend(["-m", m]),
@@ -260,12 +361,7 @@ impl Repo {
             .git
             .line(&self.root, &["rev-parse", &tree(base)])
             .await?;
-        let mut identity: Vec<&str> = Vec::new();
-        let name = self.git.line(&self.root, &["config", "user.name"]).await;
-        let email = self.git.line(&self.root, &["config", "user.email"]).await;
-        if !matches!((name, email), (Ok(n), Ok(e)) if !n.is_empty() && !e.is_empty()) {
-            identity.extend(FALLBACK_IDENTITY);
-        }
+        let identity: Vec<&str> = self.identity().await;
         for c in commits {
             let files = self
                 .git
@@ -295,15 +391,15 @@ impl Repo {
         Ok(parent)
     }
 
-    /// Whether the user's checkout holds a squashed commit of `task` made since `base`
+    /// Whether `at` (a branch, or `HEAD`) holds a squashed commit of `task` made since `base`
     /// (its [`TRAILER_TASK`] trailer): the task was merged although its branch is not.
     ///
     /// # Errors
     ///
     /// Git failures, an unknown `base`.
-    pub async fn holds_task(&self, base: &str, task: &str) -> Result<bool, Error> {
+    pub async fn holds_task(&self, at: &str, base: &str, task: &str) -> Result<bool, Error> {
         let grep = format!("--grep=^{TRAILER_TASK}: {task}$");
-        let range = format!("{base}..HEAD");
+        let range = format!("{base}..{at}");
         Ok(!self
             .git
             .line(&self.root, &["log", "-1", "--format=%H", &grep, &range])

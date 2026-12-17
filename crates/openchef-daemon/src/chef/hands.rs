@@ -287,6 +287,7 @@ impl Hands {
                 // while they are away Chef may move it (an agent out of quota).
                 Err("this is the user's task: ask them with say before you move it to another agent".to_owned())
             }
+            "change_request" => change_request(&s, &me, &a).await,
             "message" | "restart" => steer(&s, &me, tool, &a, None).await,
             "reassign" => {
                 let model = self.chef_model(&a, None).await?;
@@ -677,7 +678,8 @@ impl Hands {
             .collect();
         if !blocking.is_empty() {
             return Err(format!(
-                "{id} has open review findings: {}; fix them first",
+                "{id} has open review findings: {}; tell the user what they mean for them. \
+                 They can still bring it in as it is with `openchef merge {id}`",
                 blocking.join(", ")
             ));
         }
@@ -706,20 +708,35 @@ impl Hands {
                 openchef_engine::service::Merged::FastForward(commit)
                 | openchef_engine::service::Merged::Merge(commit),
             ) => {
-                format!("merged at {}", commit.chars().take(12).collect::<String>())
+                format!(
+                    "merged into {} at {}",
+                    merged_task.base_branch.as_deref().unwrap_or("HEAD"),
+                    commit.chars().take(12).collect::<String>()
+                )
             }
             Some(openchef_engine::service::Merged::Nothing) => {
                 "nothing to merge: the task changed no file".to_owned()
             }
             Some(openchef_engine::service::Merged::Conflict(files)) => {
+                let changed = s.changed_files(&id).await.map_err(|e| e.to_string())?;
+                let changed: Vec<String> = changed.into_iter().map(|f| f.path).collect();
+                let mut steps = detail.steps.iter().rev();
+                let verify = merged_task
+                    .verify
+                    .clone()
+                    .or_else(|| steps.find_map(|st| st.verify.clone()));
                 let fix = s
                     .run(openchef_engine::service::RunRequest {
-                        prompt: format!(
-                            "Merge branch {} (task {id}) into the current branch and resolve the conflicts in: {}. Keep the intent of both sides.",
+                        prompt: conflict_prompt(
+                            &id,
                             merged_task.branch.as_deref().unwrap_or_default(),
-                            files.join(", ")
+                            &changed,
+                            &files,
                         ),
                         dir: merged_task.repo_root.clone(),
+                        verify,
+                        conversation: merged_task.conversation,
+                        base_branch: merged_task.base_branch.clone(),
                         ..openchef_engine::service::RunRequest::default()
                     })
                     .await
@@ -741,6 +758,30 @@ impl Hands {
         );
         Ok(outcome)
     }
+}
+
+/// What the task that resolves a merge conflict is told. An agent may not run `git merge`,
+/// so it takes the branch's change over by hand: told only about the conflicting files, it
+/// left the others out and their change was lost.
+// shortcut: the agent carries the change over; prepare its worktree with the merge applied
+// when a branch is too big for that.
+pub(super) fn conflict_prompt(
+    id: &openchef_core::TaskId,
+    branch: &str,
+    changed: &[String],
+    conflicts: &[String],
+) -> String {
+    format!(
+        "Bring the change of branch {branch} (task {id}) into the current branch\n\
+         Do not run git merge; take the change over yourself. `git diff HEAD...{branch}` \
+         shows it, and `git show {branch}:<file>` prints a file as the branch has it.\n\
+         The branch changes these files: {}. All of it must be in your result, tests and \
+         files without a conflict too.\n\
+         Both sides changed: {}. Keep the intent of both there.\n\
+         At the end compare your result with `git diff HEAD...{branch}` file by file.",
+        changed.join(", "),
+        conflicts.join(", ")
+    )
 }
 
 /// Message `id`, when it is the user's and the newest they said in its conversation:
@@ -1047,6 +1088,14 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
     if report.merge == Some(openchef_engine::service::Merge::Nothing) {
         view["changed_nothing"] = serde_json::json!(true);
     }
+    // The whole plan while it can be changed, in the form edit_plan takes: the steps'
+    // titles alone made Chef present and rewrite a plan it had not read.
+    if d.task.status == openchef_core::TaskStatus::AwaitingApproval {
+        view["plan"] = serde_json::json!(openchef_engine::plan::Plan::from_steps(
+            &openchef_engine::service::title(&d.task.prompt),
+            &d.steps,
+        ));
+    }
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));
@@ -1192,6 +1241,25 @@ pub(super) async fn chef_started(
 /// Whether these recorded Chef actions include the task's `start_task`.
 pub(super) fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool {
     actions.iter().any(|c| c.tool == "start_task")
+}
+
+/// `change_request`: what the user wants differently in work under way (D-111).
+async fn change_request(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    pub(super) const TOOL: &str = "change_request";
+    let id = task_of(TOOL, a)?;
+    let text = text_of(TOOL, "text", a.text.as_deref())?;
+    let told = s
+        .change_request(&id, &text)
+        .await
+        .map_err(|e| e.to_string())?;
+    record(s.chef_action(&id, me, TOOL, &text).await);
+    Ok(if told == 0 {
+        "kept with the task; nobody is implementing right now, so steps already finished do not \
+         have it: check the result for it, and start a task when it is missing"
+            .to_owned()
+    } else {
+        format!("kept with the task, and {told} agent(s) at work were told")
+    })
 }
 
 /// `message`, `restart`, `reassign`: an order to a running implementer (R7.C2b).

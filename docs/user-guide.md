@@ -145,7 +145,7 @@ Open the task in the TUI (`tab`, then `enter`) or follow it with
   ▶ verify  python3 -m unittest discover -s tests -t . -v
   ✓ verification passed in 57ms
 ◇ integration audit by gpt
-◇ integration audit: no blockers (0 reported for the report)
+◇ integration audit: no blockers or majors (0 reported for the report)
 ✔ done
 ```
 

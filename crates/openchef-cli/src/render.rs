@@ -152,7 +152,9 @@ impl<'w> Renderer<'w> {
     fn audit(&mut self, ev: &Event) -> io::Result<()> {
         let msg = sanitize(ev.message.as_deref().unwrap_or(""));
         match ev.status.as_deref().unwrap_or("") {
-            "clean" => self.line(&format!("◇ integration audit: no blockers ({msg})")),
+            "clean" => self.line(&format!(
+                "◇ integration audit: no blockers or majors ({msg})"
+            )),
             "fixing" => self.line(&format!("! integration audit: {msg}")),
             _ => self.line(&format!("◇ integration audit: {msg}")),
         }

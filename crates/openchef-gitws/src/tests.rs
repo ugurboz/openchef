@@ -700,8 +700,10 @@ async fn merge_into_the_users_branch() {
     let root = f.repo.root.clone();
 
     write(&root.join("README.md"), "local edit\n");
-    let dirty = f.repo.merge_into_current(&wt.branch).await.unwrap_err();
-    assert!(dirty.to_string().contains("uncommitted changes"), "{dirty}");
+    must(&f.git, &root, &["add", "README.md"]).await;
+    let staged = f.repo.merge_into_current(&wt.branch).await.unwrap_err();
+    assert!(staged.to_string().contains("staged"), "{staged}");
+    must(&f.git, &root, &["reset", "--quiet"]).await;
     must(&f.git, &root, &["checkout", "--quiet", "--", "README.md"]).await;
 
     assert_eq!(
@@ -756,6 +758,89 @@ async fn merge_into_the_users_branch() {
         f.repo.merge_into_current(&wt3.branch).await.is_err(),
         "detached"
     );
+}
+
+/// D-110: the user's unfinished edit of another file does not hold the merge up; one of
+/// a file the task changed does, and stays.
+#[tokio::test]
+async fn a_merge_keeps_unrelated_edits() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    write(&root.join("mine.txt"), "m\n");
+    must(&f.git, &root, &["add", "mine.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "mine"]).await;
+    write(&wt.path.join("README.md"), "theirs\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+
+    write(&root.join("README.md"), "half done\n");
+    let held = f.repo.merge_into_current(&wt.branch).await.unwrap_err();
+    assert!(
+        held.to_string()
+            .contains("uncommitted changes in README.md"),
+        "{held}"
+    );
+    assert_eq!(read(&root.join("README.md")), "half done\n");
+    must(&f.git, &root, &["checkout", "--quiet", "--", "README.md"]).await;
+
+    write(&root.join("mine.txt"), "half done\n");
+    assert!(matches!(
+        f.repo.merge_into_current(&wt.branch).await.unwrap(),
+        Merged::Merge(_)
+    ));
+    assert_eq!(read(&root.join("mine.txt")), "half done\n");
+    assert_eq!(read(&root.join("README.md")), "theirs\n");
+}
+
+/// D-110: work lands on the branch it began on while another one is open: that branch
+/// moves, the open one and the user's files do not.
+#[tokio::test]
+async fn merge_onto_a_branch_that_is_not_open() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    let main = f.repo.current_branch().await.unwrap();
+    write(&wt.path.join("README.md"), "theirs\n");
+    let sha = wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    must(&f.git, &root, &["switch", "--quiet", "-c", "other"]).await;
+    write(&root.join("README.md"), "half done\n");
+
+    assert_eq!(
+        f.repo.merge_onto(&main, &sha, "m").await.unwrap(),
+        Merged::FastForward(sha.clone())
+    );
+    assert_eq!(f.repo.branch_head(&main).await, Some(sha.clone()));
+    assert_eq!(f.repo.head().await.unwrap(), base, "the open branch stays");
+    assert_eq!(read(&root.join("README.md")), "half done\n");
+    assert_eq!(
+        f.repo.merge_onto(&main, &sha, "m").await.unwrap(),
+        Merged::Nothing
+    );
+
+    // `other` moves on another file: a merge commit on it from `main`'s side.
+    must(&f.git, &root, &["checkout", "--quiet", "--", "README.md"]).await;
+    write(&root.join("user.txt"), "u\n");
+    must(&f.git, &root, &["add", "user.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "user work"]).await;
+    must(&f.git, &root, &["switch", "--quiet", "--detach"]).await;
+    let Merged::Merge(made) = f.repo.merge_onto("other", &sha, "both").await.unwrap() else {
+        panic!("no merge commit");
+    };
+    let files = must(&f.git, &root, &["ls-tree", "--name-only", &made]).await;
+    assert!(files.contains("user.txt"), "{files}");
+    assert!(f.repo.contains("other", &sha).await.unwrap());
+
+    // The same file on both sides: a conflict that moves nothing.
+    must(&f.git, &root, &["switch", "--quiet", "-c", "third", &base]).await;
+    write(&root.join("README.md"), "ours\n");
+    must(&f.git, &root, &["commit", "--quiet", "-am", "ours"]).await;
+    let third = f.repo.head().await.unwrap();
+    must(&f.git, &root, &["switch", "--quiet", "--detach"]).await;
+    assert_eq!(
+        f.repo.merge_onto("third", &sha, "m").await.unwrap(),
+        Merged::Conflict(vec!["README.md".to_owned()])
+    );
+    assert_eq!(f.repo.branch_head("third").await, Some(third));
 }
 
 #[tokio::test]
@@ -906,7 +991,12 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
         .unwrap();
     assert_eq!(steps.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!(steps[2].1, tip);
-    assert!(!f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+    assert!(
+        !f.repo
+            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    );
 
     let trailer = "\n\nOpenChef-Task: k3m9x2q7ab\n";
     let plan = [
@@ -935,9 +1025,14 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
     .await;
     assert_eq!(log, "Add b\nAdd a");
     assert_eq!(read(&root.join("b.txt")), "b\n");
-    assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
     assert!(
-        !f.repo.contains(&wt.branch).await.unwrap(),
+        f.repo
+            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.repo.contains("HEAD", &wt.branch).await.unwrap(),
         "step commits stay out"
     );
 
@@ -988,7 +1083,12 @@ async fn a_squashed_task_merges_with_a_named_merge_commit() {
     assert!(matches!(merged, Merged::Merge(_)), "{merged:?}");
     let subject = must(&f.git, &root, &["log", "-1", "--format=%s"]).await;
     assert_eq!(subject, "Merge OpenChef task k3m9x2q7ab: add a");
-    assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+    assert!(
+        f.repo
+            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    );
 }
 
 /// #520: a tracked file under a folder the repository ignored later (`__pycache__/`

@@ -1054,6 +1054,32 @@ fn bracket_tests_and_unknown_programs_are_not_git() {
     }
 }
 
+/// The read-only session a reviewer gets runs the filters agents read files with. Found
+/// live: Codex's `nl -ba a.py | sed -n …` was refused, so it reviewed without reading.
+#[test]
+fn a_reviewer_reads_with_filters() {
+    let e = evaluator(policy(PermissionMode::Plan, &[], &[], &[]));
+    for (c, want) in [
+        (
+            "rg --files -g 'README*' && git diff -- a.py && nl -ba a.py | sed -n '1,115p'",
+            Decision::Allow,
+        ),
+        (
+            "cut -d: -f1 a.txt | sort -k2 -nr | uniq -c",
+            Decision::Allow,
+        ),
+        ("cat a.txt | tr -d x", Decision::Allow),
+        ("sort -o b.txt a.txt", Decision::Deny),
+        ("sort --output=b.txt a.txt", Decision::Deny),
+        ("sort --compress-program=./x a.txt", Decision::Deny),
+        ("uniq a.txt b.txt", Decision::Deny),
+        ("nl a.txt > b.txt", Decision::Deny),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {v:?}");
+    }
+}
+
 /// A wrapper option the splitter does not know may take a value or not: the command
 /// is only known at run time, so it asks.
 #[test]

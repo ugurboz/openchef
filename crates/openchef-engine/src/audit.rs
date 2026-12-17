@@ -11,8 +11,8 @@ use crate::verify::Outcome;
 
 /// The contract a failing integrated verification is reported against.
 pub const VERIFICATION: &str = "verification";
-/// The title of the step that fixes the audit's blockers.
-pub const FIX_TITLE: &str = "Fix the integration audit's blockers";
+/// The title of the step that fixes the audit's findings.
+pub const FIX_TITLE: &str = "Fix the integration audit's findings";
 /// The most output quoted from a failing verification.
 const MAX_EVIDENCE: usize = 4_000;
 
@@ -97,11 +97,11 @@ pub fn prompt(task: &Task, steps: &[Step], commands: &[String], diff: &str) -> S
          \n\
          Rules:\n\
          - blocker: the request is not met or something breaks; major: a real defect; nit: \
-           style or a suggestion. Only blockers are fixed now; the rest goes to the report.\n\
+           style or a suggestion. Blockers and majors are fixed now, in one step; nits go to the report.\n\
          - A blocker or major must name its `file` (and `line` when one applies) or a \
            `contract` such as `step 2`; otherwise it counts as a nit.\n\
          - `evidence` quotes the code or gives the failing input; `fix` says what to change.\n\
-         - Do not repeat what each step's review covers, and do not invent requirements.\n\
+         - Do not repeat what each step's review covers, and do not invent requirements. What the user changed later in the request wins over the plan.\n\
          - No findings is a valid answer.\n\
          \n\
          Answer with the JSON findings only.\n\
@@ -124,7 +124,7 @@ pub fn fix_step(
     now: OffsetDateTime,
 ) -> Step {
     let mut prompt = String::from(
-        "The integration audit found these blockers in the work of the earlier steps, which \
+        "The integration audit found these defects in the work of the earlier steps, which \
          are all committed. Fix each one in the current code, keeping what the steps did; \
          change nothing else.\n",
     );
@@ -196,6 +196,7 @@ mod tests {
             needs: Vec::new(),
             council: false,
             chef_pick: false,
+            base_branch: None,
             unattended: false,
             workspace: openchef_core::Workspace::Git,
             permissions: openchef_core::PermissionMode::Manual,

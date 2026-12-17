@@ -1899,6 +1899,25 @@ async fn consent_is_spent_once_on_one_task() {
     d.close().await;
 }
 
+/// Found live: told only about the conflicting file, the agent left the branch's new
+/// tests out, and the merge lost them.
+#[test]
+fn a_conflict_task_hears_of_every_file_of_the_branch() {
+    let files = |f: &[&str]| f.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let prompt = super::hands::conflict_prompt(
+        &openchef_core::TaskId::generate().unwrap(),
+        "openchef/t1",
+        &files(&["a.py", "test_a.py"]),
+        &files(&["a.py"]),
+    );
+    assert!(
+        prompt.contains("changes these files: a.py, test_a.py"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Both sides changed: a.py."), "{prompt}");
+    assert!(prompt.contains("git diff HEAD...openchef/t1"), "{prompt}");
+}
+
 /// R7.O2: `task_status` reads a task back as JSON, steps included.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_reads_a_task_back() {
@@ -2471,6 +2490,24 @@ async fn a_failed_turn_does_not_run_its_tools_again() {
     d.close().await;
 }
 
+/// D-111: what the user wants differently stays with the task, and is recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_keeps_a_changed_request_with_the_task() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let _attempt = d.running_attempt().await;
+    let args = json!({"task": d.task.id.to_string(), "text": "use tabs"});
+    let changed = d.hands.act("change_request", args).await;
+    assert!(
+        !changed.refused && changed.text.contains("1 agent(s) at work were told"),
+        "{changed:?}"
+    );
+    let t = d.s.get(&d.task.id).await.unwrap().task;
+    assert!(t.prompt.ends_with("- use tabs"), "{}", t.prompt);
+    assert_eq!(d.actions().await, ["change_request: use tabs"]);
+    d.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_task_tools_are_checked() {
     use serde_json::json;
@@ -2635,6 +2672,18 @@ async fn edit_plan_replaces_the_tasks_verification() {
     let task = id.to_string();
     let verify = || async { d.s.get(&id).await.unwrap().task.verify };
     let plan = json!({"title": "t", "steps": [step("b")]});
+    // task_status shows the whole plan, and edit_plan takes it back as it is.
+    let status = d.hands.act("task_status", json!({"task": task})).await;
+    let v: serde_json::Value = serde_json::from_str(&status.text).unwrap();
+    assert_eq!(v["plan"]["steps"][0]["prompt"], "Do: a", "{v}");
+    let same = d
+        .hands
+        .act(
+            "edit_plan",
+            json!({"task": task, "plan": v["plan"], "reason": "r"}),
+        )
+        .await;
+    assert!(!same.refused, "{same:?}");
     let edited = d
         .hands
         .act(

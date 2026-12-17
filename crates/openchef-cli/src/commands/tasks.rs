@@ -468,17 +468,18 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
         c.close();
         let m = result.map_err(|e| api(&e))?;
         let branch = m.task.branch.as_deref().unwrap_or("");
+        let into = m.into.as_deref().unwrap_or("HEAD");
         let commit = short_sha(m.commit.as_deref().unwrap_or(""));
         let text = match m.outcome.as_str() {
-            "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
-            "merge" => format!("merged {branch} ({commit})"),
+            "fast_forward" => format!("fast-forwarded {into} to {branch} ({commit})"),
+            "merge" => format!("merged {branch} into {into} ({commit})"),
             "nothing" => format!("task {} changed no file; nothing to merge", m.task.id),
             "in_place" => format!(
                 "task {} worked in {} itself; nothing to merge (undo: openchef undo {})",
                 m.task.id, m.task.repo, m.task.id
             ),
             _ => format!(
-                "merging {branch} conflicts in {}; nothing was changed",
+                "merging {branch} into {into} conflicts in {}; nothing was changed",
                 m.conflicts.join(", ")
             ),
         };

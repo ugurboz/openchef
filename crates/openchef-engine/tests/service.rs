@@ -512,6 +512,39 @@ async fn plan_events_name_the_actor_and_a_merge_is_known() {
     stop(&s).await;
 }
 
+/// D-110, found live: the user opened another branch while a task ran, and its work went
+/// there. It lands on the branch it began on, and is known as merged into that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_lands_on_the_branch_it_began_on() {
+    use openchef_engine::service::Merged;
+    let e = env().await;
+    let s = e.service();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&e.repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let began = git(&["branch", "--show-current"]);
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    git(&["switch", "--quiet", "-c", "elsewhere"]);
+    let here = git(&["rev-parse", "HEAD"]);
+
+    let (task, merged) = s.merge(&t.id).await.unwrap();
+    assert!(matches!(merged, Some(Merged::FastForward(_))), "{merged:?}");
+    assert_eq!(task.base_branch.as_deref(), Some(began.as_str()));
+    assert_eq!(git(&["rev-parse", "HEAD"]), here, "the open branch stays");
+    assert!(git(&["ls-tree", "--name-only", &began]).contains("out.txt"));
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(s.merged_into(&done).await, Some(began));
+    stop(&s).await;
+}
+
 fn write_other(dir: &Path) -> Result<(), String> {
     std::fs::write(dir.join("other.txt"), "other\n").map_err(|e| e.to_string())
 }
@@ -3509,7 +3542,7 @@ async fn the_next_provider_audits_when_one_gives_no_answer() {
 }
 
 /// After the last step of a `high` pipeline, a provider that implemented no step reads
-/// the whole diff; a clean audit leaves the task done, its majors and nits reported.
+/// the whole diff; a clean audit leaves the task done, its nits reported.
 #[tokio::test(flavor = "multi_thread")]
 async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
     let e = env().await;
@@ -3520,7 +3553,7 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
         Turn::completed(review_answer(&[])),
         Turn::completed(review_answer(&[])),
         Turn::completed(review_answer(&[
-            ("F1", "major", Some("a.txt")),
+            ("F1", "nit", Some("a.txt")),
             ("F2", "nit", None),
         ])),
     ]);
@@ -3556,8 +3589,8 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
         .collect();
     assert_eq!(
         audit_findings,
-        [("F1".into(), "open".into()), ("F2".into(), "nit".into())],
-        "majors and nits only go to the report"
+        [("F1".into(), "nit".into()), ("F2".into(), "nit".into())],
+        "nits only go to the report"
     );
     assert_eq!(e.store.steps(&id).await.unwrap().len(), 2, "no fix step");
     // The store has `done` before the event is published (#190).
@@ -3575,8 +3608,8 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
     stop(&s).await;
 }
 
-/// An audit blocker adds one fix step, which is not reviewed; after it the task is done
-/// without a second audit.
+/// An audit's blocker and major (D-112) add one fix step, which is not reviewed; after
+/// it they are fixed and the task is done without a second audit.
 #[tokio::test(flavor = "multi_thread")]
 async fn audit_blocker_adds_one_fix_step() {
     let e = env().await;
@@ -3590,7 +3623,10 @@ async fn audit_blocker_adds_one_fix_step() {
     ]);
     e.codex.push([
         Turn::completed(review_answer(&[])),
-        Turn::completed(review_answer(&[("F1", "blocker", Some("a.txt"))])),
+        Turn::completed(review_answer(&[
+            ("F1", "blocker", Some("a.txt")),
+            ("F2", "major", Some("a.txt")),
+        ])),
     ]);
     let _approved = s.approve(&id).await.unwrap();
     e.wait_status(&id, TaskStatus::Done).await;
@@ -3602,7 +3638,16 @@ async fn audit_blocker_adds_one_fix_step() {
     assert_eq!(fix.verify.as_deref(), Some("git --version"));
     assert_eq!(fix.status, openchef_core::StepStatus::Verified);
     let fixer = e.claude.turns().pop().unwrap();
-    assert!(fixer.contains("F1 [blocker] a.txt: F1 is wrong"), "{fixer}");
+    assert!(
+        fixer.contains("F1 [blocker] a.txt: F1 is wrong")
+            && fixer.contains("F2 [major] a.txt: F2 is wrong"),
+        "{fixer}"
+    );
+    let open = e.store.findings(&id).await.unwrap();
+    assert!(
+        open.iter().all(|f| f.status == "fixed"),
+        "a fixed finding does not hold the merge up: {open:?}"
+    );
     assert_eq!(
         e.codex.turns().len(),
         3,
@@ -4010,6 +4055,53 @@ async fn implementer(e: &Env, id: &TaskId) -> openchef_core::Attempt {
     })
     .await;
     found.unwrap()
+}
+
+/// D-111, found live: the user changed a requirement mid-task, only the agent at work
+/// heard it, and the reviewers judged its correct code by the old request. The change
+/// stays with the task: the agent at work, the next step, the reviewer and the auditor
+/// are told, and a task that is over refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_request_reaches_everyone() {
+    let e = env().await;
+    let s = e.service();
+    let id = audited_pipeline(&e, &s, &[("a", None), ("b", None)]).await;
+    let before = e.claude.turns().len();
+    e.claude.push([
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+        writes("a"),
+        writes("b"),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    wait_for(async || e.claude.turns().len() == before + 1).await;
+    let _running = implementer(&e, &id).await;
+    let told = s
+        .change_request(&id, "return 404,\n not 400")
+        .await
+        .unwrap();
+    assert_eq!(told, 1, "the agent at work");
+    e.wait_status(&id, TaskStatus::Done).await;
+
+    let change = "- return 404, not 400";
+    let turns = e.claude.turns();
+    for turn in &turns[before + 1..] {
+        assert_eq!(turn.matches(change).count(), 1, "{turn}");
+    }
+    assert!(turns[before + 1].contains("the user now wants: return 404, not 400"));
+    let judges = e.codex.turns();
+    let judges = &judges[judges.len() - 3..];
+    assert!(judges.iter().all(|t| t.contains(change)), "{judges:?}");
+    let late = s.change_request(&id, "more").await.unwrap_err();
+    assert!(late.to_string().contains("start a new task"), "{late}");
+    stop(&s).await;
 }
 
 /// D-046: Chef's message stops the turn and becomes the next one, spending no retry;

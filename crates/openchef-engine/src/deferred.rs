@@ -311,6 +311,7 @@ impl Run<'_> {
                 }
                 TurnEnd::Stall(why) => why,
                 TurnEnd::Steered(Order::Message(text)) => {
+                    self.reread_request().await?;
                     (kind, msg) = (
                         TurnKind::Nudge,
                         chef_prompt(&self.task, &self.steps[i], self.total(), &text),

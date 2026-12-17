@@ -585,8 +585,8 @@ above the table.
       when the round limit is hit (open findings are recorded and highlighted).
 5. **Integration audit** (`high` and `critical` tasks). After the last step the task's
    verification runs on the integration branch, then one reviewer from a provider that
-   wrote none of the steps reads the whole diff. Blockers get one fix round; everything
-   else goes to the report. The task is `reviewing` meanwhile. The verification is every
+   wrote none of the steps reads the whole diff. Blockers and majors get one fix round
+   (D-112); nits go to the report. The task is `reviewing` meanwhile. The verification is every
    distinct step command; a failure is a blocker. The fix round is one step appended to
    the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
    again, and the task is audited once (D-042).
@@ -617,7 +617,7 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 - **`isolated`** — one git worktree per task on branch `openchef/<task-id>`, created from
   the user's current `HEAD`. All steps run sequentially in it. When the task is done the
   branch is left for the user, exactly like a pull request branch. `openchef merge <task>`
-  brings it into the user's branch on request as clean commits (D-078): one commit named
+  brings it into the branch it began on (D-110) on request as clean commits (D-078): one commit named
   after the task, or the 2–3 commits Chef chose for a large task. The step commits stay
   on the task's branch; they are OpenChef's checkpoints, not the user's history.
 - **`team`** — the task gets an integration branch `openchef/<task-id>`. Independent steps
@@ -632,7 +632,7 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   `<task-id>.step-N`), outside the
   repository, so they never appear in the user's `git status`.
 - The user's working tree and current branch are **never** written by OpenChef's tasks
-  except through `openchef merge`, which refuses to run on a dirty tree (a folder task,
+  except through `openchef merge`, which refuses to touch a file with uncommitted changes (a folder task,
   D-049, works in place). Chef itself is a full agent (D-089) but read-only in the
   user's folders (D-100): its requests are evaluated in plan mode, so every change goes
   through a task.
@@ -844,7 +844,7 @@ openchef status [task]            # tasks and their steps
 openchef logs <task|session> -f   # follow normalized events
 openchef approve|deny <id> / openchef answer <id> "<text>"
 openchef retry|cancel <task>
-openchef merge <task>             # bring a finished branch into the current branch
+openchef merge <task>             # bring a finished branch into the one it began on
 openchef away [on|off] [--no-sandbox]                   # walk away: the switch (§21, D-079)
 openchef deferred [approve|reject <id>]                # critical requests held back
 openchef report <task>                                 # what happened while away
