@@ -25,8 +25,10 @@ targets = [
 ]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
-# Apache-2.0 requires NOTICE to travel with the binaries.
-include = ["NOTICE"]
+# Apache-2.0 requires LICENSE and NOTICE to travel with the binaries. Named here because
+# dist finds only one README by itself, the Turkish one.
+auto-includes = false
+include = ["LICENSE", "NOTICE", "README.md"]
 # Where to host releases
 hosting = "github"
 # Updates come from the package manager (`brew upgrade`) or by re-running the
