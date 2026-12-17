@@ -600,3 +600,30 @@ async fn claude_credentials_follow_the_environment() {
     });
     assert_eq!(claude.read().await.unwrap().token.expose(), "env-tok");
 }
+
+/// `agy usage --json` of agy 1.6.0: what is left, per model group; agy's Claude and GPT
+/// models have limits of their own, which are not Gemini's.
+#[test]
+fn parse_agy_reads_geminis_limits() {
+    let body = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-21T20:28:24Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-18T02:15:52Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-20T12:55:27Z"},
+            {"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}"#;
+    let o = openchef_quota::parse_agy(body.as_bytes(), T0).unwrap();
+    let got: Vec<(&str, f64)> = o
+        .windows
+        .iter()
+        .map(|w| (w.name.as_str(), (w.utilization * 100.0).round()))
+        .collect();
+    assert_eq!(got, [("weekly", 25.0), ("five_hour", 10.0)]);
+    assert!(o.windows.iter().all(|w| w.resets_at.is_some()));
+    for other in [r#"{"status":"SUCCESS","response":"hi"}"#, "Usage of agy:"] {
+        assert!(
+            openchef_quota::parse_agy(other.as_bytes(), T0).is_err(),
+            "{other}"
+        );
+    }
+}

@@ -323,7 +323,8 @@ Rules every adapter must follow:
 - **Structured output (D-017):** schema appended to the prompt, the answer extracted and
   validated, one repair prompt; the final answer is the text after the last tool call.
   Turn end is the `session/prompt` response, after a barrier on preceding updates.
-- **Quota:** no L1 or L2 source. L3 estimation only (§10).
+- **Quota:** no L1 source. L2 asks the CLI itself, `agy usage --json` (§10); an agy
+  without it stays unknown.
 
 ---
 
@@ -762,7 +763,7 @@ the task runs outside a worktree; unattended, it also requires `--sandbox`.
 | Level | Claude | Codex | agy |
 |---|---|---|---|
 | **L1** in-stream | `rate_limit_event` | `account/rateLimits/updated` (app-server) | — |
-| **L2** probe | `api/oauth/usage` (undocumented) | `account/rateLimits/read` (app-server); fallback `wham/usage` (undocumented) | — |
+| **L2** probe | `api/oauth/usage` (undocumented) | `account/rateLimits/read` (app-server); fallback `wham/usage` (undocumented) | `agy usage --json` (agy 1.6; Gemini's limits) |
 | **L3** estimate | per-step cost history | per-step cost history | per-step cost history |
 
 All sources are normalized to utilization in `[0,1]` with an absolute reset time, per
