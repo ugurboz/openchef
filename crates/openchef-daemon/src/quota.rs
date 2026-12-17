@@ -881,7 +881,8 @@ pub fn probes_for(cfg: &openchef_config::Config, home: &std::path::Path) -> Vec<
                 Box::new(openchef_quota::codex_credentials(home, env)),
             ),
             // no usage endpoint known (§10.1)
-            Provider::Google | Provider::OpenCode | Provider::Cursor | Provider::Acp => continue,
+            Provider::OpenCode | Provider::Cursor | Provider::Acp => continue,
+            Provider::Google => Ok(openchef_quota::agy_probe(name.clone())),
         };
         match probe {
             Ok(p) => out.push(p),
@@ -1474,12 +1475,13 @@ mod tests {
             names(&cfg),
             [
                 ("chatgpt".to_owned(), "chatgpt".to_owned()),
-                ("claude-max".to_owned(), "claude".to_owned())
+                ("claude-max".to_owned(), "claude".to_owned()),
+                ("gemini".to_owned(), "agy".to_owned())
             ],
             "one probe per subscription pool with a known endpoint"
         );
         cfg.quota.providers.insert(Provider::OpenAi, false);
-        assert_eq!(names(&cfg).len(), 1, "a provider switched off");
+        assert_eq!(names(&cfg).len(), 2, "a provider switched off");
         cfg.quota.probes = Some(false);
         assert!(names(&cfg).is_empty(), "the global switch wins");
         let budgets = super::budgets_for(&cfg);
