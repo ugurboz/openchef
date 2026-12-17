@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 90, 16)"
 ---
  ◉ OpenChef · repo               Chat    Agents 3    Work                      + New chat
+ ‹ Chat
  the grid does not fit this terminal; showing tabs
  ✻ claude · sonnet │ ◆ codex · gpt-5 │ ● agy · gemini │
 ──────────────────────────────────────────────────────────────────────────────────────────
 ›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement
     Moving the refund rule into the service.
-
 
 
 

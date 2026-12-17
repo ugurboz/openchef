@@ -49,6 +49,8 @@ pub enum Target {
     Agent(usize),
     /// A numbered choice of a box: the same as pressing its number.
     Key(char),
+    /// From one agent back to all of them.
+    Unzoom,
 }
 
 /// The targets of the last frame, in drawing order: a later one lies on top.
@@ -143,6 +145,7 @@ impl App {
                 self.board = true;
                 self.focus = Focus::Agents;
             }
+            Target::Unzoom => self.zoom = false,
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(
                     crossterm::event::KeyCode::Char(c),

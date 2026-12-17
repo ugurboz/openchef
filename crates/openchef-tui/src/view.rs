@@ -507,6 +507,21 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
     }
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
+    // The way back, to click (esc still works).
+    let [back, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let (text, target) = if app.zoom {
+        (" ‹ All agents", Target::Unzoom)
+    } else {
+        (" ‹ Chat", Target::Section(Section::Chat))
+    };
+    f.render_widget(
+        Paragraph::new(crate::click::line(
+            vec![(Span::styled(text, Style::new().fg(ACCENT)), Some(target))],
+            back,
+            &app.hits,
+        )),
+        back,
+    );
     if app.zoom {
         cell(app, &agents[at], true, focused, f, area);
         return;
@@ -643,7 +658,7 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
 
 fn tabs(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    let mut spans = Vec::new();
+    let mut items = Vec::new();
     for (i, a) in agents.iter().enumerate() {
         let (glyph, style) = runtime_mark(&a.attempt.runtime);
         let selected = i == at;
@@ -652,12 +667,16 @@ fn tabs(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         } else {
             dim()
         };
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(glyph, style));
-        spans.push(Span::styled(format!(" {} ", a.label()), text_style));
-        spans.push(Span::styled("│", dim()));
+        let tab = Some(Target::Agent(i));
+        items.push((Span::raw(" "), None));
+        items.push((Span::styled(glyph, style), tab));
+        items.push((Span::styled(format!(" {} ", a.label()), text_style), tab));
+        items.push((Span::styled("│", dim()), None));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), bar);
+    f.render_widget(
+        Paragraph::new(crate::click::line(items, bar, &app.hits)),
+        bar,
+    );
     let block = Block::new().borders(Borders::TOP).border_style(dim());
     let inner = block.inner(rest);
     f.render_widget(block, rest);

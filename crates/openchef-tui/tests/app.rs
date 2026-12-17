@@ -4113,6 +4113,14 @@ fn box_choices_and_agent_rows_click() {
         app.update(Msg::Click(10, 3));
     }
     assert!(app.zoom, "a second click on the same agent opens it whole");
+    let _ = screen(&app, 120, 24);
+    let (column, row) = spot(&app, "‹ All agents");
+    app.update(Msg::Click(column + 2, row));
+    assert!(!app.zoom && app.board);
+    let _ = screen(&app, 120, 24);
+    let (column, row) = spot(&app, "‹ Chat");
+    app.update(Msg::Click(column + 2, row));
+    assert!(!app.board && app.focus == Focus::Input);
 }
 
 /// 2026-12-18 (asked in the demo): `/mode` without a value opens the panel on its row
