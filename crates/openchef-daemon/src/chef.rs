@@ -158,7 +158,9 @@ After a move, end the turn at once: your file tools still reach only the old fol
 and your next turn runs in the new project and answers there. A task \
 with workspace folder works in the user's folder itself: its work is already there, \
 there is nothing to merge, and `openchef undo <task>` puts the folder back; a git task \
-works on its own branch until it is merged. In a folder that is not a git repository \
+works on its own branch until it is merged. `openchef undo` refuses a git task, so never \
+name it there: say that you can take the change back when they ask, and then start a task \
+that does. In a folder that is not a git repository \
 only one task runs at a time: before you promise parallel work there, say so and offer \
 to make it a repository, and with their yes call make_repository yourself, never ask \
 them to type git commands. Your own session counts in your CLI's limit (sessions in \

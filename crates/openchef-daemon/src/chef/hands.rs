@@ -712,14 +712,23 @@ impl Hands {
                 "nothing to merge: the task changed no file".to_owned()
             }
             Some(openchef_engine::service::Merged::Conflict(files)) => {
+                let changed = s.changed_files(&id).await.map_err(|e| e.to_string())?;
+                let changed: Vec<String> = changed.into_iter().map(|f| f.path).collect();
+                let mut steps = detail.steps.iter().rev();
+                let verify = merged_task
+                    .verify
+                    .clone()
+                    .or_else(|| steps.find_map(|st| st.verify.clone()));
                 let fix = s
                     .run(openchef_engine::service::RunRequest {
-                        prompt: format!(
-                            "Merge branch {} (task {id}) into the current branch and resolve the conflicts in: {}. Keep the intent of both sides.",
+                        prompt: conflict_prompt(
+                            &id,
                             merged_task.branch.as_deref().unwrap_or_default(),
-                            files.join(", ")
+                            &changed,
+                            &files,
                         ),
                         dir: merged_task.repo_root.clone(),
+                        verify,
                         ..openchef_engine::service::RunRequest::default()
                     })
                     .await
@@ -741,6 +750,30 @@ impl Hands {
         );
         Ok(outcome)
     }
+}
+
+/// What the task that resolves a merge conflict is told. An agent may not run `git merge`,
+/// so it takes the branch's change over by hand: told only about the conflicting files, it
+/// left the others out and their change was lost.
+// shortcut: the agent carries the change over; prepare its worktree with the merge applied
+// when a branch is too big for that.
+pub(super) fn conflict_prompt(
+    id: &openchef_core::TaskId,
+    branch: &str,
+    changed: &[String],
+    conflicts: &[String],
+) -> String {
+    format!(
+        "Bring the change of branch {branch} (task {id}) into the current branch\n\
+         Do not run git merge; take the change over yourself. `git diff HEAD...{branch}` \
+         shows it, and `git show {branch}:<file>` prints a file as the branch has it.\n\
+         The branch changes these files: {}. All of it must be in your result, tests and \
+         files without a conflict too.\n\
+         Both sides changed: {}. Keep the intent of both there.\n\
+         At the end compare your result with `git diff HEAD...{branch}` file by file.",
+        changed.join(", "),
+        conflicts.join(", ")
+    )
 }
 
 /// Message `id`, when it is the user's and the newest they said in its conversation:

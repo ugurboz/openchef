@@ -86,7 +86,7 @@ impl Service {
             Workspace::Folder => {}
             Workspace::Git => {
                 return Err(Error::Invalid(format!(
-                    "task {id} worked on its own branch; your files were not changed"
+                    "task {id} worked on its own branch, and undo is for tasks that worked in the folder itself; if it was merged, ask Chef to take the change back"
                 )));
             }
             Workspace::Plain => {

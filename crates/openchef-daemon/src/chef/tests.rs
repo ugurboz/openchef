@@ -1899,6 +1899,25 @@ async fn consent_is_spent_once_on_one_task() {
     d.close().await;
 }
 
+/// Found live: told only about the conflicting file, the agent left the branch's new
+/// tests out, and the merge lost them.
+#[test]
+fn a_conflict_task_hears_of_every_file_of_the_branch() {
+    let files = |f: &[&str]| f.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let prompt = super::hands::conflict_prompt(
+        &openchef_core::TaskId::generate().unwrap(),
+        "openchef/t1",
+        &files(&["a.py", "test_a.py"]),
+        &files(&["a.py"]),
+    );
+    assert!(
+        prompt.contains("changes these files: a.py, test_a.py"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Both sides changed: a.py."), "{prompt}");
+    assert!(prompt.contains("git diff HEAD...openchef/t1"), "{prompt}");
+}
+
 /// R7.O2: `task_status` reads a task back as JSON, steps included.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_reads_a_task_back() {
