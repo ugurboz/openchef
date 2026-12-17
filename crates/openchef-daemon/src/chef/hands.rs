@@ -401,7 +401,7 @@ impl Hands {
     }
 
     /// `set_project`: moves a conversation's work to a project (D-089): it continues
-    /// in that project's latest conversation with the user's last message, the user's
+    /// in a new conversation there (D-113) with the user's last message, the user's
     /// screen follows, and Chef's tools act there from now on.
     pub(super) async fn set_project(&self, a: &Args) -> Result<String, String> {
         text_of("set_project", "reason", a.reason.as_deref())?;

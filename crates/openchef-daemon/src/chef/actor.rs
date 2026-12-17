@@ -145,9 +145,9 @@ pub(super) struct Actor {
     /// The conversation Chef handles and its project (D-089): set by the newest user
     /// message of a turn, or by `set_project`. Chef's tools act there.
     pub(super) acting: Option<Acting>,
-    /// The folder the open session works in; a turn for another project opens a new
-    /// session there (D-089).
-    pub(super) session_dir: Option<std::path::PathBuf>,
+    /// The conversation the open session serves: each has its own (D-110 amends D-089),
+    /// so a new conversation never goes on with another's talk.
+    pub(super) session_for: Option<i64>,
     /// The conversations the open session already knows; another one is briefed with
     /// where it left off (D-089).
     pub(super) briefed: BTreeSet<i64>,
@@ -466,7 +466,12 @@ impl Actor {
         {
             return;
         }
-        let said = std::mem::take(&mut self.said);
+        // One conversation per turn: the others' messages wait for their own session.
+        let first = self.said.first().map(|m| m.conversation);
+        let (said, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.said)
+            .into_iter()
+            .partition(|m| Some(m.conversation) == first);
+        self.said = later;
         self.follow(&said);
         let why: Vec<String> = said
             .iter()
@@ -651,7 +656,7 @@ impl Actor {
 
     /// Remembers that the user spoke in `conversation`.
     /// The newest user message names the conversation Chef handles now; a session
-    /// working in another folder gives way to one in its project (D-089).
+    /// of another conversation gives way to a new one in its project (D-089, D-113).
     fn follow(&mut self, said: &[crate::chat::Said]) {
         if let Some(m) = said.last() {
             self.act_in(Acting {
@@ -660,9 +665,11 @@ impl Actor {
                 permissions: m.choices.permissions,
             });
         }
-        if self.session_dir != self.project()
+        if self.session_for != self.conversation()
             && let Some(old) = self.session.take()
         {
+            // Another conversation's summary is not this one's.
+            self.summary = None;
             // Chef keeps no work in its session; a failed close leaves nothing behind.
             drop(tokio::spawn(async move {
                 let _closed = old.close().await;
@@ -674,7 +681,7 @@ impl Actor {
     /// they left off (D-089); a `fresh` session has seen none and works in the project.
     fn brief(&mut self, said: &[crate::chat::Said], fresh: bool) -> Vec<i64> {
         if fresh {
-            self.session_dir = self.project();
+            self.session_for = self.conversation();
             self.briefed.clear();
         }
         let acting = self.acting.as_ref().map(|a| a.conversation);
@@ -691,9 +698,9 @@ impl Actor {
         self.acting = Some(acting);
     }
 
-    /// The folder Chef's session works in: the project of the conversation it handles.
-    fn project(&self) -> Option<std::path::PathBuf> {
-        self.acting.as_ref().map(|a| a.folder.clone())
+    /// The conversation Chef handles.
+    fn conversation(&self) -> Option<i64> {
+        self.acting.as_ref().map(|a| a.conversation)
     }
 
     pub(super) fn heard_in(&mut self, conversation: i64) {
