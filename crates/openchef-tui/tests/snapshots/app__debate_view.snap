@@ -3,25 +3,25 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 26)"
 ---
  ◉ OpenChef                                      Chat    Agents    Work                                      + New chat
- task aaaaaaaaa1 · debate                                                           │ Quota
-● running  pipeline, team, high importance                                          │ reading…
-openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │
-add rate limiting                                                                   │ Tasks
-debate turns 2 of 8                                                                 │ ● add rate limiting
-                                                                                    │ ✓ older but finished
-Plan council                                                                        │
-  round 1 · gpt (chatgpt-plus)                                                      │
-    gpt/F1 [major] src/limit.rs:12  gpt/F1 is wrong  → fixed                        │
-                                                                                    │ Stage tree · aaaaaaaaa1
-Step 1 · one · review                                                               │                 ○
-  round 1 · gpt (chatgpt-plus)                                                      │         ╭───────┴───────╮
-    F1 [blocker] src/limit.rs:12  F1 is wrong  → fixed                              │         ●               ○
-    F2 [major] src/limit.rs:12  F2 is wrong  → disputed: the test covers it         │     ╭───┴───╮       ╭───┴───╮
-  round 2 · gem (gemini)                                                            │     ●       ●       ○       ○
-    F3 [major] src/limit.rs:12  F3 is wrong  → dismissed: arbiter: not a defect     │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
-                                                                                    │   ●   ●   ●   ●   ●   ◉   ○   ○
-Integration audit                                                                   │ ◉ delivery › implement › last ste…
-  round 1 · verification, gem (gemini)                                              │ 8/15 stages
+ task aaaaaaaaa1 · debate                                                           │
+● running  pipeline, team, high importance                                          │                 ○
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │         ╭───────┴───────╮
+add rate limiting                                                                   │         ●               ○
+debate turns 2 of 8                                                                 │     ╭───┴───╮       ╭───┴───╮
+                                                                                    │     ●       ●       ○       ○
+Plan council                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+  round 1 · gpt (chatgpt-plus)                                                      │   ●   ●   ●   ●   ●   ◉   ○   ○
+    gpt/F1 [major] src/limit.rs:12  gpt/F1 is wrong  → fixed                        │ ◉ delivery › implement › last ste…
+                                                                                    │ 8/15 stages
+Step 1 · one · review                                                               │
+  round 1 · gpt (chatgpt-plus)                                                      │ Active
+    F1 [blocker] src/limit.rs:12  F1 is wrong  → fixed                              │
+    F2 [major] src/limit.rs:12  F2 is wrong  → disputed: the test covers it         │ ● add rate limiting
+  round 2 · gem (gemini)                                                            │
+    F3 [major] src/limit.rs:12  F3 is wrong  → dismissed: arbiter: not a defect     │
+                                                                                    │
+Integration audit                                                                   │
+  round 1 · verification, gem (gemini)                                              │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands

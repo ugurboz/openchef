@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef · repo · add a dark mo…    Chat    Agents    Work                            + New chat
-                                                                │ Quota
-                                                                │ reading…
+                                                                │ Active
                                                                 │
-                                                                │ Tasks
-                                                                │ ● add rate limiting · r
-                                                                │ ✓ older but finished · r
+                                                                │ ● add rate limiting
+                                                                │
+                                                                │
+                                                                │
                                                                 │
  you  › add a dark mode                                         │
                                                                 │

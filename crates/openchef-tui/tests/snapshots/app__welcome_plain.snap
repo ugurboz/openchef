@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
  ◉ OpenChef · notes                              Chat    Agents    Work                                      + New chat
-                                                                                    │ Quota
-                                                                                    │ reading…
-                                          ○                                         │
-                                      ╭───┴───╮                                     │ Tasks
-                                      ○       ○                                     │ no tasks yet
-                                    ╭─┴─╮   ╭─┴─╮                                   │ tell Chef below to start one
+                                                                                    │ Active
+                                                                                    │ nothing running
+                                          ○                                         │ All work ›
+                                      ╭───┴───╮                                     │
+                                      ○       ○                                     │
+                                    ╭─┴─╮   ╭─┴─╮                                   │
                                     ◉   ○   ○   ○                                   │
                                                                                     │
                  home folder — name a project to work in it, or /cd                 │

@@ -3,36 +3,36 @@ source: crates/openchef-tui/tests/side.rs
 expression: "screen(&app, 140, 34)"
 ---
  ◉ OpenChef · repo                                        Chat    Agents 2    Work                                               + New chat
-                                                                                                        │ Quota
-                                                                                                        │ claude  5h ███████░░░  68% ↻ 1h42m
-                                                                                                        │         7d ████░░░░░░  41% ↻ 3d
-                                                                                                        │ codex   5h █████████░ ~93% ↻ 20m
-                                                                                                        │ agy     no data yet
                                                                                                         │
-                                                                                                        │ Tasks
-                                                                                                        │ ● cancel a booking with a r… · r
-                                                                                                        │   step 2 implement ✻ claude
-                                                                                                        │   step 1 review    ◆ codex
-                                                                                                        │ ⏸ cancel a booking with a r… · r
-                                                                                                        │   ⏸ quota · 1h12m
-                                                                                                        │
-                                                                                                        │
-                                                                                                        │
-                                                                                                        │
-                                                                                                        │
-                                                                                                        │ Stage tree · aaaaaaaaa1
                                                                                                         │                 ○
                                                                                                         │         ╭───────┴───────╮
                                                                                                         │         ●               ○
                                                                                                         │     ╭───┴───╮       ╭───┴───╮
                                                                                                         │     ●       ●       ○       ○
- say something to Chef below; tab watches an agent                                                      │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
-── working now ─────────────────────────────────────────────────────────────────────────────────────────│   ●   ●   ●   ●   ◉   ○   ○   ○
- ✻ claude · m   aaaaaaaaa1 › step 2/3 › implement   2h00m                                               │ ◉ delivery › implement › first st…
- ◆ codex · m   aaaaaaaaa1 › step 1/3 › review   2h00m                                                   │ 7/15 stages
+                                                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+                                                                                                        │   ●   ●   ●   ●   ◉   ○   ○   ○
+                                                                                                        │ ◉ delivery › implement › first st…
+                                                                                                        │ 7/15 stages
+                                                                                                        │
+                                                                                                        │ Active
+                                                                                                        │
+                                                                                                        │ ● cancel a booking with a refund
+                                                                                                        │   step 2 implement ✻ claude
+                                                                                                        │   step 1 review    ◆ codex
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+                                                                                                        │
+ say something to Chef below; tab watches an agent                                                      │
+── working now ─────────────────────────────────────────────────────────────────────────────────────────│
+ ✻ claude · m   aaaaaaaaa1 › step 2/3 › implement   2h00m                                               │
+ ◆ codex · m   aaaaaaaaa1 › step 1/3 › review   2h00m                                                   │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · grid · 2 agents   ↓ view
+ ◉ Chef — · grid · 2 agents   ↓ view                                                                                claude 68%   codex 93%

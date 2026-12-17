@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef                           Chat    Agents •    Work                           + New chat
-                                                                │ Quota
-                                ○                               │ reading…
-       ┌ request 7 ─────────────────────────────────────┐       │
-       │ Bash command · opus · task aaaaaaaaa1          │       │ Tasks
-       │                                                │       │ ● add rate limiting
-       │ Chef allowed: cargo test — tests are routine   │       │ ✓ older but finished
+                                                                │ Tasks
+                                ○                               │ ● add rate limiting
+       ┌ request 7 ─────────────────────────────────────┐       │ ✓ older but finished
+       │ Bash command · opus · task aaaaaaaaa1          │       │
+       │                                                │       │
+       │ Chef allowed: cargo test — tests are routine   │       │
        │                                                │       │
 What sh│ ❯ 1. Let it run (1s)                           │with yo│
        │   2. Stop                                      │       │

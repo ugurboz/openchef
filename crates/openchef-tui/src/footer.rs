@@ -188,6 +188,41 @@ pub fn status_line(app: &App) -> Line<'static> {
     Line::from(spans)
 }
 
+/// `◉claude 75%   chatgpt 30%  `: each pool's most used window (`◉` Chef's pool), for
+/// the bottom line;
+/// a click shows them all. Empty before the first reading.
+#[must_use]
+pub fn quota_summary(app: &App) -> String {
+    let Some(q) = &app.quota else {
+        return String::new();
+    };
+    let parts: Vec<String> = q
+        .pools
+        .iter()
+        .filter_map(|p| {
+            let used = p
+                .state
+                .windows
+                .iter()
+                .map(|w| w.utilization)
+                .fold(None, |m: Option<f64>, u| Some(m.map_or(u, |m| m.max(u))))?;
+            // Chef's own pool is marked, as Chef is on the line beside it.
+            let chef =
+                app.chef.as_ref().and_then(|c| c.pool.as_deref()) == Some(p.state.pool.as_str());
+            Some(format!(
+                "{}{} {:.0}%",
+                if chef { "◉" } else { "" },
+                p.state.pool,
+                used * 100.0
+            ))
+        })
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("{}  ", parts.join("   "))
+}
+
 /// ` #<id>` of the deferred request an event is about (R7.2), or nothing.
 fn deferred_id(ev: &openchef_engine::Event) -> String {
     ev.approval

@@ -3,7 +3,7 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                            Chat    Agents    Work                            + New chat
-                                                                │ Quota
+                                                                │ Active
              ┌ /settings — saved in config.toml ──────────────────────────────────────┐
              │                                                                        │
              │  › claude: sessions at once                   2                        │

@@ -3,15 +3,15 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 16)"
 ---
  ◙ OpenChef                            Chat    Agents    Work                            + New chat
- task aaaaaaaaa1                                                │ Quota
-● running  pipeline, team, high importance                      │
-openchef/aaaaaaaaa1  steps 1/2  debate 2/8                      │ Tasks
-add rate limiting                                               │ ● add rate limiting
-▸ Step 2: two                                                   │ √ older but finished
-  ● Bash  cargo test                                            │ Stage tree · aaaaaaaaa1
-  All tests pass.                                               │                 ○
-  Done                                                          │         ╭───────┴───────╮
-                                                                │         ●               ○
+ task aaaaaaaaa1                                                │
+● running  pipeline, team, high importance                      │                 ○
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                      │         ╭───────┴───────╮
+add rate limiting                                               │         ●               ○
+▸ Step 2: two                                                   │     ╭───┴───╮       ╭───┴───╮
+  ● Bash  cargo test                                            │     ●       ●       ○       ○
+  All tests pass.                                               │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+  Done                                                          │   ●   ●   ●   ●   ●   ◙   ○   ○
+                                                                │ ◙ delivery › implement › last ste…
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands

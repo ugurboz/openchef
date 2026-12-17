@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef                           Chat    Agents •    Work                           + New chat
-                                                                │ Quota
-                                ○                               │ reading…
-            ┌ request 8 ──────────────────────────┐             │
-            │ Question · opus · task aaaaaaaaa1   │             │ Tasks  ⚠ 1 waiting · /approvals
-            │                                     │             │ ● add rate limiting
-            │   Which database?                   │             │ ✓ older but finished
+                                                                │ Tasks  ⚠ 1 waiting · /approvals
+                                ○                               │ ● add rate limiting
+            ┌ request 8 ──────────────────────────┐             │ ✓ older but finished
+            │ Question · opus · task aaaaaaaaa1   │             │
+            │                                     │             │
+            │   Which database?                   │             │
             │                                     │             │
 What should │   1. sqlite                         │ work with yo│
             │   2. postgres                       │             │

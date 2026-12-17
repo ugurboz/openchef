@@ -35,6 +35,10 @@ pub enum Target {
     Sandbox,
     /// Away on or off (`/away`).
     Away,
+    /// Opens the task at this index of the list.
+    Task(usize),
+    /// The quota of every pool (`/quota`).
+    Quota,
 }
 
 /// The targets of the last frame, in drawing order: a later one lies on top.
@@ -101,6 +105,12 @@ impl App {
             Target::Permissions => self.cycle_permissions(),
             Target::Mode => self.toggle_mode(),
             Target::Sandbox => return self.open_sandbox(),
+            Target::Task(i) if i < self.tasks.len() => {
+                self.selected = i;
+                return self.open();
+            }
+            Target::Task(_) => {}
+            Target::Quota => return self.show_quota(),
             Target::Away => {
                 let on = !self.away.is_some_and(|w| w.on);
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox: on })];

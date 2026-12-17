@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 16)"
 ---
  ◉ OpenChef · repo                     Chat    Agents    Work                            + New chat
-                                ○                               │ Quota
+                                ○                               │ Active
            ┌ /resume — conversations of this folder ───────────────────────────────────┐
            │                                                                           │
            │  › add a dark mode                                     2026-12-05 09:30   │
-           │    fix the flaky login test                            2026-12-05 09:30   │r
-           │                                                                           │ r
+           │    fix the flaky login test                            2026-12-05 09:30   │
+           │                                                                           │
 What should│    ↑↓ choose · enter open · esc close                                     │
            └───────────────────────────────────────────────────────────────────────────┘
            › add a refund when a booking is cancelled           │

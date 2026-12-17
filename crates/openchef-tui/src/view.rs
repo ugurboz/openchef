@@ -152,9 +152,30 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
         keys_area,
     );
     let width = usize::from(bottom.width);
+    let quota = crate::footer::quota_summary(app);
+    let quota_width = u16::try_from(quota.chars().count()).unwrap_or(0);
+    let status_width = bottom.width.saturating_sub(quota_width);
+    if quota_width > 0 && status_width >= 24 {
+        let at = Rect::new(bottom.x + status_width, bottom.y, quota_width, 1);
+        app.hits
+            .borrow_mut()
+            .push((at, crate::click::Target::Quota));
+        f.render_widget(Paragraph::new(Line::styled(quota, dim())), at);
+    }
+    let width = if status_width >= 24 {
+        usize::from(status_width)
+    } else {
+        width
+    };
     let mut status = vec![fit(crate::footer::status_line(app), width)];
     status.extend(extra.into_iter().map(|l| fit(l, width)));
-    f.render_widget(Paragraph::new(status), bottom);
+    f.render_widget(
+        Paragraph::new(status),
+        Rect {
+            width: u16::try_from(width).unwrap_or(bottom.width),
+            ..bottom
+        },
+    );
     if let Some(p) = &app.popup {
         popup(p, f, centre_area, body);
     }

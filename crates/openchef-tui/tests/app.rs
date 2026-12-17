@@ -3982,3 +3982,26 @@ fn the_top_bar_and_the_mode_line_click() {
     );
     assert_eq!(app.update(Msg::Click(0, 23)), Vec::new(), "nothing there");
 }
+
+/// 2026-12-18: the right column lists only active work (finished tasks of other
+/// conversations stay under Work), and a row opens its task.
+#[test]
+fn the_right_column_shows_active_work_and_a_row_opens_it() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    let shown = screen(&app, 120, 24);
+    let side: String = shown
+        .lines()
+        .filter_map(|l| l.split_once('│').map(|(_, r)| r.to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        side.contains("Active") && side.contains("add rate limiting"),
+        "{shown}"
+    );
+    assert!(!side.contains("older but finished"), "{shown}");
+    let (column, row) = spot(&app, "add rate limiting");
+    app.update(Msg::Click(column + 2, row));
+    assert_eq!(app.focus, Focus::Task);
+    assert_eq!(app.opened.as_ref().map(|o| o.id.as_str()), Some(A));
+}

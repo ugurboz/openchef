@@ -3,15 +3,15 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 16)"
 ---
  ◉ OpenChef                                      Chat    Agents    Work                                      + New chat
- task aaaaaaaaa1 · Chef's decisions                                                 │ Quota
-● running  pipeline, team, high importance                                          │
-openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │ Tasks
-add rate limiting                                                                   │ ● add rate limiting
-10:02  approve     opus  request 7 (cargo test): a read-only check, routine         │ ✓ older but finished
-10:05  restart     opus  attempt 3: no event for 4 minutes, stuck on a prompt       │ Stage tree · aaaaaaaaa1
-                                                                                    │                 ○
-                                                                                    │         ╭───────┴───────╮
-                                                                                    │         ●               ○
+ task aaaaaaaaa1 · Chef's decisions                                                 │
+● running  pipeline, team, high importance                                          │                 ○
+openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │         ╭───────┴───────╮
+add rate limiting                                                                   │         ●               ○
+10:02  approve     opus  request 7 (cargo test): a read-only check, routine         │     ╭───┴───╮       ╭───┴───╮
+10:05  restart     opus  attempt 3: no event for 4 minutes, stuck on a prompt       │     ●       ●       ○       ○
+                                                                                    │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+                                                                                    │   ●   ●   ●   ●   ●   ◉   ○   ○
+                                                                                    │ ◉ delivery › implement › last ste…
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands

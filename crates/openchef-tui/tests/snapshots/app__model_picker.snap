@@ -3,12 +3,12 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
  ◉ OpenChef · repo                               Chat    Agents    Work                                      + New chat
-                                                                                    │ Quota
-┌ /model — model and effort per profile and CLI ──────────────────────────────────┐ │ reading…
+                                                                                    │ Active
+┌ /model — model and effort per profile and CLI ──────────────────────────────────┐ │
+│                                                                                 │ │ ● add rate limiting
+│    profile     auto   minimal   economy   balanced   quality    per pool        │ │
+│    selection   auto   weighted   ordered                                        │ │
 │                                                                                 │ │
-│    profile     auto   minimal   economy   balanced   quality    per pool        │ │ Tasks
-│    selection   auto   weighted   ordered                                        │ │ ● add rate limiting · r
-│                                                                                 │ │ ✓ older but finished · r
 │               economy             balanced            quality                   │ │
 │               model     effort    model     effort    model     effort          │ │
 │    chef       opus      medium    opus      high      opus      max             │ │

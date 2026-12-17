@@ -151,6 +151,20 @@ impl App {
         id
     }
 
+    /// `/quota`: the last reading shows at once; a fresh one replaces it when it comes.
+    pub(crate) fn show_quota(&mut self) -> Vec<Cmd> {
+        self.popup = Some(self.quota.as_ref().map_or_else(
+            || Popup {
+                title: QUOTA.to_owned(),
+                lines: vec!["reading…".to_owned()],
+                scroll: 0,
+            },
+            |q| quota_popup(q, self.now, self.local_offset),
+        ));
+        self.quota_popup = true;
+        vec![Cmd::Quota]
+    }
+
     fn command(&mut self, c: Command) -> Vec<Cmd> {
         // Every message goes to Chef at once; Chef moves to the project it names
         // (D-089).
@@ -206,19 +220,7 @@ impl App {
                 self.notice = Some(set("permissions", Some(&p)));
                 self.options.permissions = Some(p);
             }
-            Command::Quota => {
-                // The last reading shows at once; a fresh one replaces it when it comes.
-                self.popup = Some(self.quota.as_ref().map_or_else(
-                    || Popup {
-                        title: QUOTA.to_owned(),
-                        lines: vec!["reading…".to_owned()],
-                        scroll: 0,
-                    },
-                    |q| quota_popup(q, self.now, self.local_offset),
-                ));
-                self.quota_popup = true;
-                return vec![Cmd::Quota];
-            }
+            Command::Quota => return self.show_quota(),
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
             Command::New => return self.new_conversation(),

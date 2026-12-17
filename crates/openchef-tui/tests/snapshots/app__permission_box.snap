@@ -3,10 +3,10 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef                           Chat    Agents •    Work                           + New chat
-                                                                │ Quota
+                                                                │ Tasks  ⚠ 1 waiting · /approvals
              ┌ request 7 ────────────────────────────────────────────────────────────┐
              │ Bash command · claude · haiku · task aaaaaaaaa1                       │
-             │                                                                       │ /approvals
+             │                                                                       │
              │   npm test                                                            │
              │                                                                       │
              │ Do you want to proceed?                                               │
