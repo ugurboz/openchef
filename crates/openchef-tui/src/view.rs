@@ -156,7 +156,8 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     let width = usize::from(bottom.width);
     let quota = crate::footer::quota_summary(app);
     let quota_width = u16::try_from(quota.chars().count()).unwrap_or(0);
-    let status_width = bottom.width.saturating_sub(quota_width);
+    // One column apart, so Chef's state never runs into the quota.
+    let status_width = bottom.width.saturating_sub(quota_width + 1);
     if quota_width > 0 && status_width >= 24 {
         let at = Rect::new(bottom.x + status_width, bottom.y, quota_width, 1);
         app.hits.borrow_mut().push((at, crate::click::Target::Clis));

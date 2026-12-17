@@ -71,6 +71,8 @@ impl Chat {
 impl App {
     /// What the user typed, said to Chef in the open conversation (a new one first).
     pub(crate) fn say(&mut self, text: String) -> Vec<Cmd> {
+        // The answer comes in the conversation: it must be on screen.
+        self.clis_open = false;
         self.say_in(self.chat.id, text)
     }
 
