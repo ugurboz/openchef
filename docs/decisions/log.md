@@ -2819,3 +2819,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   bring an old conversation back.
 - **Cost:** switching between conversations opens a session each time: one short
   briefing more, while the digest of running tasks stays shared.
+
+## D-114 — Chef plans with the user before work starts
+*2026-12-18 · maintainer request after the demo*
+
+- **Context:** Chef started a task as soon as a request came in. The maintainer wants it
+  to say "let's plan" first, as a colleague would.
+- **Decision:** before any work, Chef answers in a few lines: what it understood, how it
+  would go about it, how it will be checked, and at most three questions whose answers
+  change the work. It starts when the user agrees or answers. A pipeline's step list
+  still comes in its box, so Chef does not write one in the chat. It starts at once,
+  with one sentence, when the user says to do it directly, for an obvious one-line fix,
+  and while the user is away. Questions and lookups are answered right away.
+- **Cost:** one exchange more before work. "doğrudan yap" skips it.
