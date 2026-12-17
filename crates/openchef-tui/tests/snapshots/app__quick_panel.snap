@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 30)"
 ---
- ◉ OpenChef                                                                                    ● 1 open task · 0 agents
+ ◉ OpenChef                                      Chat    Agents    Work                                      + New chat
                                                                                     │ Quota
                                                                                     │ reading…
                                                                                     │
@@ -30,5 +30,5 @@ expression: "screen(&app, 120, 30)"
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef —

@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
- ◉ OpenChef                                                                ● 1 open task · 0 agents
+ ◉ OpenChef                           Chat    Agents •    Work                           + New chat
                                                                 │ Quota
                                 ○                               │ reading…
             ┌ request 8 ──────────────────────────┐             │
@@ -20,5 +20,5 @@ What should │   1. sqlite                         │ work with yo│
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next · esc input
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef — · ⚠ 1 waiting · /approvals

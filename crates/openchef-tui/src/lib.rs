@@ -6,6 +6,7 @@ pub mod app;
 pub mod approving;
 pub mod away;
 pub mod chat;
+pub mod click;
 pub mod debate;
 pub mod decisions;
 pub mod editor;

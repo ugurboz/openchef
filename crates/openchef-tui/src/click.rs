@@ -1,0 +1,133 @@
+//! The mouse (after the demo, 2026-12-18): what is drawn can be clicked, so nothing
+//! needs a key to be remembered. Each frame records where its targets are; a click
+//! does what the key behind it does. Every key keeps working.
+
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+
+use crate::app::{App, Cmd, Focus};
+
+/// The top bar's sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// The conversation with Chef.
+    Chat,
+    /// Every running agent at once.
+    Agents,
+    /// The tasks.
+    Work,
+}
+
+/// What a click on a drawn region does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// Opens a section.
+    Section(Section),
+    /// Starts a new conversation (`/new`).
+    NewChat,
+    /// The folder's earlier conversations (`/resume`).
+    Chats,
+    /// The next permission mode (`shift+tab`).
+    Permissions,
+    /// Isolated or team for new pipelines (`ctrl+t`).
+    Mode,
+    /// Where new tasks run (`/sandbox`).
+    Sandbox,
+    /// Away on or off (`/away`).
+    Away,
+}
+
+/// The targets of the last frame, in drawing order: a later one lies on top.
+pub type Hits = std::cell::RefCell<Vec<(Rect, Target)>>;
+
+/// `items` on one line in `area`, each target recorded where its text lands.
+pub(crate) fn line(
+    items: Vec<(Span<'static>, Option<Target>)>,
+    area: Rect,
+    hits: &Hits,
+) -> Line<'static> {
+    let mut x = area.x;
+    let mut spans = Vec::with_capacity(items.len());
+    for (span, target) in items {
+        let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
+        let shown = width.min(area.right().saturating_sub(x));
+        if let Some(t) = target
+            && shown > 0
+        {
+            hits.borrow_mut().push((Rect::new(x, area.y, shown, 1), t));
+        }
+        x = x.saturating_add(width);
+        spans.push(span);
+    }
+    Line::from(spans)
+}
+
+impl App {
+    /// The section on screen.
+    #[must_use]
+    pub fn section(&self) -> Section {
+        if self.board {
+            Section::Agents
+        } else if self.focus == Focus::List {
+            Section::Work
+        } else {
+            Section::Chat
+        }
+    }
+
+    /// A left click at `column`, `row`: the target drawn there, the topmost first.
+    pub(crate) fn click(&mut self, column: u16, row: u16) -> Vec<Cmd> {
+        let target = self
+            .hits
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(ratatui::layout::Position::new(column, row)))
+            .map(|(_, t)| *t);
+        match target {
+            Some(t) => self.act_on(t),
+            None => Vec::new(),
+        }
+    }
+
+    fn act_on(&mut self, target: Target) -> Vec<Cmd> {
+        match target {
+            Target::Section(s) => self.go(s),
+            Target::NewChat => {
+                self.go(Section::Chat);
+                return self.new_conversation();
+            }
+            Target::Chats => return self.open_resume(),
+            Target::Permissions => self.cycle_permissions(),
+            Target::Mode => self.toggle_mode(),
+            Target::Sandbox => return self.open_sandbox(),
+            Target::Away => {
+                let on = !self.away.is_some_and(|w| w.on);
+                return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox: on })];
+            }
+        }
+        Vec::new()
+    }
+
+    /// Opens `section`; Agents only while one runs.
+    pub(crate) fn go(&mut self, section: Section) {
+        match section {
+            Section::Chat => {
+                self.board = false;
+                self.focus = Focus::Input;
+            }
+            Section::Agents if self.agents().is_empty() => {
+                self.notice =
+                    Some("no agent is working; they show here when a task runs".to_owned());
+            }
+            Section::Agents => {
+                self.board = true;
+                self.focus = Focus::Agents;
+            }
+            Section::Work => {
+                self.board = false;
+                self.focus = Focus::List;
+            }
+        }
+    }
+}

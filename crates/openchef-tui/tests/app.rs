@@ -1214,8 +1214,8 @@ fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
 fn narrow_cuts_end_in_an_ellipsis_and_answers_wrap_under_their_text() {
     let mut app = connected();
     app.options.permissions = Some("acceptEdits".into());
-    let s = screen(&app, 56, 20);
-    let mode = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
+    let s = screen(&app, 40, 20);
+    let mode = s.lines().find(|l| l.contains("accept edits ▾")).unwrap();
     assert!(mode.trim_end().ends_with('…'), "{mode:?}");
 
     app.update(Msg::Approvals(vec![request(9, "command", "ls", &[])]));
@@ -2851,15 +2851,11 @@ fn an_answered_plan_does_not_come_back() {
 }
 
 /// #152: on a narrow terminal nothing is cut mid-word: `/` popup descriptions end in
-/// `…`, the key hints drop whole items, and the header keeps a space before `●`.
+/// `…`, and the header keeps the project's name.
 #[test]
 fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     let mut app = connected();
     app.cwd = "/private/tmp/a-folder-with-a-rather-long-name/and-deeper".into();
-    let s = screen(&app, 80, 24);
-    let hint = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
-    assert!(hint.ends_with("enter open"), "whole items only: {hint:?}");
-
     app.update(key(KeyCode::Char('/')));
     let s = screen(&app, 80, 24);
     let long = s.lines().find(|l| l.contains("/agent")).unwrap();
@@ -2876,7 +2872,7 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     );
 
     app.update(key(KeyCode::Esc));
-    let s = screen(&app, 60, 20);
+    let s = screen(&app, 90, 20);
     let header = s.lines().next().unwrap();
     // #422: the project's name, not the folder's path.
     assert!(
@@ -3019,16 +3015,20 @@ fn away_shows_its_sandbox() {
     let mode = |app: &App| {
         screen(app, 120, 30)
             .lines()
-            .find(|l| l.contains("(shift+tab)"))
+            .find(|l| l.contains("Away "))
             .unwrap()
             .to_owned()
     };
-    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    assert!(mode(&app).contains("This Mac ▾"), "{}", mode(&app));
     app.update(Msg::Away(AwayWire {
         on: true,
         sandbox: true,
     }));
-    assert!(mode(&app).contains("▣ sandbox (away)"), "{}", mode(&app));
+    assert!(
+        mode(&app).contains("▣ Sandbox while away ▾"),
+        "{}",
+        mode(&app)
+    );
     typed(&mut app, "/quick");
     let row = quick_row(&app, "Sandbox");
     assert!(row.contains("‹ on (away) ›"), "{row}");
@@ -3039,7 +3039,7 @@ fn away_shows_its_sandbox() {
         on: true,
         sandbox: false,
     }));
-    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    assert!(mode(&app).contains("This Mac ▾"), "{}", mode(&app));
     typed(&mut app, "/quick");
     assert!(quick_row(&app, "Sandbox").contains("‹ off ›"));
 }
@@ -3229,7 +3229,7 @@ fn the_sandbox_switch_asks_first() {
         Some("Sandbox mode on: new tasks run in the sandbox.")
     );
     let tail = screen(&app, 120, 24);
-    assert!(tail.contains("▣ sandbox"), "{tail}");
+    assert!(tail.contains("▣ Sandbox ▾"), "{tail}");
 }
 
 /// D-067: with a task running in this folder the box says it keeps its mode; where the
@@ -3571,7 +3571,7 @@ fn the_header_names_the_project_and_the_conversation() {
         message: said(10, 4, "user", "add a refund when a booking is cancelled"),
     })));
     assert!(
-        header(&app, 100).contains("◉ OpenChef · shop · add a refund when a booking"),
+        header(&app, 160).contains("◉ OpenChef · shop · add a refund when a booking"),
         "the title stands in until Chef names it: {}",
         header(&app, 100)
     );
@@ -3579,11 +3579,11 @@ fn the_header_names_the_project_and_the_conversation() {
     named.name = Some("Refunds on cancel".into());
     app.update(Msg::ChatMessage(Box::new(named)));
     assert!(
-        header(&app, 100).contains("◉ OpenChef · shop · Refunds on cancel"),
+        header(&app, 140).contains("◉ OpenChef · shop · Refunds on cancel"),
         "{}",
-        header(&app, 100)
+        header(&app, 140)
     );
-    let narrow = header(&app, 60);
+    let narrow = header(&app, 100);
     assert!(
         narrow.contains("· shop · Refu") && narrow.contains('…'),
         "{narrow}"
@@ -3635,7 +3635,7 @@ fn resume_lists_names_and_how_long_ago() {
         conversation: named,
         messages: vec![said(10, 4, "user", "add discount codes to the cart")],
     })));
-    let top = screen(&app, 100, 16).lines().next().unwrap().to_owned();
+    let top = screen(&app, 140, 16).lines().next().unwrap().to_owned();
     assert!(top.contains("· repo · Cart discount codes"), "{top}");
 }
 
@@ -3925,4 +3925,60 @@ fn a_request_says_what_it_is_for() {
     assert!(app.board);
     typed(&mut app, "evet");
     assert!(!app.board);
+}
+
+/// Where `text` is drawn on `app`'s screen: its first column and row.
+fn spot(app: &App, text: &str) -> (u16, u16) {
+    let s = screen(app, 120, 24);
+    s.lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find(text).map(|at| {
+                let column = line[..at].chars().count();
+                (u16::try_from(column).unwrap(), u16::try_from(row).unwrap())
+            })
+        })
+        .unwrap_or_else(|| panic!("{text:?} is not on screen:\n{s}"))
+}
+
+/// 2026-12-18: the top bar and the line under the input click; each does what its key
+/// or command does.
+#[test]
+fn the_top_bar_and_the_mode_line_click() {
+    let mut app = connected();
+    let click = |app: &mut App, text: &str| {
+        let (column, row) = spot(app, text);
+        app.update(Msg::Click(column + 1, row))
+    };
+    click(&mut app, "Work");
+    assert_eq!(app.focus, openchef_tui::app::Focus::List);
+    click(&mut app, "Agents");
+    assert!(!app.board, "no agent runs");
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("no agent is working"))
+    );
+    click(&mut app, "Chat");
+    assert_eq!(app.focus, openchef_tui::app::Focus::Input);
+
+    let before = app.permissions().to_owned();
+    click(&mut app, " ▾   isolated");
+    assert_ne!(app.permissions(), before, "the permission mode cycles");
+    click(&mut app, "isolated ▾");
+    assert_eq!(app.mode(), "team");
+    assert_eq!(
+        click(&mut app, "Away ○─"),
+        [Cmd::SetAway(openchef_api::AwayWire {
+            on: true,
+            sandbox: true
+        })]
+    );
+    assert_eq!(click(&mut app, "+ New chat"), Vec::new());
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("new conversation"))
+    );
+    assert_eq!(app.update(Msg::Click(0, 23)), Vec::new(), "nothing there");
 }

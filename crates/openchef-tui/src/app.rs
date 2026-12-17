@@ -22,6 +22,10 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
+    /// A left click at a column and row.
+    Click(u16, u16),
+    /// The wheel turned: up when true.
+    Scroll(bool),
     /// Text was pasted (R6.6): it goes into the input and never submits.
     Paste(String),
     /// The console asks the session to end (`ctrl+break`, its window closing): leave
@@ -392,6 +396,8 @@ impl Opened {
     reason = "independent screen switches, not a state machine"
 )]
 pub struct App {
+    /// Where the last frame drew what can be clicked.
+    pub hits: crate::click::Hits,
     /// The tasks, unfinished first, newest first.
     pub tasks: Vec<TaskWire>,
     /// The selected row of the list.
@@ -535,6 +541,7 @@ pub const QUIT_HINT: &str = "press ctrl+c again to exit (tasks keep running)";
 impl Default for App {
     fn default() -> Self {
         Self {
+            hits: crate::click::Hits::default(),
             tasks: Vec::new(),
             selected: 0,
             focus: Focus::Input,
@@ -710,6 +717,11 @@ impl App {
             }
             Msg::Resize(rows) => {
                 self.rows = rows;
+                Vec::new()
+            }
+            Msg::Click(column, row) => self.click(column, row),
+            Msg::Scroll(up) => {
+                self.scroll_chat(up);
                 Vec::new()
             }
             Msg::Tick => self.tick(),

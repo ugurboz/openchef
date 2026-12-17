@@ -8,5 +8,5 @@ daemon unreachable: connection refused; retrying
 ──────────────────────────────────────────────────────────────────────────────────────────
  › talk to Chef, or / for commands
 ──────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef stopped

@@ -13,6 +13,7 @@ use openchef_config::Layout as LayoutKind;
 
 use crate::agents::Agent;
 use crate::app::{App, Focus, Link};
+use crate::click::{Section, Target};
 use crate::transcript::first_line;
 
 /// Below this width the right column hides (D-045); `ctrl+b` brings it back.
@@ -28,6 +29,9 @@ const AGENT_LIST_WIDTH: u16 = 24;
 /// The one accent (D-045): Claude orange, as a 256-colour index terminals agree on.
 pub const ACCENT: Color = Color::Indexed(173);
 const DIM: Color = Color::DarkGray;
+/// Filled surfaces instead of borders (2026-12-18): a section, and the one open.
+const SURFACE: Color = Color::Indexed(236);
+const SURFACE_ON: Color = Color::Indexed(239);
 /// The columns of ` › ` before the typed text.
 const INPUT_MARK: usize = 3;
 /// The most rows of the `/` menu; more scroll with the selection.
@@ -104,6 +108,7 @@ pub fn draw<B: ratatui::backend::Backend>(
 /// Draws `app`: header, centre and right column, notice line, input between two rules,
 /// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
+    app.hits.borrow_mut().clear();
     let extra = crate::footer::extra_lines(app);
     let (typed, _) = app
         .input
@@ -141,7 +146,7 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     input(app, f, prompt);
     f.render_widget(
         Paragraph::new(fit(
-            crate::footer::mode_line(app, keys_area.width),
+            crate::footer::mode_line(app, keys_area),
             usize::from(keys_area.width),
         )),
         keys_area,
@@ -185,18 +190,33 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
         );
         return;
     }
-    let open = app.tasks.iter().filter(|t| !terminal(&t.status)).count();
-    let right = if open == 0 {
-        // The list beside it shows finished tasks: "0 tasks" read as a contradiction.
-        "no task running ".to_owned()
-    } else {
-        format!(
-            "{open} open task{} · {} agent{} ",
-            if open == 1 { "" } else { "s" },
-            app.agents().len(),
-            if app.agents().len() == 1 { "" } else { "s" }
+    let section = app.section();
+    let segment = |label: String, s: Section| {
+        let style = if section == s {
+            Style::new().bg(SURFACE_ON).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().bg(SURFACE).fg(DIM)
+        };
+        (
+            Span::styled(format!("  {label}  "), style),
+            Some(Target::Section(s)),
         )
     };
+    let running = app.agents().len();
+    let mut agents = if running == 0 {
+        "Agents".to_owned()
+    } else {
+        format!("Agents {running}")
+    };
+    if !app.approvals.is_empty() {
+        agents.push_str(" •");
+    }
+    let segments = [
+        segment("Chat".to_owned(), Section::Chat),
+        segment(agents, Section::Agents),
+        segment("Work".to_owned(), Section::Work),
+    ];
+    let seg_width: usize = segments.iter().map(|(s, _)| s.width()).sum();
     let name = " ◉ OpenChef";
     // D-079: while away, the top bar says so before anything else on its right.
     let away = if app.away.is_some_and(|w| w.on) {
@@ -204,16 +224,26 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     } else {
         ""
     };
-    let right_len = right.chars().count() + away.chars().count();
-    let room = usize::from(area.width).saturating_sub(name.chars().count() + right_len + 6);
-    let place = header_place(app, room);
-    let pad = usize::from(area.width)
-        .saturating_sub(name.chars().count() + place.chars().count() + right_len + 2);
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
+    let new_chat = "+ New chat ";
+    let width = usize::from(area.width);
+    let right = away.chars().count() + 1 + new_chat.chars().count();
+    let start = width.saturating_sub(seg_width) / 2;
+    let place = header_place(app, start.saturating_sub(name.chars().count() + 2));
+    let start = start.max(name.chars().count() + place.chars().count() + 1);
+    let pad = start.saturating_sub(name.chars().count() + place.chars().count());
+    let gap = width.saturating_sub(start + seg_width + right);
+    let mut items = vec![
+        (
             Span::styled(name, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled(place, dim()),
-            Span::raw(" ".repeat(pad)),
+            None,
+        ),
+        (Span::styled(place, dim()), Some(Target::Chats)),
+        (Span::raw(" ".repeat(pad)), None),
+    ];
+    items.extend(segments);
+    items.extend([
+        (Span::raw(" ".repeat(gap)), None),
+        (
             Span::styled(
                 away,
                 Style::new()
@@ -221,10 +251,16 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
                     .bg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(if away.is_empty() { "" } else { " " }),
-            Span::styled("● ", Style::new().fg(Color::Green)),
-            Span::styled(right, dim()),
-        ])),
+            Some(Target::Away),
+        ),
+        (Span::raw(" "), None),
+        (
+            Span::styled(new_chat, Style::new().fg(ACCENT)),
+            Some(Target::NewChat),
+        ),
+    ]);
+    f.render_widget(
+        Paragraph::new(crate::click::line(items, area, &app.hits)),
         area,
     );
 }
@@ -268,10 +304,6 @@ fn short_dir_in(cwd: &str, home: Option<&std::path::Path>) -> String {
         Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         None => cwd.to_owned(),
     }
-}
-
-fn terminal(status: &str) -> bool {
-    matches!(status, "done" | "failed" | "cancelled")
 }
 
 /// How long an attempt has run: `3m12s`, `1h04m`; empty without a clock.
