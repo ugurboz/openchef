@@ -419,7 +419,7 @@ impl Transcript {
     fn debate(&mut self, what: &str, status: &str, msg: &str) -> usize {
         let (text, style) = match status {
             "clean" | "locked" => (
-                format!("  ◇ {what}: no blockers ({msg})"),
+                format!("  ◇ {what}: no blockers or majors ({msg})"),
                 Style::new().fg(Color::Magenta),
             ),
             "skipped" => (

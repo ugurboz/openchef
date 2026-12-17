@@ -495,8 +495,14 @@ impl Run<'_> {
         ev.message = Some(format!("round {round}"));
         self.publish(ev);
         let diff = self.worktree()?.diff(review::MAX_DIFF + 1).await?;
-        let prompt =
-            review::reviewer_prompt(&self.steps[i], &review::bounded_diff(&diff), open, round);
+        let request = self.store().task(&self.task.id).await?.prompt;
+        let prompt = review::reviewer_prompt(
+            &request,
+            &self.steps[i],
+            &review::bounded_diff(&diff),
+            open,
+            round,
+        );
         let answered = match self.open_session(&a, reviewer, None, None, 1).await {
             Ok(l) => {
                 let mut live = Some(l);

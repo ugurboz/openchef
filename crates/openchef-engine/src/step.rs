@@ -71,6 +71,7 @@ impl Run<'_> {
     /// Works on step `i` until it is verified (`true`) or the task is parked (`false`).
     pub(crate) async fn run_step(&mut self, i: usize) -> Result<bool, Error> {
         let index = self.steps[i].index;
+        self.reread_request().await?;
         let left = self.running_attempt(index).await?;
         // A step commit is only made after verification passed, so a commit for a step
         // that is not verified yet means a crash came between the two: finish it.
@@ -572,6 +573,7 @@ impl Run<'_> {
                 }
                 TurnEnd::Steered(Order::Message(text)) => {
                     // Chef's word is not a failure: it spends no retry.
+                    self.reread_request().await?;
                     (kind, msg) = (
                         TurnKind::Nudge,
                         chef_prompt(&self.task, &self.steps[i], self.total(), &text),
@@ -695,6 +697,12 @@ impl Run<'_> {
                 },
             }
         }
+    }
+
+    /// The request as it stands now: the user may have changed it since (D-111).
+    pub(crate) async fn reread_request(&mut self) -> Result<(), Error> {
+        self.task.prompt = self.store().task(&self.task.id).await?.prompt;
+        Ok(())
     }
 
     /// Chef's reassign: its agent, with the model it chose where allowed (D-092).

@@ -291,6 +291,7 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
         needs: Vec::new(),
         council: false,
         chef_pick: false,
+        base_branch: None,
         importance: parse_opt(p.importance.as_deref())?,
         mode: parse_opt(p.mode.as_deref())?,
         permissions,
@@ -408,6 +409,7 @@ impl Handlers {
         encode(&MergeResult {
             task: TaskWire::from(&t),
             outcome: outcome.to_owned(),
+            into: t.base_branch,
             commit,
             conflicts,
         })

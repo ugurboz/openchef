@@ -2490,6 +2490,24 @@ async fn a_failed_turn_does_not_run_its_tools_again() {
     d.close().await;
 }
 
+/// D-111: what the user wants differently stays with the task, and is recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_keeps_a_changed_request_with_the_task() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let _attempt = d.running_attempt().await;
+    let args = json!({"task": d.task.id.to_string(), "text": "use tabs"});
+    let changed = d.hands.act("change_request", args).await;
+    assert!(
+        !changed.refused && changed.text.contains("1 agent(s) at work were told"),
+        "{changed:?}"
+    );
+    let t = d.s.get(&d.task.id).await.unwrap().task;
+    assert!(t.prompt.ends_with("- use tabs"), "{}", t.prompt);
+    assert_eq!(d.actions().await, ["change_request: use tabs"]);
+    d.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_task_tools_are_checked() {
     use serde_json::json;

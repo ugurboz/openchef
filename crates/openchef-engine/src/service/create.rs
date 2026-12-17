@@ -111,6 +111,7 @@ impl Service {
             model_pin: req.model.filter(|m| !m.is_empty()),
             needs: req.needs,
             chef_pick: req.chef_pick,
+            base_branch: req.base_branch.clone(),
             council: req.council && kind == Kind::Pipeline,
             unattended: req.unattended,
             permissions,

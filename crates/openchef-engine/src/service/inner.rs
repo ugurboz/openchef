@@ -457,18 +457,24 @@ pub(super) fn leftovers_killed(
 /// cannot be read: the report then shows how to merge.
 pub(super) async fn merged_into(t: &Task, branch: &str) -> Option<String> {
     let repo = Repo::open(&t.repo_root).await.ok()?;
-    let squashed = async {
-        let base = t.base_commit.as_deref()?;
-        repo.holds_task(base, t.id.as_str()).await.ok()
-    };
-    if !repo.contains(branch).await.ok()? && squashed.await != Some(true) {
-        return None;
+    let mut places: Vec<String> = t.base_branch.iter().cloned().collect();
+    let open = repo
+        .current_branch()
+        .await
+        .unwrap_or_else(|| "HEAD".to_owned());
+    if !places.contains(&open) {
+        places.push(open);
     }
-    Some(
-        repo.current_branch()
-            .await
-            .unwrap_or_else(|| "HEAD".to_owned()),
-    )
+    for at in places {
+        let squashed = match t.base_commit.as_deref() {
+            Some(base) => repo.holds_task(&at, base, t.id.as_str()).await,
+            None => Ok(false),
+        };
+        if repo.contains(&at, branch).await.unwrap_or(false) || squashed.unwrap_or(false) {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// `v` without surrounding blanks; `None` when nothing is left.

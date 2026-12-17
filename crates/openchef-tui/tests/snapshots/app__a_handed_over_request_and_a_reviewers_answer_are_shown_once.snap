@@ -12,7 +12,7 @@ add rate limiting                                               │ ● add rate
     -q'                                                         │                 ○
   · decided: allowed by user: /bin/zsh -lc 'pytest -q'          │         ╭───────┴───────╮
   ◇ review by gpt (round 1)                                     │         ●               ○
-  ◇ review: no blockers (1 nit(s))                              │     ╭───┴───╮       ╭───┴───╮
+  ◇ review: no blockers or majors (1 nit(s))                    │     ╭───┴───╮       ╭───┴───╮
                                                                 │     ●       ●       ○       ○
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────

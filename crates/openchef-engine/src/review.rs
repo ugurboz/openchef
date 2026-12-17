@@ -117,9 +117,17 @@ pub fn bounded_diff(diff: &str) -> String {
     format!("{cut}\n… (the diff is longer; read the remaining files in the worktree)")
 }
 
-/// The reviewer's instructions for one round.
+/// The reviewer's instructions for one round; of the task's `request` only what the user
+/// changed since (D-111).
 #[must_use]
-pub fn reviewer_prompt(step: &Step, diff: &str, open: &[Finding], round: u32) -> String {
+pub fn reviewer_prompt(
+    request: &str,
+    step: &Step,
+    diff: &str,
+    open: &[Finding],
+    round: u32,
+) -> String {
+    let changes = crate::prompts::changes(request);
     let verify = step.verify.as_deref().unwrap_or("none");
     let earlier = if open.is_empty() {
         String::new()
@@ -153,7 +161,7 @@ pub fn reviewer_prompt(step: &Step, diff: &str, open: &[Finding], round: u32) ->
          {earlier}\n\
          Answer with the JSON findings only.\n\
          \n\
-         Step {}: {}\n{}\n\nVerification: `{verify}`\n\nDiff:\n{diff}\n",
+         Step {}: {}\n{}\n{changes}\nVerification: `{verify}`\n\nDiff:\n{diff}\n",
         step.index, step.title, step.prompt
     )
 }

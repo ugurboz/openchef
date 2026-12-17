@@ -4,9 +4,11 @@
 use super::*;
 
 impl Service {
-    /// Brings a finished task's branch into the user's current branch (`openchef
-    /// merge`, §8.2): a fast-forward when possible, else a merge commit; a conflict is
-    /// aborted and reported. The one request that writes the user's working tree.
+    /// Brings a finished task's branch into the branch it began on (`openchef merge`,
+    /// §8.2, D-110), or into the open one when that is gone or unknown; the returned
+    /// task's `base_branch` names it. A fast-forward when possible, else a merge commit;
+    /// a conflict is aborted and reported. The one request that writes the user's
+    /// working tree.
     ///
     /// # Errors
     ///
@@ -15,7 +17,7 @@ impl Service {
     /// # Errors
     ///
     /// [`Error::Invalid`] unless the task is done, on a detached HEAD or a tree with
-    /// tracked changes, or when git fails.
+    /// changes to the same files, or when git fails.
     pub async fn merge(&self, id: &TaskId) -> Result<(Task, Option<Merged>), Error> {
         self.merge_as(id, &[]).await
     }
@@ -34,7 +36,7 @@ impl Service {
         id: &TaskId,
         parts: &[MergePart],
     ) -> Result<(Task, Option<Merged>), Error> {
-        let t = self.inner.store.task(id).await?;
+        let mut t = self.inner.store.task(id).await?;
         if t.status != TaskStatus::Done {
             return Err(Error::Invalid(format!(
                 "task {id} is {}; only done tasks can be merged",
@@ -62,7 +64,16 @@ impl Service {
         let plan = squash_plan(&t, &steps, &commits, &branch, parts)?;
         let tip = repo.squash(&base, &plan).await.map_err(git)?;
         let message = format!("Merge OpenChef task {id}: {}", super::title(&t.prompt));
-        let merged = repo.merge_squashed(&tip, &message).await.map_err(git)?;
+        let onto = match t.base_branch.take() {
+            Some(b) if repo.branch_head(&b).await.is_some() => Some(b),
+            Some(_) | None => repo.current_branch().await,
+        };
+        let merged = match &onto {
+            Some(b) => repo.merge_onto(b, &tip, &message).await,
+            None => repo.merge_squashed(&tip, &message).await,
+        }
+        .map_err(git)?;
+        t.base_branch = onto;
         Ok((t, Some(merged)))
     }
 

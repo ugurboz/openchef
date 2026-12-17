@@ -93,6 +93,9 @@ pub struct MergeResult {
     /// or `in_place` for a folder task (D-049),
     /// whose work is already in the folder.
     pub outcome: String,
+    /// The branch it went into: the one the task began on (D-110).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<String>,
     /// The user's branch's new commit (not on a conflict).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,

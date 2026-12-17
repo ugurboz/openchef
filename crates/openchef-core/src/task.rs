@@ -27,7 +27,7 @@ pub struct Task {
     pub kind: Kind,
     /// Where it stands.
     pub status: TaskStatus,
-    /// The user's request as typed.
+    /// The user's request as typed, and what they changed about it while it ran (D-111).
     pub prompt: String,
     /// A pipeline's own verification command (`--verify`, #287): the planner's hint,
     /// and run on the integrated work after the last step. A `run` keeps it on its step.
@@ -44,6 +44,10 @@ pub struct Task {
     pub workspace: Workspace,
     /// The commit the task's branch was created from, once known.
     pub base_commit: Option<String>,
+    /// The branch the user had open when the work began: its result lands there (D-110).
+    /// Set before that, the work begins on this branch. `None` on a detached `HEAD`, for
+    /// a folder, and for tasks from before.
+    pub base_branch: Option<String>,
     /// The workspace mode.
     pub mode: Mode,
     /// Where agents and verification run.

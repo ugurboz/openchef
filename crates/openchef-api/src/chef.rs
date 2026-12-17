@@ -189,8 +189,14 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["request", "reason"],
         ),
         tool(
+            "change_request",
+            "The user wants something different in a task that is not finished: text is the change, complete in itself. It is kept with the task, so the steps, reviewers and the audit follow it, and agents at work are told now.",
+            json!({ "task": { "type": "string" }, "text": { "type": "string" } }),
+            &["task", "text"],
+        ),
+        tool(
             "message",
-            "Stop a running implementer's turn and give it a message; it continues with it.",
+            "Stop a running implementer's turn and give it a hint; it continues with it. Only that attempt hears it: what the user wants differently goes through change_request.",
             json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "text", "reason"],
         ),

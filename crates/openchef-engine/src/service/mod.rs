@@ -161,6 +161,8 @@ pub struct RunRequest {
     pub unattended: bool,
     /// The conversation Chef starts it from (#446).
     pub conversation: Option<i64>,
+    /// The branch the work begins on and lands on (D-110); `None` is the one open then.
+    pub base_branch: Option<String>,
 }
 
 /// How Chef has a stopped task tried again (D-108).
@@ -797,6 +799,44 @@ impl Service {
             )));
         }
         Ok(())
+    }
+
+    /// Keeps a change the user made to the request with the task (D-111): every later
+    /// step, reviewer, arbiter and the audit is told, and each implementer at work gets it
+    /// now. Returns how many did.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an empty change or a task that is over, or the store's error.
+    pub async fn change_request(&self, id: &TaskId, change: &str) -> Result<usize, Error> {
+        let change = change.split_whitespace().collect::<Vec<_>>().join(" ");
+        if change.is_empty() {
+            return Err(Error::Invalid("the change is empty".into()));
+        }
+        let store = &self.inner.store;
+        if !store
+            .amend_request(id, crate::prompts::CHANGES, format!("\n- {change}"))
+            .await?
+        {
+            let t = store.task(id).await?;
+            return Err(Error::Invalid(format!(
+                "task {id} is {}; start a new task for the change",
+                t.status
+            )));
+        }
+        let mut ev = Event::new(id, self.inner.now(), EventKind::Notice);
+        ev.message = Some(format!("the user changed the request: {change}"));
+        self.inner.sink.publish(ev);
+        let mut told = 0;
+        for a in store.attempts(id).await?.iter().filter(|a| {
+            a.status == openchef_core::AttemptStatus::Running
+                && a.role == openchef_core::AttemptRole::Implement
+        }) {
+            let order = crate::steer::Order::Message(format!("the user now wants: {change}"));
+            // An attempt in review takes no order; its reviewer reads the task.
+            told += usize::from(self.inner.engine.board.post(a.id, order));
+        }
+        Ok(told)
     }
 
     /// Moves a task that runs on the host into the OS sandbox (D-085), from its running

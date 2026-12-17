@@ -287,6 +287,7 @@ impl Hands {
                 // while they are away Chef may move it (an agent out of quota).
                 Err("this is the user's task: ask them with say before you move it to another agent".to_owned())
             }
+            "change_request" => change_request(&s, &me, &a).await,
             "message" | "restart" => steer(&s, &me, tool, &a, None).await,
             "reassign" => {
                 let model = self.chef_model(&a, None).await?;
@@ -677,7 +678,8 @@ impl Hands {
             .collect();
         if !blocking.is_empty() {
             return Err(format!(
-                "{id} has open review findings: {}; fix them first",
+                "{id} has open review findings: {}; tell the user what they mean for them. \
+                 They can still bring it in as it is with `openchef merge {id}`",
                 blocking.join(", ")
             ));
         }
@@ -706,7 +708,11 @@ impl Hands {
                 openchef_engine::service::Merged::FastForward(commit)
                 | openchef_engine::service::Merged::Merge(commit),
             ) => {
-                format!("merged at {}", commit.chars().take(12).collect::<String>())
+                format!(
+                    "merged into {} at {}",
+                    merged_task.base_branch.as_deref().unwrap_or("HEAD"),
+                    commit.chars().take(12).collect::<String>()
+                )
             }
             Some(openchef_engine::service::Merged::Nothing) => {
                 "nothing to merge: the task changed no file".to_owned()
@@ -729,6 +735,8 @@ impl Hands {
                         ),
                         dir: merged_task.repo_root.clone(),
                         verify,
+                        conversation: merged_task.conversation,
+                        base_branch: merged_task.base_branch.clone(),
                         ..openchef_engine::service::RunRequest::default()
                     })
                     .await
@@ -1233,6 +1241,25 @@ pub(super) async fn chef_started(
 /// Whether these recorded Chef actions include the task's `start_task`.
 pub(super) fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool {
     actions.iter().any(|c| c.tool == "start_task")
+}
+
+/// `change_request`: what the user wants differently in work under way (D-111).
+async fn change_request(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    pub(super) const TOOL: &str = "change_request";
+    let id = task_of(TOOL, a)?;
+    let text = text_of(TOOL, "text", a.text.as_deref())?;
+    let told = s
+        .change_request(&id, &text)
+        .await
+        .map_err(|e| e.to_string())?;
+    record(s.chef_action(&id, me, TOOL, &text).await);
+    Ok(if told == 0 {
+        "kept with the task; nobody is implementing right now, so steps already finished do not \
+         have it: check the result for it, and start a task when it is missing"
+            .to_owned()
+    } else {
+        format!("kept with the task, and {told} agent(s) at work were told")
+    })
 }
 
 /// `message`, `restart`, `reassign`: an order to a running implementer (R7.C2b).
