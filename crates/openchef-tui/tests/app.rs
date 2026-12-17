@@ -3954,6 +3954,15 @@ fn the_top_bar_and_the_mode_line_click() {
     };
     click(&mut app, "Work");
     assert_eq!(app.focus, openchef_tui::app::Focus::List);
+    let shown = screen(&app, 120, 24);
+    let centre: String = shown
+        .lines()
+        .filter_map(|l| l.split_once('│').map(|(c, _)| c.to_owned()))
+        .collect();
+    assert!(
+        centre.contains("older but finished") && centre.contains("add rate limiting"),
+        "Work lists every task in the centre: {shown}"
+    );
     click(&mut app, "Agents");
     assert!(!app.board, "no agent runs");
     assert!(

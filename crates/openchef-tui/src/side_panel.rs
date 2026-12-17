@@ -32,7 +32,7 @@ pub(crate) fn right_column(app: &App, f: &mut Frame<'_>, area: Rect) {
         Layout::vertical([Constraint::Length(rows), Constraint::Min(0)]).areas(inner);
     f.render_widget(Paragraph::new(tree), tree_area);
     // Work chosen (the list has the keys): every task, to pick from.
-    if app.focus == crate::app::Focus::List {
+    if app.focus == crate::app::Focus::List && !app.work {
         crate::task_list::list(app, f, active_area);
     } else {
         active(app, f, active_area);

@@ -167,7 +167,10 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Right => return self.open(),
             KeyCode::Tab if self.opened.is_some() => self.focus = Focus::Task,
-            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Input,
+            KeyCode::Tab | KeyCode::Esc => {
+                self.focus = Focus::Input;
+                self.work = false;
+            }
             _ => {}
         }
         Vec::new()

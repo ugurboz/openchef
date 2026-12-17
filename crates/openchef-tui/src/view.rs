@@ -137,10 +137,10 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     };
     if app.clis_open {
         crate::clis::screen(app, f, centre_area);
-    } else if app.focus == Focus::List && !side {
-        crate::task_list::list(app, f, centre_area);
     } else if app.focus == Focus::Task && app.opened.is_some() {
         task(app, f, centre_area);
+    } else if app.work || (app.focus == Focus::List && !side) {
+        crate::task_list::list(app, f, centre_area);
     } else {
         centre(app, f, centre_area);
     }

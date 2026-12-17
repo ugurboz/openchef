@@ -84,7 +84,7 @@ impl App {
     pub fn section(&self) -> Section {
         if self.board {
             Section::Agents
-        } else if self.focus == Focus::List {
+        } else if self.work || self.focus == Focus::List {
             Section::Work
         } else {
             Section::Chat
@@ -163,6 +163,7 @@ impl App {
     /// Opens `section`; Agents only while one runs.
     pub(crate) fn go(&mut self, section: Section) {
         self.clis_open = false;
+        self.work = section == Section::Work;
         match section {
             Section::Chat => {
                 self.board = false;

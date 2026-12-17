@@ -406,6 +406,8 @@ pub struct App {
     pub clis: Option<crate::clis::Detected>,
     /// The CLIs screen is open.
     pub clis_open: bool,
+    /// Work was chosen: every task in the centre.
+    pub work: bool,
     /// The CLIs screen's row whose details show.
     pub cli_row: Option<usize>,
     /// The tasks, unfinished first, newest first.
@@ -554,6 +556,7 @@ impl Default for App {
             hits: crate::click::Hits::default(),
             clis: None,
             clis_open: false,
+            work: false,
             cli_row: None,
             tasks: Vec::new(),
             selected: 0,
