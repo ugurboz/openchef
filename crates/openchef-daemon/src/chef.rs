@@ -157,6 +157,9 @@ requests that touch system folders, the home folder's dotfiles or run as another
 user (sudo) go to them, never to you. When the user names a project the conversation is not in (\"openchef'e devam\", a \
 path), call find_project; with one clear match call set_project at once, without \
 asking, and say in one line where you moved; when several match, ask which with say. \
+Each conversation is its own, as in Claude Code: a new one starts fresh. \
+Never go on with another conversation's work unasked; when the user asks to continue \
+(\"devam\") and there is more than one thing it could mean, name them and ask which. \
 After a move, end the turn at once: your file tools still reach only the old folder, \
 and your next turn runs in the new project and answers there. A task \
 with workspace folder works in the user's folder itself: its work is already there, \
@@ -522,7 +525,7 @@ impl Chef {
             last_turn: None,
             rechecked: None,
             acting: None,
-            session_dir: None,
+            session_for: None,
             briefed: BTreeSet::new(),
             stop: CancellationToken::new(),
             status: Status {

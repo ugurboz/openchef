@@ -512,9 +512,9 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     r.chef.stop().await;
 }
 
-/// D-089: Chef works in the project of the conversation it handles: a message from
-/// another project, or `set_project`, opens a session there; each session is told
-/// where a conversation left off the first time it handles it.
+/// D-089, D-113: each conversation has its own session, in its project: a message in
+/// another conversation, of the same project too, or `set_project` opens one; each
+/// session is told where its conversation left off.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_follows_the_project_and_is_briefed_once_per_session() {
     let r = rig(settings(60, 60));
@@ -523,6 +523,7 @@ async fn chef_follows_the_project_and_is_briefed_once_per_session() {
         Turn::completed("b"),
         Turn::completed("c"),
         Turn::completed("d"),
+        Turn::completed("e"),
     ]);
     let said = |conversation: i64, folder: &str| crate::chat::Said {
         id: 41,
@@ -547,15 +548,17 @@ async fn chef_follows_the_project_and_is_briefed_once_per_session() {
         .await;
     // The move itself starts the fourth turn (#459).
     r.until("fourth turn", |s| s.turns == 4).await;
-    let dirs: Vec<Option<std::path::PathBuf>> = ["/p/a", "/p/b", "/p/c"]
+    r.chef.said(said(4, "/p/c")).await;
+    r.until("fifth turn", |s| s.turns == 5).await;
+    let dirs: Vec<Option<std::path::PathBuf>> = ["/p/a", "/p/b", "/p/c", "/p/c"]
         .iter()
         .map(|d| Some(std::path::PathBuf::from(d)))
         .collect();
     assert_eq!(*r.specs.lock().unwrap(), dirs, "one session per project");
     assert_eq!(
         *r.briefs.lock().unwrap(),
-        vec![vec![1], vec![2], vec![3]],
-        "briefed once per session and conversation"
+        vec![vec![1], vec![2], vec![3], vec![4]],
+        "one session per conversation, briefed once"
     );
     r.chef.stop().await;
 }
@@ -3232,11 +3235,11 @@ async fn a_move_continues_in_a_turn_in_the_new_project() {
     r.chef.stop().await;
 }
 
-/// D-089: `set_project` moves the work to the project's latest conversation with the
-/// user's message, leaves a line where it came from, and a new session there is told
-/// where that conversation left off, with the project's tasks.
+/// D-089, D-113: `set_project` moves the work to a new conversation of the project
+/// with the user's message and leaves a line where it came from; the new session hears
+/// of the project's other conversations' tasks as theirs, not its own.
 #[tokio::test(flavor = "multi_thread")]
-async fn set_project_continues_the_projects_last_conversation() {
+async fn set_project_starts_a_new_conversation_there() {
     let d = Desk::open().await;
     let home = d.dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -3259,10 +3262,13 @@ async fn set_project_continues_the_projects_last_conversation() {
         .await;
     assert!(!out.refused, "{out:?}");
     assert!(
-        out.text.contains(&format!("conversation {}", earlier.id)),
+        !out.text.contains(&format!("conversation {}", earlier.id)),
         "{out:?}"
     );
-    let (_, there) = d.s.conversation(earlier.id, 10).await.unwrap();
+    let convs = d.s.conversations(&work, 5).await.unwrap();
+    assert_eq!(convs.len(), 2, "a new conversation in the project");
+    let there_id = convs.iter().map(|c| c.id).max().unwrap();
+    let (_, there) = d.s.conversation(there_id, 10).await.unwrap();
     let last = there.last().unwrap();
     assert_eq!(
         (last.role.to_string(), last.text.as_str()),
@@ -3279,7 +3285,7 @@ async fn set_project_continues_the_projects_last_conversation() {
         .act(
             "set_project",
             serde_json::json!({
-                "conversation": earlier.id,
+                "conversation": there_id,
                 "path": work.to_string_lossy(),
                 "reason": "again",
             }),
@@ -3295,14 +3301,16 @@ async fn set_project_continues_the_projects_last_conversation() {
         .await;
     assert!(nowhere.refused, "{nowhere:?}");
 
-    let memory = super::left_off(&d.s, earlier.id).await;
+    let memory = super::left_off(&d.s, there_id).await;
     assert!(
-        memory.contains("earlier talk")
-            && memory.contains("openchef'e devam")
-            && memory.contains("Latest tasks in this project")
-            && memory.contains(d.task.id.as_str()),
+        memory.contains("openchef'e devam")
+            && !memory.contains("earlier talk")
+            && !memory.contains("This conversation's tasks"),
         "{memory}"
     );
+    let theirs = memory.find("other conversations").unwrap();
+    let task = memory.find(d.task.id.as_str());
+    assert!(task.is_some_and(|t| t > theirs), "{memory}");
     d.rig.chef.stop().await;
 }
 

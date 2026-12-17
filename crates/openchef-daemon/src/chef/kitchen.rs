@@ -324,25 +324,34 @@ pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> 
         active: false,
         limit: Some(200),
     };
-    let tasks: Vec<String> = s
+    let line = |t: &openchef_core::Task| {
+        format!(
+            "- {} {}: {}\n",
+            t.id,
+            t.status,
+            openchef_engine::service::title(&t.prompt)
+        )
+    };
+    let (own, other): (Vec<_>, Vec<_>) = s
         .list(filter)
         .await
         .unwrap_or_default()
         .into_iter()
         .filter(|t| t.repo_root == conv.folder)
         .take(MEMORY_TASKS)
-        .map(|t| {
-            format!(
-                "- {} {}: {}\n",
-                t.id,
-                t.status,
-                openchef_engine::service::title(&t.prompt)
-            )
-        })
-        .collect();
-    if !tasks.is_empty() {
-        out.push_str("Latest tasks in this project, newest first:\n");
-        out.extend(tasks);
+        .partition(|t| t.conversation == Some(id));
+    if !own.is_empty() {
+        out.push_str("This conversation's tasks, newest first:\n");
+        out.extend(own.iter().map(line));
+    }
+    if !other.is_empty() {
+        // D-113: a new conversation is a new start, as in Claude Code.
+        out.push_str(
+            "Tasks of this project's other conversations, newest first. They are not this \
+             conversation's work: do not go on with them or report on them unless the user \
+             asks; when they ask to continue, name what you see and ask which:\n",
+        );
+        out.extend(other.iter().map(line));
     }
     out.push('\n');
     out

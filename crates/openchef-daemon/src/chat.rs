@@ -189,8 +189,8 @@ impl Chat {
     }
 
     /// Moves the work of conversation `from` to the project of `dir` (D-089): it
-    /// continues in that project's latest conversation, or a new one, so "continue
-    /// openchef" said anywhere picks up where the user left off there. The user's last
+    /// continues in a new conversation there (D-113); Chef is told what the project's
+    /// earlier conversations did, and asks before it goes on with any of it. The user's last
     /// message in `from` comes along; a Chef line in `from` says where the work went and
     /// carries [`MovedWire`] so its watchers follow. Returns the conversation and its
     /// project; `from` itself when it is already that project's.
@@ -215,13 +215,7 @@ impl Chat {
             .rev()
             .find(|m| m.role == Role::User)
             .ok_or_else(|| Error::Invalid(format!("conversation {from} has no message to move")))?;
-        let latest = self
-            .service
-            .conversations(&project, 1)
-            .await?
-            .first()
-            .map(|c| c.id);
-        let (to, carried) = self.service.user_said(&project, latest, &last.text).await?;
+        let (to, carried) = self.service.user_said(&project, None, &last.text).await?;
         self.publish(&message_wire(&carried));
         let choices = self.choices(from);
         if self.choices(to.id) == Choices::default() {

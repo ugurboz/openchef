@@ -2802,3 +2802,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** blockers and majors go to the one fix step, and are `fixed` once it is
   verified. Nits go to the report.
 - **Cost:** a fix turn for audits that find only majors.
+
+## D-113 — Each conversation has its own Chef session
+*2026-12-18 · maintainer request after the demo · amends D-089*
+
+- **Context:** one Chef session served every conversation of a project, and moving to
+  a project continued its latest conversation. A user who opened a new conversation found
+  Chef going on with the old one's work, as if they had never left it.
+- **Decision:** as in Claude Code, a conversation is its own. Chef's session serves one
+  conversation; a message in another opens a new session, briefed with that
+  conversation's own last messages. A turn handles one conversation's messages; the
+  others wait for theirs. `set_project` starts a new conversation in the project. The
+  project's other conversations' tasks are told as background, marked as not this
+  conversation's work: Chef does not continue or report them unasked, and when the user
+  says "continue" it names what it sees and asks which. `/resume` and `openchef -c` still
+  bring an old conversation back.
+- **Cost:** switching between conversations opens a session each time: one short
+  briefing more, while the digest of running tasks stays shared.

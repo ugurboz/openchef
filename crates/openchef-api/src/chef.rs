@@ -294,7 +294,7 @@ fn project_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "set_project",
-            "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
+            "Move a conversation to a project folder: the work continues in a new conversation there, the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
             json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
             &["conversation", "path", "reason"],
         ),
