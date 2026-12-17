@@ -222,6 +222,14 @@ async fn step_commit_leaves_out_new_build_output() {
     write(&wt.path.join(".pytest_cache").join("v").join("x"), "x");
     write(&wt.path.join(".DS_Store"), "x");
     write(&wt.path.join("build").join("make.sh"), "echo\n");
+    // The reviewer sees what the commit takes: a finding about files the verify run
+    // makes again each time cannot be fixed.
+    let diff = wt.diff(100_000).await.unwrap();
+    let shown: Vec<&str> = diff
+        .lines()
+        .filter_map(|l| l.strip_prefix("new file: "))
+        .collect();
+    assert_eq!(shown, ["build/make.sh", "cart.py"]);
     let sha = wt
         .commit_step(&base, &step(1, "gpt", "chatgpt"))
         .await

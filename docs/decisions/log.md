@@ -1938,6 +1938,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the files stay in the task's worktree, uncommitted, and never
   reach a merge. The list is fixed in `openchef-gitws`; a project needing more adds a
   `.gitignore`.
+- **Later (2026-12-17):** the reviewer's diff leaves the same files out. Found live: the
+  reviewer reported `__pycache__`, the implementer deleted it, the next verify run made
+  it again, and the finding stayed open until the rounds ran out.
 
 ## D-075 — Variables that cannot pick the code to run keep a command static
 *2026-12-07 · #345 · amends D-021*
