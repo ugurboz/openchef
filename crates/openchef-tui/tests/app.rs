@@ -4066,3 +4066,48 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
     app.update(key(KeyCode::Esc));
     assert!(!app.clis_open, "esc closes it");
 }
+
+/// 2026-12-18: a box's numbered choice clicks as its number; an agent's row under the
+/// conversation opens the board on it, a second click opens it whole.
+#[test]
+fn box_choices_and_agent_rows_click() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: true,
+    }));
+    typed(&mut app, "back");
+    assert!(app.modal.is_some());
+    let (column, row) = spot(&app, "1. Yes");
+    assert_eq!(
+        app.update(Msg::Click(column, row)),
+        [Cmd::SetAway(AwayWire {
+            on: false,
+            sandbox: false
+        })]
+    );
+
+    let mut app = with_agents();
+    app.focus = Focus::Input;
+    app.chat.id = Some(4);
+    app.chat.messages = vec![said(10, 4, "user", "add rate limiting")];
+    let shown = screen(&app, 120, 24);
+    let row = shown
+        .lines()
+        .position(|l| l.contains("working now"))
+        .unwrap_or_else(|| panic!("{shown}"));
+    let row = u16::try_from(row + 1).unwrap();
+    app.update(Msg::Click(4, row));
+    assert!(app.board && app.focus == Focus::Agents, "{shown}");
+    let board = screen(&app, 120, 24);
+    let at = app.cell;
+    app.update(Msg::Click(10, 3));
+    assert_eq!(app.cell, 0, "{board}");
+    if at != 0 {
+        let _ = screen(&app, 120, 24);
+        app.update(Msg::Click(10, 3));
+    }
+    assert!(app.zoom, "a second click on the same agent opens it whole");
+}

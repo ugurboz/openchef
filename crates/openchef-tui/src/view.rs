@@ -438,7 +438,19 @@ fn agent_strip(app: &App, agents: &[Agent<'_>], shown: usize, f: &mut Frame<'_>,
     let mut rows = vec![Line::styled(rule, dim())];
     // The selected agent stays in view as the arrows move past the last shown row.
     let first = at.saturating_sub(shown.saturating_sub(1));
-    for (i, a) in agents.iter().enumerate().skip(first).take(shown) {
+    for (row, (i, a)) in agents
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(shown)
+        .enumerate()
+    {
+        let y = strip.y + 1 + u16::try_from(row).unwrap_or(u16::MAX);
+        if y < strip.bottom() {
+            app.hits
+                .borrow_mut()
+                .push((Rect::new(strip.x, y, strip.width, 1), Target::Agent(i)));
+        }
         let (glyph, style) = runtime_mark(&a.attempt.runtime);
         let selected = focused && i == at;
         let mark = if selected { "›" } else { " " };
@@ -592,6 +604,7 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
     let (_, below) = grid_rows(agents.len());
     if below == 0 {
         cell(app, &agents[0], at == 0, focused, f, area);
+        app.hits.borrow_mut().push((area, Target::Agent(0)));
         return;
     }
     let [top, between, bottom] = Layout::vertical([
@@ -601,6 +614,7 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
     ])
     .areas(area);
     cell(app, &agents[0], at == 0, focused, f, top);
+    app.hits.borrow_mut().push((top, Target::Agent(0)));
     f.render_widget(Paragraph::new(rule(between.width)), between);
     let columns = u32::try_from(below).unwrap_or(1);
     let cells = Layout::horizontal((0..below).map(|_| Constraint::Ratio(1, columns))).split(bottom);
@@ -610,6 +624,7 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         let inner = block.inner(*r);
         f.render_widget(block, *r);
         cell(app, &agents[i + 1], at == i + 1, focused, f, inner);
+        app.hits.borrow_mut().push((*r, Target::Agent(i + 1)));
     }
     let hidden = agents.len().saturating_sub(crate::agents::GRID_MAX);
     if hidden > 0 {
@@ -1070,8 +1085,38 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
             Line::from(spans).style(l.style)
         })
         .collect();
+    choice_hits(app, &body, r);
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(body).block(block), r);
+}
+
+/// A box's numbered choices (`❯ 1. Yes`, `  2. No`) click as their number.
+fn choice_hits(app: &App, body: &[Line<'_>], r: Rect) {
+    for (row, line) in body.iter().enumerate() {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let mut chars = text.trim_start_matches(' ').chars();
+        let lead = chars.next();
+        let rest: String = chars.collect();
+        let rest = if lead == Some('❯') {
+            rest.trim_start().to_owned()
+        } else if text.starts_with("   ") {
+            text.trim_start().to_owned()
+        } else {
+            continue;
+        };
+        let mut digits = rest.chars();
+        if let (Some(d), Some('.')) = (digits.next(), digits.next())
+            && d.is_ascii_digit()
+        {
+            let y = r.y + 1 + u16::try_from(row).unwrap_or(u16::MAX);
+            if y + 1 < r.bottom() {
+                app.hits.borrow_mut().push((
+                    Rect::new(r.x + 1, y, r.width.saturating_sub(2), 1),
+                    Target::Key(d),
+                ));
+            }
+        }
+    }
 }
 
 /// The input line between two rules, with matching slash commands above it while one

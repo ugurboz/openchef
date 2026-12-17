@@ -45,6 +45,10 @@ pub enum Target {
     CloseClis,
     /// Opens or closes a CLI's details.
     Cli(usize),
+    /// A running agent: selects it on the board, and a second click opens it whole.
+    Agent(usize),
+    /// A numbered choice of a box: the same as pressing its number.
+    Key(char),
 }
 
 /// The targets of the last frame, in drawing order: a later one lies on top.
@@ -119,6 +123,20 @@ impl App {
             Target::Clis | Target::CheckClis => return self.open_clis(),
             Target::CloseClis => self.clis_open = false,
             Target::Cli(i) => self.toggle_cli(i),
+            Target::Agent(i) => {
+                if self.board && self.cell == i {
+                    self.zoom = true;
+                }
+                self.cell = i;
+                self.board = true;
+                self.focus = Focus::Agents;
+            }
+            Target::Key(c) => {
+                return self.key(crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(c),
+                    crossterm::event::KeyModifiers::NONE,
+                ));
+            }
             Target::Away => {
                 let on = !self.away.is_some_and(|w| w.on);
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox: on })];
