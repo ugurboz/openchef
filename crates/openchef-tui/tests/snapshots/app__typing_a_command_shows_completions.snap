@@ -8,7 +8,7 @@ expression: "screen(&app, 90, 14)"
                                          ○       ○
                                        ╭─┴─╮   ╭─┴─╮
                                        ◉   ○   ○   ○
-›/mode        isolated|team                     workspace mode of new pipelines
+›/mode        [isolated|team]                   workspace mode of new pipelines
  /model                                         model and effort per profile and CLI
  /merge                                         bring the opened task into your branch
 ──────────────────────────────────────────────────────────────────────────────────────────

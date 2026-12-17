@@ -228,6 +228,7 @@ impl App {
             Command::Settings => return self.open_settings(),
             Command::Sandbox => return self.open_sandbox(),
             Command::Quick => return self.open_quick(),
+            Command::QuickAt(label) => return self.open_quick_at(label),
             Command::Away { on, sandbox } => {
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
             }

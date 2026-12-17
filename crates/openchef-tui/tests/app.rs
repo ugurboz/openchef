@@ -4111,3 +4111,24 @@ fn box_choices_and_agent_rows_click() {
     }
     assert!(app.zoom, "a second click on the same agent opens it whole");
 }
+
+/// 2026-12-18 (asked in the demo): `/mode` without a value opens the panel on its row
+/// to choose from, instead of an error.
+#[test]
+fn a_setting_command_without_a_value_opens_the_panel_on_its_row() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    for (command, label) in [
+        ("/mode", "Mode"),
+        ("/permissions", "Permissions"),
+        ("/importance", "Importance"),
+    ] {
+        typed(&mut app, command);
+        let row = match &app.modal {
+            Some(openchef_tui::app::Modal::Quick { row, .. }) => *row,
+            other => panic!("{command}: {other:?}"),
+        };
+        assert_eq!(openchef_tui::quick::ROWS[row].label_text(), label);
+        app.update(key(KeyCode::Esc));
+    }
+}

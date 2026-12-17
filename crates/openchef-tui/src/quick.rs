@@ -54,6 +54,12 @@ const LABEL: usize = 13;
 const VALUE: usize = 17;
 
 impl Row {
+    /// The row's label, as the panel shows it.
+    #[must_use]
+    pub const fn label_text(self) -> &'static str {
+        self.label()
+    }
+
     const fn label(self) -> &'static str {
         match self {
             Self::Away => "Away",
@@ -199,8 +205,14 @@ pub fn about(app: &App, row: Row, value: &str) -> String {
 impl App {
     /// Opens the panel; the profile and the sandbox mode are read again.
     pub(crate) fn open_quick(&mut self) -> Vec<Cmd> {
+        self.open_quick_at("")
+    }
+
+    /// The panel with the row labelled `label` selected (the first when none is).
+    pub(crate) fn open_quick_at(&mut self, label: &str) -> Vec<Cmd> {
+        let row = ROWS.iter().position(|r| r.label() == label).unwrap_or(0);
         self.modal = Some(Modal::Quick {
-            row: 0,
+            row,
             settings: None,
         });
         vec![Cmd::GetSettings, Cmd::GetConfig, Cmd::Away, Cmd::Chef]

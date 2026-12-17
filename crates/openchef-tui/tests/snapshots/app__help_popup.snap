@@ -9,11 +9,11 @@ expression: shown
 │ /new                         a new conversation with Chef                                        │
 │ /resume                      an earlier conversation of this folder                              │
 │ /agent <name>|auto           pin an agent for new tasks, or route again                          │
-│ /mode isolated|team          workspace mode of new pipelines                                     │
+│ /mode [isolated|team]        workspace mode of new pipelines                                     │
 │ /council <what to plan>      every CLI plans it, they rank the plans, Chef picks                 │
-│ /importance low|normal|high|critical                                                             │
+│ /importance [low|normal|high|critical]                                                           │
 │                              debate depth of new tasks                                           │
-│ /permissions manual|acceptEdits|plan|auto|dontAsk|bypassPermissions                              │
+│ /permissions [manual|acceptEdits|plan|auto|dontAsk|bypassPermissions]                            │
 │                              permission mode of new tasks                                        │
 │ /quota                       each pool's health and resets                                       │
 │ /layout grid|tabs|list       how the running agents are arranged                                 │
