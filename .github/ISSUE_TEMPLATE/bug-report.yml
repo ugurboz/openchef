@@ -1,0 +1,48 @@
+name: Bug report
+description: Something OpenChef does differs from the documentation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go to the private advisory form, not here.
+        Please describe what you observed yourself; a pasted model analysis without a
+        reproduction is closed.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of commands that shows the problem.
+      placeholder: |
+        1. openchef run "…" --verify "…"
+        2. openchef status <task>
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: openchef version --json
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: openchef doctor
+      description: Lists the agent CLIs and their versions. Remove anything private.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Events or logs
+      description: "`openchef logs <task>` output or `~/.openchef/logs/daemon.log` lines around the problem. Remove anything private."
+      render: text

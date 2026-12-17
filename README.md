@@ -55,8 +55,9 @@ things up and explains code there, but it never changes your folder itself. Ever
 change, a one-line fix too, goes to the other agents as a task, which OpenChef checks
 and you can undo.
 
-At your desk, Chef brings every risky request to you, its own included. When you are
-away, it moves the task into the sandbox and keeps building there.
+Chef decides the agents' requests for you, at your desk and away. What reaches the
+operating system (system folders, your dotfiles, `sudo`) stays yours. When you are away,
+a task that turns risky moves into the sandbox and keeps building there.
 
 <p align="center">
   <img src="docs/assets/tui-agents.png" width="900" alt="The OpenChef terminal UI: Codex implements a step while Antigravity reviews it; Chef on Claude Opus; quotas, tasks and the stage tree on the right">
@@ -92,7 +93,7 @@ away, it moves the task into the sandbox and keeps building there.
 
 | Area | |
 |---|---|
-| Agents | Claude Code, Codex, Antigravity (agy): live sessions, resume, interrupts |
+| Agents | Claude Code, Codex, Antigravity (agy), OpenCode, Cursor, and installed agents that speak ACP, such as Qwen Code: live sessions, resume, interrupts |
 | Chef | the lead, always on: per-project conversations, starts and merges work with your recorded consent, settles routine requests, steers stuck agents, keeps a quota reserve and hands over when its quota ends |
 | Workflow | you tell Chef; it runs a small request as one step and a larger one as a plan (plan → approve → implement → review → integrate) |
 | Modes | **isolated** (steps one after another) and **team** (independent steps in parallel, merged through a queue) |
@@ -113,16 +114,18 @@ See the [roadmap](#roadmap).
 
 ## Quick start
 
-There are no release packages yet, so build from source.
-
-**You need:** [Rust](https://rustup.rs) (the pinned toolchain installs itself), `git`, and
-at least one agent CLI installed and logged in: `claude`, `codex` or `agy`.
+**You need:** `git` and at least one agent CLI installed and logged in: `claude`,
+`codex`, `agy`, `opencode`, `cursor-agent` or another agent that speaks ACP.
 
 ```sh
-git clone https://github.com/ugurboz/openchef
-cd openchef
-cargo install --path crates/openchef-cli --locked
+brew install ugurboz/tap/openchef
+```
 
+Shell installer, PowerShell and manual downloads: the
+[install guide](https://openchef-agent.vercel.app/start/install/). From source (needs
+[Rust](https://rustup.rs)): `cargo install --git https://github.com/ugurboz/openchef openchef --locked`.
+
+```sh
 openchef init      # finds your CLIs, asks sessions per CLI and Chef's reserve, writes ~/.openchef/config.toml
 openchef doctor    # checks CLIs, logins, configuration and the sandbox
 openchef           # opens the terminal UI
@@ -196,7 +199,6 @@ merge. Every decision has a written reason in [`docs/decisions/log.md`](docs/dec
 **Later**
 - A built-in lightweight VM per task (Virtualization.framework, KVM, Windows hypervisor)
 - Network allowlists and keeping real credentials out of the confined environment
-- OpenCode as a fourth runtime, so you can also bring your own API keys through it
 - A desktop / menu-bar companion
 
 Details and task cards: [`docs/plan/roadmap.md`](docs/plan/roadmap.md).

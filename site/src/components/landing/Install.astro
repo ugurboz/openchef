@@ -1,0 +1,35 @@
+---
+import { installMethods } from '../../lib/install.ts';
+import { RELEASED } from '../../site.ts';
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const methods = installMethods(RELEASED);
+const label = (id: string, fallback: string) => (id === 'source' ? s.fromSource : fallback);
+---
+<section class="alt" id="install">
+  <div class="wrap">
+    <div class="rv">
+      <h2>{s.insTitle}</h2>
+      <p class="sub">{RELEASED ? s.insText : s.preRelease}</p>
+    </div>
+    <div class="rv">
+      {methods.length > 1 && (
+        <div class="tabs" role="tablist" aria-label={s.insTitle}>
+          {methods.map((m, i) => (
+            <button type="button" role="tab" id={`tab-${m.id}`} aria-selected={i === 0 ? 'true' : 'false'}
+              aria-controls="install-cmd" tabindex={i === 0 ? 0 : -1} data-cmd={m.command}>{label(m.id, m.label)}</button>
+          ))}
+        </div>
+      )}
+      <div class="cmd" id="install-cmd" role={methods.length > 1 ? 'tabpanel' : undefined}
+        aria-labelledby={methods.length > 1 ? `tab-${methods[0].id}` : undefined}>
+        <code id="cmd">{methods[0].command}</code>
+        <button type="button" id="copy" data-copied={s.copied}>{s.copy}</button>
+      </div>
+      <p class="then">{s.then} <code>openchef init</code> {s.then2} <code>openchef</code></p>
+    </div>
+  </div>
+</section>

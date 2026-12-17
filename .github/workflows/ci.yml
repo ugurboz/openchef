@@ -4,12 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs the whole suite on the tagged commit before it builds anything.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the caller's name when release.yml calls this file, so the release
+  # gate and a pull request's own CI never cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

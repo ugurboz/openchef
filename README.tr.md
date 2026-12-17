@@ -54,8 +54,9 @@ ve kodu açıklar, ama klasörünü kendisi asla değiştirmez. Tek satırlık b
 dahil her değişikliği görev olarak diğer ajanlara verir; OpenChef bunu kontrol eder,
 sen de geri alabilirsin.
 
-Sen bilgisayar başındayken Chef riskli her isteği, kendininkiler dahil, sana getirir.
-Sen yokken görevi sandbox'a alır ve geliştirmeye orada devam eder.
+Ajanların isteklerine, sen bilgisayar başındayken de yokken de, Chef karar verir. İşletim
+sistemine uzananlar (sistem klasörleri, gizli ayar dosyaların, `sudo`) sende kalır. Sen
+yokken riskli hale gelen görev sandbox'a geçer ve geliştirme orada sürer.
 
 <p align="center">
   <img src="docs/assets/tui-agents.png" width="900" alt="OpenChef terminal arayüzü: Codex bir adımı uygularken Antigravity inceliyor; Chef Claude Opus'ta; sağda kotalar, görevler ve aşama ağacı">
@@ -90,7 +91,7 @@ Sen yokken görevi sandbox'a alır ve geliştirmeye orada devam eder.
 
 | Alan | |
 |---|---|
-| Ajanlar | Claude Code, Codex, Antigravity (agy): canlı oturumlar, devam ettirme, kesme |
+| Ajanlar | Claude Code, Codex, Antigravity (agy), OpenCode, Cursor ve kurulu, ACP konuşan ajanlar (örneğin Qwen Code): canlı oturumlar, devam ettirme, kesme |
 | Chef | her zaman açık lider: proje başına sohbetler, işleri kayda geçen onayınla başlatır ve birleştirir, rutin istekleri karşılar, takılan ajanları yönlendirir, kendine kota ayırır ve kotası bitince devreder |
 | Akış | Chef'e söylersin; küçük bir isteği tek adımda, büyüğünü planla yürütür (planla → onayla → uygula → incele → birleştir) |
 | Modlar | **izole** (adımlar sırayla) ve **ekip** (bağımsız adımlar paralel, bir kuyrukla birleştirilir) |
@@ -111,16 +112,17 @@ Bkz. [yol haritası](#yol-haritası).
 
 ## Hızlı başlangıç
 
-Henüz yayın paketi yok, kaynaktan derle.
-
-**Gerekenler:** [Rust](https://rustup.rs) (sabitlenmiş sürüm kendiliğinden kurulur), `git`
-ve kurulu, giriş yapılmış en az bir ajan CLI'ı: `claude`, `codex` ya da `agy`.
+**Gerekenler:** `git` ve kurulu, giriş yapılmış en az bir ajan CLI'ı: `claude`, `codex`,
+`agy`, `opencode`, `cursor-agent` ya da ACP konuşan başka bir ajan.
 
 ```sh
-git clone https://github.com/ugurboz/openchef
-cd openchef
-cargo install --path crates/openchef-cli --locked
+brew install ugurboz/tap/openchef
+```
 
+Kabuk yükleyicisi, PowerShell ve elle indirme: [kurulum rehberi](https://openchef-agent.vercel.app/tr/start/install/).
+Kaynaktan (Rust gerekir): `cargo install --git https://github.com/ugurboz/openchef openchef --locked`.
+
+```sh
 openchef init      # CLI'larını bulur, CLI başına oturum sayısını ve Chef'in payını sorar, ~/.openchef/config.toml yazar
 openchef doctor    # CLI'ları, girişleri, yapılandırmayı ve sandbox'ı kontrol eder
 openchef           # terminal arayüzünü açar
@@ -194,7 +196,6 @@ yazılı gerekçesi [`docs/decisions/log.md`](docs/decisions/log.md) içinde.
 **Daha sonra**
 - Görev başına yerleşik hafif sanal makine (Virtualization.framework, KVM, Windows hypervisor)
 - Ağ izin listeleri ve gerçek kimlik bilgilerini sınırlı ortamın dışında tutmak
-- Dördüncü çalışma ortamı olarak OpenCode; kendi API anahtarlarını da onun üzerinden kullanabileceksin
 - Masaüstü / menü çubuğu uygulaması
 
 Ayrıntılar ve görev kartları: [`docs/plan/roadmap.md`](docs/plan/roadmap.md).
