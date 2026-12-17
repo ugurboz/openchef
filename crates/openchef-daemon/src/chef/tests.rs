@@ -3329,6 +3329,10 @@ fn the_role_is_a_read_only_agent_that_starts_every_change_as_a_task() {
         "your request waits for them in a box",
         "call find_project",
         "set_project at once, without asking",
+        // After the demo: a plan with the user before any work starts.
+        "Plan with the user first",
+        "at most three questions",
+        "when the user says to do it directly",
     ] {
         assert!(role.contains(want), "the role lacks {want:?}");
     }
