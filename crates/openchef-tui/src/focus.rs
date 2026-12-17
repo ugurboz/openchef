@@ -28,6 +28,10 @@ impl App {
         if quit_key {
             return self.quit_key();
         }
+        if self.clis_open && k.code == KeyCode::Esc {
+            self.clis_open = false;
+            return Vec::new();
+        }
         if self.popup.is_some() {
             self.popup_key(k.code);
             // A letter that closes the box is also typed, so `/quota` after `/chef` runs (#361).

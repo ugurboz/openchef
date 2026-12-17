@@ -270,7 +270,8 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Quota
         | Cmd::Chef
         | Cmd::Away => true,
-        Cmd::Watch(_)
+        Cmd::Clis
+        | Cmd::Watch(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
@@ -572,6 +573,13 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(saved) => Msg::SandboxSet(saved),
             Err(e) => failed(&e),
         },
+        Cmd::Clis => {
+            match tokio::task::spawn_blocking(|| openchef_config::Detector::system().detect()).await
+            {
+                Ok(list) => Msg::Clis(list),
+                Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+            }
+        }
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),

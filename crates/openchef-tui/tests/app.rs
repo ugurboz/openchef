@@ -67,7 +67,8 @@ fn connected() -> App {
             Cmd::Quota,
             Cmd::Chef,
             Cmd::Away,
-            Cmd::WatchApprovals(String::new())
+            Cmd::WatchApprovals(String::new()),
+            Cmd::Clis
         ],
         "D-068: the TUI shows its folder's requests"
     );
@@ -194,6 +195,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::Chef,
             Cmd::Away,
             Cmd::WatchApprovals(String::new()),
+            Cmd::Clis,
             Cmd::Watch(A.into()),
             Cmd::Get(A.into())
         ]
@@ -4004,4 +4006,53 @@ fn the_right_column_shows_active_work_and_a_row_opens_it() {
     app.update(Msg::Click(column + 2, row));
     assert_eq!(app.focus, Focus::Task);
     assert_eq!(app.opened.as_ref().map(|o| o.id.as_str()), Some(A));
+}
+
+/// 2026-12-18: the CLIs screen says which CLI works and, for one that cannot, why and
+/// what to do; the bottom line asks for a look.
+#[test]
+fn the_clis_screen_says_why_a_cli_cannot_work() {
+    use openchef_config::{Login, Runtime, RuntimeStatus};
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    let cli = |runtime, found, login, problem: Option<&str>| RuntimeStatus {
+        runtime,
+        binary: runtime.binary(),
+        found,
+        path: None,
+        version: found.then(|| "1.0.0".to_owned()),
+        login,
+        login_detail: None,
+        problem: problem.map(str::to_owned),
+        confined_only: false,
+    };
+    app.update(Msg::Clis(vec![
+        cli(Runtime::Claude, true, Login::LoggedIn, None),
+        cli(Runtime::Codex, true, Login::LoggedOut, None),
+        cli(Runtime::Cursor, false, Login::Unknown, None),
+    ]));
+    assert_eq!(app.clis_needing_a_look(), 1, "not installed is no problem");
+    let (column, row) = spot(&app, "1 CLI needs a look");
+    assert_eq!(app.update(Msg::Click(column, row)), [Cmd::Clis, Cmd::Quota]);
+    assert!(app.clis_open && app.clis.is_none(), "it checks again");
+    app.update(Msg::Clis(vec![
+        cli(Runtime::Claude, true, Login::LoggedIn, None),
+        cli(Runtime::Codex, true, Login::LoggedOut, None),
+        cli(Runtime::Cursor, false, Login::Unknown, None),
+    ]));
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Claude Code") && shown.contains("Signed in"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Not signed in") && shown.contains("Not installed"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "Not signed in");
+    app.update(Msg::Click(column, row));
+    let shown = screen(&app, 120, 30);
+    assert!(shown.contains("Run `codex` once and sign in."), "{shown}");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.clis_open, "esc closes it");
 }

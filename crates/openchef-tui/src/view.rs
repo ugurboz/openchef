@@ -135,7 +135,9 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     } else {
         body
     };
-    if app.focus == Focus::List && !side {
+    if app.clis_open {
+        crate::clis::screen(app, f, centre_area);
+    } else if app.focus == Focus::List && !side {
         crate::task_list::list(app, f, centre_area);
     } else if app.focus == Focus::Task && app.opened.is_some() {
         task(app, f, centre_area);
@@ -157,9 +159,7 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     let status_width = bottom.width.saturating_sub(quota_width);
     if quota_width > 0 && status_width >= 24 {
         let at = Rect::new(bottom.x + status_width, bottom.y, quota_width, 1);
-        app.hits
-            .borrow_mut()
-            .push((at, crate::click::Target::Quota));
+        app.hits.borrow_mut().push((at, crate::click::Target::Clis));
         f.render_widget(Paragraph::new(Line::styled(quota, dim())), at);
     }
     let width = if status_width >= 24 {

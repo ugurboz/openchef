@@ -22,6 +22,8 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
+    /// Each agent CLI as detected on this computer.
+    Clis(Vec<openchef_config::RuntimeStatus>),
     /// A left click at a column and row.
     Click(u16, u16),
     /// The wheel turned: up when true.
@@ -133,6 +135,8 @@ pub enum Msg {
 pub enum Cmd {
     /// List the tasks.
     RefreshTasks,
+    /// Detect the agent CLIs (versions, sign-in), off the input loop.
+    Clis,
     /// Read one task's detail.
     Get(String),
     /// Watch a task, replaying its past events.
@@ -398,6 +402,12 @@ impl Opened {
 pub struct App {
     /// Where the last frame drew what can be clicked.
     pub hits: crate::click::Hits,
+    /// The agent CLIs as last detected; `None` while a check runs.
+    pub clis: Option<Vec<openchef_config::RuntimeStatus>>,
+    /// The CLIs screen is open.
+    pub clis_open: bool,
+    /// The CLIs screen's row whose details show.
+    pub cli_row: Option<usize>,
     /// The tasks, unfinished first, newest first.
     pub tasks: Vec<TaskWire>,
     /// The selected row of the list.
@@ -542,6 +552,9 @@ impl Default for App {
     fn default() -> Self {
         Self {
             hits: crate::click::Hits::default(),
+            clis: None,
+            clis_open: false,
+            cli_row: None,
             tasks: Vec::new(),
             selected: 0,
             focus: Focus::Input,
@@ -658,6 +671,10 @@ impl App {
             Cmd::Away,
             Cmd::WatchApprovals(self.cwd.clone()),
         ];
+        if self.clis.is_none() {
+            // Once a session: the bottom line says when a CLI needs a look.
+            cmds.push(Cmd::Clis);
+        }
         if let Some(o) = &self.opened {
             self.watching.insert(o.id.clone());
             cmds.push(Cmd::Watch(o.id.clone()));
@@ -720,6 +737,10 @@ impl App {
                 Vec::new()
             }
             Msg::Click(column, row) => self.click(column, row),
+            Msg::Clis(list) => {
+                self.clis = Some(list);
+                Vec::new()
+            }
             Msg::Scroll(up) => {
                 self.scroll_chat(up);
                 Vec::new()

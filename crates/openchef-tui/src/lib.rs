@@ -7,6 +7,7 @@ pub mod approving;
 pub mod away;
 pub mod chat;
 pub mod click;
+pub mod clis;
 pub mod debate;
 pub mod decisions;
 pub mod editor;

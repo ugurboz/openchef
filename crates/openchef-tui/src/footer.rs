@@ -193,12 +193,10 @@ pub fn status_line(app: &App) -> Line<'static> {
 /// a click shows them all. Empty before the first reading.
 #[must_use]
 pub fn quota_summary(app: &App) -> String {
-    let Some(q) = &app.quota else {
-        return String::new();
-    };
-    let parts: Vec<String> = q
-        .pools
+    let parts: Vec<String> = app
+        .quota
         .iter()
+        .flat_map(|q| q.pools.iter())
         .filter_map(|p| {
             let used = p
                 .state
@@ -217,10 +215,15 @@ pub fn quota_summary(app: &App) -> String {
             ))
         })
         .collect();
-    if parts.is_empty() {
+    let look = match app.clis_needing_a_look() {
+        0 => String::new(),
+        1 => "1 CLI needs a look   ".to_owned(),
+        n => format!("{n} CLIs need a look   "),
+    };
+    if parts.is_empty() && look.is_empty() {
         return String::new();
     }
-    format!("{}  ", parts.join("   "))
+    format!("{look}{}  ", parts.join("   "))
 }
 
 /// ` #<id>` of the deferred request an event is about (R7.2), or nothing.

@@ -37,8 +37,14 @@ pub enum Target {
     Away,
     /// Opens the task at this index of the list.
     Task(usize),
-    /// The quota of every pool (`/quota`).
-    Quota,
+    /// The CLIs screen, with each pool's quota.
+    Clis,
+    /// Checks every CLI again.
+    CheckClis,
+    /// Closes the CLIs screen.
+    CloseClis,
+    /// Opens or closes a CLI's details.
+    Cli(usize),
 }
 
 /// The targets of the last frame, in drawing order: a later one lies on top.
@@ -110,7 +116,9 @@ impl App {
                 return self.open();
             }
             Target::Task(_) => {}
-            Target::Quota => return self.show_quota(),
+            Target::Clis | Target::CheckClis => return self.open_clis(),
+            Target::CloseClis => self.clis_open = false,
+            Target::Cli(i) => self.toggle_cli(i),
             Target::Away => {
                 let on = !self.away.is_some_and(|w| w.on);
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox: on })];
@@ -121,6 +129,7 @@ impl App {
 
     /// Opens `section`; Agents only while one runs.
     pub(crate) fn go(&mut self, section: Section) {
+        self.clis_open = false;
         match section {
             Section::Chat => {
                 self.board = false;
