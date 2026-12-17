@@ -4080,6 +4080,9 @@ fn box_choices_and_agent_rows_click() {
     }));
     typed(&mut app, "back");
     assert!(app.modal.is_some());
+    let (column, row) = spot(&app, "Work");
+    assert_eq!(app.update(Msg::Click(column, row)), Vec::new());
+    assert!(app.modal.is_some(), "what lies behind a box does not click");
     let (column, row) = spot(&app, "1. Yes");
     assert_eq!(
         app.update(Msg::Click(column, row)),

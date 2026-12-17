@@ -98,6 +98,18 @@ impl App {
             .rev()
             .find(|(r, _)| r.contains(ratatui::layout::Position::new(column, row)))
             .map(|(_, t)| *t);
+        // A box answers only through its choices; what lies behind it waits.
+        if self.modal.is_some() {
+            return match target {
+                Some(t @ Target::Key(_)) => self.act_on(t),
+                Some(_) | None => Vec::new(),
+            };
+        }
+        // A popup closes on any key, and on a click.
+        if self.popup.is_some() {
+            self.popup = None;
+            return Vec::new();
+        }
         match target {
             Some(t) => self.act_on(t),
             None => Vec::new(),
