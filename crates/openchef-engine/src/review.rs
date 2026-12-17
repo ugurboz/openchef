@@ -146,7 +146,9 @@ pub fn reviewer_prompt(step: &Step, diff: &str, open: &[Finding], round: u32) ->
            `contract` of the step; otherwise it counts as a nit.\n\
          - `evidence` quotes the code or gives the failing input; `fix` says what to change.\n\
          - Do not report what verification already proves, and do not invent requirements \
-           the step does not state.\n\
+           the step does not state. A rule the repository writes down (README, \
+           CONTRIBUTING, AGENTS.md, CLAUDE.md) is stated: code of this diff that breaks one \
+           is a major, with the rule quoted.\n\
          - No findings is a valid answer.\n\
          {earlier}\n\
          Answer with the JSON findings only.\n\

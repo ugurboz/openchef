@@ -2635,6 +2635,18 @@ async fn edit_plan_replaces_the_tasks_verification() {
     let task = id.to_string();
     let verify = || async { d.s.get(&id).await.unwrap().task.verify };
     let plan = json!({"title": "t", "steps": [step("b")]});
+    // task_status shows the whole plan, and edit_plan takes it back as it is.
+    let status = d.hands.act("task_status", json!({"task": task})).await;
+    let v: serde_json::Value = serde_json::from_str(&status.text).unwrap();
+    assert_eq!(v["plan"]["steps"][0]["prompt"], "Do: a", "{v}");
+    let same = d
+        .hands
+        .act(
+            "edit_plan",
+            json!({"task": task, "plan": v["plan"], "reason": "r"}),
+        )
+        .await;
+    assert!(!same.refused, "{same:?}");
     let edited = d
         .hands
         .act(

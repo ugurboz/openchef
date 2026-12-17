@@ -1047,6 +1047,14 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
     if report.merge == Some(openchef_engine::service::Merge::Nothing) {
         view["changed_nothing"] = serde_json::json!(true);
     }
+    // The whole plan while it can be changed, in the form edit_plan takes: the steps'
+    // titles alone made Chef present and rewrite a plan it had not read.
+    if d.task.status == openchef_core::TaskStatus::AwaitingApproval {
+        view["plan"] = serde_json::json!(openchef_engine::plan::Plan::from_steps(
+            &openchef_engine::service::title(&d.task.prompt),
+            &d.steps,
+        ));
+    }
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
         drop(o.insert("steps".into(), serde_json::json!(steps)));
