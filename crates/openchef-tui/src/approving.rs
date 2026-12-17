@@ -79,9 +79,15 @@ impl App {
 
     /// Whether `a` opens its box by itself: the user's requests, and those Chef decides
     /// first (D-046) only when the user may step in: one of a sandboxed task, or one
-    /// Chef allowed and holds for the user to stop (D-068).
+    /// Chef allowed and holds for the user to stop (D-068). Chef's own request (D-089)
+    /// opens wherever the user is: Chef is one agent and waits for it meanwhile.
     fn opens_itself(&self, a: &Approval) -> bool {
-        !a.chef || a.held_until.is_some() || self.sandboxed(a.task_id.as_str())
+        a.conversation.is_some()
+            || !a.chef
+            || a.held_until.is_some()
+            || a.task_id
+                .as_ref()
+                .is_some_and(|t| self.sandboxed(t.as_str()))
     }
 
     /// `/plan`: the plan box of the opened task, else of the first task whose plan waits.
@@ -107,6 +113,8 @@ impl App {
             id: id.clone(),
             plan: None,
             scroll: 0,
+            choice: 0,
+            note: input::Line::default(),
         });
         vec![Cmd::GetPlan(id)]
     }
@@ -268,7 +276,13 @@ impl App {
                 answer,
                 choice,
             }) => self.approval_key(k, index, answer, choice),
-            Some(Modal::Plan { id, plan, scroll }) => self.plan_key(k.code, id, plan, scroll),
+            Some(Modal::Plan {
+                id,
+                plan,
+                scroll,
+                choice,
+                note,
+            }) => self.plan_key(k, id, plan, (scroll, choice), note),
             Some(Modal::Model {
                 settings,
                 row,
@@ -296,7 +310,7 @@ impl App {
         let Some(id) = self.approvals.get(*index).map(|a| a.id) else {
             return false;
         };
-        let page = self.popup_page();
+        let page = self.request_page.get().max(1);
         let now = if self.request_scroll.0 == id {
             self.request_scroll.1
         } else {
@@ -313,9 +327,15 @@ impl App {
         true
     }
 
-    /// Pasted `line` goes into the open question's answer box; other boxes take choices
-    /// only, so a paste there does nothing.
+    /// Pasted `line` goes into the open question's answer box, or the note to Chef of
+    /// a plan; other boxes take choices only, so a paste there does nothing.
     pub(crate) fn paste_answer(&mut self, line: &str) {
+        if let Some(Modal::Plan { choice, note, .. }) = &mut self.modal {
+            if *choice == PLAN_TELL {
+                note.insert_str(line);
+            }
+            return;
+        }
         let Some(Modal::Approvals { index, answer, .. }) = &mut self.modal else {
             return;
         };
@@ -344,7 +364,9 @@ impl App {
                     a.kind != ApprovalKind::Question && choices(a).get(*choice) != Some(&Choice::No)
                 })
             }
-            Some(Modal::Plan { .. } | Modal::Sandbox { .. } | Modal::Away { .. }) => true,
+            // With "No, tell Chef" highlighted, letters are the note.
+            Some(Modal::Plan { choice, .. }) => *choice != PLAN_TELL,
+            Some(Modal::Sandbox { .. } | Modal::Away { .. }) => true,
             // The panel's space changes a value.
             Some(
                 Modal::Model { .. }
@@ -503,50 +525,125 @@ impl App {
         cmds
     }
 
+    /// The plan box (#421), as Claude Code's: ↑↓ move `❯`, enter chooses, digits are
+    /// shortcuts, pgup pgdn home end scroll the plan. The third choice opens a field
+    /// whose text goes to Chef; empty, enter goes back to the choices.
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "crossterm's KeyCode: keys without a binding do nothing"
     )]
     fn plan_key(
         &mut self,
-        code: KeyCode,
+        k: KeyEvent,
         id: String,
         plan: Option<Box<PlanResult>>,
-        scroll: usize,
+        (mut scroll, mut choice): (usize, usize),
+        mut note: input::Line,
     ) -> Vec<Cmd> {
-        let loaded = plan.is_some();
-        let reopen = |scroll: usize, plan: Option<Box<PlanResult>>, id: String| {
-            Some(Modal::Plan { id, plan, scroll })
-        };
-        let (modal, cmds) = match code {
+        let (last, page) = self.plan_scroll.get();
+        let page = page.max(1);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let mut picked = None;
+        match k.code {
+            KeyCode::PageDown => scroll = (scroll + page).min(last),
+            KeyCode::PageUp => scroll = scroll.saturating_sub(page),
+            KeyCode::Home => scroll = 0,
+            KeyCode::End => scroll = last,
+            KeyCode::Up => choice = choice.saturating_sub(1),
+            KeyCode::Down => choice = (choice + 1).min(PLAN_TELL),
+            KeyCode::Enter => picked = Some(choice),
+            KeyCode::Char(d @ '1'..='3') if note.text().is_empty() => {
+                picked = d
+                    .to_digit(10)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .map(|n| n - 1);
+            }
+            KeyCode::Char(c) if choice == PLAN_TELL && !ctrl => note.insert(c),
+            KeyCode::Backspace if choice == PLAN_TELL => note.backspace(),
+            _ => {}
+        }
+        let mut cmds = Vec::new();
+        match picked {
             // Answered: the refresh already on its way must not open it again (#146).
-            KeyCode::Char('1') if loaded => {
+            Some(PLAN_APPROVE) if plan.is_some() => {
                 self.dismissed_plans.insert(id.clone());
-                (None, vec![Cmd::ApprovePlan(id)])
+                self.modal = None;
+                return vec![Cmd::ApprovePlan(id)];
             }
-            KeyCode::Char('2') if loaded => {
-                self.dismissed_plans.insert(id.clone());
-                (None, vec![Cmd::RejectPlan(id)])
-            }
-            KeyCode::Char('3') => {
-                let text = plan
+            Some(PLAN_EDIT) => {
+                choice = PLAN_EDIT;
+                if let Some(text) = plan
                     .as_ref()
-                    .and_then(|p| serde_json::to_string_pretty(&p.plan).ok());
-                match text {
-                    Some(text) => (
-                        reopen(scroll, plan, id.clone()),
-                        vec![Cmd::EditPlan { id, text }],
-                    ),
-                    None => (reopen(scroll, plan, id), Vec::new()),
+                    .and_then(|p| serde_json::to_string_pretty(&p.plan).ok())
+                {
+                    cmds.push(Cmd::EditPlan {
+                        id: id.clone(),
+                        text,
+                    });
                 }
             }
-            KeyCode::Down => (reopen(scroll + 1, plan, id), Vec::new()),
-            KeyCode::Up => (reopen(scroll.saturating_sub(1), plan, id), Vec::new()),
-            _ => (reopen(scroll, plan, id), Vec::new()),
-        };
-        self.modal = modal;
+            Some(PLAN_TELL) if k.code == KeyCode::Enter => {
+                let text = note.text().trim().to_owned();
+                if text.is_empty() {
+                    choice = PLAN_APPROVE;
+                } else {
+                    // Chef changes the plan or answers; the box waits until then.
+                    self.dismissed_plans.insert(id.clone());
+                    self.plan_told = Some(id.clone());
+                    self.modal = None;
+                    self.notice = Some(format!("sent to Chef · /plan to open {id} again"));
+                    // To the conversation Chef presented it in, when the task says (#446).
+                    let conversation = self
+                        .tasks
+                        .iter()
+                        .find(|t| t.id == id)
+                        .and_then(|t| t.conversation)
+                        .or(self.chat.id);
+                    return self
+                        .say_in(conversation, format!("About the plan of task {id}: {text}"));
+                }
+            }
+            Some(PLAN_TELL) => choice = PLAN_TELL,
+            _ => {}
+        }
+        self.modal = Some(Modal::Plan {
+            id,
+            plan,
+            scroll,
+            choice,
+            note,
+        });
         cmds
     }
+}
+
+/// The plan box's choices, top to bottom (#421).
+pub const PLAN_APPROVE: usize = 0;
+/// Opens the plan in the editor.
+pub const PLAN_EDIT: usize = 1;
+/// Tells Chef what to change.
+pub const PLAN_TELL: usize = 2;
+
+/// The plan box's question and choices, `❯` on the highlighted one; the third one's
+/// field under it while it is highlighted.
+#[must_use]
+pub fn plan_choices(choice: usize, note: &str) -> Vec<String> {
+    let mut out = vec![String::new(), "Would you like to proceed?".to_owned()];
+    for (i, text) in [
+        "Yes, start the work",
+        "Edit the plan in your editor",
+        "No, tell Chef what to change",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mark = if i == choice { "❯" } else { " " };
+        out.push(format!("{mark} {}. {text}", i + 1));
+    }
+    if choice == PLAN_TELL {
+        out.push(format!("     › {note}"));
+    }
+    out
 }
 
 /// One answer to a permission request, in Claude Code's order (D-056).
@@ -610,8 +707,9 @@ fn covers(rule: &str) -> String {
     }
 }
 
-/// The question a permission request's box asks, by what it wants.
-fn heading(a: &Approval) -> String {
+/// The question a permission request's box asks, by what it wants, and whose it is:
+/// a task's, or Chef's own in this conversation or another (`name (project)`).
+fn heading(a: &Approval, here: Option<i64>) -> String {
     let what = match a.kind {
         ApprovalKind::Command => "Bash command".to_owned(),
         ApprovalKind::FileChange => "Edit file".to_owned(),
@@ -624,7 +722,12 @@ fn heading(a: &Approval) -> String {
     } else {
         ""
     };
-    format!("{what} · {} · task {}{deciding}", a.agent, a.task_id)
+    let on = match (&a.task_id, a.conversation) {
+        (Some(t), _) => format!("task {t}"),
+        (None, Some(c)) if Some(c) == here => "this conversation".to_owned(),
+        (None, _) => a.about.clone().unwrap_or_else(|| a.on()),
+    };
+    format!("{what} · {} · {on}{deciding}", a.who())
 }
 
 /// A request Chef allowed and holds (D-068): what it allowed and why, and the seconds
@@ -642,8 +745,9 @@ fn held_lines(
         let ms = (until - now).whole_milliseconds().max(0);
         format!(" ({}s)", (ms + 999) / 1000)
     });
+    // Chef holds only a task's request (D-068).
     let mut out = vec![
-        heading(a),
+        heading(a, None),
         String::new(),
         format!("Chef allowed: {} — {why}", what.join(" ")),
         String::new(),
@@ -664,23 +768,32 @@ fn held_lines(
 /// and holds counts down from `now` (D-068).
 ///
 /// The lines from the third up to the next empty one are what it asks for; a box too
-/// short for all of them scrolls only those (#370).
+/// short for all of them scrolls only those (#370). `here` is the conversation the user
+/// sees: Chef's own request from another one names where it belongs (D-089).
 #[must_use]
 pub fn request_lines(
     a: &Approval,
     choice: usize,
     answer: &str,
-    now: Option<OffsetDateTime>,
+    (now, here): (Option<OffsetDateTime>, Option<i64>),
 ) -> Vec<String> {
     if let Some(until) = a.held_until {
         return held_lines(a, until, choice, now);
     }
-    let mut out = vec![heading(a), String::new()];
+    let mut out = vec![heading(a, here), String::new()];
     out.extend(
         a.summary
             .lines()
             .map(|l| format!("  {}", crate::transcript::sanitize(l))),
     );
+    if let Some(purpose) = a.purpose.as_deref().filter(|p| !p.trim().is_empty()) {
+        out.push(String::new());
+        out.push(format!(
+            "  What for, says {}: {}",
+            a.who(),
+            crate::transcript::first_line(purpose, 200)
+        ));
+    }
     out.push(String::new());
     if a.kind == ApprovalKind::Question {
         for (i, o) in a.options.iter().enumerate() {
@@ -701,7 +814,7 @@ pub fn request_lines(
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Choice::No => format!("No, and tell {} what to do differently (esc)", a.agent),
+            Choice::No => format!("No, and tell {} what to do differently (esc)", a.who()),
             Choice::Everything => "Yes, and never ask again (any project)".to_owned(),
             // Only a held request offers these, in `held_lines`.
             Choice::LetRun => "Let it run".to_owned(),

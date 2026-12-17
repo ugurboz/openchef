@@ -236,6 +236,9 @@ pub struct TaskWire {
     /// `git`, `folder` or `plain` (D-049).
     #[serde(default = "git_workspace")]
     pub workspace: String,
+    /// The conversation Chef started it from (#446); older daemons send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<i64>,
 }
 
 fn git_workspace() -> String {
@@ -267,6 +270,7 @@ impl From<&Task> for TaskWire {
             unattended: t.unattended,
             sandbox: t.backend == openchef_core::Backend::Sandbox,
             workspace: t.workspace.to_string(),
+            conversation: t.conversation,
         }
     }
 }
@@ -456,6 +460,19 @@ pub struct ChefActionWire {
 #[must_use]
 pub fn finished(status: &str) -> bool {
     !matches!(status, "running" | "reviewing" | "planning")
+}
+
+/// How a `waiting_quota` task's wait reads: a full pool waits for a free session,
+/// not for a quota reset (#503).
+#[must_use]
+pub fn wait_label(reason: &str) -> &'static str {
+    // shortcut: matches the router's "<pool> is full (n/m sessions)"; read a typed
+    // wait reason instead once the wire carries one.
+    if reason.contains(" is full (") {
+        "waiting for a free session"
+    } else {
+        "waiting for quota"
+    }
 }
 
 impl Client {

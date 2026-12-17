@@ -20,7 +20,7 @@ pub(crate) fn task_view(
         .attempts
         .iter()
         .filter(|a| a.status == openchef_core::AttemptStatus::Running)
-        .map(|a| format!("{} {} on {} ({})", a.role, a.id, a.agent, a.pool))
+        .map(|a| format!("{} {} on {} ({})", a.role, a.id, a.runs(), a.pool))
         .collect::<Vec<_>>();
     let open: Vec<String> = d
         .findings
@@ -41,6 +41,7 @@ pub(crate) fn task_view(
         .collect();
     serde_json::json!({
         "task": t.id.to_string(),
+        "conversation": t.conversation,
         "started_by": if started_by_chef(&d.chef) { "chef" } else { "user" },
         "workspace": t.workspace.to_string(),
         "status": t.status.to_string(),
@@ -81,6 +82,14 @@ pub(crate) fn add_answers(
     if !said.is_empty() {
         view["agent_said"] = serde_json::json!(said);
     }
+    let unreviewed: Vec<String> = report
+        .skipped_reviews
+        .iter()
+        .map(|r| one_line(&format!("step {} (0 = the final audit): {}", r.step, r.why)))
+        .collect();
+    if !unreviewed.is_empty() {
+        view["not_reviewed"] = serde_json::json!(unreviewed);
+    }
 }
 
 /// Adds a task's requests deferred while the user was away (D-044) to its view: Chef
@@ -91,7 +100,7 @@ pub(crate) fn add_deferred(view: &mut serde_json::Value, deferred: &[openchef_co
     };
     let items: Vec<String> = deferred
         .iter()
-        .filter(|a| a.task_id.as_str() == id)
+        .filter(|a| a.task_id.as_ref().is_some_and(|t| t.as_str() == id))
         .map(|a| one_line(&format!("{} {}: {}", a.id, a.kind, a.summary)))
         .collect();
     if !items.is_empty() {
@@ -154,7 +163,9 @@ pub(super) fn user_messages(said: &[crate::chat::Said]) -> String {
         out.push_str(&m.conversation.to_string());
         out.push_str(" (");
         out.push_str(&m.folder);
-        out.push_str(")\n");
+        out.push_str("), message ");
+        out.push_str(&m.id.to_string());
+        out.push('\n');
         if m.name.is_none() {
             out.push_str("[this conversation has no name yet: pass name with your say]\n");
         }
@@ -187,6 +198,9 @@ pub(super) fn already_ran(acted: &BTreeMap<String, String>) -> String {
     out.push('\n');
     out
 }
+
+/// The most characters of a request Chef decides that the digest shows.
+pub(super) const DECIDED_ON: usize = 4_000;
 
 /// One line, at most 120 characters, for the digest.
 pub(super) fn one_line(s: &str) -> String {

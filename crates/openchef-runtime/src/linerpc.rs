@@ -35,7 +35,7 @@ pub const CODE_SERVER: i64 = -32000;
 
 /// A JSON-RPC error object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[error("json-rpc error {code}: {message}")]
+#[error("json-rpc error {code}: {message}{}", details(.data.as_ref()))]
 pub struct RpcError {
     /// The error code.
     pub code: i64,
@@ -44,6 +44,19 @@ pub struct RpcError {
     /// Extra data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+}
+
+/// The reason an agent puts in `data.details` (Qwen Code: "membership required: upgrade
+/// your plan" behind "Internal error"), or `data` itself when it is a string.
+fn details(data: Option<&Value>) -> String {
+    let said = match data {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(v) => v.get("details").and_then(Value::as_str),
+        None => None,
+    };
+    said.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(String::new, |s| format!(" ({s})"))
 }
 
 impl RpcError {
@@ -587,5 +600,30 @@ pub(crate) fn read_line(
             }
             return Ok(Some(line));
         }
+    }
+}
+
+#[cfg(test)]
+mod details_tests {
+    use serde_json::json;
+
+    use super::RpcError;
+
+    /// An agent's reason in `data.details` is part of the message (live: Qwen Code).
+    #[test]
+    fn the_agents_reason_is_shown() {
+        let e = RpcError {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(json!({"details": "membership required: upgrade your plan"})),
+        };
+        assert_eq!(
+            e.to_string(),
+            "json-rpc error -32603: Internal error (membership required: upgrade your plan)"
+        );
+        assert_eq!(
+            RpcError::server("x").to_string(),
+            "json-rpc error -32000: x"
+        );
     }
 }

@@ -59,7 +59,8 @@ impl Queued {
 
     fn request(&self, kind: ApprovalKind, summary: String) -> AskRequest {
         AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind,
             tool: None,
@@ -67,6 +68,7 @@ impl Queued {
             options: Vec::new(),
             raw: None,
             chef: false,
+            undecided: None,
         }
     }
 }
@@ -185,6 +187,7 @@ fn deps_for(home: &Path) -> Deps {
             mechanism: "test keep-awake".to_owned(),
             still_sleeps: vec!["closing the lid".to_owned()],
         })),
+        probe_acp: false,
     }
 }
 
@@ -203,6 +206,7 @@ fn spec(approver: Arc<dyn Approver>) -> SessionSpec {
         log_path: None,
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     }
 }
 
@@ -601,7 +605,7 @@ fn a_task_streams_live_and_finishes() {
     for want in [
         "task ",
         "▸ Step 1: add out.txt",
-        "  agent opus",
+        "  agent claude",
         "  Adding the file.",
         "● Bash  cargo test",
         "✓ step 1 done",
@@ -722,7 +726,8 @@ fn deferred_lists_and_rejects() {
         let a = store
             .record_approval(
                 openchef_store::NewApproval {
-                    task_id: id.parse().unwrap(),
+                    task_id: Some(id.parse().unwrap()),
+                    conversation: None,
                     agent: "opus".into(),
                     kind: ApprovalKind::Command,
                     tool: Some("Bash".into()),
@@ -1090,7 +1095,8 @@ fn approval_round_trip() {
         let (code, out, err) = run.join().unwrap();
         assert_eq!(code, exit::OK, "run: {err}\n{out}");
         for want in [
-            format!("? #{id} opus Bash: make test"),
+            // #545: what runs, not the agent's config name.
+            format!("? #{id} claude Bash: make test"),
             format!("allow: openchef approve {id}"),
             format!("· #{id} allowed"),
             "✔ done".to_owned(),
@@ -1170,7 +1176,7 @@ fn deny_and_answer() {
         );
         let (_, out, _) = run.join().unwrap();
         for want in [
-            "opus asks: Which port? (8080, 9090)",
+            "claude asks: Which port? (8080, 9090)",
             "answer: openchef answer",
             "answered: 9090",
         ] {
@@ -1263,7 +1269,7 @@ fn ask_user_through_the_daemon() {
         });
         let p = e.wait_pending();
         assert_eq!(
-            (p.summary.as_str(), p.agent.as_str(), p.task_id.as_str()),
+            (p.summary.as_str(), p.agent.as_str(), p.on().as_str()),
             ("Which port?", "opus", id.as_str()),
             "pending {p:?}"
         );
@@ -1607,7 +1613,7 @@ fn status_shows_review_findings() {
     let (code, detail, err) = e.cli(&["status", &id]);
     assert_eq!(code, exit::OK, "{err}");
     for want in [
-        "review gpt on chatgpt-plus: succeeded",
+        "review codex on chatgpt-plus: succeeded",
         "findings 1 open, 1 fixed, 1 nit",
         "open     F2 major   out.txt  no trailing newline",
         "debate   2 of 6 turns",
@@ -1664,7 +1670,7 @@ fn plan_shows_open_council_findings() {
     assert!(
         detail.contains("plan\n  attempt")
             && detail.contains("  findings 1 open")
-            && detail.contains("council gpt on chatgpt-plus: succeeded"),
+            && detail.contains("council codex on chatgpt-plus: succeeded"),
         "status:\n{detail}"
     );
 }
@@ -1846,7 +1852,7 @@ fn e2e_high_pipeline_isolated_across_providers() {
         "(pipeline, high importance)",
         "status   done",
         "audit\n",
-        "audit gpt on chatgpt-plus: succeeded",
+        "audit codex on chatgpt-plus: succeeded",
         "open     F1 major   b.txt  F1 is wrong",
     ] {
         assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
@@ -1980,9 +1986,9 @@ fn e2e_quota_failover_mid_pipeline() {
     let id = task_id_from(&out);
     let (_, detail, _) = e.cli(&["status", &id]);
     for want in [
-        "opus on claude-max: failed_over",
-        "gpt on chatgpt-plus: succeeded",
-        "review opus on claude-max: succeeded",
+        "claude on claude-max: failed_over",
+        "codex on chatgpt-plus: succeeded",
+        "review claude on claude-max: succeeded",
     ] {
         assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
     }

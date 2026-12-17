@@ -16,6 +16,9 @@ her zamanki gibi giriş yapılmış olmasıdır:
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
 - [Codex CLI](https://github.com/openai/codex) (`codex`)
 - Antigravity (`agy`)
+- OpenCode (`opencode`)
+- Cursor CLI (`cursor-agent`)
+- `openchef init` komutunun bulduğu, ACP konuşan diğer ajanlar (örneğin Qwen Code)
 
 Başlamak için biri yeter. İki ya da daha fazla sağlayıcıyla OpenChef daha yararlı olur,
 çünkü incelemeler ve devir *başka* bir sağlayıcıya gider.

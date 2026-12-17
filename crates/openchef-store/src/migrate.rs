@@ -93,6 +93,30 @@ pub(crate) fn embedded() -> Vec<Migration> {
             "0016_conversation_name.sql",
             include_str!("../migrations/0016_conversation_name.sql"),
         ),
+        Migration::new(
+            "0017_task_conversation.sql",
+            include_str!("../migrations/0017_task_conversation.sql"),
+        ),
+        Migration::new(
+            "0018_conversation_approvals.sql",
+            include_str!("../migrations/0018_conversation_approvals.sql"),
+        ),
+        Migration::new(
+            "0019_task_model.sql",
+            include_str!("../migrations/0019_task_model.sql"),
+        ),
+        Migration::new(
+            "0020_task_needs.sql",
+            include_str!("../migrations/0020_task_needs.sql"),
+        ),
+        Migration::new(
+            "0021_council.sql",
+            include_str!("../migrations/0021_council.sql"),
+        ),
+        Migration::new(
+            "0022_chef_pick.sql",
+            include_str!("../migrations/0022_chef_pick.sql"),
+        ),
     ]
 }
 

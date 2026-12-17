@@ -3,12 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use openchef_core::{TaskId, Workspace};
+use openchef_core::{Mode, TaskId, Workspace};
 use openchef_gitws::FileChange;
 use openchef_gitws::Repo;
 use openchef_store::{ConversationRow, MessageRow, Role};
 
-use super::{Error, Service, plain_path};
+use super::{Error, Located, Service, plain_path};
 
 /// A conversation's title: the start of its first message, on one line.
 const TITLE_CHARS: usize = 60;
@@ -31,6 +31,50 @@ impl Service {
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display()))),
             Err(e) => Err(Error::Invalid(e.to_string())),
         }
+    }
+
+    /// Makes the plain folder `dir` a git repository with a first commit of its files
+    /// (D-103); returns its root. Refused while a task works in it or around it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a repository, a busy, home or too big folder, git failures.
+    pub async fn make_repository(&self, dir: &Path) -> Result<PathBuf, Error> {
+        // Held until the repository exists: no task starts in the folder meanwhile.
+        let claim = TaskId::generate().map_err(|e| Error::Invalid(e.to_string()))?;
+        let (located, _admission) = self
+            .inner
+            .locate(&claim, dir, Mode::Isolated, false)
+            .await?;
+        match located {
+            Located::Git(root) => Err(Error::Invalid(format!(
+                "{} is a git repository already",
+                root.display()
+            ))),
+            Located::Folder(folder) => {
+                openchef_gitws::create_repository(&folder)
+                    .await
+                    .map_err(|e| Error::Invalid(e.to_string()))?;
+                Ok(folder)
+            }
+        }
+    }
+
+    /// Pushes the branch checked out in `dir`'s repository to its remote, or to the GitHub
+    /// repository `new` made for it (D-104).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] outside a repository, without a remote or a name, when `gh`
+    /// or the push fails.
+    pub async fn publish(
+        &self,
+        dir: &Path,
+        new: Option<&openchef_gitws::NewRemote>,
+    ) -> Result<openchef_gitws::Published, Error> {
+        openchef_gitws::publish(dir, new)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))
     }
 
     /// Records what the user said in `conversation`, or in a new conversation of

@@ -28,6 +28,10 @@ const AGENT_LIST_WIDTH: u16 = 24;
 /// The one accent (D-045): Claude orange, as a 256-colour index terminals agree on.
 pub const ACCENT: Color = Color::Indexed(173);
 const DIM: Color = Color::DarkGray;
+/// The columns of ` › ` before the typed text.
+const INPUT_MARK: usize = 3;
+/// The most rows of the `/` menu; more scroll with the selection.
+const MENU_ROWS: usize = 10;
 
 pub(crate) fn dim() -> Style {
     Style::new().fg(DIM)
@@ -60,6 +64,8 @@ pub(crate) fn runtime_mark(runtime: &str) -> (&'static str, Style) {
         "claude" => ("✻", Style::new().fg(ACCENT)),
         "codex" => ("◆", Style::new().fg(Color::Indexed(110))),
         "agy" => ("●", Style::new().fg(Color::Indexed(108))),
+        "opencode" => ("▲", Style::new().fg(Color::Indexed(180))),
+        "cursor" => ("◇", Style::new().fg(Color::Indexed(146))),
         _ => ("•", dim()),
     }
 }
@@ -99,11 +105,17 @@ pub fn draw<B: ratatui::backend::Backend>(
 /// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
     let extra = crate::footer::extra_lines(app);
+    let (typed, _) = app
+        .input
+        .rows(usize::from(f.area().width).saturating_sub(INPUT_MARK));
+    // A long message wraps; it leaves most of the screen to the conversation.
+    let most = usize::from(f.area().height / 4).clamp(1, 8);
+    let input_rows = u16::try_from(typed.len().min(most)).unwrap_or(1);
     let [top, body, notice_area, prompt, keys_area, bottom] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
-        Constraint::Length(3),
+        Constraint::Length(2 + input_rows),
         Constraint::Length(1),
         Constraint::Length(1 + u16::try_from(extra.len()).unwrap_or(0)),
     ])
@@ -128,7 +140,10 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     notice(app, f, notice_area);
     input(app, f, prompt);
     f.render_widget(
-        Paragraph::new(crate::footer::mode_line(app, keys_area.width)),
+        Paragraph::new(fit(
+            crate::footer::mode_line(app, keys_area.width),
+            usize::from(keys_area.width),
+        )),
         keys_area,
     );
     let width = usize::from(bottom.width);
@@ -136,10 +151,10 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     status.extend(extra.into_iter().map(|l| fit(l, width)));
     f.render_widget(Paragraph::new(status), bottom);
     if let Some(p) = &app.popup {
-        popup(p, f, body);
+        popup(p, f, centre_area, body);
     }
     if let Some(m) = &app.modal {
-        modal(app, m, f, body);
+        modal(app, m, f, centre_area, body);
     }
     if app.no_color {
         // https://no-color.org: keep bold and reverse, drop every colour.
@@ -171,12 +186,17 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
         return;
     }
     let open = app.tasks.iter().filter(|t| !terminal(&t.status)).count();
-    let right = format!(
-        "{open} task{} · {} agent{} ",
-        if open == 1 { "" } else { "s" },
-        app.agents().len(),
-        if app.agents().len() == 1 { "" } else { "s" }
-    );
+    let right = if open == 0 {
+        // The list beside it shows finished tasks: "0 tasks" read as a contradiction.
+        "no task running ".to_owned()
+    } else {
+        format!(
+            "{open} open task{} · {} agent{} ",
+            if open == 1 { "" } else { "s" },
+            app.agents().len(),
+            if app.agents().len() == 1 { "" } else { "s" }
+        )
+    };
     let name = " ◉ OpenChef";
     // D-079: while away, the top bar says so before anything else on its right.
     let away = if app.away.is_some_and(|w| w.on) {
@@ -186,12 +206,7 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     };
     let right_len = right.chars().count() + away.chars().count();
     let room = usize::from(area.width).saturating_sub(name.chars().count() + right_len + 6);
-    let dir = short_dir(&app.cwd);
-    let place = if dir.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", first_line(&dir, room))
-    };
+    let place = header_place(app, room);
     let pad = usize::from(area.width)
         .saturating_sub(name.chars().count() + place.chars().count() + right_len + 2);
     f.render_widget(
@@ -215,7 +230,29 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
 }
 
 /// The working directory with the home directory as `~`.
-fn short_dir(cwd: &str) -> String {
+/// ` · <project> · <conversation>` in `room` characters (#422): the conversation's
+/// name is cut first, then the project's.
+fn header_place(app: &App, room: usize) -> String {
+    let project = if app.chat.project.is_empty() {
+        std::path::Path::new(&app.cwd)
+            .file_name()
+            .map_or_else(|| app.cwd.clone(), |n| n.to_string_lossy().into_owned())
+    } else {
+        app.chat.project.clone()
+    };
+    if project.is_empty() {
+        return String::new();
+    }
+    let project = first_line(&project, room.saturating_sub(3));
+    let left = room.saturating_sub(project.chars().count() + 6);
+    let label = app.chat.label();
+    if label.is_empty() || left < 4 {
+        return format!(" · {project}");
+    }
+    format!(" · {project} · {}", first_line(label, left))
+}
+
+pub(crate) fn short_dir(cwd: &str) -> String {
     // `home_dir`, as `folders.rs`: Windows usually sets no `HOME`.
     short_dir_in(cwd, std::env::home_dir().as_deref())
 }
@@ -292,8 +329,29 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
             dim(),
         ));
     }
-    let skip = lines.len().saturating_sub(usize::from(talk.height));
-    let lines: Vec<Line<'_>> = lines.into_iter().skip(skip).collect();
+    if let Some(wait) = app.chat.waiting {
+        let secs = app
+            .since(wait.since)
+            .map_or(0, |d| d.whole_seconds().max(0));
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![
+            Span::styled(
+                " chef › ",
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("{}… {secs}s", app.chef_state()), dim()),
+        ]));
+    }
+    let height = usize::from(talk.height);
+    let last = lines.len().saturating_sub(height);
+    app.chat_scroll.set((last, height.saturating_sub(2).max(1)));
+    let back = app.chat.back.min(last);
+    let mut lines: Vec<Line<'_>> = lines.into_iter().skip(last - back).take(height).collect();
+    if back > 0
+        && let Some(bottom) = lines.last_mut()
+    {
+        *bottom = Line::styled(format!(" ↓ {back} more rows · pgdn"), dim());
+    }
     let top = talk.y
         + talk
             .height
@@ -302,17 +360,24 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
         Paragraph::new(lines),
         Rect::new(talk.x, top, talk.width, talk.bottom().saturating_sub(top)),
     );
-    if strip_rows == 0 {
-        return;
+    if strip_rows > 0 {
+        agent_strip(app, &agents, shown, f, strip);
     }
+}
+
+/// One line per running agent under the conversation: what runs, where, for how long and
+/// what it does now.
+fn agent_strip(app: &App, agents: &[Agent<'_>], shown: usize, f: &mut Frame<'_>, strip: Rect) {
+    let width = usize::from(strip.width);
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
     let more = agents.len() - shown;
-    let title = if more > 0 {
-        format!(" watching · {more} more: tab ")
+    let hidden = if more > 0 {
+        format!(" · {more} more")
     } else {
-        " watching ".to_owned()
+        String::new()
     };
+    let title = format!(" working now{hidden} ");
     let rule = format!(
         "──{title}{}",
         "─".repeat(width.saturating_sub(title.chars().count() + 2))
@@ -324,8 +389,13 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
         let (glyph, style) = runtime_mark(&a.attempt.runtime);
         let selected = focused && i == at;
         let mark = if selected { "›" } else { " " };
+        let doing = app
+            .streams
+            .get(&a.attempt.id)
+            .and_then(crate::transcript::Transcript::doing)
+            .unwrap_or_default();
         let text = format!(
-            "{}   {}   {}",
+            "{}   {}   {}   {doing}",
             a.label(),
             a.place(),
             elapsed(app, &a.attempt.started_at)
@@ -566,9 +636,12 @@ fn agent_list(
 fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let since = &elapsed(app, &a.attempt.started_at);
     // A request of this agent waits: a warn stripe and the question at the bottom.
-    let asks = app
-        .waiting_for_user()
-        .find(|r| r.task_id.as_str() == a.task.task.id && r.agent == a.attempt.agent);
+    let asks = app.waiting_for_user().find(|r| {
+        r.task_id
+            .as_ref()
+            .is_some_and(|t| t.as_str() == a.task.task.id)
+            && r.agent == a.attempt.agent
+    });
     let area = if asks.is_some() {
         let block = Block::new()
             .borders(Borders::LEFT)
@@ -633,14 +706,19 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     let shown: Vec<Line<'_>> = if lines.is_empty() {
         vec![Line::styled("  waiting for output…", dim())]
     } else {
-        lines[lines.len().saturating_sub(height)..]
-            .iter()
-            .map(|l| {
-                let mut spans = vec![Span::raw("  ")];
-                spans.extend(l.spans.iter().cloned());
-                Line::from(spans)
-            })
-            .collect()
+        // Wrapped: the end of a line is where an error says why.
+        page_of_rows(
+            lines,
+            0,
+            height,
+            usize::from(stream.width).saturating_sub(2),
+        )
+        .into_iter()
+        .map(|mut l| {
+            l.spans.insert(0, Span::raw("  "));
+            l
+        })
+        .collect()
     };
     f.render_widget(Paragraph::new(shown), stream);
 }
@@ -672,6 +750,56 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
     out
 }
 
+/// A plan's line wrapped at `width`; a step's detail (`   verify  …`) goes on under its
+/// text, not under its label.
+fn under_label(line: &str, width: usize) -> Vec<String> {
+    const INDENT: usize = 11;
+    let detail = line.starts_with("   ") && line.chars().count() > width && width > 2 * INDENT;
+    if !detail {
+        return wrapped(&[line.to_owned()], width);
+    }
+    let label: String = line.chars().take(INDENT).collect();
+    let text: String = line.chars().skip(INDENT).collect();
+    wrapped(&[text], width - INDENT)
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            if i == 0 {
+                format!("{label}{row}")
+            } else {
+                format!("{:INDENT$}{row}", "")
+            }
+        })
+        .collect()
+}
+
+/// `line` wrapped at `width`; an answer (`❯ 2. …`, `  2. …`) goes on under its text,
+/// not under its number (#395).
+fn hanging(line: &str, width: usize) -> Vec<String> {
+    let rows = wrapped(&[line.to_owned()], width);
+    let digits = line
+        .chars()
+        .skip(2)
+        .take_while(char::is_ascii_digit)
+        .count();
+    let numbered = digits > 0 && line.chars().skip(2 + digits).take(2).eq(". ".chars());
+    let indent = 2 + digits + 2;
+    let Some(first) = rows
+        .first()
+        .filter(|_| numbered && rows.len() > 1 && width > indent + 1)
+    else {
+        return rows;
+    };
+    let rest: String = line.chars().skip(first.chars().count()).collect();
+    let mut out = vec![first.clone()];
+    out.extend(
+        wrapped(&[rest], width - indent)
+            .into_iter()
+            .map(|r| format!("{:indent$}{r}", "")),
+    );
+    out
+}
+
 /// A waiting request's box: its title and lines, wrapped, never cut: the user must see
 /// all of what they allow. Every row of the chosen option stays highlighted. Taller
 /// than `area`, what it asks for scrolls (pgup pgdn) while its heading and answers stay.
@@ -683,7 +811,7 @@ fn request_box(
     area: Rect,
 ) -> Option<(String, Vec<Line<'static>>)> {
     let a = app.approvals.get(index)?;
-    let lines = crate::approving::request_lines(a, choice, answer, app.now);
+    let lines = crate::approving::request_lines(a, choice, answer, (app.now, app.chat.id));
     let mut title = if app.approvals.len() > 1 {
         format!(
             "request {} of {} · tab next",
@@ -698,15 +826,13 @@ fn request_box(
         part.iter()
             .flat_map(|l| {
                 let chosen = l.starts_with('❯');
-                wrapped(std::slice::from_ref(l), width)
-                    .into_iter()
-                    .map(move |row| {
-                        if chosen {
-                            Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
-                        } else {
-                            Line::raw(row)
-                        }
-                    })
+                hanging(l, width).into_iter().map(move |row| {
+                    if chosen {
+                        Line::styled(row, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+                    } else {
+                        Line::raw(row)
+                    }
+                })
             })
             .collect()
     };
@@ -725,6 +851,7 @@ fn request_box(
         .max(1);
     let last = body.len().saturating_sub(room);
     app.request_scroll_max.set(last);
+    app.request_page.set(room);
     let scroll = if app.request_scroll.0 == a.id {
         app.request_scroll.1.min(last)
     } else {
@@ -744,7 +871,76 @@ fn request_box(
     Some((title, shown))
 }
 
-fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
+/// The plan box (#421): the plan, then the question and its choices, which never get
+/// cut; on a short screen the plan scrolls (pgup pgdn) instead.
+fn plan_box(
+    app: &App,
+    id: &str,
+    plan: Option<&openchef_api::PlanResult>,
+    (scroll, choice): (usize, usize),
+    note: &str,
+    area: Rect,
+) -> (String, Vec<Line<'static>>) {
+    let width = inner_width(area);
+    let body: Vec<String> = plan
+        .map_or_else(
+            || vec!["loading the plan…".to_owned()],
+            crate::approving::plan_lines,
+        )
+        .iter()
+        .flat_map(|l| under_label(l, width))
+        .collect();
+    let tail: Vec<Line<'static>> = crate::approving::plan_choices(choice, note)
+        .into_iter()
+        .flat_map(|l| {
+            let style = if l.starts_with('❯') {
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            wrapped(&[l], width)
+                .into_iter()
+                .map(move |row| Line::styled(row, style))
+        })
+        .collect();
+    let room = usize::from(area.height)
+        .saturating_sub(2 + tail.len())
+        .max(1);
+    let last = body.len().saturating_sub(room);
+    app.plan_scroll.set((last, room));
+    let scroll = scroll.min(last);
+    let mut title = format!("plan · {id} — ↑↓ enter · esc later");
+    if last > 0 {
+        title = format!(
+            "{title} · pgup pgdn {}–{} of {}",
+            scroll + 1,
+            scroll + room,
+            body.len()
+        );
+    }
+    let mut shown: Vec<Line<'static>> = body
+        .into_iter()
+        .skip(scroll)
+        .take(room)
+        .map(Line::raw)
+        .collect();
+    shown.extend(tail);
+    (title, shown)
+}
+
+/// A `wide` by `high` box centred in `home`, the column the user reads, or in the whole
+/// `area` when it does not fit there.
+fn centred(home: Rect, area: Rect, wide: u16, high: u16) -> Rect {
+    let room = if wide <= home.width { home } else { area };
+    Rect::new(
+        room.x + room.width.saturating_sub(wide) / 2,
+        room.y + room.height.saturating_sub(high) / 2,
+        wide,
+        high,
+    )
+}
+
+fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, area: Rect) {
     use crate::app::Modal;
     let (title, lines) = match m {
         Modal::Approvals {
@@ -776,27 +972,26 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
         ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
-            crate::chat::resume_lines(list, *at, app.local_offset),
+            crate::chat::resume_lines(list, *at, app.now, app.local_offset, &app.cwd),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
-            crate::settings::lines(values.as_deref(), *row),
+            crate::settings::lines(values.as_deref(), *row, inner_width(area)),
         ),
-        Modal::Plan { plan, scroll, .. } => {
-            let lines = plan.as_ref().map_or_else(
-                || vec!["loading the plan…".to_owned()],
-                |p| crate::approving::plan_lines(p),
-            );
-            let shown = wrapped(&lines, inner_width(area))
-                .into_iter()
-                .skip(*scroll)
-                .map(Line::raw)
-                .collect();
-            (
-                "plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later".to_owned(),
-                shown,
-            )
-        }
+        Modal::Plan {
+            id,
+            plan,
+            scroll,
+            choice,
+            note,
+        } => plan_box(
+            app,
+            id,
+            plan.as_deref(),
+            (*scroll, *choice),
+            note.text(),
+            area,
+        ),
     };
     let width = lines
         .iter()
@@ -809,12 +1004,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, area: Rect) {
     let high = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
-    let r = Rect::new(
-        area.x + (area.width - wide) / 2,
-        area.y + (area.height - high) / 2,
-        wide,
-        high,
-    );
+    let r = centred(home, area, wide, high);
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::Yellow))
@@ -837,36 +1027,66 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Input;
     let [above_rule, line_area, below_rule] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Min(1),
         Constraint::Length(1),
     ])
     .areas(area);
     f.render_widget(Paragraph::new(rule(area.width)), above_rule);
     f.render_widget(Paragraph::new(rule(area.width)), below_rule);
-    let text = app.input.text();
-    let line = if text.is_empty() {
-        Line::from(vec![
-            Span::styled(" › ", Style::new().fg(ACCENT)),
+    let (rows, (row, column)) = app
+        .input
+        .rows(usize::from(area.width).saturating_sub(INPUT_MARK));
+    let height = usize::from(line_area.height);
+    // The cursor's row stays in view.
+    let first = (row + 1).saturating_sub(height);
+    let mark = Span::styled(" › ", Style::new().fg(ACCENT));
+    let lines: Vec<Line<'_>> = if app.input.text().is_empty() {
+        vec![Line::from(vec![
+            mark,
             Span::styled("talk to Chef, or / for commands", dim()),
-        ])
+        ])]
     } else {
-        Line::from(vec![
-            Span::styled(" › ", Style::new().fg(ACCENT)),
-            Span::raw(text.to_owned()),
-        ])
+        rows.into_iter()
+            .enumerate()
+            .skip(first)
+            .take(height)
+            .map(|(i, text)| {
+                let head = if i == 0 {
+                    mark.clone()
+                } else {
+                    Span::raw(" ".repeat(INPUT_MARK))
+                };
+                Line::from(vec![
+                    head,
+                    Span::raw(text.trim_end_matches('\n').to_owned()),
+                ])
+            })
+            .collect()
     };
-    f.render_widget(Paragraph::new(line), line_area);
+    f.render_widget(Paragraph::new(lines), line_area);
     if focused {
-        let x = line_area.x + 3 + u16::try_from(app.input.cursor()).unwrap_or(u16::MAX);
-        f.set_cursor_position((x.min(line_area.right().saturating_sub(1)), line_area.y));
+        let x = line_area.x + u16::try_from(INPUT_MARK + column).unwrap_or(u16::MAX);
+        let y = line_area.y + u16::try_from(row - first).unwrap_or(0);
+        f.set_cursor_position((x.min(line_area.right().saturating_sub(1)), y));
         let hints = app.menu();
         if !hints.is_empty() {
-            let rows = u16::try_from(hints.len()).unwrap_or(u16::MAX).min(area.y);
-            let above = Rect::new(area.x, area.y - rows, area.width, rows);
+            let rows = hints.len().min(MENU_ROWS).min(usize::from(area.y));
+            let high = u16::try_from(rows).unwrap_or(0);
+            let above = Rect::new(area.x, area.y - high, area.width, high);
             let chosen = app.completion.min(hints.len() - 1);
+            let first = (chosen + 1).saturating_sub(rows);
+            // Every choice of a command shows where the screen has room for it.
+            let widest = hints.iter().map(|h| h.1.chars().count()).max().unwrap_or(0);
+            let arg_width = if area.width >= 120 {
+                widest.max(32)
+            } else {
+                32
+            };
             let lines: Vec<Line<'_>> = hints
                 .iter()
                 .enumerate()
+                .skip(first)
+                .take(rows)
                 .map(|(i, (name, arg, what))| {
                     let mark = if i == chosen { "›" } else { " " };
                     let name_style = if i == chosen {
@@ -877,12 +1097,15 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
                     Line::from(vec![
                         Span::styled(mark.to_owned(), Style::new().fg(ACCENT)),
                         Span::styled(format!("{name:<13}"), name_style),
-                        Span::raw(format!("{:<32}", first_line(arg, 32))),
-                        // 1 mark + 13 name + 32 argument + 2 spaces before it (#152).
+                        Span::raw(format!("{:<arg_width$}", first_line(arg, arg_width))),
+                        // 1 mark + 13 name + the argument + 2 spaces before it (#152).
                         Span::styled(
                             format!(
                                 "  {}",
-                                first_line(what, usize::from(area.width).saturating_sub(48))
+                                first_line(
+                                    what,
+                                    usize::from(area.width).saturating_sub(16 + arg_width)
+                                )
                             ),
                             dim(),
                         ),
@@ -897,22 +1120,6 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// The last thing to tell the user.
 fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
-    if let Some(o) = &app.offer {
-        let dir = o.dirs.get(o.at).map_or("", String::as_str);
-        let more = if o.dirs.len() > 1 {
-            format!(" · tab other ({}/{})", o.at + 1, o.dirs.len())
-        } else {
-            String::new()
-        };
-        f.render_widget(
-            Paragraph::new(Line::styled(
-                format!(" work in {}? enter yes{more} · esc stay", short_dir(dir)),
-                Style::new().fg(Color::Yellow),
-            )),
-            area,
-        );
-        return;
-    }
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {
@@ -947,11 +1154,13 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
 
 /// A box over the panes, centred. One with more lines than the panes have rows shows a
 /// page from `scroll` on and says how to scroll and where it is.
-fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
+fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) {
     let width = p
         .lines
         .iter()
         .map(|l| l.chars().count())
+        // The title says how to close it: never cut.
+        .chain([p.title.chars().count() + " — any key closes ".len()])
         .max()
         .unwrap_or(0)
         .saturating_add(4);
@@ -959,12 +1168,7 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, area: Rect) {
     let high = u16::try_from(p.lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
-    let r = Rect::new(
-        area.x + (area.width - wide) / 2,
-        area.y + (area.height - high) / 2,
-        wide,
-        high,
-    );
+    let r = centred(home, area, wide, high);
     let shown = usize::from(high.saturating_sub(2)).max(1);
     let last = p.lines.len().saturating_sub(shown);
     let from = p.scroll.min(last);
@@ -1036,7 +1240,7 @@ fn task(app: &App, f: &mut Frame<'_>, area: Rect) {
         drawn = o
             .detail
             .as_ref()
-            .map_or_else(Vec::new, crate::decisions::lines);
+            .map_or_else(Vec::new, |d| crate::decisions::lines(d, app.local_offset));
         &drawn
     } else if o.debate {
         drawn = o
@@ -1112,6 +1316,36 @@ fn fit(line: Line<'static>, width: usize) -> Line<'static> {
     Line::from(spans).style(line.style)
 }
 
+/// Agents write `**words**` for bold: the plain text between such marks is bold and the
+/// marks go. Marks inside a word (`2**3**4` in a command) are text.
+fn emphasised(cells: &[(char, Style)]) -> Vec<(char, Style)> {
+    let plain = Style::default();
+    let at = |i: usize| cells.get(i).map(|(c, _)| *c);
+    let mark = |i: usize| at(i) == Some('*') && at(i + 1) == Some('*');
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let mut out = Vec::with_capacity(cells.len());
+    let mut i = 0;
+    while i < cells.len() {
+        let opens = mark(i) && !space(at(i + 2)) && (i == 0 || !word(at(i - 1)));
+        let close = opens
+            .then(|| {
+                (i + 3..cells.len()).find(|&j| mark(j) && !space(at(j - 1)) && !word(at(j + 2)))
+            })
+            .flatten()
+            .filter(|&j| cells[i..j + 2].iter().all(|(_, s)| *s == plain));
+        if let Some(j) = close {
+            let bold = plain.add_modifier(Modifier::BOLD);
+            out.extend(cells[i + 2..j].iter().map(|(c, _)| (*c, bold)));
+            i = j + 2;
+        } else {
+            out.push(cells[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Styled characters back into spans, one per run of a style.
 fn spans_of(cells: &[(char, Style)]) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -1136,6 +1370,7 @@ fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
         .iter()
         .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
         .collect();
+    let cells = emphasised(&cells);
     let lead = cells.iter().take_while(|(c, _)| *c == ' ').count();
     let indent = if (lead + 2) * 2 < width { lead + 2 } else { 0 };
     let mut rows = Vec::new();
@@ -1187,7 +1422,7 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     }
     let mut status = vec![
         Span::styled(
-            format!("{} {}", status_icon(&t.status), t.status),
+            format!("{} {}", status_icon(&t.status), t.status.replace('_', " ")),
             status_style(&t.status),
         ),
         Span::styled(format!("  {kind}"), Style::new().fg(Color::DarkGray)),
@@ -1232,12 +1467,32 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
 mod tests {
     use std::path::{MAIN_SEPARATOR, Path};
 
+    use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span};
 
-    use super::{fit, short_dir_in, wrap_line, wrapped};
+    use super::{emphasised, fit, short_dir_in, spans_of, wrap_line, wrapped};
 
     fn text(l: &Line<'_>) -> String {
         l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn double_stars_are_bold_and_code_keeps_its_own() {
+        let cells: Vec<_> = "- **Fiş:** `a` ve **iki söz**, 2**3**4 ** x"
+            .chars()
+            .map(|c| (c, Style::default()))
+            .collect();
+        let spans = spans_of(&emphasised(&cells));
+        let bold: Vec<&str> = spans
+            .iter()
+            .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(bold, ["Fiş:", "iki söz"]);
+        assert_eq!(
+            text(&Line::from(spans)),
+            "- Fiş: `a` ve iki söz, 2**3**4 ** x"
+        );
     }
 
     /// #317: a one-row line that does not fit ends in `…`; one that fits is kept.

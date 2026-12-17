@@ -26,7 +26,9 @@ fn restate(t: &Task, s: &Step, total: usize) -> String {
     }
     b.push_str(
         "\nOpenChef commits your changes after verification. Do not run git commands that create commits or \
-         move refs (commit, reset, rebase, checkout, switch, merge, push, tag).\n",
+         move refs (commit, reset, rebase, checkout, switch, merge, push, tag). OpenChef also sends finished work to \
+         GitHub: when the step asks for any of these, leave it out, do the rest and say so in your answer; do not \
+         ask the user about it.\n",
     );
     if t.kind == Kind::Pipeline {
         let _w = write!(b, "\nOverall request: {}\n", t.prompt.trim());
@@ -82,6 +84,16 @@ pub(crate) fn chef_prompt(t: &Task, s: &Step, total: usize, message: &str) -> St
     format!(
         "Your supervisor, Chef, stopped the last turn with a message: {message}\n\nTake it into \
          account and continue from the current state of the workspace.\n\n{}",
+        restate(t, s, total)
+    )
+}
+
+/// The first turn of a step Chef has tried again (D-108).
+pub(crate) fn rescue_prompt(t: &Task, s: &Step, total: usize, advice: &str) -> String {
+    format!(
+        "Your supervisor, Chef, has this step tried again. {advice}\n\nThe earlier changes \
+         are still in the workspace: look at them first, keep what is right and fix the \
+         rest.\n\n{}",
         restate(t, s, total)
     )
 }

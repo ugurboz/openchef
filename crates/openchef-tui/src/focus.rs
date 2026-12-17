@@ -38,9 +38,6 @@ impl App {
                 return Vec::new();
             }
         }
-        if self.offer.is_some() {
-            return self.offer_key(k.code);
-        }
         if k.code == KeyCode::BackTab && self.modal.is_none() {
             self.cycle_permissions();
             return Vec::new();
@@ -68,8 +65,7 @@ impl App {
                     return Vec::new();
                 }
                 KeyCode::Char('o') => {
-                    self.toggle_debate();
-                    return Vec::new();
+                    return self.toggle_debate();
                 }
                 _ => {}
             }
@@ -186,9 +182,7 @@ impl App {
         let max = if let Some(r) = &o.report {
             crate::report::lines(r).len()
         } else if o.decisions {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::decisions::lines(d).len())
+            o.detail.as_ref().map_or(0, |d| d.chef.len().max(1))
         } else if o.debate {
             o.detail
                 .as_ref()
@@ -227,8 +221,10 @@ impl App {
             KeyCode::Enter if count > 0 && !self.board => self.board = true,
             KeyCode::Enter if count > 0 => self.zoom = true,
             KeyCode::Esc if self.zoom => self.zoom = false,
-            KeyCode::Esc if self.board => self.board = false,
-            KeyCode::Esc => self.focus = Focus::Input,
+            KeyCode::Esc => {
+                self.board = false;
+                self.focus = Focus::Input;
+            }
             KeyCode::Tab => self.focus = Focus::List,
             _ => {}
         }

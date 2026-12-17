@@ -16,6 +16,9 @@ in as you normally use them:
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
 - [Codex CLI](https://github.com/openai/codex) (`codex`)
 - Antigravity (`agy`)
+- OpenCode (`opencode`)
+- Cursor CLI (`cursor-agent`)
+- other agents that speak ACP, such as Qwen Code, found by `openchef init`
 
 One of them is enough to start; OpenChef gets more useful with two or more providers,
 because reviews and failover go to a *different* provider.

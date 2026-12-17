@@ -119,11 +119,15 @@ impl Store {
                     got: a.status.to_string(),
                 });
             }
-            let task = read_task(tx, &a.task_id)?;
-            if let Some(other) = queued(tx, a.task_id.as_str())? {
+            // Only a task's request is ever deferred (D-044).
+            let Some(tid) = a.task_id.clone() else {
+                return Err(Error::Invalid(format!("approval {id} has no task")));
+            };
+            let task = read_task(tx, &tid)?;
+            if let Some(other) = queued(tx, tid.as_str())? {
                 return Err(Error::Conflict {
                     entity: "task",
-                    key: a.task_id.to_string(),
+                    key: tid.to_string(),
                     want: "stopped".to_owned(),
                     got: format!("{} (finishing request {})", task.status, other.approval.id),
                 });
@@ -131,7 +135,7 @@ impl Store {
             if !STOPPED.contains(&task.status) {
                 return Err(Error::Conflict {
                     entity: "task",
-                    key: a.task_id.to_string(),
+                    key: tid.to_string(),
                     want: "stopped".to_owned(),
                     got: task.status.to_string(),
                 });
@@ -152,15 +156,15 @@ impl Store {
                 tx,
                 "UPDATE tasks SET status = 'running', reason = NULL, resume_at = NULL, updated_at = ?1 \
                  WHERE id = ?2 AND status = ?3",
-                params![now, a.task_id.as_str(), task.status.as_str()],
+                params![now, tid.as_str(), task.status.as_str()],
             )? {
                 return Err(cas_failed(
                     tx,
                     "task",
-                    a.task_id.as_str(),
+                    tid.as_str(),
                     task.status.as_str(),
                     "SELECT status FROM tasks WHERE id = ?1",
-                    [a.task_id.as_str()],
+                    [tid.as_str()],
                 ));
             }
             let (attempt, request): (Option<i64>, Option<String>) = tx.query_row(

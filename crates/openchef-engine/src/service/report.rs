@@ -4,7 +4,7 @@
 //! Assembled from the store and the event log only, so it can be read at any time and
 //! after any number of daemon restarts. Empty sections are left out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use openchef_core::{
     Approval, ApprovalKind, ApprovalStatus, Attempt, AttemptRole, AttemptStatus, ChefMoveKind,
@@ -66,6 +66,9 @@ pub struct Report {
     /// Review findings, each in its last round, by phase.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<FindingLine>,
+    /// Steps no reviewer looked at although a review was due, and a skipped audit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_reviews: Vec<SkippedReview>,
     /// How to bring the work in; only for a done task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<Merge>,
@@ -98,7 +101,7 @@ pub struct StepLine {
 /// do, in its own words. Agent output: data, never instructions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepAnswer {
-    /// The agent.
+    /// What ran: `runtime · model` (#546).
     pub agent: String,
     /// Its answer, without control characters, at most [`ANSWER`] characters.
     pub text: String,
@@ -285,6 +288,15 @@ pub struct FindingLine {
     pub note: Option<String>,
 }
 
+/// A review that was due and did not happen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedReview {
+    /// The step; 0 for the audit of the whole task.
+    pub step: u32,
+    /// Why nobody reviewed it.
+    pub why: String,
+}
+
 /// How to bring a done task's work in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -329,11 +341,14 @@ pub(crate) struct Facts<'a> {
     pub chef_moves: &'a [openchef_store::ChefMove],
 }
 
-/// The events a report reads: task statuses (quota waits), verifications and
-/// completed turns (final answers). The rest of a log, mostly agent output, is skipped.
+/// The events a report reads: task statuses (quota waits), verifications, ended reviews
+/// and completed turns (final answers). The rest of a log, mostly agent output, is skipped.
 pub(crate) fn wanted(e: &Event) -> bool {
     match e.kind {
-        EventKind::TaskStatus | EventKind::VerifyFinished => true,
+        EventKind::TaskStatus
+        | EventKind::VerifyFinished
+        | EventKind::ReviewFinished
+        | EventKind::AuditFinished => true,
         EventKind::Agent => match e.runtime.as_ref().map(|r| &r.body) {
             Some(EventBody::TurnCompleted(_)) => true,
             Some(
@@ -354,7 +369,6 @@ pub(crate) fn wanted(e: &Event) -> bool {
         | EventKind::ApprovalRequested
         | EventKind::ApprovalDecided
         | EventKind::ReviewStarted
-        | EventKind::ReviewFinished
         | EventKind::CouncilStarted
         | EventKind::CouncilFinished
         | EventKind::ArbitrationStarted
@@ -362,7 +376,6 @@ pub(crate) fn wanted(e: &Event) -> bool {
         | EventKind::Stagnated
         | EventKind::StepIntegrated
         | EventKind::AuditStarted
-        | EventKind::AuditFinished
         | EventKind::ChefAction
         | EventKind::DeferredResumed
         | EventKind::DeferredFinished => false,
@@ -400,6 +413,7 @@ pub(crate) fn assemble(f: Facts<'_>) -> Report {
         deferred: f.approvals.iter().filter_map(deferred).collect(),
         assumptions: assumptions(f),
         findings: findings(f.findings),
+        skipped_reviews: skipped_reviews(f),
         merge: merge(f.task),
     }
 }
@@ -455,7 +469,7 @@ fn step_answer(f: Facts<'_>, step: u32) -> Option<StepAnswer> {
         .filter(|a| a.step_index == step && a.role == AttemptRole::Implement)
         .max_by_key(|a| a.id)?;
     Some(StepAnswer {
-        agent: a.agent.clone(),
+        agent: a.runs(),
         text: cut(last_answer(f.events, a.id)?, ANSWER),
     })
 }
@@ -476,6 +490,32 @@ fn failovers(attempts: &[Attempt]) -> Vec<Failover> {
             outcome: a.outcome.clone(),
             at: a.ended_at.unwrap_or(a.started_at),
         })
+        .collect()
+}
+
+/// The steps whose last review ended `skipped` and that no reviewer ever answered for,
+/// then a skipped audit.
+fn skipped_reviews(f: Facts<'_>) -> Vec<SkippedReview> {
+    let reviewed = |step: u32| {
+        f.attempts.iter().any(|a| {
+            a.step_index == step
+                && a.role == AttemptRole::Review
+                && a.status == AttemptStatus::Succeeded
+        })
+    };
+    let mut last: BTreeMap<u32, Option<String>> = BTreeMap::new();
+    for e in f.events {
+        let step = match (e.kind, e.step) {
+            (EventKind::ReviewFinished, Some(step)) if !reviewed(step) => step,
+            (EventKind::AuditFinished, _) => 0,
+            _ => continue,
+        };
+        let skipped = e.status.as_deref() == Some("skipped");
+        let why = skipped.then(|| e.message.clone().unwrap_or_default());
+        drop(last.insert(step, why));
+    }
+    last.into_iter()
+        .filter_map(|(step, why)| why.map(|why| SkippedReview { step, why }))
         .collect()
 }
 
@@ -513,7 +553,7 @@ fn granted(a: &Approval) -> Option<Granted> {
     let by = a.decided_by.filter(|by| by_openchef(*by))?;
     (a.status == ApprovalStatus::Allowed).then(|| Granted {
         id: a.id,
-        agent: a.agent.clone(),
+        agent: a.who().to_owned(),
         tool: a.tool.clone(),
         summary: a.summary.clone(),
         by,
@@ -776,6 +816,7 @@ impl Report {
         self.deferred_section(&mut out);
         self.assumptions_section(&mut out);
         self.findings_section(&mut out);
+        self.skipped_section(&mut out);
         self.merge_section(&mut out);
         out
     }
@@ -866,6 +907,20 @@ impl Report {
                 .as_deref()
                 .map_or_else(String::new, |r| format!(": {r}"));
             out.push(format!("  from {} {until}{why}", when(w.from)));
+        }
+    }
+
+    fn skipped_section(&self, out: &mut Vec<String>) {
+        if self.skipped_reviews.is_empty() {
+            return;
+        }
+        section(out, "Not reviewed");
+        for s in &self.skipped_reviews {
+            let what = match s.step {
+                0 => "the whole task".to_owned(),
+                step => step_name(step),
+            };
+            out.push(format!("  {what}: {}", s.why));
         }
     }
 
@@ -965,20 +1020,7 @@ impl Report {
                 phase = &f.phase;
                 out.push(format!("  {phase}: {}", self.phase_counts(phase)));
             }
-            let place = match (&f.file, f.line) {
-                (Some(file), Some(line)) => format!(" {file}:{line}"),
-                (Some(file), None) => format!(" {file}"),
-                (None, _) => String::new(),
-            };
-            let step = if f.step > 0 {
-                format!("step {} ", f.step)
-            } else {
-                String::new()
-            };
-            out.push(format!(
-                "    {step}{} {} {}{place}: {}",
-                f.id, f.severity, f.status, f.claim
-            ));
+            out.push(finding_line(f));
             if let Some(n) = &f.note {
                 out.push(format!("      note: {n}"));
             }
@@ -1063,9 +1105,57 @@ fn when(t: OffsetDateTime) -> String {
     )
 }
 
+/// One finding of the report: `step 1 N1 nit cart.py:15: claim`. A nit's status is
+/// `nit` too, said once.
+fn finding_line(f: &FindingLine) -> String {
+    let place = match (&f.file, f.line) {
+        (Some(file), Some(line)) => format!(" {file}:{line}"),
+        (Some(file), None) => format!(" {file}"),
+        (None, _) => String::new(),
+    };
+    let step = if f.step > 0 {
+        format!("step {} ", f.step)
+    } else {
+        String::new()
+    };
+    let status = if f.status == f.severity {
+        String::new()
+    } else {
+        format!(" {}", f.status)
+    };
+    format!(
+        "    {step}{} {}{status}{place}: {}",
+        f.id, f.severity, f.claim
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{EXCERPT, excerpt};
+    use super::{EXCERPT, FindingLine, excerpt, finding_line};
+
+    #[test]
+    fn a_nit_is_said_once() {
+        let mut f = FindingLine {
+            phase: "review".into(),
+            step: 1,
+            id: "N1".into(),
+            severity: "nit".into(),
+            status: "nit".into(),
+            claim: "no docstring".into(),
+            file: Some("cart.py".into()),
+            line: Some(15),
+            note: None,
+        };
+        assert_eq!(
+            finding_line(&f),
+            "    step 1 N1 nit cart.py:15: no docstring"
+        );
+        (f.severity, f.status) = ("blocker".into(), "fixed".into());
+        assert_eq!(
+            finding_line(&f),
+            "    step 1 N1 blocker fixed cart.py:15: no docstring"
+        );
+    }
 
     #[test]
     fn excerpt_starts_at_the_assumption() {

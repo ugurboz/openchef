@@ -285,11 +285,19 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
         dir,
         verify: p.verify,
         agent: p.agent,
+        // Only Chef chooses a model per task (D-092); the user pins one in `/model`.
+        model: None,
+        // Chef says what a task needs (D-096); a test start needs nothing.
+        needs: Vec::new(),
+        council: false,
+        chef_pick: false,
         importance: parse_opt(p.importance.as_deref())?,
         mode: parse_opt(p.mode.as_deref())?,
         permissions,
         sandbox: p.sandbox,
         unattended: p.unattended,
+        // A task the user starts from the CLI or the TUI belongs to no conversation.
+        conversation: None,
     };
     Ok(req)
 }

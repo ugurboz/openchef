@@ -15,7 +15,7 @@ OpenChef'in ilk sürümü (v0.1) yolda. Çıkana kadar paket yok; OpenChef'i kay
 openchef init
 ```
 
-`init`, `PATH` üzerindeki ajan araçlarını (`claude`, `codex`, `agy`) bulur, giriş
+`init`, `PATH` üzerindeki ajan araçlarını (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` ve ACP konuşan diğerleri) bulur, giriş
 durumlarını kontrol eder, her hesabın hangi planda olduğunu sorar ve her abonelik için bir
 havuz, her havuz için birkaç ajan içeren `~/.openchef/config.toml` dosyasını yazar. Plan
 kullanımını görmek için OpenChef'in araçlarınızın girişlerini okuyup okuyamayacağını da

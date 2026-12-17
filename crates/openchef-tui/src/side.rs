@@ -149,8 +149,15 @@ pub fn task_lines(
     now: Option<OffsetDateTime>,
 ) -> Vec<Line<'static>> {
     if t.status == "waiting_quota" {
+        let full = t
+            .reason
+            .as_deref()
+            .is_some_and(|r| openchef_api::wait_label(r) != "waiting for quota");
         let when = countdown(now, parse_time(t.resume_at.as_deref()));
-        let text = if when.is_empty() {
+        let text = if full {
+            // The router tries again every 30 s: there is no reset to count down to.
+            "   ⏸ waiting for a free session".to_owned()
+        } else if when.is_empty() {
             "   ⏸ waiting for quota".to_owned()
         } else {
             format!("   ⏸ quota · {when}")

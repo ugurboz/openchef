@@ -20,6 +20,12 @@ openchef_core::string_enum! {
         OpenAi => "openai",
         /// Antigravity.
         Google => "google",
+        /// OpenCode's own models (OpenCode Zen), free or paid.
+        OpenCode => "opencode",
+        /// Cursor.
+        Cursor => "cursor",
+        /// An agent of the ACP registry (D-095): its own account, quota not measured.
+        Acp => "acp",
     }
 }
 
@@ -95,7 +101,57 @@ openchef_core::string_enum! {
         Codex => "codex",
         /// Antigravity.
         Agy => "agy",
+        /// OpenCode.
+        OpenCode => "opencode",
+        /// Cursor's CLI (`cursor-agent`).
+        Cursor => "cursor",
+        /// Any other agent of the ACP registry (D-095): the agent's `acp` names it and
+        /// the command that starts it.
+        Acp => "acp",
     }
+}
+
+impl Runtime {
+    /// The CLIs OpenChef drives through runtimes of its own, which `doctor` and `init`
+    /// look for by name; an [`Runtime::Acp`] agent is found through the registry.
+    pub const NATIVE: &[Self] = &[
+        Self::Claude,
+        Self::Codex,
+        Self::Agy,
+        Self::OpenCode,
+        Self::Cursor,
+    ];
+
+    /// The executable `doctor` and `init` look for; none for [`Runtime::Acp`], whose
+    /// agent names its own.
+    #[must_use]
+    pub const fn binary(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+            Self::OpenCode => "opencode",
+            Self::Cursor => "cursor-agent",
+            Self::Acp => "",
+        }
+    }
+}
+
+pub use openchef_core::Capability;
+
+/// How OpenChef starts an agent of the ACP registry (D-095).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpCommand {
+    /// The registry id (`qwen-code`): the agent's runtime name inside OpenChef.
+    pub id: String,
+    /// The executable.
+    pub command: std::path::PathBuf,
+    /// The arguments that start its ACP server.
+    pub args: Vec<String>,
+    /// It has no mode that asks before edits and commands, so it runs only inside
+    /// OpenChef's sandbox and never as Chef (#538, D-102). `init` sets it from the
+    /// handshake.
+    pub confined_only: bool,
 }
 
 openchef_core::string_enum! {
@@ -189,6 +245,22 @@ pub struct Config {
     pub chef: Chef,
     /// Normal or sandbox mode for new tasks (`[sandbox]`, D-067).
     pub sandbox: Sandbox,
+    /// How long a finished task's heavy parts are kept (`[retention]`, #252).
+    pub retention: Retention,
+}
+
+/// `[retention]` (#252): what OpenChef keeps of a finished task, and for how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention {
+    /// A done, failed or cancelled task loses its worktrees, logs and table rows this
+    /// many days after it finished; 0 keeps everything.
+    pub days: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self { days: 30 }
+    }
 }
 
 /// `[sandbox]` (D-067): whether new tasks run in OpenChef's OS sandbox.
@@ -332,6 +404,9 @@ pub struct Pool {
     pub daily_budget_usd: Option<f64>,
     /// Monthly USD budget (API pools only).
     pub monthly_budget_usd: Option<f64>,
+    /// An API pool works while the user is away too (D-093); off by default, so a
+    /// night away never runs up a bill nobody watched.
+    pub use_while_away: bool,
 }
 
 /// A named (runtime, model, pool) triple.
@@ -347,6 +422,65 @@ pub struct Agent {
     pub tier: Tier,
     /// Pinned effort, if any.
     pub effort: Option<Effort>,
+    /// For [`Runtime::Acp`]: which registry agent, and how to start it.
+    pub acp: Option<AcpCommand>,
+    /// What it takes in beyond text (D-096); `None` uses what is known of its CLI.
+    pub capabilities: Option<Vec<Capability>>,
+}
+
+impl Agent {
+    /// What it takes in beyond text (D-096): the configured list, else what is known of
+    /// its CLI. Known defaults are a first guess the model comparison of v0.1.1 tunes.
+    #[must_use]
+    pub fn capabilities(&self) -> Vec<Capability> {
+        use Capability::{Audio, Image, LongContext, Video, Web};
+        if let Some(c) = &self.capabilities {
+            return c.clone();
+        }
+        let gemini = || vec![Audio, Image, Video, LongContext];
+        match self.runtime {
+            Runtime::Agy => gemini(),
+            Runtime::Claude | Runtime::Cursor => vec![Image],
+            Runtime::Codex => vec![Image, Web],
+            Runtime::OpenCode => Vec::new(),
+            Runtime::Acp => match self.acp.as_ref().map(|a| a.id.as_str()) {
+                Some("gemini") => gemini(),
+                Some("qwen-code" | "kimi" | "kimi-code" | "github-copilot-cli") => vec![Image],
+                Some(_) | None => Vec::new(),
+            },
+        }
+    }
+
+    /// Takes in what an ACP agent's handshake says its prompts take (D-095): audio and
+    /// image follow `promptCapabilities`; what the handshake cannot tell (video, long
+    /// context, web) keeps the default. Stays unset while it matches the default.
+    pub fn with_prompt_capabilities(&mut self, audio: bool, image: bool) {
+        let default = self.capabilities();
+        let mut told: Vec<Capability> = default
+            .iter()
+            .copied()
+            .filter(|c| !matches!(c, Capability::Audio | Capability::Image))
+            .collect();
+        if audio {
+            told.push(Capability::Audio);
+        }
+        if image {
+            told.push(Capability::Image);
+        }
+        let same = told.len() == default.len() && told.iter().all(|c| default.contains(c));
+        if !same {
+            self.capabilities = Some(told);
+        }
+    }
+
+    /// The runtime name the engine and the sandbox know it by: the registry id for an
+    /// ACP agent, else the runtime's own name.
+    #[must_use]
+    pub fn runtime_name(&self) -> String {
+        self.acp
+            .as_ref()
+            .map_or_else(|| self.runtime.to_string(), |a| a.id.clone())
+    }
 }
 
 /// Agent selection for one phase.

@@ -27,6 +27,7 @@ billing     = "api"
 api_key_env = "OPENAI_API_KEY"
 effort_profile = "economy"
 max_concurrent = 4
+daily_budget_usd = 10.0
 
 [agents.opus]
 runtime = "claude"
@@ -84,7 +85,7 @@ fn parse_rejects_unknown_keys_with_position() {
     );
     insta::assert_snapshot!(msg, @r#"
     invalid configuration:
-      - line 38, column 1: unknown key "agents.opus2.model_id"
+      - line 39, column 1: unknown key "agents.opus2.model_id"
     "#);
 }
 
@@ -121,7 +122,7 @@ billing  = "subscription"
 api_key_env = "X"
 
 [agents.a]
-runtime = "cursor"
+runtime = "windsurf"
 pool    = "missing"
 tier    = "ultra"
 effort  = "xhigh"
@@ -142,10 +143,11 @@ weights = { a = 1 }
     let want = [
         r#"pools.p.provider: "acme""#,
         "pools.p.api_key_env: required for api billing",
+        "pools.p: an api pool needs daily_budget_usd or monthly_budget_usd",
         r#"pools.p.plan_tier: "gold""#,
         r#"pools.p.effort_profile: "turbo""#,
         "pools.q.api_key_env: only allowed",
-        r#"agents.a.runtime: "cursor""#,
+        r#"agents.a.runtime: "windsurf""#,
         r#"agents.a.tier: "ultra""#,
         r#"agents.a.effort: "xhigh""#,
         r#"agents.a.pool: unknown pool "missing""#,
@@ -669,7 +671,7 @@ fn models_pins_parse_validate_and_round_trip() {
         [
             "models.economy.codex.effort: \"huge\" is not one of low, medium, high, max",
             "models.economy.codex.model: no agent of codex has model \"opus\"",
-            "models.economy.gemini: not chef or a runtime (claude, codex, agy)",
+            "models.economy.gemini: not chef or a runtime (claude, codex, agy, opencode, cursor, acp)",
         ]
     );
 }

@@ -32,8 +32,8 @@ impl Term {
         Self::spawn_on_path(home, cwd, None)
     }
 
-    /// [`Term::spawn`] with `PATH` set to `path` alone, when given.
-    fn spawn_on_path(home: &Path, cwd: &Path, path: Option<&Path>) -> Self {
+    /// The process and the terminal's other end, which nothing reads yet.
+    fn launch(home: &Path, cwd: &Path, path: Option<&Path>) -> (Child, std::fs::File) {
         let size = nix::pty::Winsize {
             ws_row: ROWS,
             ws_col: COLS,
@@ -42,6 +42,9 @@ impl Term {
         };
         let pty = nix::pty::openpty(Some(&size), None).unwrap();
         let slave: OwnedFd = pty.slave;
+        // A close-on-exec copy: a child holding this end would keep its own terminal open.
+        let master = std::fs::File::from(pty.master.try_clone().unwrap());
+        drop(pty.master);
         let mut command = Command::new(env!("CARGO_BIN_EXE_openchef"));
         if let Some(path) = path {
             command.env("PATH", path);
@@ -56,7 +59,12 @@ impl Term {
             .stderr(Stdio::from(slave))
             .spawn()
             .unwrap();
-        let master = std::fs::File::from(pty.master);
+        (child, master)
+    }
+
+    /// [`Term::spawn`] with `PATH` set to `path` alone, when given.
+    fn spawn_on_path(home: &Path, cwd: &Path, path: Option<&Path>) -> Self {
+        let (child, master) = Self::launch(home, cwd, path);
         let screen = Arc::new(Mutex::new(vt100::Parser::new(
             ROWS.try_into().unwrap(),
             COLS.try_into().unwrap(),
@@ -211,6 +219,8 @@ fn first_run_yes_reads_the_init_answers() {
     t.send("n\r");
     t.wait_for("Choose [1]:");
     t.send("\r");
+    t.wait_for("Use these limits? [Y/n]");
+    t.send("n\r");
     t.wait_for("plan) [");
     t.send("\r");
     t.wait_for("Chef's reserve in %");
@@ -231,12 +241,10 @@ fn wait_for_file(path: &Path, needle: &str) {
     }
 }
 
-#[test]
-fn typing_history_popup_and_leaving_work_like_claude_code() {
-    let home = short_home();
-    let _daemon = Daemon(home.path().to_owned());
+/// A configuration with one Claude agent and no quota probes.
+fn one_claude_agent(home: &Path) {
     std::fs::write(
-        home.path().join("config.toml"),
+        home.join("config.toml"),
         r#"
 [pools.claude]
 provider = "anthropic"
@@ -254,6 +262,13 @@ probes = false
 "#,
     )
     .unwrap();
+}
+
+#[test]
+fn typing_history_popup_and_leaving_work_like_claude_code() {
+    let home = short_home();
+    let _daemon = Daemon(home.path().to_owned());
+    one_claude_agent(home.path());
     let cwd = tempfile::tempdir().unwrap(); // not a git repository: a tracked folder
     let mut t = Term::spawn(home.path(), cwd.path());
     t.wait_for("talk to Chef, or / for commands");
@@ -289,4 +304,38 @@ probes = false
     t.exits_ok();
     let history = std::fs::read_to_string(home.path().join("history")).unwrap();
     assert_eq!(history.lines().collect::<Vec<_>>(), ["/layout tabs"]);
+}
+
+/// A closed terminal window ends the TUI: it used to stay behind, one core at 100%,
+/// waiting for an input thread that reads a dead terminal for ever.
+#[test]
+fn closing_the_terminal_ends_the_tui() {
+    let home = short_home();
+    let _daemon = Daemon(home.path().to_owned());
+    one_claude_agent(home.path());
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut child, mut master) = Term::launch(home.path(), cwd.path(), None);
+    let mut screen = vt100::Parser::new(ROWS.try_into().unwrap(), COLS.try_into().unwrap(), 0);
+    let mut buf = [0_u8; 4096];
+    while !screen.screen().contents().contains("talk to Chef") {
+        let n = master.read(&mut buf).unwrap();
+        assert!(n > 0, "the TUI left early");
+        screen.process(&buf[..n]);
+    }
+    drop(master);
+    let deadline = Instant::now() + WAIT;
+    let ended = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if !ended {
+        drop(child.kill());
+        drop(child.wait());
+    }
+    assert!(ended, "the TUI outlived its terminal");
 }

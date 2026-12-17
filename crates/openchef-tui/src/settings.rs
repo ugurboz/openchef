@@ -141,6 +141,42 @@ impl App {
         Vec::new()
     }
 
+    /// `config.toml` could not be read. `/settings` would wait for values that never
+    /// come, so it closes and the reasons open in full, one per line (#483); for the
+    /// quick panel's refresh the reason is the notice, as before.
+    pub(crate) fn config_failed(&mut self, why: &str) -> Vec<Cmd> {
+        // A popup does not wrap: long reasons break between words, under their `- `.
+        const WIDE: usize = 72;
+        if !matches!(self.modal, Some(Modal::Settings { values: None, .. })) {
+            self.notice = Some(why.to_owned());
+            return Vec::new();
+        }
+        self.modal = None;
+        let mut lines: Vec<String> = Vec::new();
+        for line in why.lines() {
+            let body = line.trim_start().trim_start_matches("- ");
+            let lead = line.len() - body.len();
+            let parts = crate::quick::words_within(body, WIDE.saturating_sub(lead));
+            if parts.is_empty() {
+                lines.push(line.to_owned());
+            }
+            for (i, part) in parts.into_iter().enumerate() {
+                let pad = if i == 0 { &line[..lead] } else { "" };
+                lines.push(format!("{pad:lead$}{part}"));
+            }
+        }
+        lines.extend([
+            String::new(),
+            "Fix the file (openchef doctor lists it too), then open /settings again.".into(),
+        ]);
+        self.popup = Some(crate::app::Popup {
+            title: "/settings — config.toml cannot be read".into(),
+            lines,
+            scroll: 0,
+        });
+        Vec::new()
+    }
+
     /// The save landed in `config.toml`; the notice says what the reload applied.
     pub(crate) fn config_saved(
         &mut self,
@@ -213,23 +249,34 @@ fn accent() -> Style {
 
 /// The screen: one row per setting, the selected one marked with `›`.
 #[must_use]
-pub fn lines(c: Option<&ConfigWire>, row: usize) -> Vec<Line<'static>> {
+pub fn lines(c: Option<&ConfigWire>, row: usize, room: usize) -> Vec<Line<'static>> {
     let Some(c) = c else {
         return vec![Line::styled(" reading config.toml…", dim())];
     };
     let all = rows(c);
-    let width = all
-        .iter()
-        .map(|r| shown(c, *r).0.chars().count())
-        .max()
-        .unwrap_or(0);
+    let mut texts: Vec<(String, String)> = all.iter().map(|r| shown(c, *r)).collect();
+    let widest = |t: &[(String, String)], pick: fn(&(String, String)) -> &String| {
+        t.iter().map(|x| pick(x).chars().count()).max().unwrap_or(0)
+    };
+    // `›` and the gaps take 7 columns. A narrow box keeps what comes before ` — `:
+    // the value stays whole (#152, D-067).
+    if widest(&texts, |x| &x.0) + widest(&texts, |x| &x.1) + 7 > room {
+        for (label, value) in &mut texts {
+            for text in [label, value] {
+                if let Some((short, _)) = text.split_once(" — ") {
+                    *text = short.to_owned();
+                }
+            }
+        }
+    }
+    let width = widest(&texts, |x| &x.0);
     let mut out = vec![Line::raw("")];
     for (i, r) in all.iter().enumerate() {
         if *r == Row::Model {
             // The pools' limits, then how Chef works.
             out.push(Line::raw(""));
         }
-        let (label, value) = shown(c, *r);
+        let (label, value) = &texts[i];
         let label = format!("{label:<width$}");
         out.push(if i == row {
             Line::from(vec![

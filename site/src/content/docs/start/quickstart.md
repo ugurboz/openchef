@@ -15,7 +15,7 @@ it from source with `cargo install --git https://github.com/ugurboz/openchef --l
 openchef init
 ```
 
-`init` finds the agent CLIs on your `PATH` (`claude`, `codex`, `agy`), checks their login
+`init` finds the agent CLIs on your `PATH` (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` and others that speak ACP), checks their login
 state, asks which plan each account is on and writes `~/.openchef/config.toml` with one
 pool per subscription and a few agents per pool. It also asks whether OpenChef may read
 your CLIs' logins to check plan usage ([quota probes](../../concepts/quota/)).

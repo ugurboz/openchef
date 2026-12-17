@@ -459,6 +459,27 @@ async fn state_identifies_content() {
     );
 }
 
+/// Git refuses to `add` with an ignored control directory named in an exclude pathspec,
+/// which stopped every step in a folder whose permissions had been saved.
+#[tokio::test]
+async fn an_ignored_control_dir_does_not_stop_state_or_patches() {
+    let mut f = new_repo().await;
+    let (wt, _base) = new_worktree(&mut f).await;
+    write(&wt.path.join(".gitignore"), "*.log\n.openchef/\n");
+    write(
+        &wt.path.join(CONTROL_DIR).join("settings.local.toml"),
+        "x\n",
+    );
+    let before = wt.state().await.unwrap();
+    write(&wt.path.join("a.txt"), "one\n");
+    assert_ne!(wt.state().await.unwrap(), before);
+
+    let patch = wt.path.join(CONTROL_DIR).join("step-1.patch");
+    assert!(wt.capture_patch(&patch).await.unwrap());
+    let body = read(&patch);
+    assert!(body.contains("a.txt") && !body.contains("settings.local"));
+}
+
 #[tokio::test]
 async fn reset_moves_back_to_verified_commit() {
     let mut f = new_repo().await;
@@ -960,4 +981,158 @@ async fn a_squashed_task_merges_with_a_named_merge_commit() {
     let subject = must(&f.git, &root, &["log", "-1", "--format=%s"]).await;
     assert_eq!(subject, "Merge OpenChef task k3m9x2q7ab: add a");
     assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+}
+
+/// #520: a tracked file under a folder the repository ignored later (`__pycache__/`
+/// committed by mistake, then added to `.gitignore`) is still committed when the step
+/// changes it; git refuses such a pathspec unless the add is forced.
+#[tokio::test]
+async fn step_commit_takes_a_tracked_file_under_an_ignored_folder() {
+    let mut f = new_repo().await;
+    let (wt, _) = new_worktree(&mut f).await;
+    write(&wt.path.join("__pycache__").join("x.pyc"), "v1");
+    must(&f.git, &wt.path, &["add", "__pycache__/x.pyc"]).await;
+    must(&f.git, &wt.path, &["commit", "-qm", "pyc by mistake"]).await;
+    write(&wt.path.join(".gitignore"), "__pycache__/\n");
+    must(&f.git, &wt.path, &["add", ".gitignore"]).await;
+    must(&f.git, &wt.path, &["commit", "-qm", "ignore"]).await;
+    let base = must(&f.git, &wt.path, &["rev-parse", "HEAD"]).await;
+    write(&wt.path.join("__pycache__").join("x.pyc"), "v2");
+    write(&wt.path.join("__pycache__").join("new.pyc"), "v1");
+    write(&wt.path.join("a.py"), "x = 1\n");
+    let sha = wt
+        .commit_step(base.trim(), &step(1, "gpt", "chatgpt"))
+        .await
+        .unwrap();
+    let mut files: Vec<String> = must(
+        &f.git,
+        &wt.path,
+        &["show", "--name-only", "--format=", &sha],
+    )
+    .await
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect();
+    files.sort();
+    // The ignored new file stays out; the forced add only lets tracked files through.
+    assert_eq!(files, ["__pycache__/x.pyc", "a.py"]);
+}
+
+/// D-103: a plain folder becomes a repository tasks can branch from; secrets and build
+/// output stay out, and a refusal leaves the folder as it was.
+#[tokio::test]
+async fn a_folder_becomes_a_repository() {
+    let home = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let g = test_git(home.path());
+    let dir = parent.path().join("shop");
+    write(&dir.join("index.html"), "<h1>\n");
+    write(&dir.join(".env"), "TOKEN=1\n");
+    write(&dir.join("node_modules").join("x.js"), "x\n");
+    write(&dir.join(CONTROL_DIR).join("settings.local.toml"), "x\n");
+
+    crate::create::create_with(&dir, g.clone()).await.unwrap();
+    let repo = Repo::open_with(&dir, g.clone()).await.unwrap();
+    repo.head().await.unwrap();
+    assert_eq!(must(&g, &dir, &["ls-files"]).await, "index.html");
+    assert_eq!(must(&g, &dir, &["status", "--porcelain"]).await, "");
+    let again = crate::create::create_with(&dir, g.clone()).await;
+    assert!(matches!(again, Err(Error::Invalid(_))), "{again:?}");
+    assert!(dir.join(".git").exists(), "the user's repository stays");
+
+    let outer = crate::create::create_with(parent.path(), g).await;
+    assert!(
+        matches!(&outer, Err(Error::Invalid(m)) if m.contains("shop")),
+        "{outer:?}"
+    );
+    assert!(!parent.path().join(".git").exists(), "nothing left behind");
+}
+
+/// D-104: the checked-out branch goes to `origin`, never by force and without
+/// credentials in the answer; without a remote a name is needed.
+#[tokio::test]
+async fn publish_pushes_the_branch() {
+    use crate::publish::{NewRemote, publish_with};
+    let f = new_repo().await;
+    let gh = Path::new("openchef-no-such-gh");
+    let blog = NewRemote {
+        name: "blog".into(),
+        public: false,
+    };
+    let alone = publish_with(&f.repo.root, None, &f.git, gh).await;
+    assert!(
+        matches!(&alone, Err(Error::Invalid(m)) if m.contains("name")),
+        "{alone:?}"
+    );
+    let no_gh = publish_with(&f.repo.root, Some(&blog), &f.git, gh).await;
+    assert!(
+        matches!(&no_gh, Err(Error::Invalid(m)) if m.contains("gh auth login")),
+        "{no_gh:?}"
+    );
+
+    let away = tempfile::tempdir().unwrap();
+    let bare = away.path().join("blog.git");
+    let bare_arg = bare.to_string_lossy().into_owned();
+    must(
+        &f.git,
+        away.path(),
+        &["init", "--quiet", "--bare", &bare_arg],
+    )
+    .await;
+    let root = &f.repo.root;
+    must(&f.git, root, &["remote", "add", "origin", &bare_arg]).await;
+    write(&root.join("draft.txt"), "not committed\n");
+    // The name of the remote it has: a push that failed after `gh` is tried again.
+    let done = publish_with(root, Some(&blog), &f.git, gh).await.unwrap();
+    assert!(!done.created && done.uncommitted, "{done:?}");
+    let sent = format!("refs/heads/{}", done.branch);
+    assert_eq!(
+        must(&f.git, &bare, &["rev-parse", &sent]).await,
+        must(&f.git, root, &["rev-parse", "HEAD"]).await
+    );
+    let other = NewRemote {
+        name: "shop".into(),
+        public: false,
+    };
+    let refused = publish_with(root, Some(&other), &f.git, gh).await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(m)) if m.contains("already")),
+        "{refused:?}"
+    );
+}
+
+/// D-104: without a remote, `gh` makes the repository, private unless asked otherwise.
+#[cfg(unix)]
+#[tokio::test]
+async fn publish_makes_the_github_repository() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::publish::{NewRemote, publish_with};
+    let f = new_repo().await;
+    let away = tempfile::tempdir().unwrap();
+    let bare = away.path().join("blog.git");
+    let said = away.path().join("said");
+    let gh = away.path().join("gh");
+    write(
+        &gh,
+        &format!(
+            "#!/bin/sh\necho \"$@\" > '{}'\ngit init --quiet --bare '{bare}' && git remote add origin '{bare}'\n",
+            said.display(),
+            bare = bare.display(),
+        ),
+    );
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let blog = NewRemote {
+        name: "blog".into(),
+        public: false,
+    };
+    let done = publish_with(&f.repo.root, Some(&blog), &f.git, &gh)
+        .await
+        .unwrap();
+    assert!(done.created && !done.uncommitted, "{done:?}");
+    assert_eq!(
+        read(&said).trim(),
+        "repo create blog --private --source . --remote origin"
+    );
+    assert!(bare.join("refs").join("heads").join(&done.branch).exists());
 }

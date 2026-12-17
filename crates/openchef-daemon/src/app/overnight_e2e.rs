@@ -185,6 +185,7 @@ fn session_deps(dir: &Path, paths: &Paths, queue: LateQueue, sandboxes: Sandboxe
             settings: dir.join("settings.toml"),
             home: dir.join("home"),
             private: vec![paths.state.clone()],
+            worktrees: paths.worktrees.clone(),
         },
         queue,
         classes: openchef_permissions::Classes::default(),
@@ -239,6 +240,7 @@ async fn env() -> Env {
         home: home.clone(),
         paths: paths.clone(),
         private: vec![paths.state.clone()],
+        acp: std::sync::Arc::default(),
     };
     let queue = LateQueue::default();
     let session = Arc::new(session_deps(

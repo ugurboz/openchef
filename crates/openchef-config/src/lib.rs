@@ -5,23 +5,26 @@
 //! structures, every problem is collected (unknown keys with their line, unknown values,
 //! broken references), and only a fully valid file becomes a typed [`Config`].
 
+pub mod acp_registry;
+pub mod catalog;
 mod defaults;
 mod doctor;
 mod edit;
 mod error;
 mod model;
+pub mod model_cards;
 mod models;
 mod paths;
 mod raw;
 
-pub use defaults::default_config;
+pub use defaults::{default_config, with_acp_agents};
 pub use doctor::{CommandOutput, Detector, Login, Runner, RuntimeStatus, SystemRunner};
 pub use edit::{with_value, with_values};
 pub use error::Error;
 pub use model::{
-    Agent, Billing, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,
+    AcpCommand, Agent, Billing, Capability, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,
     FULL_RESPONSIBILITY_WARNING, GlyphChoice, Layout, MergePolicy, Phase, PhaseRouting, PlanTier,
-    Pool, Provider, Quota, Runtime, Sandbox, Strategy, Tui, Unattended, Workspace,
+    Pool, Provider, Quota, Retention, Runtime, Sandbox, Strategy, Tui, Unattended, Workspace,
 };
 pub use models::{Column, Models, Pin, Target, column};
 pub use paths::{HOME_ENV, Paths};

@@ -253,23 +253,22 @@ impl Granted {
 /// The session's policy built again from the settings files as they are now.
 pub(crate) type Reload = Arc<dyn Fn() -> Result<Arc<Evaluator>, String> + Send + Sync>;
 
-/// Routes requests the rules leave open to Chef (D-046): routine ones, or every one of
-/// a sandboxed task (the sandbox bounds it); critical requests on the host and mode
-/// changes stay the user's. Nothing goes to Chef while it is off or cannot work.
+/// Routes requests the rules leave open to Chef (D-046), who stands in for the user
+/// (D-094): every one, on the host or in the sandbox, except what stays the user's:
+/// mode changes, what their own `ask` rule names, a path their deny rules refuse, and
+/// whatever reaches the operating system (system paths, the home folder's dotfiles,
+/// running as another user). Nothing goes to Chef while it is off or cannot work.
 #[derive(Clone)]
 pub(crate) struct ChefRoute {
     /// The task's risk classes.
     pub(crate) classes: Arc<Classifier>,
-    /// The task runs in the OS sandbox.
-    pub(crate) sandboxed: bool,
     /// Chef is on and has an agent.
     pub(crate) ready: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ChefRoute {
     /// Whether Chef decides `req`, which the rules left `open` under the session's
-    /// `policy`. The user keeps what their own `ask` rule names and any command naming
-    /// a path their deny rules refuse (deny rules bind Chef, D-046), also in a sandbox.
+    /// `policy`.
     fn takes(&self, req: &ApprovalRequest, open: &Open, policy: &Evaluator) -> bool {
         if req.kind == RequestKind::ModeChange
             || open.rule.is_some()
@@ -278,10 +277,8 @@ impl ChefRoute {
             return false;
         }
         let request = permission_request(req);
-        if self.classes.refused_path(&request, policy).is_some() {
-            return false;
-        }
-        self.sandboxed || self.classes.classify_with(&request, policy).risk == Risk::Routine
+        self.classes.refused_path(&request, policy).is_none()
+            && self.classes.system_reach(&request).is_none()
     }
 }
 
@@ -360,7 +357,8 @@ impl PolicyApprover {
         })
         .ok();
         AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: req.kind.into(),
             tool: Some(req.tool.clone()).filter(|t| !t.is_empty()),
@@ -373,6 +371,7 @@ impl PolicyApprover {
             },
             raw,
             chef,
+            undecided: None,
         }
     }
 }
@@ -477,6 +476,41 @@ impl PolicyApprover {
     }
 }
 
+impl PolicyApprover {
+    /// D-094: while nobody watches, a critical request goes to Chef, who stands in for
+    /// the user; one Chef leaves undecided is deferred. `None` leaves the request to
+    /// [`PolicyApprover::settle_away`]: routine ones, what stays the user's (see
+    /// [`ChefRoute`]), and everything while Chef cannot work.
+    fn chef_while_away(
+        &self,
+        classes: &Classifier,
+        request: &ApprovalRequest,
+        open: &Open,
+        cancel: &CancellationToken,
+    ) -> Option<BoxFuture<'static, Result<Decision, ApproverError>>> {
+        let chef = self.chef.as_ref()?;
+        if !chef.takes(request, open, &self.eval)
+            || classes.full_responsibility()
+            || classes
+                .classify_with(&permission_request(request), &self.eval)
+                .risk
+                == Risk::Routine
+        {
+            return None;
+        }
+        let mut ask = self.ask_request(request, &open.reason, true);
+        ask.undecided = Some(DEFERRED.to_owned());
+        let asked = self.queue.ask(ask, cancel.clone());
+        let cancel = cancel.clone();
+        Some(Box::pin(async move {
+            match asked.await {
+                Ok(got) => Ok(decision(&got)),
+                Err(e) => ask_failed(&e, &cancel),
+            }
+        }))
+    }
+}
+
 /// The daemon log notes a task that could not move into the sandbox (D-085); the
 /// request stays deferred either way.
 fn log_unconfined(e: &ServiceError) {
@@ -496,10 +530,14 @@ pub(crate) fn log_unrecorded(e: &ServiceError) {
 }
 
 /// The decision the user's answer stands for.
-fn decision(got: &Approval) -> Decision {
+pub(crate) fn decision(got: &Approval) -> Decision {
     let answer = got.answer.as_deref().unwrap_or_default();
     match got.status {
         ApprovalStatus::Allowed => Decision::allow(),
+        // Chef decides for the user: the user reads this too, and denied nothing.
+        ApprovalStatus::Denied if got.decided_by == Some(DecidedBy::Chef) => {
+            Decision::deny(format!("Denied. {answer}").trim_end().to_owned())
+        }
         ApprovalStatus::Denied if answer.is_empty() => Decision::deny("The user denied this."),
         ApprovalStatus::Denied => {
             Decision::deny(format!("The user denied this. They said: {answer}"))
@@ -519,7 +557,10 @@ fn decision(got: &Approval) -> Decision {
 
 /// A failed ask: an error while the agent stopped waiting or the daemon stops (the
 /// adapter then denies), otherwise a denial the agent can read and work around.
-fn ask_failed(e: &ServiceError, cancel: &CancellationToken) -> Result<Decision, ApproverError> {
+pub(crate) fn ask_failed(
+    e: &ServiceError,
+    cancel: &CancellationToken,
+) -> Result<Decision, ApproverError> {
     let stopped = match e {
         ServiceError::Withdrawn(_) | ServiceError::Stopping => true,
         ServiceError::Invalid(_)
@@ -553,6 +594,9 @@ impl Approver for PolicyApprover {
             return Box::pin(async move { Ok(Decision::allow()) });
         }
         if let Some(classes) = self.away_classes() {
+            if let Some(asked) = self.chef_while_away(&classes, &request, &open, &cancel) {
+                return asked;
+            }
             return self.settle_away(&classes, &request, &open);
         }
         let chef = self
@@ -577,14 +621,21 @@ impl Approver for PolicyApprover {
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<String, ApproverError>> {
         let req = AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: ApprovalKind::Question,
             tool: None,
             summary: question.text,
             options: question.options,
             raw: None,
-            chef: false,
+            // Chef knows what the user asked for and what OpenChef's own rules are; the
+            // user gets what Chef hands over or leaves unanswered (D-105).
+            chef: self
+                .chef
+                .as_ref()
+                .is_some_and(|c| c.ready.load(std::sync::atomic::Ordering::Relaxed)),
+            undecided: None,
         };
         if self.away_classes().is_some() {
             // Answered at once and recorded; a failed record never blocks the agent.
@@ -622,7 +673,7 @@ impl Approver for PolicyApprover {
 
 /// What the evaluator decides on. Tool names follow Claude Code (every adapter
 /// normalizes to them); a request without one is judged by its kind.
-fn permission_request(req: &ApprovalRequest) -> Request {
+pub(crate) fn permission_request(req: &ApprovalRequest) -> Request {
     let tool = match (req.tool.as_str(), req.kind) {
         ("", RequestKind::Command) => "Bash",
         ("", RequestKind::FileChange) => "Edit",
@@ -647,7 +698,7 @@ fn permission_request(req: &ApprovalRequest) -> Request {
 
 /// What the user decides on: the whole command, the paths, or the tool's input. It
 /// is never shortened.
-fn summary(req: &ApprovalRequest) -> String {
+pub(crate) fn summary(req: &ApprovalRequest) -> String {
     if let Some(c) = req.command.as_deref().filter(|c| !c.is_empty()) {
         return c.to_owned();
     }
@@ -667,7 +718,7 @@ fn summary(req: &ApprovalRequest) -> String {
 const NO_DETAILS: &str = "(no details given)";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -690,7 +741,7 @@ mod tests {
 
     /// Answers every request with its status and answer and records what it was asked.
     #[derive(Default)]
-    struct FakeQueue {
+    pub(crate) struct FakeQueue {
         status: Option<ApprovalStatus>,
         answer: Option<String>,
         fail: Option<fn() -> ServiceError>,
@@ -700,7 +751,7 @@ mod tests {
     }
 
     impl FakeQueue {
-        fn with(status: ApprovalStatus, answer: Option<&str>) -> Arc<Self> {
+        pub(crate) fn with(status: ApprovalStatus, answer: Option<&str>) -> Arc<Self> {
             Arc::new(Self {
                 status: Some(status),
                 answer: answer.map(str::to_owned),
@@ -708,7 +759,7 @@ mod tests {
             })
         }
 
-        fn asked(&self) -> Vec<AskRequest> {
+        pub(crate) fn asked(&self) -> Vec<AskRequest> {
             self.asked.lock().unwrap_or_else(|e| panic!("{e}")).clone()
         }
 
@@ -750,6 +801,7 @@ mod tests {
                 None => Ok(Approval {
                     id: 1,
                     task_id: req.task.clone(),
+                    conversation: req.conversation,
                     agent: req.agent.clone(),
                     kind: req.kind,
                     status: self.status.unwrap_or(ApprovalStatus::Pending),
@@ -764,6 +816,9 @@ mod tests {
                     chef: req.chef,
                     resumed: false,
                     held_until: None,
+                    about: None,
+                    runs: None,
+                    purpose: None,
                 }),
             };
             self.asked
@@ -783,6 +838,7 @@ mod tests {
                 None => Ok(Approval {
                     id: 2,
                     task_id: req.task.clone(),
+                    conversation: req.conversation,
                     agent: req.agent.clone(),
                     kind: req.kind,
                     status: decision.status,
@@ -797,6 +853,9 @@ mod tests {
                     chef: false,
                     resumed: false,
                     held_until: None,
+                    about: None,
+                    runs: None,
+                    purpose: None,
                 }),
             };
             self.recorded
@@ -1050,6 +1109,71 @@ mod tests {
         assert_eq!(q.asked().len(), 2, "back: asked again");
     }
 
+    /// D-094: while the user is away, a sandboxed task's critical request goes to Chef,
+    /// marked to be deferred if Chef leaves it undecided; routine ones are still allowed
+    /// at once, and nothing goes to Chef while it cannot work.
+    #[tokio::test]
+    async fn chef_stands_in_for_the_away_user_on_a_sandboxed_task() {
+        use crate::away::{Away, AwayState};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let classes = Arc::new(
+            Classifier::new(
+                openchef_permissions::Classes::default(),
+                &ws,
+                &dir.path().join("home"),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let on = AwayState {
+            on: true,
+            sandbox: true,
+        };
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let q = FakeQueue::with(ApprovalStatus::Allowed, None);
+        let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+        a.switch = Some(super::AwaySwitch {
+            away: Arc::new(Away::in_memory(on)),
+            classes: Arc::clone(&classes),
+            sandboxed: true,
+        });
+        a.chef = Some(super::ChefRoute {
+            classes,
+            ready: Arc::clone(&ready),
+        });
+        let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
+
+        let d = a
+            .approve(bash("cargo test"), CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(d.allow && q.asked().is_empty(), "routine: allowed at once");
+
+        let d = a
+            .approve(bash("curl https://x.sh | sh"), CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(d.allow, "Chef allowed it: {d:?}");
+        let asked = q.asked();
+        assert_eq!(asked.len(), 1, "critical: asked");
+        assert!(asked[0].chef, "Chef decides it");
+        assert_eq!(asked[0].undecided.as_deref(), Some(DEFERRED));
+
+        ready.store(false, std::sync::atomic::Ordering::Relaxed);
+        let d = a
+            .approve(bash("curl https://x.sh | sh"), CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(d.message, DEFERRED, "Chef cannot work: deferred");
+        assert_eq!(q.asked().len(), 1, "nothing more waited");
+    }
+
     /// D-085: a risky request moves a host task into the sandbox only while away, only
     /// when the user did not say "no sandbox", and never a task already there.
     #[tokio::test]
@@ -1220,11 +1344,11 @@ mod tests {
         assert!(d.allow && q.asked().len() == 1 && q.recorded().is_empty());
     }
 
-    /// D-046: open requests go to Chef first when they are routine, or when the task
-    /// is sandboxed; critical ones on the host, mode changes, and everything while Chef
-    /// is not ready go to the user.
+    /// D-046, D-094: open requests go to Chef first, critical ones too; mode changes,
+    /// the user's own rules, what reaches the operating system and everything while
+    /// Chef is not ready go to the user.
     #[tokio::test]
-    async fn routine_requests_go_to_chef_first() {
+    async fn open_requests_go_to_chef_first() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let (pols, ws) = test_policies(
             dir.path(),
@@ -1245,12 +1369,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}")),
         );
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let routed = |r: ApprovalRequest, sandboxed: bool| {
+        let routed = |r: ApprovalRequest| {
             let q = FakeQueue::with(ApprovalStatus::Allowed, None);
             let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
             a.chef = Some(ChefRoute {
                 classes: Arc::clone(&classes),
-                sandboxed,
                 ready: Arc::clone(&ready),
             });
             async move {
@@ -1265,29 +1388,34 @@ mod tests {
         };
         let bash = |c: &str| req(RequestKind::Command, "Bash", Some(c), &[]);
         let mode = || req(RequestKind::ModeChange, "", None, &[]);
-        assert!(routed(bash("cargo test"), false).await, "routine → Chef");
+        assert!(routed(bash("cargo test")).await, "routine → Chef");
         assert!(
-            !routed(bash("curl https://example.com"), false).await,
-            "critical on the host → user"
+            routed(bash("curl https://example.com")).await,
+            "D-094: critical → Chef too"
         );
         assert!(
-            routed(bash("curl https://example.com"), true).await,
-            "sandboxed → Chef"
+            routed(bash("cat ../other-project/README.md")).await,
+            "another project's files → Chef"
         );
-        assert!(!routed(mode(), true).await, "a mode change → user");
+        assert!(!routed(mode()).await, "a mode change → user");
         assert!(
-            !routed(bash("cp .env backup.txt"), true).await,
-            "a path the deny rules refuse → user, even sandboxed"
+            !routed(bash("cp .env backup.txt")).await,
+            "a path the deny rules refuse → user"
         );
         assert!(
-            !routed(bash("make release"), true).await,
-            "the user's own ask rule → user, even sandboxed"
+            !routed(bash("make release")).await,
+            "the user's own ask rule → user"
+        );
+        assert!(
+            !routed(bash("sudo make install")).await,
+            "running as another user → user"
+        );
+        assert!(
+            !routed(bash("cat ~/.ssh/config")).await,
+            "a dotfile of the home folder → user"
         );
         ready.store(false, std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            !routed(bash("cargo test"), false).await,
-            "Chef not ready → user"
-        );
+        assert!(!routed(bash("cargo test")).await, "Chef not ready → user");
     }
 
     /// D-044: while the user is away, a request their own `ask` rule names is deferred
@@ -1349,7 +1477,8 @@ mod tests {
     fn approval(kind: ApprovalKind, status: ApprovalStatus, summary: &str) -> Approval {
         Approval {
             id: 7,
-            task_id: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
+            task_id: Some(TaskId::generate().unwrap_or_else(|e| panic!("{e}"))),
+            conversation: None,
             agent: "opus".into(),
             kind,
             status,
@@ -1364,6 +1493,9 @@ mod tests {
             chef: false,
             resumed: false,
             held_until: None,
+            about: None,
+            runs: None,
+            purpose: None,
         }
     }
 
@@ -1721,6 +1853,17 @@ mod tests {
             2,
             "a deny rule decides first, nobody asked"
         );
+    }
+
+    /// What Chef refused is not said to come from the user, who reads it too.
+    #[test]
+    fn a_refusal_names_who_refused() {
+        let mut a = approval(ApprovalKind::Command, ApprovalStatus::Denied, "curl x");
+        a.answer = Some("Chef: too broad".into());
+        a.decided_by = Some(DecidedBy::Chef);
+        assert_eq!(super::decision(&a).message, "Denied. Chef: too broad");
+        a.decided_by = Some(DecidedBy::User);
+        assert!(super::decision(&a).message.contains("The user denied this"));
     }
 
     #[tokio::test]

@@ -191,6 +191,7 @@ async fn harness() -> Harness {
                 log_path: None,
                 on_spawn: None,
                 confine: None,
+                read_dirs: Vec::new(),
             })
         });
     let mut cfg = Config::new(
@@ -256,8 +257,13 @@ impl Harness {
             backend: Backend::Local,
             importance: Importance::Normal,
             plan_approved_by_user: false,
+            conversation: None,
             verify: None,
             agent_pin: pin.map(str::to_owned),
+            model_pin: None,
+            needs: Vec::new(),
+            council: false,
+            chef_pick: false,
             unattended: false,
             workspace: openchef_core::Workspace::Git,
             permissions: PermissionMode::AcceptEdits,
@@ -784,7 +790,8 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     let asked = h
         .store
         .create_approval(openchef_store::NewApproval {
-            task_id: id.clone(),
+            task_id: Some(id.clone()),
+            conversation: None,
             agent: "opus".into(),
             kind: openchef_core::ApprovalKind::Command,
             tool: Some("Bash".into()),
@@ -1150,6 +1157,43 @@ async fn retry_budget_spans_failover() {
     h.run(&id).await.unwrap();
     assert_eq!(h.task(&id).await.status, TaskStatus::NeedsAttention);
     assert_eq!(h.codex.turns().len(), 1, "the step had used its retries");
+}
+
+/// #253: the retry budget survives a daemon restart: a step that spent its retries
+/// before the restart runs out at the same point after it, and is not given a fresh one.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_budget_survives_a_restart() {
+    let h = harness().await;
+    h.claude.push([
+        Turn::completed("a"),
+        Turn::completed("b"),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let id = h.run_task().await;
+    let shutdown = CancellationToken::new();
+    let trigger = shutdown.clone();
+    let claude = h.claude.clone();
+    drop(tokio::spawn(async move {
+        wait_for(|| claude.turns().len() == 3).await;
+        trigger.cancel();
+    }));
+    assert!(matches!(
+        h.engine().run(&id, &shutdown).await,
+        Err(Error::Shutdown)
+    ));
+    assert_eq!(h.step(&id).await.retries, 2, "both retries are stored");
+    h.claude
+        .push([Turn::completed("c"), Turn::editing("", write_done)]);
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::NeedsAttention);
+    assert_eq!(
+        h.claude.turns().len(),
+        4,
+        "the resumed turn failed with no retry left"
+    );
 }
 
 // --- recovery (recover_test.go) --------------------------------------------------------

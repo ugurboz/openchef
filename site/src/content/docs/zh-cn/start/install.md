@@ -12,6 +12,9 @@ OpenChef 是面向 macOS、Linux 和 Windows 的单个独立二进制程序，�
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
 - [Codex CLI](https://github.com/openai/codex) (`codex`)
 - Antigravity (`agy`)
+- OpenCode (`opencode`)
+- Cursor CLI (`cursor-agent`)
+- 其他支持 ACP 的智能体，例如 Qwen Code，由 `openchef init` 自动发现
 
 只需安装其中一个即可起步；若配置两个或更多提供商，OpenChef 的优势会更明显——代码审查和故障切换会自动调度至*另一家*提供商。
 

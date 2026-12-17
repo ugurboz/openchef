@@ -156,8 +156,5 @@ v1.0.0.
 **Website (decided 2026-12-07).** The site's root is a landing page
 (`site/src/pages/index.astro`, dressed as a kitchen: "Yes, Chef.", a working quota slider,
 a real run as a kitchen ticket, real TUI captures); the docs stay under the same base.
-Hosting for v0.1: **GitHub Pages** (`ugurboz.github.io/openchef`), already wired in
-`site.yml`; no extra account. Later, maintainer's call: a custom domain (bought by the
-maintainer; only `site` and `base` in `astro.config.mjs` change), and Vercel only if
-per-PR site previews become worth an extra integration. Launch day: Settings → Pages →
-Source "GitHub Actions", then run `site.yml` once from main.
+Hosting: **Vercel** (`openchef-agent.vercel.app`, D-088). Launch day: `RELEASED = true` in
+`site/src/site.ts`, remove the "not released yet" notes, deploy.

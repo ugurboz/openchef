@@ -40,7 +40,7 @@ pub(crate) enum Command {
     },
     /// Check installed agent CLIs, logins and configuration.
     ///
-    /// Reports which agent CLIs (claude, codex, agy) are installed, their versions and
+    /// Reports which agent CLIs (claude, codex, agy, opencode, cursor-agent) are installed, their versions and
     /// login state, and whether the configuration is valid. Exits non-zero when no
     /// agent CLI is usable or the configuration is invalid.
     Doctor {
@@ -122,7 +122,7 @@ pub(crate) enum Command {
     Quota(QuotaArgs),
     /// The projects OpenChef knows, or the ones a text names.
     ///
-    /// Without TEXT, lists the folders tasks ran in, most recent first. With TEXT, shows
+    /// Without TEXT, lists the folders tasks ran in or you talked to Chef about, most recent first. With TEXT, shows
     /// the projects it names, from that memory and from the project folders on disk
     /// ([workspace] roots in config.toml), best first.
     Projects(ProjectsArgs),
@@ -138,6 +138,13 @@ pub(crate) enum Command {
     /// questions are answered "the user is away". It reaches tasks already running.
     /// New tasks start in the OS sandbox unless --no-sandbox. Without on/off, shows it.
     Away(AwayArgs),
+    /// Remove what finished tasks left behind (#252).
+    ///
+    /// Done, failed and cancelled tasks older than `[retention] days` (30 unless set;
+    /// 0 keeps everything) lose their worktrees, event logs and table rows; their task
+    /// and steps stay for history and `openchef report`. A worktree whose work is not
+    /// merged is kept. The daemon does this once a day; --dry-run only shows it.
+    Gc(GcArgs),
     /// Say something to Chef and print its answer.
     ///
     /// Continues the current folder's latest conversation (a new one if it has none),
@@ -429,6 +436,16 @@ pub(crate) struct AwayArgs {
     /// While away, start new tasks without the OS sandbox.
     #[arg(long)]
     pub(crate) no_sandbox: bool,
+    /// Print as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct GcArgs {
+    /// Only show what would be removed.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
     /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,

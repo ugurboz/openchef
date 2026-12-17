@@ -4,7 +4,8 @@ description: The daemon, the life of a task and the rules every step follows.
 ---
 
 OpenChef is a local orchestrator. It does not call model APIs and has no agent loop of its
-own: it drives the agent CLIs you already have (Claude Code, Codex, Antigravity) through
+own: it drives the agent CLIs you already have (Claude Code, Codex, Antigravity, OpenCode, Cursor and others
+that speak ACP) through
 their own machine protocols and turns them into one workflow.
 
 ## From request to merged work

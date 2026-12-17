@@ -123,31 +123,67 @@ pub(crate) struct Known {
     pub(crate) last_used: String,
 }
 
-/// The `project/find` method over `service`'s memory and the project `roots`.
-pub(crate) fn project_methods(service: Service, roots: &[String]) -> HashMap<String, Method> {
-    let home = std::env::home_dir();
-    let roots: Arc<Vec<PathBuf>> =
-        Arc::new(roots.iter().map(|r| expand(r, home.as_deref())).collect());
-    let cache = Arc::new(ScanCache::default());
+/// Finds the project a request names (D-053), for `project/find` and Chef's
+/// `find_project` (D-089): the folders tasks ran in and the projects under `roots`.
+pub(crate) struct Finder {
+    service: Service,
+    roots: Arc<Vec<PathBuf>>,
+    home: Option<PathBuf>,
+    cache: Arc<ScanCache>,
+}
+
+impl Finder {
+    /// A finder over `service`'s memory and the project `roots` (`~/` expanded).
+    pub(crate) fn new(service: Service, roots: &[String]) -> Self {
+        let home = std::env::home_dir();
+        let roots = Arc::new(roots.iter().map(|r| expand(r, home.as_deref())).collect());
+        Self {
+            service,
+            roots,
+            home,
+            cache: Arc::new(ScanCache::default()),
+        }
+    }
+
+    /// The projects `text` names, best first, seen from `cwd`; an empty text lists the
+    /// remembered ones.
+    ///
+    /// # Errors
+    ///
+    /// Store failures, or a scan that did not finish.
+    pub(crate) async fn find(
+        &self,
+        text: String,
+        cwd: PathBuf,
+    ) -> Result<Vec<ProjectWire>, RpcError> {
+        let known = remembered(&self.service).await?;
+        let (roots, home, cache) = (
+            Arc::clone(&self.roots),
+            self.home.clone(),
+            Arc::clone(&self.cache),
+        );
+        tokio::task::spawn_blocking(move || {
+            if text.trim().is_empty() {
+                return listed(&known);
+            }
+            let disk = cache.get(Instant::now(), || scan(&roots));
+            rank(&text, &cwd, home.as_deref(), &roots, &known, &disk)
+        })
+        .await
+        .map_err(|e| RpcError::server(format!("project search: {e}")))
+    }
+}
+
+/// The `project/find` method over `finder`.
+pub(crate) fn project_methods(finder: Arc<Finder>) -> HashMap<String, Method> {
     let mut methods: HashMap<String, Method> = HashMap::new();
     methods.insert(
         METHOD_PROJECT_FIND.into(),
         Arc::new(move |_conn, params, _cancel| {
-            let (service, roots, home) = (service.clone(), Arc::clone(&roots), home.clone());
-            let cache = Arc::clone(&cache);
+            let finder = Arc::clone(&finder);
             Box::pin(async move {
                 let p: FindProjectParams = decode(params)?;
-                let known = remembered(&service).await?;
-                let found = tokio::task::spawn_blocking(move || {
-                    if p.text.trim().is_empty() {
-                        return listed(&known);
-                    }
-                    let disk = cache.get(Instant::now(), || scan(&roots));
-                    let cwd = Path::new(&p.cwd);
-                    rank(&p.text, cwd, home.as_deref(), &roots, &known, &disk)
-                })
-                .await
-                .map_err(|e| RpcError::server(format!("project search: {e}")))?;
+                let found = finder.find(p.text, PathBuf::from(p.cwd)).await?;
                 encode(&ProjectsWire { projects: found })
             })
         }),
@@ -171,7 +207,7 @@ async fn remembered(service: &Service) -> Result<Vec<Known>, RpcError> {
 }
 
 /// `~/x` under `home`; other paths as given.
-fn expand(p: &str, home: Option<&Path>) -> PathBuf {
+pub(crate) fn expand(p: &str, home: Option<&Path>) -> PathBuf {
     match (
         p.strip_prefix("~/").or_else(|| (p == "~").then_some("")),
         home,

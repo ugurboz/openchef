@@ -161,6 +161,7 @@ impl Env {
                     log_path: None,
                     on_spawn: None,
                     confine: None,
+                    read_dirs: Vec::new(),
                 })
             });
         let mut cfg = Config::new(
@@ -392,7 +393,7 @@ async fn report_keeps_the_agents_final_answer() {
         .unwrap();
     e.wait_status(&t.id, TaskStatus::Done).await;
     let report = s.report(&t.id).await.unwrap();
-    let agent = s.get(&t.id).await.unwrap().attempts[0].agent.clone();
+    let agent = s.get(&t.id).await.unwrap().attempts[0].runs();
     let answer = report.steps[0].answer.as_ref().expect("an answer");
     assert_eq!(answer.agent, agent);
     assert!(
@@ -903,7 +904,8 @@ async fn running_task(e: &Env, s: &Service) -> TaskId {
 
 fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str) -> AskRequest {
     AskRequest {
-        task: task.clone(),
+        task: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind,
         tool: tool.map(str::to_owned),
@@ -911,6 +913,7 @@ fn request(task: &TaskId, kind: ApprovalKind, tool: Option<&str>, summary: &str)
         options: Vec::new(),
         raw: None,
         chef: false,
+        undecided: None,
     }
 }
 
@@ -1056,6 +1059,112 @@ async fn chef_off_hands_its_requests_to_the_user_at_once() {
     assert!(!now[0].chef, "the user's now");
     s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
     assert_eq!(asked(res).await.decided_by, Some(DecidedBy::User));
+    stop(&s).await;
+}
+
+/// D-094: while nobody watches, a request Chef leaves undecided past its window, or
+/// one it holds when it stops working, is deferred for the user, never called out.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_undecided_requests_are_deferred_while_nobody_watches() {
+    let e = env().await;
+    let (s, notes) = noted(&e, Duration::from_secs(1));
+    let id = running_task(&e, &s).await;
+    let away = |summary: &str| AskRequest {
+        undecided: Some("deferred for the user".into()),
+        ..chef_request(&id, summary)
+    };
+
+    let got = asked(ask(&s, away("cargo bench"), CancellationToken::new())).await;
+    assert_eq!(
+        (got.status, got.decided_by, got.answer.as_deref()),
+        (
+            ApprovalStatus::Deferred,
+            Some(DecidedBy::Unattended),
+            Some("deferred for the user")
+        )
+    );
+
+    stop(&s).await;
+
+    let e2 = env().await;
+    let (s2, notes2) = noted(&e2, Duration::from_secs(3600));
+    let id2 = running_task(&e2, &s2).await;
+    let req = AskRequest {
+        undecided: Some("deferred for the user".into()),
+        ..chef_request(&id2, "cargo doc")
+    };
+    let res = ask(&s2, req, CancellationToken::new());
+    let p = pending_one(&s2, &id2).await;
+    assert!(p.chef);
+    s2.release_chef_all();
+    assert_eq!(asked(res).await.status, ApprovalStatus::Deferred);
+    assert!(notes.lock().unwrap().is_empty() && notes2.lock().unwrap().is_empty());
+    stop(&s2).await;
+}
+
+/// D-089: Chef's own request belongs to a conversation: the user is told, decides it
+/// as a task's, and no task's event log hears of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chefs_own_request_waits_for_the_user_on_its_conversation() {
+    let e = env().await;
+    let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = {
+        let notes = Arc::clone(&notes);
+        e.service_deps(move |d| {
+            d.notify = Some(Arc::new(move |_: &str, body: &str| {
+                notes.lock().unwrap().push(body.to_owned());
+            }));
+        })
+    };
+    let (conv, _) = s.user_said(&e.repo, None, "publish it").await.unwrap();
+    let req = AskRequest {
+        task: None,
+        conversation: Some(conv.id),
+        agent: "Chef".into(),
+        kind: ApprovalKind::Command,
+        tool: Some("Bash".into()),
+        summary: "cargo publish".into(),
+        options: Vec::new(),
+        raw: None,
+        chef: false,
+        undecided: None,
+    };
+    let res = ask(&s, req, CancellationToken::new());
+    let mut pending = Vec::new();
+    wait_for(async || {
+        pending = s
+            .approvals(ApprovalFilter {
+                pending: true,
+                ..ApprovalFilter::default()
+            })
+            .await
+            .unwrap();
+        pending.len() == 1
+    })
+    .await;
+    let p = pending.remove(0);
+    assert_eq!((p.task_id.clone(), p.conversation), (None, Some(conv.id)));
+    assert!(
+        p.about
+            .as_deref()
+            .is_some_and(|about| about.contains("publish it")
+                && about.contains(&*conv.folder.to_string_lossy())),
+        "the request names its conversation and project: {:?}",
+        p.about
+    );
+    // The user is told (no task to watch); deciding first would settle it before.
+    wait_for(async || {
+        notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("cargo publish"))
+    })
+    .await;
+    s.decide(p.id, ApprovalStatus::Allowed, None).await.unwrap();
+    let got = asked(res).await;
+    assert_eq!(got.status, ApprovalStatus::Allowed);
+    assert_eq!(got.decided_by, Some(DecidedBy::User));
     stop(&s).await;
 }
 
@@ -1520,7 +1629,7 @@ async fn pipeline_runs_the_users_verify_after_the_last_step() {
             let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
             let reason = t.reason.unwrap_or_default();
             assert!(
-                reason.contains("your verification `exit 1` fails"),
+                reason.contains("the task's verification `exit 1` fails"),
                 "{reason}"
             );
         }
@@ -1655,6 +1764,74 @@ async fn planner_out_of_quota_fails_over() {
     stop(&s).await;
 }
 
+/// A planner that goes silent: Chef moves planning to another agent at once, and
+/// without Chef the idle limit does; the task does not wait for the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_planner_is_replaced() {
+    use openchef_core::AttemptStatus::{Failed, Interrupted, Succeeded};
+    use openchef_engine::Order;
+    let hang = || Turn {
+        hang: true,
+        ..Turn::default()
+    };
+    for by_chef in [true, false] {
+        let e = env().await;
+        let s = e.service_deps(|d| {
+            if !by_chef {
+                d.engine.limits.idle_timeout = Duration::from_secs(2);
+            }
+        });
+        e.claude.push([hang()]);
+        e.codex
+            .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+        let t = s.pipeline(e.run("plan it"), false).await.unwrap();
+        if by_chef {
+            wait_for(async || e.claude.turns().len() == 1).await;
+            let first = s.get(&t.id).await.unwrap().attempts[0].id;
+            let refused = s.steer(&t.id, first, Order::Message("hurry".into())).await;
+            assert!(refused.is_err(), "a planner only moves");
+            let to = s.route_runtime(&t.id, first, "codex").await.unwrap();
+            let order = Order::Reassign {
+                agent: to,
+                reason: "it is silent".into(),
+                model: None,
+            };
+            s.steer(&t.id, first, order).await.unwrap();
+        }
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+        let d = s.get(&t.id).await.unwrap();
+        let planners: Vec<_> = d
+            .attempts
+            .iter()
+            .map(|a| (a.agent.as_str(), a.status))
+            .collect();
+        let left = if by_chef { Interrupted } else { Failed };
+        assert_eq!(planners, [("opus", left), ("gpt", Succeeded)]);
+        stop(&s).await;
+    }
+}
+
+/// A planner that crashes is replaced too; with nobody left the task says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crashed_planner_is_replaced() {
+    let e = env().await;
+    let s = e.service();
+    e.claude
+        .push([Turn::failing(FailureKind::Crashed, "it broke")]);
+    e.codex
+        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+    let t = s.pipeline(e.run("plan it"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+
+    for cli in [&e.claude, &e.codex] {
+        cli.push([Turn::failing(FailureKind::Crashed, "it broke")]);
+    }
+    let t = s.pipeline(e.run("plan again"), false).await.unwrap();
+    let t = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    assert!(t.reason.as_deref().unwrap().contains("it broke"), "{t:?}");
+    stop(&s).await;
+}
+
 /// `plan edit` stores a valid edit and refuses an invalid one; `reject` cancels; `--yes`
 /// runs a valid plan without stopping.
 #[tokio::test(flavor = "multi_thread")]
@@ -1766,10 +1943,12 @@ async fn planner_verification_is_checked_before_it_runs() {
     let checked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let s = e.service_deps(|d| {
         let checked = Arc::clone(&checked);
-        d.engine.check_verify = Some(Arc::new(move |_: &Task, command: &str| {
-            checked.lock().unwrap().push(command.to_owned());
-            Err("it is not routine".to_owned())
-        }));
+        d.engine.check_verify = Some(Arc::new(
+            move |_: &Task, command: &str, _: &CancellationToken| {
+                checked.lock().unwrap().push(command.to_owned());
+                Box::pin(async { Err("it is not routine".to_owned()) })
+            },
+        ));
     });
     let id = approved_pipeline(&e, &s, "low").await;
     e.claude.push([Turn::editing("done", write_file)]);
@@ -1914,6 +2093,52 @@ async fn review_blocker_is_fixed_before_commit() {
         (reviewer.agent.as_str(), reviewer.status),
         ("gpt", openchef_core::AttemptStatus::Succeeded)
     );
+    stop(&s).await;
+}
+
+/// A reviewer that cannot start leaves its place to the next provider (a live pipeline
+/// once committed a critical step unreviewed).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_provider_reviews_when_one_cannot_start() {
+    let e = env().await;
+    let s = e.three_providers_with(|d| without_audit(&mut d.engine.debate));
+    let id = approved_pipeline(&e, &s, "normal").await;
+    e.claude.push([
+        Turn::editing("first try", write_file),
+        Turn::completed("fixed it\nFIXED F1"),
+    ]);
+    e.codex
+        .fail_next_open(openchef_runtime::Error::SessionClosed);
+    e.agy.push([Turn::completed(review_answer(&[(
+        "F1",
+        "blocker",
+        Some("out.txt"),
+    )]))]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let findings = e.store.findings(&id).await.unwrap();
+    assert!(
+        findings.len() == 1 && findings[0].status == "fixed",
+        "{findings:?}"
+    );
+    let reviewers: Vec<_> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Review)
+        .map(|a| (a.agent, a.status))
+        .collect();
+    assert_eq!(
+        reviewers,
+        [
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Failed),
+            ("gem".to_owned(), openchef_core::AttemptStatus::Succeeded)
+        ]
+    );
+    let r = s.report(&id).await.unwrap();
+    assert!(r.skipped_reviews.is_empty(), "{r:?}");
     stop(&s).await;
 }
 
@@ -2065,6 +2290,15 @@ async fn review_needs_another_provider() {
             .contains("outside providers claude"),
         "{skipped:?}"
     );
+    // The user is told: a done task nobody reviewed must not look reviewed.
+    let r = s.report(&id).await.unwrap();
+    assert_eq!(
+        r.skipped_reviews.first().map(|r| r.step),
+        Some(0),
+        "the audit: {r:?}"
+    );
+    assert!(r.skipped_reviews.iter().any(|r| r.step == 1), "{r:?}");
+    assert!(r.lines().iter().any(|l| l == "Not reviewed"), "{r:?}");
     stop(&s).await;
 }
 
@@ -2166,6 +2400,96 @@ async fn council_revises_a_high_plan() {
     );
     let done = events_of(&s, &t.id, EventKind::CouncilFinished).await;
     assert_eq!(done.last().unwrap().status.as_deref(), Some("locked"));
+    stop(&s).await;
+}
+
+/// D-101: a council task gets a plan from every CLI, each member ranks both plans
+/// with its own marked, and the best-ranked plan (here the second CLI's) is stored and
+/// waits for approval; every plan, score and ranking is kept for Chef.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_council_stores_the_best_ranked_plan_and_keeps_them_all() {
+    let e = env().await;
+    let s = e.service();
+    let ranking = r#"{"ranking": ["B", "A"], "critique": "B checks its work"}"#;
+    e.claude.push([
+        Turn::completed(plan_doc("normal", "first")),
+        Turn::completed(ranking.to_owned()),
+    ]);
+    e.codex.push([
+        Turn::completed(plan_doc("normal", "second")),
+        Turn::completed(ranking.to_owned()),
+    ]);
+    let mut req = e.run("plan it together");
+    req.council = true;
+    let t = s.pipeline(req, false).await.unwrap();
+    assert!(t.council);
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let asked = e.claude.turns();
+    assert!(
+        asked[1].contains("### Plan A (your own plan)") && asked[1].contains("### Plan B\n"),
+        "{asked:?}"
+    );
+    assert!(e.codex.turns()[1].contains("### Plan B (your own plan)"));
+    let steps = e.store.steps(&t.id).await.unwrap();
+    assert_eq!(
+        steps[0].title, "second",
+        "the best-ranked plan is the task's plan"
+    );
+    let plans = s.council(&t.id).await.unwrap();
+    let got: Vec<(&str, &str, u32, bool)> = plans
+        .iter()
+        .map(|p| (p.label.as_str(), p.agent.as_str(), p.score, p.chosen))
+        .collect();
+    assert_eq!(got, [("A", "opus", 0, false), ("B", "gpt", 2, true)]);
+    assert_eq!(plans[0].critique.as_deref(), Some("B checks its work"));
+    let done = events_of(&s, &t.id, EventKind::CouncilFinished).await;
+    assert_eq!(done.last().unwrap().status.as_deref(), Some("council"));
+    let ended: Vec<_> = e
+        .store
+        .attempts(&t.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| (a.role, a.status))
+        .collect();
+    assert!(
+        ended
+            .iter()
+            .all(|(_, st)| *st == openchef_core::AttemptStatus::Succeeded),
+        "{ended:?}"
+    );
+    stop(&s).await;
+}
+
+/// D-101: a member whose plan stays invalid after its repair turn is dropped; with one
+/// plan left there is no debate round and that plan waits for approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_council_member_without_a_valid_plan_is_dropped() {
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::completed(plan_doc("normal", "only"))]);
+    e.codex.push([
+        Turn::completed("no plan here".to_owned()),
+        Turn::completed("still none".to_owned()),
+    ]);
+    let mut req = e.run("plan it together");
+    req.council = true;
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    assert_eq!(e.claude.turns().len(), 1, "no ranking with one plan");
+    assert_eq!(e.store.steps(&t.id).await.unwrap()[0].title, "only");
+    let plans = s.council(&t.id).await.unwrap();
+    assert_eq!(plans.len(), 1);
+    assert!(plans[0].chosen && plans[0].ranking.is_none());
+    let codex = e
+        .store
+        .attempts(&t.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.agent == "gpt")
+        .unwrap();
+    assert_eq!(codex.status, openchef_core::AttemptStatus::Failed);
     stop(&s).await;
 }
 
@@ -2460,6 +2784,58 @@ async fn stagnant_verification_escalates_to_another_pool() {
         e.store.debate_turns(&id).await.unwrap(),
         1,
         "the escalation"
+    );
+    stop(&s).await;
+}
+
+/// D-108: a stopped task goes on with Chef's advice, on the agent Chef names; the
+/// user's own pin is not Chef's to change.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_has_a_stopped_task_tried_again() {
+    use openchef_engine::service::Rescue;
+    let e = env().await;
+    let s = e.service_deps(|d| {
+        check_done(d);
+        d.engine.router = opus_only();
+    });
+    let id = checked_pipeline(&e, &s, "normal").await;
+    e.claude.push([
+        Turn::completed("tried"),
+        Turn::completed("tried again"),
+        Turn::editing("done now", write_done),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    let advice = || "write done.txt first".to_owned();
+    let nobody = s
+        .rescue(
+            &id,
+            Rescue {
+                advice: advice(),
+                pick: Some(("ghost".into(), None)),
+            },
+        )
+        .await;
+    assert!(nobody.is_err(), "{nobody:?}");
+    let _t = s
+        .rescue(
+            &id,
+            Rescue {
+                advice: advice(),
+                pick: Some(("opus".into(), None)),
+            },
+        )
+        .await
+        .unwrap();
+    let t = e.wait_status(&id, TaskStatus::Done).await;
+    assert!(
+        t.chef_pick && t.agent_pin.as_deref() == Some("opus"),
+        "{t:?}"
+    );
+    let last = e.claude.turns().pop().unwrap();
+    assert!(
+        last.contains("write done.txt first") && last.contains("stagnated"),
+        "{last}"
     );
     stop(&s).await;
 }
@@ -3094,6 +3470,44 @@ async fn audit_events(s: &Service, id: &TaskId) -> Vec<(String, String)> {
         .collect()
 }
 
+/// An auditor without a valid answer leaves its place to the next provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_provider_audits_when_one_gives_no_answer() {
+    let e = env().await;
+    let s = e.three_providers();
+    let id = audited_pipeline(&e, &s, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed("all good"),
+        Turn::completed("really"),
+    ]);
+    e.agy.push([Turn::completed(review_answer(&[]))]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let auditors: Vec<_> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Audit)
+        .map(|a| (a.agent, a.status))
+        .collect();
+    assert_eq!(
+        auditors,
+        [
+            ("gpt".to_owned(), openchef_core::AttemptStatus::Failed),
+            ("gem".to_owned(), openchef_core::AttemptStatus::Succeeded)
+        ]
+    );
+    assert_eq!(
+        e.store.audit(&id).await.unwrap(),
+        Some(openchef_core::Audit::Clean)
+    );
+    stop(&s).await;
+}
+
 /// After the last step of a `high` pipeline, a provider that implemented no step reads
 /// the whole diff; a clean audit leaves the task done, its majors and nits reported.
 #[tokio::test(flavor = "multi_thread")]
@@ -3661,7 +4075,8 @@ async fn chef_steers_a_running_attempt() {
             second.id,
             Order::Reassign {
                 agent: "ghost".into(),
-                reason: "x".into()
+                reason: "x".into(),
+                model: None,
             }
         )
         .await
@@ -3681,6 +4096,7 @@ async fn chef_steers_a_running_attempt() {
         Order::Reassign {
             agent: "gpt".into(),
             reason: "claude is stuck".into(),
+            model: None,
         },
     )
     .await
@@ -3963,7 +4379,8 @@ impl Approver for Deferring {
             return Box::pin(async { Ok(Decision::allow()) });
         }
         let ask = AskRequest {
-            task: self.task.clone(),
+            task: Some(self.task.clone()),
+            conversation: None,
             agent: self.agent.clone(),
             kind: req.kind.into(),
             tool: Some(req.tool),
@@ -3971,6 +4388,7 @@ impl Approver for Deferring {
             options: Vec::new(),
             raw: None,
             chef: false,
+            undecided: None,
         };
         let service = self.service.get().cloned();
         Box::pin(async move {
@@ -4033,6 +4451,7 @@ impl Env {
                         log_path: None,
                         on_spawn: None,
                         confine: None,
+                        read_dirs: Vec::new(),
                     })
                 },
             );
@@ -4501,4 +4920,89 @@ async fn a_running_task_moves_into_the_sandbox_one_way() {
         plain.sandbox_task(&id, "x").await.is_err(),
         "no sandbox on this machine: refused, never run unconfined"
     );
+}
+
+/// #252: `gc` prunes finished tasks older than the window: their event logs always,
+/// their worktree and branch once the work is merged; an unmerged worktree is kept and
+/// said so. A dry run removes nothing; a task inside the window is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn gc_prunes_finished_tasks_and_keeps_unmerged_work() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let mut e = env().await;
+    let ahead = Arc::new(AtomicI64::new(0));
+    let clock: openchef_engine::Clock = {
+        let ahead = Arc::clone(&ahead);
+        Arc::new(move || {
+            OffsetDateTime::now_utc() + time::Duration::days(ahead.load(Ordering::SeqCst))
+        })
+    };
+    e.store = Store::open_with(
+        &e.dir.path().join("clocked.db"),
+        openchef_store::OpenOptions {
+            migrations: None,
+            clock: Some(Arc::clone(&clock)),
+        },
+    )
+    .await
+    .unwrap();
+    let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
+    e.claude.push([Turn::editing("done", write_file)]);
+    let merged = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&merged.id, TaskStatus::Done).await;
+    s.merge(&merged.id).await.unwrap();
+    e.claude.push([Turn::editing("done", write_other)]);
+    let open = s.run(e.run("Add other.txt")).await.unwrap();
+    e.wait_status(&open.id, TaskStatus::Done).await;
+    let merged_wt = e.store.task(&merged.id).await.unwrap().worktree.unwrap();
+    let open_wt = e.store.task(&open.id).await.unwrap().worktree.unwrap();
+    let logs = |id: &TaskId| e.dir.path().join("sessions").join(id.as_str());
+    assert!(merged_wt.exists() && open_wt.exists() && logs(&merged.id).exists());
+    let gc = |dry_run| {
+        s.gc(GcOptions {
+            days: 30,
+            keep_costs: 20,
+            dry_run,
+        })
+    };
+    assert!(
+        gc(false).await.unwrap().tasks.is_empty(),
+        "inside the window"
+    );
+
+    ahead.store(31, Ordering::SeqCst);
+    let dry = gc(true).await.unwrap();
+    assert_eq!(dry.tasks.len(), 2);
+    assert!(dry.removed.contains(&merged_wt), "{dry:?}");
+    assert!(
+        merged_wt.exists() && logs(&merged.id).exists(),
+        "a dry run removed"
+    );
+    let done = gc(false).await.unwrap();
+    assert_eq!(done.removed, dry.removed);
+    assert!(!merged_wt.exists(), "the merged worktree stays");
+    assert!(!logs(&merged.id).exists() && !logs(&open.id).exists());
+    assert!(open_wt.exists(), "unmerged work was removed");
+    assert!(
+        done.kept
+            .iter()
+            .any(|(id, why)| *id == open.id && why.contains("not merged")),
+        "{:?}",
+        done.kept
+    );
+    let branches = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&e.repo)
+        .args(["branch", "--list", "openchef/*"])
+        .output()
+        .unwrap();
+    let branches = String::from_utf8_lossy(&branches.stdout);
+    assert!(!branches.contains(merged.id.as_str()), "{branches}");
+    assert!(branches.contains(open.id.as_str()), "{branches}");
+    assert_eq!(
+        s.report(&merged.id).await.unwrap().task,
+        merged.id,
+        "the report still works"
+    );
+    stop(&s).await;
 }

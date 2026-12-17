@@ -99,6 +99,7 @@ fn harness(scenario: &str) -> Harness {
         log_path: Some(dir.path().join("raw.jsonl")),
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     };
     let runtime = CodexRuntime::new(CodexOptions {
         binary: env!("CARGO_BIN_EXE_fake-codex").into(),
@@ -570,6 +571,7 @@ async fn open_validation() {
             .open(SessionSpec {
                 on_spawn: Some(rejecting),
                 confine: None,
+                read_dirs: Vec::new(),
                 ..h.spec.clone()
             })
             .await
@@ -639,4 +641,26 @@ async fn back_to_back_turns() {
     }
     assert!(start.elapsed() < DRAIN);
     s.close().await.unwrap();
+}
+
+/// #290: a confined Codex that cannot create one of its databases exits at start; the
+/// start error carries its words and the hint. Unconfined, the same exit is not
+/// blamed on the sandbox.
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_database_in_the_sandbox_says_what_to_do() {
+    let mut h = harness("no-database");
+    let unconfined = h.runtime.open(h.spec.clone()).await.unwrap_err();
+    assert!(
+        !unconfined.to_string().contains("outside the sandbox"),
+        "{unconfined}"
+    );
+    h.spec.confine = Some(Arc::new(Ok));
+    let err = h.runtime.open(h.spec.clone()).await.unwrap_err();
+    let text = err.to_string();
+    assert!(matches!(err, Error::Start { .. }), "{err:?}");
+    assert!(
+        text.contains("failed to open goals DB")
+            && text.contains(openchef_runtime::codex::OUTSIDE_SANDBOX_HINT),
+        "{text}"
+    );
 }

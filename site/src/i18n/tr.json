@@ -26,7 +26,7 @@
   "plusReview": "Birleşmeden önce başka bir sağlayıcı inceler.",
   "vWait": "<b>Bütün aboneliklerin hakkı bitti.</b> Şef ilk sıfırlanmayı bekler ve kendiliğinden devam eder.",
   "liveNote": "Şef'in yönlendirmesinin sadeleştirilmiş hali; gerçekte araç başına oturum sınırlarını da hesaba katar.",
-  "here": "Şef riskli her isteği, kendininkiler dahil, sana getirir. Ajanın ne yapmak istediğini görür, kararı sen verirsin.",
+  "here": "Ajanların isteklerine senin yerine Şef karar verir ve nedenini kaydeder; izin verdiğini durdurabilirsin. Sistem klasörleri, gizli ayar dosyaların ya da sudo gibi işletim sistemine uzanan her şeyde karar senindir.",
   "awayP": "Şef seni beklemek için durmaz. Görevi sandbox'a alır ve planı orada geliştirmeye devam eder: ajanlar yalnızca görevin klasörüne yazabilir, böylece bir hata bilgisayarının geri kalanına ulaşamaz.",
   "teamTitle": "Aşçıların, senin yönteminle",
   "teamText": "Bütün aboneliklerin tek ekranda, başlarında Şef. Aşçıların nasıl çalışacağını tek bir görev ya da bütün proje için sen seç; seçmezsen en verimli yolu Şef seçer.",
@@ -62,7 +62,7 @@
   "awayText": "Şef'in hangi modelle çalışacağını seç, örneğin Claude Opus; planı onayla ve git. İşi senin yerine Şef düşünür, diğer ajanları o yönetir, senin vereceğin onayları o verir. Riskli bir durum çıkınca görev sandbox'a geçer ve plan orada sürer. Sınırları sen koyarsın; dışındaki her şey seni bekler, olanları bir rapor anlatır.",
   "trustTitle": "Güvenlik baştan tasarlandı",
   "c1": "İşi seninle planlar, sonra planı yürütür.",
-  "c2": "Rutin olanı onaylar; riskli olanı sana bırakır.",
+  "c2": "Ajanların isteklerine karar verir; işletim sistemini sana bırakır.",
   "c3": "Takılan bir ajanı yeniden yola sokar ya da adımı başkasına verir.",
   "c4": "Ne olduğunu sana düz bir dille anlatır.",
   "chefNote": "Şef'in karar kaydı, terminalde göründüğü haliyle (/decisions). Her karar gerekçesiyle kaydedilir.",
@@ -93,7 +93,7 @@
   "ctaStar": "GitHub'da yıldız ver",
   "heroFacts": "Ücretsiz ve açık kaynak · API anahtarı ve yeni abonelik yok · macOS, Linux ve Windows",
   "whatTitle": "OpenChef nedir",
-  "whatText": "OpenChef yeni bir kodlama aracı değil; senden API anahtarı, hesap ya da yeni bir abonelik istemez. Zaten kurduğun Claude Code, Codex ve Antigravity'yi kendi hesaplarınla, tek bir şefin yönettiği tek bir mutfak gibi çalıştırır. Ödediğin abonelikler sonuna kadar kullanılır, biri bitince iş durmaz ve sen bilgisayar başında değilken de geliştirme sürer. Şef de Claude Code gibi tam bir ajandır: söylediğin projeyi bulur, bakar, açıklar ve küçük düzeltmeleri orada kendisi yapar; büyük işi kontrol edilen görevler olarak diğerlerine dağıtır.",
+  "whatText": "OpenChef yeni bir kodlama aracı değil; senden API anahtarı, hesap ya da yeni bir abonelik istemez. Zaten kurduğun Claude Code, Codex ve Antigravity'yi kendi hesaplarınla, tek bir şefin yönettiği tek bir mutfak gibi çalıştırır. Ödediğin abonelikler sonuna kadar kullanılır, biri bitince iş durmaz ve sen bilgisayar başında değilken de geliştirme sürer. Şef de Claude Code gibi tam bir ajandır: söylediğin projeyi bulur, bakar ve kodu açıklar; her değişikliği kontrol edilen bir görev olarak diğerlerine verir.",
   "legendCap": "Bir mutfağın OpenChef'teki karşılığı",
   "thKitchen": "Mutfakta",
   "k1": "Baş aşçı (şef)",
@@ -131,7 +131,7 @@
   "t2": "Açık kaynak. Her satırı oku, çatalla, kullan.",
   "t3": "Her değişiklikte macOS, Linux ve Windows'ta test.",
   "t4t": "Dalın güvende",
-  "t4": "Görev ajanları kendi çalışma ağacında çalışır; yalnızca kontrol edilmiş iş birleşir. Şefin küçük düzeltmeleri Claude Code'daki gibi doğrudan yazılır.",
+  "t4": "Ajanlar kendi çalışma ağacında çalışır; yalnızca kontrol edilmiş iş birleşir. Şef klasörünü kendisi asla değiştirmez.",
   "insTitle": "Kurulum",
   "insText": "Tek bir dosya, başka bir şey kurmana gerek yok. Ajan araçlarından en az biri kurulu ve giriş yapılmış olmalı.",
   "fromSource": "Kaynaktan",
@@ -154,5 +154,5 @@
   "fnote": "© 2026 OpenChef katkıcıları · Apache-2.0 · Anthropic, OpenAI veya Google ile bağlantılı değildir.",
   "preRelease": "İlk sürüm yolda. Çıkana kadar OpenChef'i kaynaktan derle; Rust ve git gerekir.",
   "usedLabel": "{who}: bu haftaki kullanım",
-  "openCode": "Yakında: OpenCode da mutfağa katılacak; kendi API anahtarlarını da onun üzerinden kullanabileceksin."
+  "openCode": "Mutfakta ayrıca: OpenCode, Cursor ve Qwen Code gibi ACP konuşan diğer kurulu ajanlar. Ücretli API anahtarları OpenCode üzerinden, her zaman bir bütçeyle çalışır."
 }

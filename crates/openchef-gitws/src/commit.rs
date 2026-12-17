@@ -130,23 +130,7 @@ impl Worktree {
     /// Stages every change ([`Worktree::changed`]) and commits it with `message`, even
     /// when nothing changed; hooks do not run. Returns the new commit.
     async fn commit_all(&self, message: &str) -> Result<String, Error> {
-        let paths = self.changed_for_commit().await?;
-        if !paths.is_empty() {
-            let mut spec = paths.join("\0").into_bytes();
-            spec.push(0);
-            self.git
-                .run(
-                    &self.path,
-                    Some(&spec),
-                    &[
-                        "add",
-                        "--all",
-                        "--pathspec-from-file=-",
-                        "--pathspec-file-nul",
-                    ],
-                )
-                .await?;
-        }
+        self.stage(&self.changed_for_commit().await?).await?;
         let mut args: Vec<&str> = Vec::new();
         if !self.has_identity().await {
             args.extend(FALLBACK_IDENTITY);
@@ -163,6 +147,33 @@ impl Worktree {
             .run(&self.path, Some(message.as_bytes()), &args)
             .await?;
         self.head().await
+    }
+
+    /// Stages exactly `paths`, as [`Worktree::changed`] lists them. Never `add -- .` with
+    /// [`CONTROL_DIR`] excluded by name: git refuses that when the directory is ignored.
+    async fn stage(&self, paths: &[String]) -> Result<(), Error> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut spec = paths.join("\0").into_bytes();
+        spec.push(0);
+        self.git
+            .run(
+                &self.path,
+                Some(&spec),
+                // --force: a tracked file under a folder ignored later (#520) is
+                // refused otherwise; status never lists ignored untracked files, so
+                // nothing ignored and new gets in.
+                &[
+                    "add",
+                    "--all",
+                    "--force",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+            )
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn has_identity(&self) -> bool {
@@ -213,11 +224,7 @@ impl Worktree {
     ///
     /// Git or file system failures.
     pub async fn capture_patch(&self, file: &Path) -> Result<bool, Error> {
-        self.pin_ignore_files().await?;
-        let exclude = format!(":(exclude,top){CONTROL_DIR}");
-        self.git
-            .run(&self.path, None, &["add", "--all", "--", ".", &exclude])
-            .await?;
+        self.stage(&self.changed().await?).await?;
         let patch = self
             .git
             .run(
@@ -291,11 +298,7 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn state(&self) -> Result<String, Error> {
-        self.pin_ignore_files().await?;
-        let exclude = format!(":(exclude,top){CONTROL_DIR}");
-        self.git
-            .run(&self.path, None, &["add", "--all", "--", ".", &exclude])
-            .await?;
+        self.stage(&self.changed().await?).await?;
         let tree = self.git.line(&self.path, &["write-tree"]).await;
         let reset = self.git.run(&self.path, None, &["reset", "--quiet"]).await;
         let tree = tree?;

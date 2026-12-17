@@ -4,6 +4,13 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// The notice that a CLI served another model than the one asked for.
+fn model_swap(ev: &Event) -> Option<&str> {
+    ev.message
+        .as_deref()
+        .filter(|m| m.starts_with(openchef_engine::MODEL_SWAP))
+}
+
 /// Whether Chef needs to see `ev` itself (the rest only updates activity).
 pub(super) fn triggers(ev: &Event) -> bool {
     match ev.kind {
@@ -21,9 +28,10 @@ pub(super) fn triggers(ev: &Event) -> bool {
             Some(EventBody::ToolCall(_))
         ),
         EventKind::TaskStatus => wakes(ev) || ends(ev),
+        // A CLI ran another model than Chef chose (D-097, #497 c).
+        EventKind::Notice => model_swap(ev).is_some(),
         EventKind::VerifyStarted
         | EventKind::VerifyFinished
-        | EventKind::Notice
         | EventKind::ReviewStarted
         | EventKind::ReviewFinished
         | EventKind::CouncilStarted
@@ -115,6 +123,10 @@ pub(super) struct Actor {
     pub(super) tools: BTreeMap<String, VecDeque<String>>,
     /// Tasks that ended since the last digest: shown in it although no longer active.
     pub(super) ended: BTreeSet<String>,
+    /// Tasks that stopped or ended since the last turn, whose outcome the user must hear;
+    /// `telling` are those of the turn under way (D-108).
+    pub(super) untold: Vec<openchef_core::TaskId>,
+    pub(super) telling: Vec<openchef_core::TaskId>,
     /// Running attempts: their task, where they belong (`task step N`) and their agent.
     pub(super) attempts: BTreeMap<i64, (String, String, String)>,
     /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
@@ -130,6 +142,15 @@ pub(super) struct Actor {
     pub(super) last_turn: Option<Instant>,
     /// When Chef last checked whether to move to another agent.
     pub(super) rechecked: Option<Instant>,
+    /// The conversation Chef handles and its project (D-089): set by the newest user
+    /// message of a turn, or by `set_project`. Chef's tools act there.
+    pub(super) acting: Option<Acting>,
+    /// The folder the open session works in; a turn for another project opens a new
+    /// session there (D-089).
+    pub(super) session_dir: Option<std::path::PathBuf>,
+    /// The conversations the open session already knows; another one is briefed with
+    /// where it left off (D-089).
+    pub(super) briefed: BTreeSet<i64>,
     /// Stops the turn under way (the daemon stopping).
     pub(super) stop: CancellationToken,
     pub(super) status: Status,
@@ -160,6 +181,17 @@ impl Actor {
                         // The caller may have gone; the values are held either way.
                         let _held = reply.send(());
                     }
+                    Some(Command::Moved(acting)) => {
+                        self.heard_in(acting.conversation);
+                        // The moving turn's session stays confined to the old folder
+                        // (#459): the next turn opens one in the project and goes on.
+                        self.want(format!(
+                            "moved conversation {} to {}: continue the user's request there",
+                            acting.conversation,
+                            acting.folder.display()
+                        ));
+                        self.act_in(acting);
+                    }
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
@@ -170,6 +202,11 @@ impl Actor {
                     Some(Command::Acted(key, done, reply)) => {
                         // Only a turn's calls can be repeated by its retry.
                         if self.busy {
+                            // A task that ended while this turn ran is told now; the
+                            // next turn's note would only say so again.
+                            if key.starts_with("say ") {
+                                self.untold.retain(|t| !key.contains(t.as_str()));
+                            }
                             self.acted.insert(key, done);
                         }
                         // The caller may have gone; the call is recorded either way.
@@ -209,6 +246,24 @@ impl Actor {
             // Chef keeps no work in its session; a failed close leaves nothing behind.
             let _closed = s.close().await;
         }
+    }
+
+    /// A notice Chef must hear of: a CLI ran another model than it chose.
+    fn noticed(&mut self, ev: &Event) {
+        if let Some(note) = model_swap(ev) {
+            self.want(format!("task {}: {note}", ev.task));
+        }
+    }
+
+    /// A task ended or waits for someone.
+    fn task_stopped(&mut self, ev: &Event) {
+        self.ended.insert(ev.task.to_string());
+        let status = ev.status.as_deref().unwrap_or_default();
+        // A plan that waits shows itself in a box.
+        if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(&ev.task) {
+            self.untold.push(ev.task.clone());
+        }
+        self.want(format!("task {} {status}", ev.task));
     }
 
     pub(super) fn event(&mut self, ev: &Event) {
@@ -261,7 +316,7 @@ impl Actor {
             EventKind::ApprovalRequested => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.requested(a, Instant::now());
-                    let waits = (a.task_id.to_string(), a.agent.clone(), a.expires_at);
+                    let waits = (a.on(), a.agent.clone(), a.expires_at);
                     self.deciding.insert(a.id, waits);
                 }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
@@ -288,15 +343,11 @@ impl Actor {
                     }
                 }
             }
-            EventKind::TaskStatus if wakes(ev) => {
-                self.ended.insert(ev.task.to_string());
-                let status = ev.status.as_deref().unwrap_or_default();
-                self.want(format!("task {} {status}", ev.task));
-            }
+            EventKind::TaskStatus if wakes(ev) => self.task_stopped(ev),
+            EventKind::Notice => self.noticed(ev),
             EventKind::TaskStatus
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
-            | EventKind::Notice
             | EventKind::ReviewStarted
             | EventKind::ReviewFinished
             | EventKind::CouncilStarted
@@ -334,11 +385,15 @@ impl Actor {
 
     /// Stalls and the heartbeat; nothing while no attempt runs.
     pub(super) fn tick(&mut self) {
-        for line in self
+        for due in self
             .user_waits
             .due(Instant::now(), time::OffsetDateTime::now_utc())
         {
-            self.tell(&line);
+            match (due.conversation, due.task) {
+                (Some(c), _) => self.kitchen.announce(c, due.line),
+                (None, Some(t)) => self.kitchen.announce_task(t, self.talked.clone(), due.line),
+                (None, None) => self.tell(&due.line),
+            }
         }
         if self.attempts.is_empty() {
             return;
@@ -412,6 +467,7 @@ impl Actor {
             return;
         }
         let said = std::mem::take(&mut self.said);
+        self.follow(&said);
         let why: Vec<String> = said
             .iter()
             .map(|m| format!("user message in conversation {}", m.conversation))
@@ -442,8 +498,10 @@ impl Actor {
                 }
             },
         };
+        let brief = self.brief(&said, !matches!(session, Session::Open(_)));
         self.busy = true;
         self.in_flight.clone_from(&said);
+        self.telling = std::mem::take(&mut self.untold);
         self.status.state = "thinking".into();
         self.status.why.clone_from(&why);
         let tools: Recent = self
@@ -475,8 +533,9 @@ impl Actor {
                     summary: moved.or(summary),
                 },
                 Ok(r) => {
+                    let memory = kitchen.memory(brief).await;
                     let digest = format!(
-                        "{ran}{}{}",
+                        "{ran}{memory}{}{}",
                         user_messages(&said),
                         kitchen.digest(why, tools, ended).await
                     );
@@ -564,6 +623,10 @@ impl Actor {
         self.wait_until = Some(Instant::now() + delay);
         if !self.told_waiting {
             self.told_waiting = true;
+            if reason == crate::router::NEVER_CHEF {
+                self.tell(&format!("I cannot answer: {reason}."));
+                return;
+            }
             let when = at.map_or_else(
                 || "as soon as an agent has quota again".to_owned(),
                 |t| {
@@ -587,6 +650,52 @@ impl Actor {
     }
 
     /// Remembers that the user spoke in `conversation`.
+    /// The newest user message names the conversation Chef handles now; a session
+    /// working in another folder gives way to one in its project (D-089).
+    fn follow(&mut self, said: &[crate::chat::Said]) {
+        if let Some(m) = said.last() {
+            self.act_in(Acting {
+                conversation: m.conversation,
+                folder: m.folder.clone().into(),
+                permissions: m.choices.permissions,
+            });
+        }
+        if self.session_dir != self.project()
+            && let Some(old) = self.session.take()
+        {
+            // Chef keeps no work in its session; a failed close leaves nothing behind.
+            drop(tokio::spawn(async move {
+                let _closed = old.close().await;
+            }));
+        }
+    }
+
+    /// The conversations this turn's session has not seen yet, to brief it on where
+    /// they left off (D-089); a `fresh` session has seen none and works in the project.
+    fn brief(&mut self, said: &[crate::chat::Said], fresh: bool) -> Vec<i64> {
+        if fresh {
+            self.session_dir = self.project();
+            self.briefed.clear();
+        }
+        let acting = self.acting.as_ref().map(|a| a.conversation);
+        said.iter()
+            .map(|m| m.conversation)
+            .chain(acting)
+            .filter(|c| self.briefed.insert(*c))
+            .collect()
+    }
+
+    /// Chef handles `acting` now: its tools act in that project (D-089).
+    pub(super) fn act_in(&mut self, acting: Acting) {
+        self.kitchen.heard(acting.clone());
+        self.acting = Some(acting);
+    }
+
+    /// The folder Chef's session works in: the project of the conversation it handles.
+    fn project(&self) -> Option<std::path::PathBuf> {
+        self.acting.as_ref().map(|a| a.folder.clone())
+    }
+
     pub(super) fn heard_in(&mut self, conversation: i64) {
         self.talked.retain(|c| *c != conversation);
         self.talked.push(conversation);
@@ -661,7 +770,8 @@ impl Actor {
 
     /// The future that opens a session for `agent`.
     pub(super) fn opener(&self, agent: Agent) -> Result<(Agent, Opening), String> {
-        let spec = self.kitchen.spec(&agent)?;
+        let dir = self.acting.as_ref().map(|a| a.folder.as_path());
+        let spec = self.kitchen.spec(&agent, dir)?;
         let runtime = self
             .runtimes
             .get(&agent.runtime)
@@ -681,6 +791,19 @@ impl Actor {
         }
     }
 
+    /// Chef wrote how `tasks` ended but said it to nobody: the user hears it from its
+    /// note (D-108).
+    fn tell_outcome(&self, tasks: Vec<openchef_core::TaskId>, note: &str) {
+        let said = self.acted.keys().any(|k| k.starts_with("say "));
+        if said || note.is_empty() {
+            return;
+        }
+        let text: String = note.chars().take(hands::MAX_SAY).collect();
+        if let Some(task) = tasks.into_iter().next_back() {
+            self.kitchen.announce_task(task, self.talked.clone(), text);
+        }
+    }
+
     pub(super) fn finished(&mut self, done: Done) {
         self.busy = false;
         // A session that answered can take requests; one that failed opening cannot.
@@ -688,8 +811,10 @@ impl Actor {
         self.session = done.session;
         self.status.turns += 1;
         let delivered = std::mem::take(&mut self.in_flight);
+        let telling = std::mem::take(&mut self.telling);
         match done.note {
             Ok(note) => {
+                self.tell_outcome(telling, &note);
                 self.status.note = Some(note);
                 self.wait_until = None;
                 self.told_waiting = false;
@@ -706,6 +831,7 @@ impl Actor {
                 // Older first, then what arrived meanwhile: Chef may answer twice
                 // rather than never.
                 self.said.splice(0..0, delivered);
+                self.untold.splice(0..0, telling);
             }
         }
         if let Some(s) = done.summary {
@@ -806,10 +932,12 @@ pub(super) async fn ask(
 /// The prefix of Chef's own tools as agents' CLIs name them.
 pub(super) const CHEF_TOOLS: &str = "mcp__openchef__";
 
-/// Chef's CLI asks before each tool: Chef's own tools run (the daemon checks each
-/// call); nothing else does — Chef works from digests, not the file system.
+/// The test kitchens' approver: Chef's own tools run, nothing else does. The daemon's
+/// Chef uses [`super::ChefTools`] (D-089).
+#[cfg(test)]
 pub(super) struct NoTools;
 
+#[cfg(test)]
 impl openchef_runtime::Approver for NoTools {
     fn approve(
         &self,

@@ -194,7 +194,7 @@ fn right_column_console() {
 fn quota_popup_only_when_asked() {
     let mut app = column_app(&["running"]);
     assert!(app.popup.is_none(), "the periodic refresh opens no box");
-    app.quota_popup = true;
+    typed_quota(&mut app);
     app.update(Msg::Quota(Box::new(quota())));
     assert!(app.popup.is_some() && !app.quota_popup);
 }
@@ -307,4 +307,41 @@ fn a_window_is_labelled_by_its_length() {
     assert!(lines[0].starts_with(" chatgpt mo █"), "{lines:?}");
     assert!(lines[1].starts_with("         1d █"), "{lines:?}");
     assert!(lines[2].starts_with("         od █"), "{lines:?}");
+}
+
+/// #503: a step held off because its pools are full waits for a session, not for quota:
+/// no countdown to a reset that does not exist.
+#[test]
+fn a_wait_for_a_free_session_is_not_a_quota_wait() {
+    let mut w = wire("bbbbbbbbb2", "run", "waiting_quota");
+    w["resumeAt"] = json!("2026-11-30T12:00:30Z");
+    w["reason"] = json!(
+        "no eligible agent: pinned agent \"haiku\" cannot take the step now (haiku: claude is full (2/2 sessions))"
+    );
+    let t: TaskWire = serde_json::from_value(w).unwrap();
+    let now = Some(datetime!(2026-11-30 12:00 UTC));
+    let text = |t: &TaskWire| {
+        openchef_tui::side::task_lines(t, None, now)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<String>()
+    };
+    assert_eq!(text(&t), "   ⏸ waiting for a free session");
+
+    let mut quota = t.clone();
+    quota.reason = Some("no eligible agent: claude is out of quota".to_owned());
+    quota.resume_at = Some("2026-11-30T13:12:00Z".to_owned());
+    assert_eq!(
+        text(&quota),
+        "   ⏸ quota · 1h12m",
+        "a real quota wait keeps its countdown"
+    );
+}
+
+/// `/quota`, typed and entered.
+fn typed_quota(app: &mut App) {
+    for c in "/quota".chars() {
+        app.update(Msg::Key(crossterm::event::KeyCode::Char(c).into()));
+    }
+    app.update(Msg::Key(crossterm::event::KeyCode::Enter.into()));
 }

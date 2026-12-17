@@ -76,14 +76,30 @@ string_enum! {
     }
 }
 
+impl Approval {
+    /// What the request is on, for people: its task, or `chat <id>` for Chef's own
+    /// request (D-089).
+    #[must_use]
+    pub fn on(&self) -> String {
+        match (&self.task_id, self.conversation) {
+            (Some(t), _) => t.to_string(),
+            (None, Some(c)) => format!("chat {c}"),
+            (None, None) => "-".to_owned(),
+        }
+    }
+}
+
 /// One queued permission request or question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     /// Store id, typed by users (`openchef approve 12`).
     pub id: i64,
-    /// The task that asked.
-    #[serde(rename = "task")]
-    pub task_id: TaskId,
+    /// The task that asked; `None` for Chef's own request (D-089).
+    #[serde(rename = "task", default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<TaskId>,
+    /// The conversation Chef's own request belongs to (D-089); `None` for a task's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<i64>,
     /// The agent that asked.
     pub agent: String,
     /// What is asked.
@@ -132,6 +148,28 @@ pub struct Approval {
         skip_serializing_if = "Option::is_none"
     )]
     pub held_until: Option<OffsetDateTime>,
+    /// Chef's own request (D-089): its conversation as people read it, `name (project)`,
+    /// so the box says where Chef is working. Known to the running daemon only, never
+    /// stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// What runs for a task's request, `runtime · model`, from the agent's latest
+    /// attempt on the task: a task may run another model than the agent's own (D-097,
+    /// #528). Read with the request, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
+    /// What the agent says the command is for (the `description` Claude Code gives with
+    /// it): its word, not a fact. Read from the recorded request, never stored apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+}
+
+impl Approval {
+    /// Who asked, as people read it: what runs (`claude · haiku`), else the agent.
+    #[must_use]
+    pub fn who(&self) -> &str {
+        self.runs.as_deref().unwrap_or(&self.agent)
+    }
 }
 
 /// How a pending request is settled.

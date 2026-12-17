@@ -41,6 +41,41 @@ impl Line {
         self.recall = None;
     }
 
+    /// The text in rows at most `width` columns wide, and the cursor's row and column. A
+    /// full row breaks after its last space, or inside a word as wide as the row; no
+    /// character is dropped, so the cursor is always on its own character; a line break
+    /// is its row's last character.
+    #[must_use]
+    pub fn rows(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+        let columns = |s: &str| ratatui::text::Span::raw(s).width();
+        // The last column stays free for the cursor; a wide character needs two.
+        let room = width.max(3) - 1;
+        let mut rows = vec![String::new()];
+        for c in self.text.chars() {
+            let Some(row) = rows.last_mut() else { break };
+            row.push(c);
+            if c == '\n' {
+                rows.push(String::new());
+            } else if columns(row) > room {
+                let last = row.len() - c.len_utf8();
+                let cut = row[..last].rfind(' ').map_or(last, |at| at + 1);
+                let rest = row.split_off(cut);
+                rows.push(rest);
+            }
+        }
+        let mut left = self.cursor;
+        let end = rows.len() - 1;
+        for (i, row) in rows.iter().enumerate() {
+            let chars = row.chars().count();
+            if left < chars || i == end {
+                let before: String = row.chars().take(left).collect();
+                return (rows.clone(), (i, columns(&before)));
+            }
+            left -= chars;
+        }
+        (rows, (0, 0))
+    }
+
     fn byte(&self, chars: usize) -> usize {
         self.text
             .char_indices()
@@ -159,6 +194,8 @@ pub enum Command {
     Layout(openchef_config::Layout),
     /// `/side`: shows or hides the right column, as `ctrl+b` does.
     Side,
+    /// `/view`: the running agents' live board.
+    View,
     /// `/events`: notable events of every task, as `ctrl+e` does.
     Events,
     /// `/debate`: the opened task's debate or its events, as `ctrl+o` does.
@@ -195,6 +232,9 @@ pub enum Command {
     Chef,
 }
 
+/// How `/council <topic>` reaches Chef (D-101); Chef's role names it.
+pub const COUNCIL: &str = "Council this: ";
+
 /// Every slash command with its argument and what it does, for `/help` and completion.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/new", "", "a new conversation with Chef"),
@@ -205,6 +245,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "pin an agent for new tasks, or route again",
     ),
     ("/mode", "isolated|team", "workspace mode of new pipelines"),
+    (
+        "/council",
+        "<what to plan>",
+        "every CLI plans it, they rank the plans, Chef picks",
+    ),
     (
         "/importance",
         "low|normal|high|critical",
@@ -221,6 +266,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "grid|tabs|list",
         "how the running agents are arranged",
     ),
+    ("/view", "", "what each agent does right now, live (↓)"),
     ("/side", "", "show or hide the right column (ctrl+b)"),
     ("/events", "", "notable events of every task (ctrl+e)"),
     (
@@ -234,7 +280,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "/quick",
         "",
-        "away, sandbox, agent, permissions, mode, importance, profile (ctrl+s)",
+        "away, sandbox, Chef, agent, permissions, mode, importance, profile (ctrl+s)",
     ),
     (
         "/away",
@@ -306,6 +352,10 @@ pub fn parse(line: &str) -> Result<Command, String> {
     let (name, arg) = rest
         .split_once(char::is_whitespace)
         .map_or((rest, ""), |(n, a)| (n, a.trim()));
+    // No command has a `/` in its name: `/Users/me/shop` is a path for Chef (#461).
+    if name.contains('/') {
+        return Ok(Command::Say(line.to_owned()));
+    }
     let need = |what: &str| -> Result<(), String> {
         if arg.is_empty() {
             Err(format!("/{name} needs {what}"))
@@ -317,6 +367,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "agent" => need("an agent name or auto")
             .map(|()| Command::Agent((arg != "auto").then(|| arg.to_owned()))),
         "mode" => one_of(arg, &MODES, "/mode").map(Command::Mode),
+        // D-101: a message Chef reads as a request for a council.
+        "council" => need("what to plan").map(|()| Command::Say(format!("{COUNCIL}{arg}"))),
         "importance" => one_of(arg, &IMPORTANCE, "/importance").map(Command::Importance),
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
@@ -343,6 +395,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         },
         "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),
+        "view" => Ok(Command::View),
         "events" => Ok(Command::Events),
         "debate" => Ok(Command::Debate),
         "approvals" => Ok(Command::Approvals),
@@ -386,6 +439,31 @@ mod tests {
         assert_eq!(l.text(), "çb");
         l.step(10);
         assert_eq!(l.cursor(), 2);
+    }
+
+    /// Nothing typed is dropped, and the cursor stays on its character: at the end, at a
+    /// break, and after characters two columns wide.
+    #[test]
+    fn rows_keep_every_character_and_the_cursor() {
+        let mut l = Line::default();
+        l.set("add a dark mode");
+        let (rows, at) = l.rows(8);
+        assert_eq!(rows, ["add a ", "dark ", "mode"]);
+        assert_eq!(at, (2, 4));
+        l.edge(false);
+        assert_eq!(l.rows(8).1, (0, 0));
+        l.step(6);
+        assert_eq!(l.rows(8).1, (1, 0), "the first of the second row");
+        l.set("日本語日本語");
+        let (rows, at) = l.rows(7);
+        assert_eq!((rows.concat(), at), (l.text().to_owned(), (1, 6)));
+        l.set("ab\n\nc");
+        assert_eq!(l.rows(8).0, ["ab\n", "\n", "c"]);
+        l.step(-1);
+        assert_eq!(l.rows(8).1, (2, 0));
+        l.step(-2);
+        assert_eq!(l.rows(8).1, (0, 2), "before the break");
+        assert_eq!(Line::default().rows(0), (vec![String::new()], (0, 0)));
     }
 
     /// #206: a paste goes in as one piece at the cursor, counted in characters.
@@ -433,6 +511,11 @@ mod tests {
         );
         assert_eq!(parse("/mode team"), Ok(Command::Mode("team".into())));
         assert_eq!(
+            parse("/council add sign-in"),
+            Ok(Command::Say("Council this: add sign-in".into()))
+        );
+        assert!(parse("/council").is_err());
+        assert_eq!(
             parse("/permissions acceptEdits"),
             Ok(Command::Permissions("acceptEdits".into()))
         );
@@ -442,6 +525,11 @@ mod tests {
             "D-080: no /run"
         );
         assert!(parse("/nope").unwrap_err().contains("/help"));
+        // #461: a path is a message to Chef, not an unknown command.
+        assert_eq!(
+            parse("/Users/me/shop is the project"),
+            Ok(Command::Say("/Users/me/shop is the project".into()))
+        );
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert_eq!(parse("/report"), Ok(Command::Report));
         let names: Vec<&str> = completions("/m").iter().map(|c| c.0).collect();

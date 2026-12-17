@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use openchef_core::{Approval, ApprovalStatus};
+use openchef_core::{Approval, ApprovalStatus, TaskId};
 use time::OffsetDateTime;
 
 /// A request answered within this time (a watching TUI, `--yes`) is not worth a line.
@@ -20,6 +20,17 @@ struct Waiting {
     since: Instant,
     told: bool,
     reminded: bool,
+}
+
+/// Chef's line about a waiting request, and whose it is: it goes to the request's own
+/// conversation, not to every recent one (#465).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Due {
+    /// The task that asks, if a worker asks.
+    pub task: Option<TaskId>,
+    /// The conversation of Chef's own request.
+    pub conversation: Option<i64>,
+    pub line: String,
 }
 
 /// The user's open requests, as Chef has heard of them.
@@ -46,7 +57,7 @@ impl UserWaits {
     }
 
     /// Chef's lines due now, oldest request first. Expired requests are dropped.
-    pub(super) fn due(&mut self, now: Instant, wall: OffsetDateTime) -> Vec<String> {
+    pub(super) fn due(&mut self, now: Instant, wall: OffsetDateTime) -> Vec<Due> {
         self.0.retain(|_, w| w.approval.expires_at > wall);
         let mut lines = Vec::new();
         for w in self.0.values_mut() {
@@ -55,21 +66,28 @@ impl UserWaits {
                 "request {} ({}, task {}): {}",
                 a.id,
                 a.kind,
-                a.task_id,
+                a.on(),
                 // The box shows all of it; the line only names it (live test 2026-12-08).
                 super::view::short(&a.summary, 60)
             );
-            if !w.told && now.duration_since(w.since) >= TELL_AFTER {
+            let line = if !w.told && now.duration_since(w.since) >= TELL_AFTER {
                 w.told = true;
-                lines.push(format!("{} waits for your answer on {what}", a.agent));
+                format!("{} waits for your answer on {what}", a.who())
             } else if w.told && !w.reminded && a.expires_at - wall <= REMIND_BEFORE {
                 w.reminded = true;
                 let minutes = (a.expires_at - wall).whole_minutes().max(1);
-                lines.push(format!(
+                format!(
                     "Reminder: {} still waits; {what} expires in about {minutes} min",
-                    a.agent
-                ));
-            }
+                    a.who()
+                )
+            } else {
+                continue;
+            };
+            lines.push(Due {
+                task: a.task_id.clone(),
+                conversation: a.conversation,
+                line,
+            });
         }
         lines
     }
@@ -84,7 +102,8 @@ mod tests {
     fn approval(id: i64, chef: bool, expires_in: time::Duration, wall: OffsetDateTime) -> Approval {
         Approval {
             id,
-            task_id: TaskId::generate().unwrap_or_else(|e| panic!("{e}")),
+            task_id: Some(TaskId::generate().unwrap_or_else(|e| panic!("{e}"))),
+            conversation: None,
             agent: "gpt".into(),
             kind: ApprovalKind::Command,
             status: ApprovalStatus::Pending,
@@ -96,6 +115,9 @@ mod tests {
             chef,
             resumed: false,
             held_until: None,
+            about: None,
+            runs: None,
+            purpose: None,
             created_at: wall,
             expires_at: wall + expires_in,
             decided_at: None,
@@ -114,28 +136,27 @@ mod tests {
         );
         let told = w.due(t0 + TELL_AFTER, wall);
         assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].task.is_some() && told[0].conversation.is_none());
         assert!(
-            told[0].starts_with("gpt waits for your answer on request 7"),
+            told[0]
+                .line
+                .starts_with("gpt waits for your answer on request 7"),
             "{told:?}"
         );
-        assert_eq!(
-            w.due(t0 + TELL_AFTER * 2, wall),
-            Vec::<String>::new(),
-            "once"
-        );
+        assert_eq!(w.due(t0 + TELL_AFTER * 2, wall), Vec::<Due>::new(), "once");
         let late = wall + time::Duration::minutes(9);
         let reminded = w.due(t0 + TELL_AFTER * 3, late);
         assert!(
-            reminded.len() == 1 && reminded[0].starts_with("Reminder: gpt still waits"),
+            reminded.len() == 1 && reminded[0].line.starts_with("Reminder: gpt still waits"),
             "{reminded:?}"
         );
         assert_eq!(
             w.due(t0 + TELL_AFTER * 4, late),
-            Vec::<String>::new(),
+            Vec::<Due>::new(),
             "reminded once"
         );
         let gone = wall + time::Duration::minutes(11);
-        assert_eq!(w.due(t0 + TELL_AFTER * 5, gone), Vec::<String>::new());
+        assert_eq!(w.due(t0 + TELL_AFTER * 5, gone), Vec::<Due>::new());
         assert!(w.0.is_empty(), "an expired request is forgotten");
     }
 
@@ -150,6 +171,6 @@ mod tests {
         let mut settled = approval(3, false, time::Duration::minutes(10), wall);
         settled.status = ApprovalStatus::Allowed;
         w.requested(&settled, t0);
-        assert_eq!(w.due(t0 + TELL_AFTER, wall), Vec::<String>::new());
+        assert_eq!(w.due(t0 + TELL_AFTER, wall), Vec::<Due>::new());
     }
 }

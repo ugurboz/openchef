@@ -7,6 +7,9 @@ use openchef_api::QuotaResult;
 use crate::app::{App, Cmd, Focus, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
 
+/// The title of `/quota`'s box: a fresh reading replaces only that box.
+pub(crate) const QUOTA: &str = "quota";
+
 impl App {
     #[allow(
         clippy::wildcard_enum_match_arm,
@@ -18,6 +21,13 @@ impl App {
         match k.code {
             KeyCode::Esc if !menu.is_empty() => self.completion_hidden = true,
             KeyCode::Esc => self.zoom = false,
+            // Terminals that tell them apart: a new line, as in Claude Code.
+            KeyCode::Enter
+                if k.modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                self.edited_with(|l| l.insert('\n'));
+            }
             KeyCode::Enter if !menu.is_empty() => {
                 let (name, arg, _) = *menu[self.completion.min(menu.len() - 1)];
                 // An optional argument (`[…]`) runs the bare command, as a
@@ -51,26 +61,32 @@ impl App {
             KeyCode::Right => self.input.step(1),
             KeyCode::Home => self.input.edge(false),
             KeyCode::End => self.input.edge(true),
+            KeyCode::PageUp => self.scroll_chat(true),
+            KeyCode::PageDown => self.scroll_chat(false),
             KeyCode::Up => self.input.recall(true),
+            // The status line's button (`↓ view`).
+            KeyCode::Down if self.input.text().is_empty() && !self.agents().is_empty() => {
+                self.open_view();
+            }
             KeyCode::Down => self.input.recall(false),
             _ => {}
         }
         Vec::new()
     }
 
-    /// A paste (R6.6): one line, into a question's answer box when one is open,
-    /// otherwise into the input. It never submits and never picks a choice.
+    /// A paste (R6.6): one line into a question's answer box when one is open, otherwise
+    /// into the input with its line breaks. It never submits and never picks a choice.
     pub(crate) fn paste(&mut self, text: &str) -> Vec<Cmd> {
-        let line = crate::keys::one_line(text);
-        if line.is_empty() || self.popup.is_some() {
+        let text = crate::keys::lines(text);
+        if text.is_empty() || self.popup.is_some() {
             return Vec::new();
         }
         if self.modal.is_some() {
-            self.paste_answer(&line);
+            self.paste_answer(&crate::keys::one_line(&text));
             return Vec::new();
         }
         self.focus = Focus::Input;
-        self.edited_with(|l| l.insert_str(&line));
+        self.edited_with(|l| l.insert_str(&text));
         Vec::new()
     }
 
@@ -120,9 +136,15 @@ impl App {
         cmds
     }
 
-    /// The opened task, or a notice that one is needed.
+    /// The opened task, or the chosen agent's while the agents are in view; a notice
+    /// when there is neither.
     fn target(&mut self, verb: &str) -> Option<String> {
-        let id = self.opened.as_ref().map(|o| o.id.clone());
+        let chosen = || {
+            let agents = self.agents();
+            let a = agents.get(self.cell_index(agents.len()))?;
+            self.board.then(|| a.task.task.id.clone())
+        };
+        let id = self.opened.as_ref().map(|o| o.id.clone()).or_else(chosen);
         if id.is_none() {
             self.notice = Some(format!("open a task to {verb} it"));
         }
@@ -130,77 +152,14 @@ impl App {
     }
 
     fn command(&mut self, c: Command) -> Vec<Cmd> {
-        // A new conversation belongs to a folder: the one the request names, if any.
-        let finds = if let Command::Say(text) = &c
-            && self.chat.id.is_none()
-        {
-            Some(text)
-        } else {
-            None
-        };
-        if let Some(text) = finds {
-            let text = text.clone();
-            return vec![Cmd::FindProject {
-                request: c,
-                text,
-                cwd: self.cwd.clone(),
-            }];
-        }
+        // Every message goes to Chef at once; Chef moves to the project it names
+        // (D-089).
         self.start(c)
-    }
-
-    /// The daemon's answer to [`Cmd::FindProject`]: offer the projects the request
-    /// named, or run it where the TUI is (D-053).
-    pub(crate) fn projects_found(&mut self, request: Command, dirs: Vec<String>) -> Vec<Cmd> {
-        if dirs.is_empty() {
-            return self.start(request);
-        }
-        self.offer = Some(crate::app::Offer {
-            dirs,
-            at: 0,
-            request,
-        });
-        Vec::new()
-    }
-
-    /// `enter` runs the offered request in the folder it named, `tab` shows the next
-    /// project it may mean, `esc` runs it here; other keys leave the question open
-    /// (D-049, D-053).
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "crossterm's KeyCode: only enter and esc answer"
-    )]
-    pub(crate) fn offer_key(&mut self, k: KeyCode) -> Vec<Cmd> {
-        let Some(offer) = self.offer.take() else {
-            return Vec::new();
-        };
-        match k {
-            KeyCode::Enter => {
-                let mut cmds = offer
-                    .dirs
-                    .get(offer.at)
-                    .map_or_else(Vec::new, |dir| self.move_to(std::path::Path::new(dir)));
-                cmds.extend(self.start(offer.request));
-                cmds
-            }
-            KeyCode::Tab => {
-                self.offer = Some(crate::app::Offer {
-                    at: (offer.at + 1) % offer.dirs.len().max(1),
-                    ..offer
-                });
-                Vec::new()
-            }
-            KeyCode::Esc => self.start(offer.request),
-            _ => {
-                self.offer = Some(offer);
-                Vec::new()
-            }
-        }
     }
 
     /// New tasks run in `dir` from now on; its kind follows from the session, which
     /// runs git off the input loop (#105).
-    fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
+    pub(crate) fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
         self.cwd_kind = None;
         self.cwd = dir.to_string_lossy().into_owned();
         self.notice = Some(format!("new tasks run in {}", self.cwd));
@@ -248,6 +207,15 @@ impl App {
                 self.options.permissions = Some(p);
             }
             Command::Quota => {
+                // The last reading shows at once; a fresh one replaces it when it comes.
+                self.popup = Some(self.quota.as_ref().map_or_else(
+                    || Popup {
+                        title: QUOTA.to_owned(),
+                        lines: vec!["reading…".to_owned()],
+                        scroll: 0,
+                    },
+                    |q| quota_popup(q, self.now, self.local_offset),
+                ));
                 self.quota_popup = true;
                 return vec![Cmd::Quota];
             }
@@ -262,8 +230,9 @@ impl App {
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
             }
             Command::Side => self.side = !self.side,
+            Command::View => self.open_view(),
             Command::Events => self.show_happenings(),
-            Command::Debate => self.toggle_debate(),
+            Command::Debate => return self.toggle_debate(),
             Command::Approvals => self.open_approvals(),
             Command::Plan => return self.open_plan(),
             Command::Help => self.popup = Some(help_popup()),
@@ -271,7 +240,7 @@ impl App {
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
             Command::Merge => return self.target("merge").map(Cmd::Merge).into_iter().collect(),
             Command::Report => return self.toggle_report(),
-            Command::Decisions => self.toggle_decisions(),
+            Command::Decisions => return self.toggle_decisions(),
             Command::Quit => self.quit = true,
         }
         Vec::new()
@@ -315,8 +284,10 @@ fn help_popup() -> Popup {
     }
     lines.extend([
         String::new(),
-        "Keys: ↑↓ history · / commands · tab agents and tasks · esc back".to_owned(),
+        "Keys: ↑↓ history · pgup pgdn scroll · / commands · tab agents and tasks · esc back"
+            .to_owned(),
         "      shift+tab /permissions · ctrl+t /mode · ctrl+l /layout · ctrl+b /side".to_owned(),
+        "      alt+enter new line in the message".to_owned(),
         "      ctrl+s /quick · ctrl+o /debate · ctrl+e /events · ctrl+c twice /quit".to_owned(),
         "A terminal may keep a ctrl key (VS Code: terminal.integrated".to_owned(),
         ".sendKeybindingsToShell); its command always works.".to_owned(),
@@ -328,19 +299,24 @@ fn help_popup() -> Popup {
     }
 }
 
-/// `/quota` as lines: each pool's health and, when exhausted, its reset.
 /// Chef's state, agent, last note and what triggered it (D-046).
 pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     let agent = match (&c.agent, &c.model, &c.effort) {
         (Some(a), Some(m), Some(e)) => format!("{a} ({m}, {e})"),
         (Some(a), _, _) => a.clone(),
-        (None, _, _) => "none yet".to_owned(),
+        (None, _, _) => "none yet: it starts with your first message".to_owned(),
     };
     let mut lines = vec![
         format!("state     {}", c.state),
         format!("agent     {agent}"),
-        format!("turns     {} ({} rotations)", c.turns, c.rotations),
+        format!("turns     {}", c.turns),
     ];
+    if c.rotations > 0 {
+        lines.push(format!(
+            "sessions  {} replaced: their context was full",
+            c.rotations
+        ));
+    }
     if let Some(note) = &c.note {
         lines.push(String::new());
         lines.extend(note.lines().map(str::to_owned));
@@ -357,21 +333,42 @@ pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     }
 }
 
-pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
-    let mut lines: Vec<String> = q
-        .pools
-        .iter()
-        .map(|p| {
-            let reset = p
-                .reset_at
-                .and_then(|t| {
-                    t.format(&time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .map_or_else(String::new, |t| format!("  resets {t}"));
-            format!("{:<20} {}{reset}", p.state.pool, p.health)
-        })
-        .collect();
+/// `/quota` as lines: each pool's health, then every window's use and its reset, on the
+/// user's clock.
+pub(crate) fn quota_popup(
+    q: &QuotaResult,
+    now: Option<time::OffsetDateTime>,
+    offset: time::UtcOffset,
+) -> Popup {
+    let mut lines = Vec::new();
+    for p in &q.pools {
+        lines.push(format!("{:<12} {}", p.state.pool, p.health));
+        for w in &p.state.windows {
+            let reset = w.resets_at.map_or_else(String::new, |at| {
+                let clock = at
+                    .to_offset(offset)
+                    .format(time::macros::format_description!(
+                        "[month]-[day] [hour]:[minute]"
+                    ))
+                    .unwrap_or_default();
+                format!(
+                    "  resets in {} ({clock})",
+                    crate::side::countdown(now, Some(at))
+                )
+            });
+            lines.push(format!(
+                "  {:<10} {:>3.0}% used{reset}",
+                w.name.replace('_', " "),
+                w.utilization * 100.0
+            ));
+        }
+        if p.state.windows.is_empty() {
+            lines.push(p.reset_at.map_or_else(
+                || "  no data yet: it comes with the first session".to_owned(),
+                |at| format!("  resets in {}", crate::side::countdown(now, Some(at))),
+            ));
+        }
+    }
     if lines.is_empty() {
         lines.push(if q.probes.is_empty() {
             "no pools observed yet".into()
@@ -380,7 +377,7 @@ pub(crate) fn quota_popup(q: &QuotaResult) -> Popup {
         });
     }
     Popup {
-        title: "quota".into(),
+        title: QUOTA.to_owned(),
         lines,
         scroll: 0,
     }

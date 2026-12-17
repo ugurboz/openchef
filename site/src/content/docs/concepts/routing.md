@@ -7,7 +7,7 @@ description: How OpenChef chooses which agent does a step, and what happens when
 
 | Term | Meaning |
 |---|---|
-| **Provider** | A CLI family: `anthropic` (Claude Code), `openai` (Codex), `google` (Antigravity). |
+| **Provider** | A CLI family: `anthropic` (Claude Code), `openai` (Codex), `google` (Antigravity), `opencode`, `cursor`, or `acp` for the other agents. |
 | **Pool** | One quota bucket you own, such as a Claude Max or ChatGPT Plus subscription. Quota is tracked per pool. |
 | **Agent** | A named runtime, model and pool, such as `opus = claude / opus / claude`. Several agents can share a pool. |
 | **Task** | One request you give Chef: a single step, or a plan of steps. |

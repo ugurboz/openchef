@@ -22,8 +22,8 @@ One table per subscription or API account:
 
 ```toml
 [pools.claude]
-provider = "anthropic"        # anthropic | openai | google
-billing = "subscription"      # subscription | api
+provider = "anthropic"        # anthropic | openai | google | opencode | cursor | acp
+billing = "subscription"      # subscription | free | api
 plan_tier = "max"             # recorded by init; drives the automatic effort start
 max_concurrent = 2            # agents running on this pool at once
 effort_profile = "auto"       # auto | minimal | economy | balanced | quality
@@ -36,6 +36,10 @@ daily_budget_usd = 5.0
 monthly_budget_usd = 50.0
 ```
 
+An API pool needs a daily or a monthly budget. It is a fallback: a step goes to it only when
+no subscription or free pool can take the step, and while you are away only with
+`use_while_away = true`.
+
 Subscription sessions get `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY`
 removed from their environment, so a subscription run can never bill an API account by
 accident.
@@ -44,7 +48,7 @@ accident.
 
 ```toml
 [agents.opus]
-runtime = "claude"     # claude | codex | agy
+runtime = "claude"     # claude | codex | agy | opencode | cursor | acp
 model = "opus"         # optional: the CLI's default model when omitted
 pool = "claude"
 tier = "frontier"      # frontier | standard | fast

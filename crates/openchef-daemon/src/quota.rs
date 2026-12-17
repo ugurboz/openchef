@@ -33,7 +33,7 @@ pub const DEFAULT_PROBE_INTERVAL: Duration = Duration::from_mins(5);
 /// How much history a restarted daemon replays: a weekly window.
 const HISTORY: Duration = Duration::from_hours(8 * 24);
 /// How many step costs per pool estimates look at.
-const COST_HISTORY: usize = 20;
+pub(crate) const COST_HISTORY: usize = 20;
 /// Commands waiting for the monitor.
 const COMMAND_BUFFER: usize = 1024;
 /// Records waiting to be stored.
@@ -880,7 +880,8 @@ pub fn probes_for(cfg: &openchef_config::Config, home: &std::path::Path) -> Vec<
                 name.clone(),
                 Box::new(openchef_quota::codex_credentials(home, env)),
             ),
-            Provider::Google => continue, // no usage endpoint known (§10.1)
+            // no usage endpoint known (§10.1)
+            Provider::Google | Provider::OpenCode | Provider::Cursor | Provider::Acp => continue,
         };
         match probe {
             Ok(p) => out.push(p),
@@ -1432,6 +1433,7 @@ mod tests {
             api_key_env: None,
             daily_budget_usd: Some(5.0),
             monthly_budget_usd: None,
+            use_while_away: false,
         };
         let mut cfg = Config {
             pools: BTreeMap::from([
@@ -1459,6 +1461,7 @@ mod tests {
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
+            retention: openchef_config::Retention::default(),
         };
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let names = |cfg: &Config| -> Vec<(String, String)> {

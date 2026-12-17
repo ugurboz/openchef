@@ -10,6 +10,7 @@ use openchef_config::Paths;
 use openchef_core::Task;
 use openchef_gitws::linked_git_dirs;
 use openchef_procs::Confine;
+use openchef_runtime::cursor::is_cursor_cli;
 use openchef_sandbox::{
     AgentCli, Policy, agent_env, agent_state, private_dir, runtime_support, sandbox_env, wrap,
 };
@@ -25,6 +26,8 @@ pub(crate) struct Sandboxes {
     pub(crate) paths: Paths,
     /// OpenChef's own files, never readable inside the sandbox.
     pub(crate) private: Vec<PathBuf>,
+    /// The ACP agents configured (D-095): registry id → the executable it starts.
+    pub(crate) acp: Arc<std::collections::BTreeMap<String, PathBuf>>,
 }
 
 /// A policy with the environment variables it needs.
@@ -33,13 +36,29 @@ pub(crate) struct Confinement {
     pub(crate) env: Vec<(String, String)>,
 }
 
+/// The command of the `cursor` runtime: Grok Build or Cursor CLI.
+pub(crate) const CURSOR: &str = openchef_config::Runtime::Cursor.binary();
+
 /// The agent CLI a runtime name stands for.
 fn cli(runtime: &str) -> Option<AgentCli> {
     match runtime {
         "claude" => Some(AgentCli::Claude),
         "codex" => Some(AgentCli::Codex),
         "agy" => Some(AgentCli::Agy),
+        "opencode" => Some(AgentCli::OpenCode),
+        "cursor" => Some(AgentCli::Cursor),
         _ => None,
+    }
+}
+
+/// Whether `runtime`'s sessions run in OpenChef's sandbox whatever the task's backend:
+/// a CLI with no sandbox of its own (OpenCode, D-090) or whose own one is off (Cursor,
+/// D-091).
+pub(crate) fn always_confined(runtime: &str) -> bool {
+    match cli(runtime) {
+        // An ACP agent of the registry (`None`, D-095): its own sandbox is unknown.
+        Some(AgentCli::OpenCode | AgentCli::Cursor | AgentCli::CursorDated) | None => true,
+        Some(AgentCli::Claude | AgentCli::Codex | AgentCli::Agy) => false,
     }
 }
 
@@ -122,19 +141,85 @@ impl Sandboxes {
     /// that state. A CLI that cannot run confined on this OS (agy on Windows) is refused.
     pub(crate) fn session(&self, t: &Task, runtime: &str) -> Result<Confinement, String> {
         let (mut policy, env) = self.base(t)?;
+        if let Some(command) = self.acp.get(runtime) {
+            policy.writable.extend(acp_state(command, &self.home));
+            policy.readable.extend(program_folder(command, &self.home));
+            return self.confinement(&policy, with_env(env, acp_env()));
+        }
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
         };
         runtime_support(cli).map_err(|e| e.to_string())?;
-        let state = agent_state(cli, &self.home, uid_of(&self.home));
-        // The session directories must exist before the session: on Linux the CLI
-        // cannot create them itself inside a state home that holds protected files.
-        for dir in &state.dirs {
-            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        // Looked at for every session, as the runtime does (D-107).
+        if matches!(cli, AgentCli::Cursor) && is_cursor_cli(Path::new(CURSOR)) {
+            return self.cursor_cli(t, policy, env);
         }
+        let state = agent_state(cli, &self.home, uid_of(&self.home));
+        // The CLI cannot create entries itself in a state home that holds protected
+        // files: its session directories and SQLite journals are made first.
+        state.prepare().map_err(|e| e.to_string())?;
         policy.writable.extend(state.writable);
         policy.protected.extend(state.protected);
+        policy.readable.extend(state.readable);
+        policy.readable.extend(self.program_dir(runtime));
         self.confinement(&policy, with_env(env, agent_env(cli, &self.home)))
+    }
+
+    /// The confinement of a Cursor CLI session (D-107). Its settings and sessions are in
+    /// the task's private folder; of the user's it writes only its record of edits.
+    fn cursor_cli(
+        &self,
+        t: &Task,
+        mut policy: Policy,
+        env: Vec<(String, String)>,
+    ) -> Result<Confinement, String> {
+        let own = self.cursor_home(t)?;
+        let env = with_env(env, openchef_runtime::cursor::cli_home_env(&own));
+        let env = with_env(env, acp_env());
+        let state = agent_state(AgentCli::CursorDated, &self.home, uid_of(&self.home));
+        state.prepare().map_err(|e| e.to_string())?;
+        policy.writable.extend(state.writable);
+        policy.readable.extend(state.readable);
+        policy.readable.extend(self.program_dir("cursor"));
+        if cfg!(windows)
+            && let Some(drive) = t.worktree.as_ref().and_then(|w| w.ancestors().last())
+        {
+            // One of the places the CLI protects is `/tmp/node-compile-cache`, which
+            // Windows reads on the current drive: it must resolve `\tmp` if that exists.
+            policy.readable.push(drive.join("tmp/node-compile-cache"));
+        }
+        self.confinement(
+            &policy,
+            with_env(env, agent_env(AgentCli::CursorDated, &self.home)),
+        )
+    }
+
+    /// The folder Cursor CLI keeps `t`'s settings and sessions in. The settings are made
+    /// again for every session: an agent could change there which commands ask.
+    fn cursor_home(&self, t: &Task) -> Result<PathBuf, String> {
+        let tmp = self.paths.home.join("sandbox").join("tmp");
+        let own =
+            private_dir(&tmp.join(t.id.as_str()).join("cursor")).map_err(|e| e.to_string())?;
+        let settings = own.join("cli-config.json");
+        match std::fs::remove_file(&settings) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("remove {}: {e}", settings.display()))
+            }
+            Ok(()) | Err(_) => Ok(own),
+        }
+    }
+
+    /// The folders of the program a session of `runtime` starts, read-only (#488): a CLI
+    /// that runs its own executable again from inside the sandbox (OpenCode 2.x) works
+    /// wherever it is installed. Never the home folder itself; a folder holding
+    /// OpenChef's own files fails the session's grant check (closed).
+    fn program_dir(&self, runtime: &str) -> Vec<PathBuf> {
+        let Ok(runtime) = runtime.parse::<openchef_config::Runtime>() else {
+            return Vec::new();
+        };
+        // The script behind a Node program is the CLI itself (Cursor CLI, D-107).
+        openchef_runtime::resolve_launch(Path::new(runtime.binary()))
+            .map_or_default(|l| program_folder(&l.script.unwrap_or(l.program), &self.home))
     }
 
     /// The confinement of `t`'s verification commands.
@@ -150,6 +235,72 @@ impl Sandboxes {
     }
 }
 
+/// The folders an ACP agent keeps its state in (D-095), writable: those named after its
+/// command that exist (`~/.qwen`, `~/.config/goose`, `~/.local/share/kiro-cli` …). Its
+/// own settings are among them; the sandbox still bounds every file outside them and
+/// the task.
+fn acp_state(command: &Path, home: &Path) -> Vec<PathBuf> {
+    let Some(name) = command.file_stem().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    [
+        home.join(format!(".{name}")),
+        home.join(".config").join(name),
+        home.join(".local").join("share").join(name),
+        home.join(".local").join("state").join(name),
+        home.join(".cache").join(name),
+    ]
+    .into_iter()
+    .filter(|d| d.is_dir())
+    .collect()
+}
+
+/// The variables a confined ACP agent gets. On Windows a daemon started from Git Bash
+/// hands its console's `MSYSTEM` and `TERM` on, and an agent that sees them (Qwen Code)
+/// runs its commands in Git Bash, which cannot start in an `AppContainer` (#539, as
+/// #505). Emptied, the agent uses `ComSpec`. Elsewhere nothing is needed.
+fn acp_env() -> Vec<(String, String)> {
+    if cfg!(windows) {
+        ["MSYSTEM", "TERM"]
+            .map(|k| (k.to_owned(), String::new()))
+            .to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// `program`'s folder, and when `program` is a link, as npm makes on Linux and macOS,
+/// the folder of the file behind it (#541). Never `home` or a folder above it.
+fn program_folder(program: &Path, home: &Path) -> Vec<PathBuf> {
+    let behind = std::fs::read_link(program)
+        .and_then(|_| std::fs::canonicalize(program))
+        .ok();
+    let real_home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    program
+        .parent()
+        .into_iter()
+        .chain(behind.as_deref().and_then(package_folder))
+        .filter(|d| !home.starts_with(d) && !real_home.starts_with(d))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// The npm package `file` belongs to (`node_modules/<name>` or
+/// `node_modules/@<scope>/<name>`), since its script loads the rest of the package; the
+/// file's own folder outside npm.
+fn package_folder(file: &Path) -> Option<&Path> {
+    let is_modules = |d: &Path| d.file_name().is_some_and(|n| n == "node_modules");
+    let is_scope = |d: &Path| {
+        d.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('@'))
+            && d.parent().is_some_and(is_modules)
+    };
+    file.ancestors()
+        .skip(1)
+        .find(|d| d.parent().is_some_and(|p| is_modules(p) || is_scope(p)))
+        .or_else(|| file.parent())
+}
+
 /// `env` with `extra` replacing variables of the same name.
 pub(crate) fn with_env(
     mut env: Vec<(String, String)>,
@@ -158,6 +309,15 @@ pub(crate) fn with_env(
     env.retain(|(k, _)| !extra.iter().any(|(e, _)| e == k));
     env.extend(extra);
     env
+}
+
+/// `sandbox/check` against this machine's OS sandbox.
+pub(crate) fn system_check_methods() -> std::collections::HashMap<String, crate::Method> {
+    check_methods(|| {
+        openchef_sandbox::check()
+            .map(|s| format!("{}: {}", s.mechanism, s.detail))
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// `sandbox/check` (D-067): whether tasks can be sandboxed here, from `check` (the
@@ -197,7 +357,72 @@ pub fn check_methods(
 mod tests {
     use openchef_config::Paths;
 
-    use super::{Sandboxes, with_env};
+    use super::{Sandboxes, acp_state, always_confined, program_folder, with_env};
+
+    /// D-095: an ACP agent may write the folders named after its command that exist,
+    /// and nothing else of the home folder.
+    #[test]
+    fn an_acp_agent_writes_its_own_folders() {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let own = [
+            home.path().join(".qwen"),
+            home.path().join(".config").join("qwen"),
+        ];
+        for d in &own {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+        }
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap_or_else(|e| panic!("{e}"));
+        let got = acp_state(&home.path().join("bin").join("qwen"), home.path());
+        assert_eq!(got, own);
+    }
+
+    /// #488: a session may read its program's folder, never the home folder or `/`.
+    #[test]
+    fn the_programs_folder_is_readable() {
+        let home = std::path::Path::new("/home/u");
+        assert_eq!(
+            program_folder(&home.join("oc251").join("opencode"), home),
+            [home.join("oc251")]
+        );
+        let none: [std::path::PathBuf; 0] = [];
+        assert_eq!(program_folder(&home.join("opencode"), home), none);
+        assert_eq!(
+            program_folder(std::path::Path::new("/opencode"), home),
+            none
+        );
+    }
+
+    /// #541: npm links a command to a script of its package, and the session reads that
+    /// package too; a link to a file in the home folder opens nothing more.
+    #[cfg(unix)]
+    #[test]
+    fn the_package_behind_a_link_is_readable() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = std::fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        let bin = home.join("node/bin");
+        let modules = home.join("node/lib/node_modules");
+        let link = |name: &str, file: &std::path::Path| {
+            for d in [Some(bin.as_path()), file.parent()].into_iter().flatten() {
+                std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+            }
+            std::fs::write(file, "").unwrap_or_else(|e| panic!("{e}"));
+            std::os::unix::fs::symlink(file, bin.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            program_folder(&bin.join(name), &home)
+        };
+        assert_eq!(
+            link("qwen", &modules.join("@qwen-code/qwen-code/cli-entry.js")),
+            [bin.clone(), modules.join("@qwen-code/qwen-code")]
+        );
+        assert_eq!(
+            link("cline", &modules.join("cline/dist/cli.js")),
+            [bin.clone(), modules.join("cline")]
+        );
+        assert_eq!(
+            link("goose", &home.join("goose-1/goose")),
+            [bin.clone(), home.join("goose-1")]
+        );
+        assert_eq!(link("loose", &home.join("loose")), [bin]);
+    }
     use crate::policy::tests::test_task;
 
     /// The git directories come from the task's repository: a worktree whose `.git`
@@ -226,6 +451,7 @@ mod tests {
             home: dir.path().to_path_buf(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
+            acp: std::sync::Arc::default(),
         };
         let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
         t.repo_root = repo.clone();
@@ -257,6 +483,7 @@ mod tests {
             home: dir.path().to_path_buf(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
+            acp: std::sync::Arc::new([("qwen-code".into(), dir.path().join("qwen"))].into()),
         };
         let t = test_task(&ws, openchef_core::PermissionMode::Manual);
         let (policy, env) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
@@ -277,10 +504,48 @@ mod tests {
             cfg!(windows),
             "Codex finds its home through CODEX_HOME on Windows"
         );
+        // #539: Git Bash's variables would make an ACP agent run its commands there.
+        let acp = s.session(&t, "qwen-code").unwrap_or_else(|e| panic!("{e}"));
+        for var in ["MSYSTEM", "TERM"] {
+            assert_eq!(
+                acp.env.contains(&(var.to_owned(), String::new())),
+                cfg!(windows),
+                "{var}"
+            );
+        }
         assert!(s.session(&t, "fake").is_err(), "unknown CLIs fail closed");
+        // D-107: Cursor CLI's settings are the task's own and new for every session; its
+        // sessions stay, so one can be resumed.
+        let own = s.cursor_home(&t).unwrap_or_else(|e| panic!("{e}"));
+        assert!(own.starts_with(&temp), "{}", own.display());
+        for f in ["cli-config.json", "acp-config.json"] {
+            std::fs::write(own.join(f), "{}").unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(s.cursor_home(&t).as_ref(), Ok(&own));
+        assert!(!own.join("cli-config.json").exists() && own.join("acp-config.json").exists());
+        let (policy, env) = s.base(&t).unwrap_or_else(|e| panic!("{e}"));
+        let cursor = s
+            .cursor_cli(&t, policy, env)
+            .unwrap_or_else(|e| panic!("{e}"));
+        for var in ["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"] {
+            let value = own.to_string_lossy().into_owned();
+            assert!(cursor.env.contains(&(var.to_owned(), value)), "{var}");
+        }
         let mut none = t.clone();
         none.worktree = None;
         assert!(s.verify(&none).is_err());
+    }
+
+    /// OpenCode has no sandbox of its own: only its sessions are confined on a host
+    /// task (D-090).
+    #[test]
+    fn opencode_is_always_confined() {
+        assert!(always_confined("opencode"));
+        assert!(always_confined("cursor"));
+        assert!(always_confined("qwen-code"), "an ACP agent (D-095)");
+        for runtime in ["claude", "codex", "agy"] {
+            assert!(!always_confined(runtime), "{runtime}");
+        }
     }
 
     #[test]
@@ -340,6 +605,7 @@ mod tests {
             home: home.clone(),
             paths: paths.clone(),
             private: vec![paths.state.clone()],
+            acp: std::sync::Arc::default(),
         };
         let mut t = test_task(&ws, openchef_core::PermissionMode::Manual);
         t.repo_root = repo.clone();

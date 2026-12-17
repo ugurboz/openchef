@@ -43,6 +43,34 @@ pub struct ChefWire {
     /// chooses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<String>,
+    /// Each runtime Chef may run on, with its pool's quota, so the quick panel can mark
+    /// one that cannot work now (`chef/status` and `chef/set` only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtimes: Vec<ChefRuntimeWire>,
+}
+
+/// A runtime Chef may run on and how much of its pool is left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChefRuntimeWire {
+    /// `claude`, `codex`, `agy`, `opencode`, `cursor`.
+    pub runtime: String,
+    /// The pool it would work on.
+    pub pool: String,
+    /// The pool's health: `green`, `yellow`, `red`, `exhausted` or `unknown`.
+    pub health: String,
+    /// The share of the tightest window used, 0–100; absent while nothing is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<u8>,
+    /// Whether it can be Chef now.
+    pub ready: bool,
+    /// When it can be Chef again, while it cannot and the reset is known.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub back_at: Option<time::OffsetDateTime>,
 }
 
 impl Client {
@@ -119,6 +147,7 @@ impl Client {
 /// Chef's tools (D-046, R7.C2), as MCP specs. Every call names its reason; the daemon
 /// records it with the action.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one list")]
 pub fn chef_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
     let reason = reason();
@@ -148,6 +177,18 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["request", "reason"],
         ),
         tool(
+            "answer",
+            "Answer an agent's question from the digest that is marked yours, for the user: text goes to the agent.",
+            json!({ "request": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
+            &["request", "text", "reason"],
+        ),
+        tool(
+            "hand_over",
+            "Pass an agent's question marked yours on to the user, when only they can choose. First say in their words, without technical terms, what has to be chosen and what you suggest.",
+            json!({ "request": { "type": "integer" }, "reason": reason }),
+            &["request", "reason"],
+        ),
+        tool(
             "message",
             "Stop a running implementer's turn and give it a message; it continues with it.",
             json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
@@ -161,9 +202,15 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "reassign",
-            "As restart, but the next attempt goes to the named agent, or to the router's pick among a runtime's agents; give exactly one of agent or runtime.",
-            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string", "enum": ["claude", "codex", "agy"] }, "reason": reason }),
+            "As restart, but the next attempt goes to the named agent (a silent planner can be moved too), or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
+            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "reason"],
+        ),
+        tool(
+            "retry",
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. At most twice per task.",
+            json!({ "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
+            &["task", "text", "reason"],
         ),
         tool(
             "cancel",
@@ -173,8 +220,8 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "edit_plan",
-            "Replace the plan of a task awaiting approval (JSON plan, same rules as the planner's).",
-            json!({ "task": { "type": "string" }, "plan": { "type": "string" }, "reason": reason }),
+            "Replace the plan of a task awaiting approval (same rules as the planner's). task_status shows the current plan; change what the note asks and keep the rest. verify replaces the task's own final check (\"\" drops it): give it when the note changes how the work is proven.",
+            json!({ "task": { "type": "string" }, "plan": openchef_engine::plan::schema(), "verify": { "type": "string" }, "reason": reason }),
             &["task", "plan", "reason"],
         ),
         tool(
@@ -203,6 +250,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
     ];
     tools.extend(office_tools());
+    tools.extend(project_tools());
     tools
 }
 
@@ -227,6 +275,38 @@ fn reason() -> serde_json::Value {
     serde_json::json!({ "type": "string", "description": "Why, in one sentence; recorded." })
 }
 
+/// The tools for the conversation's project: where it is, its repository, its remote.
+fn project_tools() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let reason = reason();
+    vec![
+        tool(
+            "find_project",
+            "The projects a request names, best first: folders OpenChef worked in and projects under the user's project folders. Any case, Turkish letters and suffixes (openchef'e, sahabookta) match. An empty text lists the projects worked in, most recent first.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
+        tool(
+            "set_project",
+            "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
+            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
+            &["conversation", "path", "reason"],
+        ),
+        tool(
+            "make_repository",
+            "Make the conversation's folder a git repository with a first commit of its files, so tasks there run in parallel, each on its own branch. Writes the user's folder: ask with say first. consent: the id of the user's newest message, which agreed or asked for it.",
+            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["conversation", "consent", "reason"],
+        ),
+        tool(
+            "publish",
+            "Send the project's checked-out branch to GitHub: a push to its remote, never forced. A project without one needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished work first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
+            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
+            &["conversation", "consent", "reason"],
+        ),
+    ]
+}
+
 /// The office's tools (R7.O2): the conversation and the work it asks for.
 fn office_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
@@ -240,18 +320,42 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "start_task",
-            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). agent pins the CLI/model you chose; the router may refuse it. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes.",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans.",
             json!({
                 "conversation": { "type": "integer" },
-                "prompt": { "type": "string" },
+                "prompt": {
+                    "type": "string",
+                    "description": "The first line is the task's title, for the user's task list and the commit: what the work does, in the user's language, at most 60 characters. Everything the agent needs follows from the second line on.",
+                },
                 "kind": { "type": "string", "enum": ["run", "pipeline"] },
                 "agent": { "type": "string" },
+                "model": { "type": "string" },
                 "importance": { "type": "string" },
                 "mode": { "type": "string" },
                 "verify": { "type": "string" },
+                "needs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": openchef_core::Capability::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+                    },
+                },
+                "council": { "type": "boolean" },
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
+        ),
+        tool(
+            "list_models",
+            "Each configured CLI's agents and current models (older versions are left out), for model on start_task or reassign.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "council_plans",
+            "Every member's plan of a council task: who wrote it, its score, the one chosen, and each member's ranking and critique. Read it when a council's plan waits for approval.",
+            json!({ "task": { "type": "string" } }),
+            &["task"],
         ),
         tool(
             "task_status",

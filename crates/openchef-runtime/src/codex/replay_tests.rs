@@ -55,7 +55,7 @@ fn fixture(name: &str) -> Vec<Record> {
     .unwrap()
 }
 
-fn spec() -> SessionSpec {
+pub(super) fn spec() -> SessionSpec {
     SessionSpec {
         dir: PathBuf::from("/fixture"),
         model: None,
@@ -70,6 +70,7 @@ fn spec() -> SessionSpec {
         log_path: None,
         on_spawn: None,
         confine: None,
+        read_dirs: Vec::new(),
     }
 }
 

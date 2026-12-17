@@ -39,6 +39,9 @@ pub struct Request {
     pub strategy: Strategy,
     /// The step's importance.
     pub importance: Importance,
+    /// Every tier may take the step: Chef or the user chose the model (D-097), so the
+    /// importance table does not narrow it.
+    pub any_tier: bool,
 }
 
 /// The weighted strategy's running state, by agent. The caller keeps it (and may
@@ -86,12 +89,15 @@ pub fn choose(
     cands: &[Candidate],
     counters: &mut Counters,
 ) -> Result<Decision, NoCandidate> {
-    let eligible = filter(cands, allowed_tiers(req.importance));
+    const ALL: &[Tier] = &[Tier::Fast, Tier::Standard, Tier::Frontier];
+    let tiers = if req.any_tier {
+        ALL
+    } else {
+        allowed_tiers(req.importance)
+    };
+    let eligible = filter(cands, tiers);
     if eligible.is_empty() {
-        let tiers: Vec<&str> = allowed_tiers(req.importance)
-            .iter()
-            .map(|t| t.as_str())
-            .collect();
+        let tiers: Vec<&str> = tiers.iter().map(|t| t.as_str()).collect();
         return Err(NoCandidate {
             importance: req.importance,
             tiers: tiers.join(", "),
@@ -108,10 +114,15 @@ pub fn choose(
 }
 
 fn filter<'a>(cands: &'a [Candidate], tiers: &[Tier]) -> Vec<&'a Candidate> {
-    cands
+    let mut eligible: Vec<&Candidate> = cands
         .iter()
         .filter(|c| !c.excluded && c.health != Health::Exhausted && tiers.contains(&c.tier))
-        .collect()
+        .collect();
+    // D-093: pay-per-use pools are a fallback, used only when nothing else can work.
+    if eligible.iter().any(|c| !c.api) {
+        eligible.retain(|c| !c.api);
+    }
+    eligible
 }
 
 /// Smooth weighted round-robin: deterministic, and exact shares over time. Agents
@@ -232,6 +243,7 @@ mod tests {
         Request {
             strategy,
             importance,
+            any_tier: false,
         }
     }
 
@@ -249,6 +261,12 @@ mod tests {
             err.to_string().contains("never silently downgraded"),
             "{err}"
         );
+        // D-097: a chosen model is not narrowed by the importance table (#501).
+        let chosen = Request {
+            any_tier: true,
+            ..req(Strategy::Ordered, Importance::High)
+        };
+        assert_eq!(choose(chosen, &c, &mut n).unwrap().agent, "haiku");
     }
 
     #[test]
@@ -343,5 +361,34 @@ mod tests {
         );
         c[2].api = true;
         assert_eq!(pick(&c), "gpt", "API pools rank below subscriptions");
+        // D-093: a fallback only; it works when nothing else can, whatever the strategy.
+        c[2].headroom = 1.0;
+        let all_but = |api: &str| {
+            let mut c = c.clone();
+            for x in &mut c {
+                x.excluded = x.agent != api;
+            }
+            c
+        };
+        for strategy in [Strategy::Ordered, Strategy::Weighted, Strategy::Auto] {
+            let req = Request {
+                strategy,
+                importance: Importance::Normal,
+                any_tier: false,
+            };
+            let mut counters = Counters::default();
+            assert_ne!(
+                choose(req, &c, &mut counters).unwrap().agent,
+                "gemini",
+                "{strategy:?}"
+            );
+            assert_eq!(
+                choose(req, &all_but("gemini"), &mut counters)
+                    .unwrap()
+                    .agent,
+                "gemini",
+                "{strategy:?}: the API pool when it is all there is"
+            );
+        }
     }
 }

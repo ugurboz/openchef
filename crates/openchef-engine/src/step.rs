@@ -15,8 +15,8 @@ use crate::breakers::Progress;
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
-    chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, resume_prompt,
-    retry_prompt, stall_prompt, step_prompt,
+    chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, rescue_prompt,
+    resume_prompt, retry_prompt, stall_prompt, step_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
@@ -25,7 +25,7 @@ use crate::turn::TurnEnd;
 use crate::verify::{self, Outcome};
 
 /// Restarts Chef may order on one step; later ones become messages (D-046).
-const MAX_CHEF_RESTARTS: u32 = 3;
+pub(crate) const MAX_CHEF_RESTARTS: u32 = 3;
 
 /// What the step loop does after an attempt.
 pub(crate) enum AttemptEnd {
@@ -43,7 +43,7 @@ pub(crate) enum AttemptEnd {
     /// A carried-over attempt could not resume: start afresh.
     Restart,
     /// Chef restarted the step, on this agent when it named one (D-046).
-    Steered(Option<String>),
+    Steered(Option<(String, Option<String>)>),
     /// The routed agent could not start (its CLI or environment, not the task): route
     /// again without its pool (#320).
     CouldNotStart {
@@ -90,8 +90,10 @@ impl Run<'_> {
             self.publish(ev);
         }
         let mut exclude: Vec<String> = Vec::new();
-        // Feedback turns on this step across attempts, and the stagnation signals.
+        // Feedback turns on this step across attempts, and the stagnation signals. The
+        // retries spent are stored, so a daemon restart does not refill them (#253).
         let mut progress = Progress::default();
+        progress.retries = self.steps[i].retries;
         let mut earliest_reset: Option<OffsetDateTime> = None;
         let (mut kind, mut msg) = (
             TurnKind::Prompt,
@@ -100,16 +102,17 @@ impl Run<'_> {
         if let Some(first) = self.worker.as_mut().and_then(|w| w.first.take()) {
             (kind, msg) = first;
         }
+        if let Some(advice) = self.e.board.advice(&self.task.id, index) {
+            msg = rescue_prompt(&self.task, &self.steps[i], self.total(), &advice);
+        }
         let mut carry = None;
         if let Some(a) = left {
             let (c, k, m) = self.carry_over(i, a).await?;
             (carry, kind, msg) = (c, k, m);
         }
-        let mut chosen: Option<String> = None;
+        let mut chosen: Option<(String, Option<String>)> = None;
         loop {
-            let named = chosen
-                .take()
-                .and_then(|n| self.e.cfg.router.agent_named(&n));
+            let named = chosen.take().and_then(|c| self.reassigned(c));
             let agent = match (&carry, named) {
                 (Some(c), _) => c.agent.clone(),
                 (None, Some(a)) => a,
@@ -441,6 +444,8 @@ impl Run<'_> {
             ev.step = Some(index);
             ev.attempt = Some(a.id);
             ev.agent = Some(agent.name.clone());
+            // The label names what runs, not the agent's configured model (#528).
+            ev.message = Some(agent.runs());
             self.publish(ev);
             match self.open_session(&a, agent, None, None, 1).await {
                 Ok(live) => (a, 1, live),
@@ -613,10 +618,14 @@ impl Run<'_> {
                     progress.chef_restarts += 1;
                     return self.steered(i, a, agent, live.take(), &reason, None).await;
                 }
-                TurnEnd::Steered(Order::Reassign { agent: to, reason }) => {
+                TurnEnd::Steered(Order::Reassign {
+                    agent: to,
+                    reason,
+                    model,
+                }) => {
                     progress.chef_restarts += 1;
                     return self
-                        .steered(i, a, agent, live.take(), &reason, Some(to))
+                        .steered(i, a, agent, live.take(), &reason, Some((to, model)))
                         .await;
                 }
                 TurnEnd::Failed(f) => match f.kind {
@@ -688,6 +697,18 @@ impl Run<'_> {
         }
     }
 
+    /// Chef's reassign: its agent, with the model it chose where allowed (D-092).
+    pub(crate) fn reassigned(&self, (name, model): (String, Option<String>)) -> Option<Agent> {
+        let a = self.e.cfg.router.agent_named(&name)?;
+        Some(match model {
+            Some(m) => Agent {
+                model: Some(m),
+                ..a
+            },
+            None => a,
+        })
+    }
+
     /// Chef restarts the step (D-046): the attempt ends, its unverified work is
     /// discarded, and the step routes again — to `to` when Chef named an agent.
     async fn steered(
@@ -697,7 +718,7 @@ impl Run<'_> {
         agent: &Agent,
         live: Option<Live>,
         reason: &str,
-        to: Option<String>,
+        to: Option<(String, Option<String>)>,
     ) -> Result<AttemptEnd, Error> {
         let index = self.steps[i].index;
         self.close_quietly(live, index, a.id).await;
@@ -846,15 +867,20 @@ impl Run<'_> {
         // Every command but those of a plan the user approved on screen (#309) was
         // written by an agent that reads the repository and may be steered by it: the
         // planner's, and since `openchef run` is gone (D-080) a run's and a task's own
-        // `verify` too, which Chef passes (#400). Those run only when the check allows.
+        // `verify` too, which Chef passes (#400). Those run only when the check allows (a
+        // critical one after Chef allows it, D-094).
         if !task.plan_approved_by_user
             && let Some(check) = &self.e.cfg.check_verify
-            && let Err(why) = check(task, &command)
+            && let Err(why) = check(task, &command, self.shutdown).await
         {
+            // A wait for Chef cut short by the daemon stopping is not a refusal.
+            if self.shutdown.is_cancelled() {
+                return Err(Error::Shutdown);
+            }
             return Err(Error::VerifyRefused(format!(
                 "step {}: OpenChef did not run the verification command `{command}`: {why}. \
-                 A command an agent wrote runs only when it is read-only or routine; run it \
-                 yourself if you trust it",
+                 A command an agent wrote runs only when it is read-only, routine or \
+                 allowed by Chef; run it yourself if you trust it",
                 s.index
             )));
         }

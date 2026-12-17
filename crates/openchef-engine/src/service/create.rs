@@ -92,6 +92,7 @@ impl Service {
             // A pipeline keeps the user's command for its planner and its last check
             // (#287); a run's is on its one step.
             plan_approved_by_user: false,
+            conversation: req.conversation,
             verify: match kind {
                 Kind::Pipeline => trimmed(req.verify.as_deref()),
                 Kind::Run => None,
@@ -107,6 +108,10 @@ impl Service {
             },
             importance,
             agent_pin: req.agent.filter(|a| !a.is_empty()),
+            model_pin: req.model.filter(|m| !m.is_empty()),
+            needs: req.needs,
+            chef_pick: req.chef_pick,
+            council: req.council && kind == Kind::Pipeline,
             unattended: req.unattended,
             permissions,
             branch: None,

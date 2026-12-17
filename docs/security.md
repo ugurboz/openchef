@@ -15,6 +15,22 @@ where each choice and its reason are written down.
   data out.
 - Chef, the supervising agent, reads text that other agents wrote. Treat it as an
   agent that can be talked into things. Its powers are limited for that reason.
+- Chef also reads and runs read-only commands itself, in the project of the
+  conversation it is handling; its commands start in that folder (D-089). It changes
+  nothing there: an edit or a command that writes is refused with a hint to start a
+  task (D-100). It moves a conversation
+  to the project you name (`set_project`); its tools then act there. It meets a worker's rules there: the invariants below, your
+  deny, ask and allow rules and your permission mode. What those rules would ask you
+  about comes to you as a request box from Chef, in that conversation, and waits for
+  your answer, as a worker's request does. While you are away it runs only when it is
+  routine (see Away); anything critical is refused and Chef starts a task for it.
+  Chef never decides its own request. One of its tools sends your project out:
+  `publish` pushes the checked-out branch to its remote, never by force, or to a GitHub
+  repository it makes with your signed-in `gh` (private unless you said public), only
+  when you asked for it in that conversation (D-104). Another writes your folder itself:
+  `make_repository` runs `git init` and a first commit in a folder that is not a
+  repository, only on your newest message in that conversation, never while a task works
+  there. It leaves out build output, `.env` files and keys (D-103). Chef runs on the host, never in the sandbox.
 
 ## Built-in invariants
 
@@ -36,6 +52,12 @@ A known limit: Claude Code is driven in `acceptEdits` mode, where it does not as
 OpenChef about every file edit. There, "no writes outside the workspace" relies on
 Claude Code's own working-directory boundary (D-007, D-008). `bypassPermissions` is
 allowed only in a worktree or the sandbox for that reason.
+
+**Known gap on Windows:** Codex's own sandbox does not keep the writes of an approved
+command in the workspace (D-003, D-086). OpenChef's permission rules are the only bound
+there: a command that names a path outside the workspace asks, but a program that
+writes elsewhere on its own is not stopped. The OS sandbox (`--sandbox`) bounds it;
+while you are away, a task that turns risky moves into it (D-085).
 
 ## The OS sandbox (`--sandbox`)
 
@@ -66,14 +88,22 @@ D-036):
   caches), but not what makes the CLI run a command in later, unconfined sessions:
   Claude Code's `settings.json` and `settings.local.json`, its hooks, agents, commands,
   skills and plugins; Codex's `config.toml`, rules, prompts, skills and plugins; agy's
-  settings (and OpenChef's own agy settings), extensions and binaries. On Linux the
-  CLI also cannot create new entries directly in those state folders during the
-  session; OpenChef creates the session folders beforehand.
+  settings (and OpenChef's own agy settings), extensions and binaries. On Linux and
+  Windows the CLI also cannot create new entries directly in those state folders
+  during the session. OpenChef creates the session folders beforehand, and an empty
+  `-wal` and `-shm` next to each SQLite database there (#290). A database that a CLI
+  has not made yet (its first run, or an upgrade that adds one) cannot be created in
+  the sandbox. Codex then stops at start, and the session failure says to run Codex
+  once outside the sandbox. `openchef doctor` says the same when Codex has no
+  database at all.
 - **Known gap:** `~/.claude.json` stays writable. Claude Code rewrites this one file
   during a session, and it also holds user-scope MCP servers. A sandboxed Claude
   session could add one, which a later unconfined Claude session would start.
-- **Known gap on Windows:** the AppContainer sandbox does not keep the CLI's settings,
-  hooks and rules read-only yet; the whole state folder is writable (#290).
+- **Known gap on Windows:** a sandboxed process cannot open what it creates with an
+  owner-only DACL (`OWNER RIGHTS`): the AppContainer check does not count it as the
+  owner. Codex's stdio MCP servers do not start, so OpenChef's `ask_user` is missing
+  for Codex in the sandbox (#407), and Python 3.13+ `tempfile.mkdtemp` (pip, pytest's
+  `tmp_path`) fails with `PermissionError` (#432). Run such tasks without the sandbox.
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 

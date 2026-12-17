@@ -26,7 +26,7 @@
   "plusReview": "A different provider reviews it before it is merged.",
   "vWait": "<b>Every subscription is out.</b> Chef waits for the first reset and carries on by itself.",
   "liveNote": "A simplified view of Chef's routing, which also weighs your per-tool session limits.",
-  "here": "Chef brings every risky request to you, its own included. You see what the agent wants to do, and you decide.",
+  "here": "Chef decides the agents' requests for you and records why; you can stop what it allowed. Whatever reaches your operating system, such as system folders, your dotfiles or sudo, is your call.",
   "awayP": "Chef does not stop to wait for you. It moves the task into the sandbox and keeps building the plan there: the agents can write only inside the task, so a mistake cannot reach the rest of your computer.",
   "teamTitle": "Your cooks, your way",
   "teamText": "All your subscriptions on one screen, with Chef at the head. Choose how the cooks work, for one task or the whole project; when you do not choose, Chef picks the most efficient way.",
@@ -62,7 +62,7 @@
   "awayText": "Pick the model Chef runs on, Claude Opus for example, approve the plan and go. Chef thinks the work through for you, runs the other agents and gives the approvals you would give. When something risky comes up, the task moves into the sandbox and carries on with the plan there. You set the limits; anything outside them waits for you, and a report tells you what happened.",
   "trustTitle": "Safe by design",
   "c1": "Plans the work with you, then runs the plan.",
-  "c2": "Approves the routine; sends anything risky to you.",
+  "c2": "Decides the agents' requests; leaves your operating system to you.",
   "c3": "Gets a stuck agent moving again, or hands its step to another.",
   "c4": "Tells you what happened, in plain words.",
   "chefNote": "Chef's decision log, as the terminal shows it (/decisions). Every decision is recorded with its reason.",
@@ -93,7 +93,7 @@
   "ctaStar": "Star on GitHub",
   "heroFacts": "Free and open source · No API keys, no new subscription · macOS, Linux and Windows",
   "whatTitle": "What OpenChef is",
-  "whatText": "OpenChef is not another coding agent, and it asks for no API key, account or new subscription. It drives the Claude Code, Codex and Antigravity you already installed, with your own logins, as one kitchen under one lead. The subscriptions you pay for are used to the full, the work does not stop when one runs out, and it keeps going while you are away from your computer. Chef is a full agent itself, like Claude Code: it finds the project you name, looks things up and makes small fixes there directly; larger work it hands to the others as checked tasks.",
+  "whatText": "OpenChef is not another coding agent, and it asks for no API key, account or new subscription. It drives the Claude Code, Codex and Antigravity you already installed, with your own logins, as one kitchen under one lead. The subscriptions you pay for are used to the full, the work does not stop when one runs out, and it keeps going while you are away from your computer. Chef is a full agent itself, like Claude Code: it finds the project you name, looks things up and explains code there; every change goes to the others as a checked task.",
   "legendCap": "How a kitchen maps to OpenChef",
   "thKitchen": "In a kitchen",
   "k1": "The head chef",
@@ -131,7 +131,7 @@
   "t2": "Open source. Read every line, fork it, ship it.",
   "t3": "Tests on macOS, Linux and Windows for every change.",
   "t4t": "Your branch is safe",
-  "t4": "Task agents work in their own worktree; only checked work is merged. Chef's own small fixes land directly, like Claude Code.",
+  "t4": "Agents work in their own worktree; only checked work is merged. Chef itself never changes your folder.",
   "insTitle": "Install",
   "insText": "One binary, nothing else to install. You need at least one of the agent CLIs, logged in as you normally use it.",
   "fromSource": "From source",
@@ -154,5 +154,5 @@
   "fnote": "© 2026 OpenChef contributors · Apache-2.0 · Not affiliated with Anthropic, OpenAI or Google.",
   "preRelease": "The first release is on its way. Until it ships, build OpenChef from source; you need Rust and git.",
   "usedLabel": "{who} used this week",
-  "openCode": "Coming later: OpenCode joins the kitchen, so you can also bring your own API keys through it."
+  "openCode": "Also at the stove: OpenCode, Cursor and other installed agents that speak ACP, such as Qwen Code. Paid API keys work through OpenCode, always with a budget."
 }

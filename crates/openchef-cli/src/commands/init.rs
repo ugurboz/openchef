@@ -139,6 +139,11 @@ fn ask(out: &mut dyn Write, prompt: &str) -> anyhow::Result<String> {
     Ok(answer.trim().to_owned())
 }
 
+/// Shown before the limits: the first time the user hears of Chef.
+const CHEF_EXPLAINED: &str =
+    "\nYou talk to Chef, an agent that plans your work, hands it to the other agents and
+tells you the result. These limits fit your plans:";
+
 /// Shown before asking how many sessions each CLI runs at once (R7.O5, D-064).
 const SESSIONS_EXPLAINED: &str =
     "\nHow many sessions may each CLI run at once? Chef's session counts too. More is
@@ -172,8 +177,8 @@ fn reserve_answer(answer: &str, default: f64) -> Result<f64, String> {
     }
 }
 
-/// Asks each pool's sessions at once and Chef's reserve on a terminal; elsewhere the
-/// suggestions stay. A bad answer keeps the suggestion and says so.
+/// Shows each pool's sessions at once and Chef's reserve on a terminal and asks once
+/// whether they are fine; only a no asks for each. Elsewhere the suggestions stay. A bad answer keeps the suggestion and says so.
 fn capacity_choices(
     out: &mut dyn Write,
     deps: &Deps,
@@ -181,6 +186,24 @@ fn capacity_choices(
     dry_run: bool,
 ) -> anyhow::Result<()> {
     if dry_run || !deps.interactive {
+        return Ok(());
+    }
+    writeln!(out, "{CHEF_EXPLAINED}")?;
+    for (name, pool) in &config.pools {
+        let many = if pool.max_concurrent == 1 { "" } else { "s" };
+        writeln!(
+            out,
+            "  {name}: {} session{many} at once",
+            pool.max_concurrent
+        )?;
+    }
+    writeln!(
+        out,
+        "  {:.0} % of its CLI's quota kept for Chef, so it can always answer you",
+        config.chef.reserve * 100.0
+    )?;
+    let fine = ask(out, "Use these limits? [Y/n] ")?.to_lowercase();
+    if matches!(fine.as_str(), "" | "y" | "yes") {
         return Ok(());
     }
     writeln!(out, "{SESSIONS_EXPLAINED}")?;
@@ -208,6 +231,45 @@ fn capacity_choices(
     Ok(())
 }
 
+/// The ACP registry's agents found here that are signed in, and the others with why
+/// (D-095; live: Qwen Code without a login, 2026-12-13). Without the handshake (tests)
+/// every one found joins. Each joined agent's card takes in what its handshake says
+/// its prompts take (audio, image; D-096).
+fn signed_in_acp(deps: &Deps, config: &mut Config) -> Vec<(String, String)> {
+    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
+    let found = deps.detector.acp_agents(&registry);
+    if !deps.probe_acp {
+        openchef_config::with_acp_agents(config, &found);
+        return Vec::new();
+    }
+    let checked = super::doctor::acp_agents(deps);
+    let mut skipped = Vec::new();
+    let joined: Vec<_> = found
+        .into_iter()
+        .filter(|f| {
+            let a = checked.iter().find(|a| a.id == f.agent.id);
+            if a.is_some_and(|a| a.signed_in) {
+                return true;
+            }
+            let why = a
+                .and_then(|a| a.problem.clone())
+                .unwrap_or_else(|| "not signed in".to_owned());
+            skipped.push((f.agent.id.clone(), why));
+            false
+        })
+        .collect();
+    openchef_config::with_acp_agents(config, &joined);
+    for a in &checked {
+        if let Some(agent) = config.agents.get_mut(&a.id).filter(|g| g.acp.is_some()) {
+            agent.with_prompt_capabilities(a.audio, a.image);
+            if let Some(acp) = agent.acp.as_mut() {
+                acp.confined_only = a.confined_only;
+            }
+        }
+    }
+    skipped
+}
+
 pub(crate) fn run(
     out: &mut dyn Write,
     deps: &Deps,
@@ -227,13 +289,15 @@ pub(crate) fn run(
         .detect()
         .into_iter()
         .partition(RuntimeStatus::usable);
-    if usable.is_empty() {
-        bail!(
-            "no usable agent CLI found: install and log in to at least one of claude, codex or agy, then run `openchef doctor`"
-        );
-    }
     let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
     let mut config = default_config(&runtimes, &plans);
+    // Every other agent of the ACP registry installed here joins too (D-095).
+    let acp_skipped = signed_in_acp(deps, &mut config);
+    if usable.is_empty() && !config.agents.values().any(|a| a.acp.is_some()) {
+        bail!(
+            "no usable agent CLI found: install and log in to at least one of claude, codex, agy, opencode or cursor-agent, then run `openchef doctor`"
+        );
+    }
     let probes = probe_consent(out, deps, args.quota_probes, args.dry_run)?;
     config.quota.probes = Some(probes);
     let approvals = approvals_choice(out, deps, args.approvals, args.dry_run)?;
@@ -260,6 +324,9 @@ pub(crate) fn run(
     writeln!(out, "Runtimes: {}", names.join(", "))?;
     for s in &skipped {
         writeln!(out, "Skipped:  {} ({})", s.runtime, state(s))?;
+    }
+    for (id, why) in &acp_skipped {
+        writeln!(out, "Skipped:  {id} ({why})")?;
     }
     let pools: Vec<String> = config
         .pools
@@ -322,7 +389,7 @@ pub(crate) fn offer(
     write!(
         out,
         "OpenChef is not set up yet: no configuration at {}.\n\
-         It finds your agent CLIs (claude, codex, agy) and writes one.\n\
+         It finds your agent CLIs (claude, codex, agy, opencode, cursor-agent) and writes one.\n\
          Create it now? [Y/n] ",
         paths.config.display()
     )?;

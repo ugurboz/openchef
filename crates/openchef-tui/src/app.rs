@@ -22,7 +22,7 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
-    /// Text was pasted (R6.6): it goes into the input as one line and never submits.
+    /// Text was pasted (R6.6): it goes into the input and never submits.
     Paste(String),
     /// The console asks the session to end (`ctrl+break`, its window closing): leave
     /// as `/quit` does, so the terminal is restored (R6.6).
@@ -61,6 +61,8 @@ pub enum Msg {
     },
     /// The `/settings` values in `config.toml`.
     Config(Box<openchef_api::ConfigWire>),
+    /// `config.toml` could not be read for `/settings`: the daemon's reason (#483).
+    ConfigFailed(String),
     /// `/settings` saved into `config.toml`, then reloaded by the daemon (#148): what
     /// took effect, or why the reload failed.
     ConfigSaved {
@@ -99,13 +101,6 @@ pub enum Msg {
     },
     /// A daemon call failed; the message is for the user.
     Failed(String),
-    /// The projects a request named (D-053), best first; empty runs it where it is.
-    Projects {
-        /// The request.
-        request: crate::input::Command,
-        /// The projects' folders.
-        dirs: Vec<String>,
-    },
     /// A task action finished; what to tell the user.
     Acted(String),
     /// The pools' quota, for `/quota`.
@@ -127,17 +122,6 @@ pub enum Msg {
         /// The edited JSON, or the error.
         result: Result<String, String>,
     },
-}
-
-/// A request that named another folder: `enter` runs it there, `esc` here (D-049).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Offer {
-    /// The folders the request named, best first.
-    pub dirs: Vec<String>,
-    /// The one `enter` moves to.
-    pub at: usize,
-    /// The request, as parsed.
-    pub request: crate::input::Command,
 }
 
 /// A daemon call to make.
@@ -228,20 +212,14 @@ pub enum Cmd {
     Away,
     /// Set the away switch.
     SetAway(openchef_api::AwayWire),
+    /// Choose the runtime Chef runs on from its next turn (`chef/set`); `None` gives
+    /// the choice back to the router.
+    SetChef(Option<String>),
     /// Run the custom status line command with this JSON on its stdin (handled by the
     /// session, not the daemon).
     StatusLine(String),
     /// Keep a submitted line in the history file (handled by the session).
     Remember(String),
-    /// Look for the projects a request names before running it (D-053).
-    FindProject {
-        /// The request.
-        request: crate::input::Command,
-        /// Its text.
-        text: String,
-        /// The folder it would run in.
-        cwd: String,
-    },
     /// Find out what kind of folder this is (it runs git; handled by the session off
     /// the input loop, #105).
     FolderKind(String),
@@ -336,8 +314,12 @@ pub enum Modal {
         id: String,
         /// The plan, once read.
         plan: Option<Box<PlanResult>>,
-        /// Lines scrolled down.
+        /// Lines of the plan scrolled down (pgup pgdn).
         scroll: usize,
+        /// The highlighted choice: approve, edit, or tell Chef (#421).
+        choice: usize,
+        /// What the user tells Chef, typed with the third choice highlighted.
+        note: crate::input::Line,
     },
 }
 
@@ -352,6 +334,10 @@ pub struct Popup {
     /// Lines scrolled down.
     pub scroll: usize,
 }
+
+/// How a connect error starts when the TUI could not start the daemon; the rest is
+/// why, shown as the notice instead of the start-again hint (#483).
+pub const NOT_STARTED: &str = "the daemon did not start: ";
 
 /// The state of the daemon connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +367,22 @@ pub struct Opened {
     pub report: Option<Box<Report>>,
     /// Chef's decisions on the task instead of the events (`/decisions`, R7.C4).
     pub decisions: bool,
+}
+
+impl Opened {
+    /// The debate and Chef's decisions read from the top, the events from the newest.
+    fn show_top(&mut self) {
+        let lines = |d: &TaskDetail| {
+            if self.debate {
+                crate::debate::lines(d).len()
+            } else if self.decisions {
+                d.chef.len().max(1)
+            } else {
+                0
+            }
+        };
+        self.back = self.detail.as_ref().map_or(0, lines);
+    }
 }
 
 /// The whole TUI state.
@@ -422,6 +424,8 @@ pub struct App {
     pub dismissed: BTreeSet<i64>,
     /// Tasks whose plan box the user dismissed.
     pub dismissed_plans: BTreeSet<String>,
+    /// The plan whose note just went to Chef (#421): Chef's answer opens its box again.
+    pub plan_told: Option<String>,
     /// What kind of folder requests run in (D-049), for the empty screen.
     pub cwd_kind: Option<String>,
     /// Where submitted lines are kept across sessions; `None` keeps them in memory.
@@ -430,8 +434,6 @@ pub struct App {
     pub options: Options,
     /// The directory new tasks run on (the TUI's working directory, or `/cd`).
     pub cwd: String,
-    /// A request waiting for the user to say where it runs (D-049).
-    pub offer: Option<Offer>,
     /// A box over the panes.
     pub popup: Option<Popup>,
     /// The requests waiting for the user.
@@ -484,6 +486,13 @@ pub struct App {
     /// The furthest that box scrolls, as last drawn: the key handler does not know the
     /// width the request wraps at.
     pub request_scroll_max: std::cell::Cell<usize>,
+    /// The plan box's furthest scroll and the rows it gives the plan, as last drawn.
+    pub plan_scroll: std::cell::Cell<(usize, usize)>,
+    /// The conversation's furthest scroll and its page, as last drawn.
+    pub chat_scroll: std::cell::Cell<(usize, usize)>,
+    /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
+    /// (#393).
+    pub request_page: std::cell::Cell<usize>,
     /// The permission mode new tasks get when none is chosen (settings `defaultMode`).
     pub default_permissions: String,
     /// The custom status line command (`[tui.statusline] command`).
@@ -542,11 +551,11 @@ impl Default for App {
             modal_opened: None,
             dismissed: BTreeSet::new(),
             dismissed_plans: BTreeSet::new(),
+            plan_told: None,
             cwd_kind: None,
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
-            offer: None,
             popup: None,
             approvals: Vec::new(),
             modal: None,
@@ -572,6 +581,9 @@ impl Default for App {
             chef_popup: false,
             request_scroll: (0, 0),
             request_scroll_max: std::cell::Cell::new(0),
+            plan_scroll: std::cell::Cell::new((0, 1)),
+            chat_scroll: std::cell::Cell::new((0, 1)),
+            request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
             status_extra: Vec::new(),
@@ -651,7 +663,6 @@ impl App {
     /// The daemon is gone: what it showed goes with it, so nothing looks live (#319).
     /// A reconnect reads it all again. The TUI starts the daemon only when it opens.
     fn disconnected(&mut self, why: String) -> Vec<Cmd> {
-        self.link = Link::Down(why);
         self.approvals.clear();
         self.details.clear();
         self.chef = None;
@@ -662,7 +673,12 @@ impl App {
             self.modal = None;
             self.modal_opened = None;
         }
-        self.notice = Some("start the daemon again with: openchef daemon start".into());
+        self.notice = Some(match why.strip_prefix(NOT_STARTED) {
+            // Why it did not start is what the user can act on (#483).
+            Some(cause) => format!("{cause} · fix it, then: openchef daemon start"),
+            None => "start the daemon again with: openchef daemon start".into(),
+        });
+        self.link = Link::Down(why);
         Vec::new()
     }
 
@@ -703,6 +719,7 @@ impl App {
             Msg::ChatMessage(m) => self.chat_message(*m),
             Msg::Conversations { list, resume } => self.got_conversations(list, resume),
             Msg::Config(c) => self.got_config(*c),
+            Msg::ConfigFailed(why) => self.config_failed(&why),
             Msg::ConfigSaved { config, reload } => self.config_saved(*config, reload),
             Msg::SandboxCheck(w) => self.got_sandbox_check(*w),
             Msg::SandboxSet(on) => self.sandbox_saved(on),
@@ -720,6 +737,7 @@ impl App {
             Msg::Disconnected(why) => self.disconnected(why),
             Msg::Tasks(tasks) => {
                 self.set_tasks(tasks);
+                self.leave_empty_board();
                 let mut cmds = self.follow();
                 cmds.extend(self.prompt_waiting());
                 cmds
@@ -742,22 +760,16 @@ impl App {
                 self.notice = Some(why);
                 Vec::new()
             }
-            Msg::Projects { request, dirs } => self.projects_found(request, dirs),
             Msg::Acted(text) => {
                 self.notice = Some(text);
                 self.refresh()
             }
-            Msg::Quota(q) => {
-                if std::mem::take(&mut self.quota_popup) {
-                    self.popup = Some(crate::prompting::quota_popup(&q));
-                }
-                self.quota = Some(*q);
-                Vec::new()
-            }
+            Msg::Quota(q) => self.got_quota(*q),
             Msg::Chef(c) => {
                 if std::mem::take(&mut self.chef_popup) {
                     self.popup = Some(crate::prompting::chef_popup(&c));
                 }
+                self.chef_seen(&c.state);
                 self.chef = Some(*c);
                 Vec::new()
             }
@@ -776,6 +788,37 @@ impl App {
             }
             Msg::Edited { id, result } => self.edited(&id, result),
         }
+    }
+
+    /// After the list: keys never stay on a board without work.
+    fn leave_empty_board(&mut self) {
+        // Nothing is left to watch: the keys go back to the input. Between two
+        // steps no agent runs either, but the task is open and the board stays.
+        if self.tasks.iter().all(|t| openchef_api::finished(&t.status)) {
+            if self.focus == Focus::Agents {
+                self.focus = Focus::Input;
+            }
+            self.board = false;
+            self.zoom = false;
+        }
+    }
+
+    /// A fresh reading of the quota, for the right column and `/quota`'s box.
+    fn got_quota(&mut self, q: QuotaResult) -> Vec<Cmd> {
+        // A box closed before the fresh reading came stays closed.
+        let open = self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.title == crate::prompting::QUOTA);
+        if std::mem::take(&mut self.quota_popup) && open {
+            self.popup = Some(crate::prompting::quota_popup(
+                &q,
+                self.now,
+                self.local_offset,
+            ));
+        }
+        self.quota = Some(q);
+        Vec::new()
     }
 
     /// The periodic refresh: the list, the requests, and the detail of every task the
@@ -836,7 +879,10 @@ impl App {
     fn got_detail(&mut self, d: TaskDetail) -> Vec<Cmd> {
         self.set_detail(&d);
         if let Some(o) = self.opened.as_mut().filter(|o| o.id == d.task.id) {
-            o.detail = Some(d);
+            let first = o.detail.replace(d).is_none();
+            if first && (o.debate || o.decisions) {
+                o.show_top();
+            }
         }
         self.prompt_waiting()
     }
@@ -894,6 +940,30 @@ impl App {
     }
 
     fn event(&mut self, ev: &Event) -> Vec<Cmd> {
+        let mut cmds = self.plan_edited(ev);
+        cmds.extend(self.task_event(ev));
+        cmds
+    }
+
+    /// The open plan box reads its plan again once the plan changes (#462): Chef's
+    /// answer may reopen the box before its edit lands, and the CLI edits it too.
+    fn plan_edited(&self, ev: &Event) -> Vec<Cmd> {
+        // shortcut: matches the engine's notice text; a dedicated event kind would be
+        // sturdier if more clients need it.
+        let edited = ev.kind == EventKind::Notice
+            && ev
+                .message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("plan edited by "));
+        match &self.modal {
+            Some(Modal::Plan { id, .. }) if edited && id == ev.task.as_str() => {
+                vec![Cmd::GetPlan(id.clone())]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
         if let Some(line) = crate::footer::happening(ev, self.local_offset) {
             self.happenings.push(line);
             let over = self.happenings.len().saturating_sub(HAPPENINGS);
@@ -901,6 +971,11 @@ impl App {
         }
         if let Some(attempt) = ev.attempt {
             let _added = self.streams.entry(attempt).or_default().push(ev);
+        }
+        // "its steps run" is over once they do not.
+        if ev.kind == EventKind::TaskStatus && ev.status.as_deref() != Some("running") {
+            let plan = format!("plan of {} ", ev.task);
+            drop(self.notice.take_if(|n| n.starts_with(&plan)));
         }
         let follows = self.followed(ev.task.as_str());
         let Some(o) = self.opened.as_mut().filter(|o| o.id == ev.task.as_str()) else {
@@ -949,57 +1024,57 @@ impl App {
     }
 
     /// `ctrl+o`: the opened task's debate view instead of its events, and back.
-    pub(crate) fn toggle_debate(&mut self) {
-        let Some(o) = self.opened.as_mut() else {
-            self.notice = Some("open a task to see its debate".to_owned());
-            return;
-        };
-        o.debate = !o.debate;
-        o.report = None;
-        o.decisions = false;
-        // The debate reads from the top, the events from the newest.
-        o.back = if o.debate {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::debate::lines(d).len())
-        } else {
-            0
-        };
+    pub(crate) fn toggle_debate(&mut self) -> Vec<Cmd> {
+        let cmds = self.open_newest();
+        if let Some(o) = self.opened.as_mut() {
+            o.debate = !o.debate;
+            o.report = None;
+            o.decisions = false;
+            o.show_top();
+        }
+        cmds
     }
 
     /// `/decisions`: Chef's decisions on the opened task instead of its events, and
     /// back.
-    pub(crate) fn toggle_decisions(&mut self) {
-        let Some(o) = self.opened.as_mut() else {
-            self.notice = Some("open a task to see Chef's decisions".to_owned());
-            return;
-        };
-        o.decisions = !o.decisions;
-        o.debate = false;
-        o.report = None;
-        // The log reads from the top, the events from the newest.
-        o.back = if o.decisions {
-            o.detail
-                .as_ref()
-                .map_or(0, |d| crate::decisions::lines(d).len())
-        } else {
-            0
-        };
-        self.focus = Focus::Task;
+    pub(crate) fn toggle_decisions(&mut self) -> Vec<Cmd> {
+        let cmds = self.open_newest();
+        if let Some(o) = self.opened.as_mut() {
+            o.decisions = !o.decisions;
+            o.debate = false;
+            o.report = None;
+            o.show_top();
+            self.focus = Focus::Task;
+        }
+        cmds
     }
 
     /// `/report`: ask for the opened task's report, or go back to its events when it
     /// is shown.
     pub(crate) fn toggle_report(&mut self) -> Vec<Cmd> {
+        let mut cmds = self.open_newest();
         let Some(o) = self.opened.as_mut() else {
-            self.notice = Some("open a task to see its report".to_owned());
-            return Vec::new();
+            return cmds;
         };
         if o.report.take().is_some() {
             o.back = 0;
             return Vec::new();
         }
-        vec![Cmd::Report(o.id.clone())]
+        cmds.push(Cmd::Report(o.id.clone()));
+        cmds
+    }
+
+    /// For the task views: with no task open, opens the selected one, the newest at
+    /// first; a notice when there is none.
+    fn open_newest(&mut self) -> Vec<Cmd> {
+        if self.opened.is_some() {
+            return Vec::new();
+        }
+        let cmds = self.open();
+        if self.opened.is_none() {
+            self.notice = Some("no task here yet".to_owned());
+        }
+        cmds
     }
 
     /// A report arrived: shown in the task pane from its top, if its task is still open.
@@ -1012,6 +1087,16 @@ impl App {
         o.decisions = false;
         o.report = Some(r);
         self.focus = Focus::Task;
+    }
+
+    /// `↓` on an empty input, or `/view`: the running agents' live board.
+    pub(crate) fn open_view(&mut self) {
+        if self.agents().is_empty() {
+            self.notice = Some("no agent works now; tab opens a finished task".to_owned());
+        } else {
+            self.focus = Focus::Agents;
+            self.board = true;
+        }
     }
 
     /// `tab` on an empty input: into the board, where the arrows move.
@@ -1052,6 +1137,8 @@ impl App {
                 // A change Chef or another window made shows up in the open panel.
                 cmds.extend([Cmd::GetSettings, Cmd::GetConfig]);
             }
+        } else if !cmds.is_empty() && self.chat.waiting.is_some() && self.ticks.is_multiple_of(2) {
+            cmds.push(Cmd::Chef);
         }
         cmds.extend(self.prompt_waiting());
         if self.statusline.is_some() && !self.status_busy {

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TermEvent;
 use openchef_api::{
-    ApprovalListParams, Client, ListParams, MergeResult, NOTIFY_EVENT, NOTIFY_WATCH_ENDED,
-    QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
+    ApprovalListParams, ChefSetParams, Client, ListParams, MergeResult, NOTIFY_EVENT,
+    NOTIFY_WATCH_ENDED, QuotaParams, RejectParams, WatchEnded, WatchParams, friendly,
 };
 use openchef_engine::Event;
 use openchef_runtime::BoxFuture;
@@ -47,6 +47,8 @@ const QUEUE: usize = 1024;
 /// Daemon calls waiting for the actor at most; more wait in the session, never dropped
 /// (#206). Refreshes queue apart, see [`Outbox`].
 const CMD_QUEUE: usize = 64;
+/// How long leaving waits for the input thread, which looks at `stop` every 100 ms.
+const INPUT_STOP: Duration = Duration::from_secs(1);
 /// The slowest redial.
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
@@ -291,9 +293,9 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
         | Cmd::SetAway(_)
+        | Cmd::SetChef(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
-        | Cmd::FindProject { .. }
         | Cmd::FolderKind(_)
         | Cmd::WatchApprovals(_) => false,
     }
@@ -481,15 +483,6 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(m) => Msg::Acted(merged(&m)),
             Err(e) => failed(&e),
         },
-        Cmd::FindProject { request, text, cwd } => {
-            let params = openchef_api::FindProjectParams { text, cwd };
-            // Without an answer the request still runs where the user is.
-            let dirs = client.find_projects(&params).await.map_or_else(
-                |_| Vec::new(),
-                |r| r.projects.into_iter().map(|p| p.path).collect(),
-            );
-            Msg::Projects { request, dirs }
-        }
         Cmd::Report(id) => match client.report(&id).await {
             Ok(r) => Msg::Report(Box::new(r)),
             Err(e) => failed(&e),
@@ -550,7 +543,7 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::GetConfig => match client.config().await {
             Ok(c) => Msg::Config(Box::new(c)),
-            Err(e) => failed(&e),
+            Err(e) => Msg::ConfigFailed(said(&e)),
         },
         Cmd::SetConfig(c) => match client.set_config(&c).await {
             Ok(config) => Msg::ConfigSaved {
@@ -569,6 +562,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::SetAway(w) => match client.set_away(w).await {
             Ok(w) => Msg::AwaySet(w),
+            Err(e) => failed(&e),
+        },
+        Cmd::SetChef(runtime) => match client.set_chef(&ChefSetParams { runtime }).await {
+            Ok(c) => Msg::Chef(Box::new(c)),
             Err(e) => failed(&e),
         },
         Cmd::SetSandbox(on) => match set_sandbox(client, on).await {
@@ -898,10 +895,20 @@ fn system_editor(paused: Arc<AtomicBool>) -> Editor {
 impl Drop for Input {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            // A panicked input thread has nothing left to clean up.
-            drop(t.join());
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // Once the terminal is gone, crossterm reads its end of file for ever and never
+        // returns to see `stop`; the process is about to exit and ends that thread.
+        let deadline = Instant::now() + INPUT_STOP;
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        // A panicked input thread has nothing left to clean up.
+        drop(thread.join());
     }
 }
 
@@ -1073,6 +1080,15 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         drop(guard);
         result.map(drop)
     })
+}
+
+/// What the daemon said when it refused a call, without the transport's prefix
+/// (`api: config/get: json-rpc error -32000: `); any other error as it reads.
+fn said(e: &openchef_api::Error) -> String {
+    if let openchef_api::Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. }) = e {
+        return error.message.clone();
+    }
+    openchef_api::friendly(e)
 }
 
 #[cfg(test)]

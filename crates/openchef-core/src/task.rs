@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use time::OffsetDateTime;
 
 use crate::{
-    AttemptRole, AttemptStatus, Backend, Error, Importance, Kind, Mode, PermissionMode,
+    AttemptRole, AttemptStatus, Backend, Capability, Error, Importance, Kind, Mode, PermissionMode,
     SessionState, StepStatus, TaskId, TaskStatus, TurnKind, TurnStatus, Workspace,
 };
 
@@ -16,6 +16,10 @@ pub const MAX_STEPS_WITH_AUDIT: usize = MAX_STEPS + 1;
 
 /// One user request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one row"
+)]
 pub struct Task {
     /// The task's id.
     pub id: TaskId,
@@ -31,6 +35,8 @@ pub struct Task {
     /// The user approved the plan themselves, its verification commands on screen
     /// (#309); a plan approved by Chef or `--yes` was not seen.
     pub plan_approved_by_user: bool,
+    /// The conversation Chef started it from; a note on its plan goes there (#446).
+    pub conversation: Option<i64>,
     /// The absolute path of the user's repository, or of the folder a non-git task
     /// works in.
     pub repo_root: PathBuf,
@@ -46,6 +52,17 @@ pub struct Task {
     pub importance: Importance,
     /// If set, disables routing for this task (§7.3).
     pub agent_pin: Option<String>,
+    /// The model Chef chose, as `runtime:model` (D-092): an agent of that runtime runs
+    /// with it, unless the user pinned a model there.
+    pub model_pin: Option<String>,
+    /// `agent_pin` and `model_pin` are Chef's choice, not the user's (D-108): another
+    /// agent may take over when theirs cannot go on.
+    pub chef_pick: bool,
+    /// What the work needs its agent to take in beyond text (D-096): only an agent that
+    /// has all of it takes the task's steps.
+    pub needs: Vec<Capability>,
+    /// Every CLI plans, one anonymous debate round picks the plan (D-101).
+    pub council: bool,
     /// After plan approval nothing waits for a person (D-044).
     pub unattended: bool,
     /// The task's permission mode (§9.1).
@@ -65,6 +82,12 @@ pub struct Task {
 }
 
 impl Task {
+    /// The agent the user pinned, which nothing but the user changes.
+    #[must_use]
+    pub fn user_pin(&self) -> Option<&str> {
+        self.agent_pin.as_deref().filter(|_| !self.chef_pick)
+    }
+
     /// Checks the fields a new task must have. Vocabulary fields are enums and cannot be
     /// invalid; this checks the free-form ones.
     pub fn validate(&self) -> Result<(), Error> {
@@ -161,6 +184,19 @@ pub struct Attempt {
     pub started_at: OffsetDateTime,
     /// When it ended.
     pub ended_at: Option<OffsetDateTime>,
+}
+
+impl Attempt {
+    /// What runs, as people and Chef read it: `runtime · model`, or the runtime with its
+    /// default model. A task may run another model than its agent's own (D-097, #546).
+    #[must_use]
+    pub fn runs(&self) -> String {
+        if self.model.is_empty() {
+            self.runtime.clone()
+        } else {
+            format!("{} · {}", self.runtime, self.model)
+        }
+    }
 }
 
 /// One agent CLI process and the conversation it hosts.

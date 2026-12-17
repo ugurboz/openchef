@@ -26,6 +26,8 @@ worktrees and branches are the same as without it.
   browser profiles, your other repositories, OpenChef's own state.
 - **Network:** open. Agents need their model APIs and package registries.
 
+OpenCode, Cursor and the other ACP agents always run in the sandbox, whatever the mode.
+
 ## Platforms
 
 | OS | Mechanism |

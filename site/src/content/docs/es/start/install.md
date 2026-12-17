@@ -16,6 +16,9 @@ y con sesión iniciada tal como los usas normalmente:
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
 - [Codex CLI](https://github.com/openai/codex) (`codex`)
 - Antigravity (`agy`)
+- OpenCode (`opencode`)
+- Cursor CLI (`cursor-agent`)
+- otros agentes que hablan ACP, como Qwen Code, que encuentra `openchef init`
 
 Con uno de ellos basta para empezar; OpenChef se vuelve más útil con dos o más proveedores,
 porque las revisiones y el relevo por agotamiento pasan a un proveedor *distinto*.

@@ -19,6 +19,18 @@ pub struct Agent {
     pub effort: Option<Effort>,
 }
 
+impl Agent {
+    /// What runs, as people read it: `runtime · model`, or the runtime with its default
+    /// model. A task may run another model than the agent's own (D-097, #528).
+    #[must_use]
+    pub fn runs(&self) -> String {
+        match &self.model {
+            Some(m) if !m.is_empty() => format!("{} · {m}", self.runtime),
+            Some(_) | None => self.runtime.clone(),
+        }
+    }
+}
+
 /// No agent is eligible for a step right now.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("no eligible agent: {reason}")]
@@ -53,7 +65,7 @@ pub trait Router: Send + Sync {
     ///
     /// Why it may not: no such agent, another pinned agent, or the pool refused.
     fn admit_named(&self, task: &Task, name: &str) -> Result<Agent, String> {
-        if let Some(pin) = task.agent_pin.as_deref().filter(|p| *p != name) {
+        if let Some(pin) = task.user_pin().filter(|p| *p != name) {
             return Err(format!("task {} is pinned to {pin}", task.id));
         }
         self.agent_named(name)

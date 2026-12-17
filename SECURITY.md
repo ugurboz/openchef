@@ -15,7 +15,7 @@ Only the latest release receives security fixes.
 
 ## Threat model
 
-OpenChef runs AI coding agents (Claude Code, Codex CLI, Antigravity) that read code and
+OpenChef runs AI coding agents (Claude Code, Codex CLI, Antigravity and others) that read code and
 run commands on your machine. Its job is to keep their work verifiable and contained.
 
 ### What OpenChef is responsible for

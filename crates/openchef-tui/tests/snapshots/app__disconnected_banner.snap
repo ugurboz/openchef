@@ -9,4 +9,4 @@ daemon unreachable: connection refused; retrying
  › talk to Chef, or / for commands
 ──────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next
- ◉ Chef stopped · grid · 0 agents
+ ◉ Chef stopped

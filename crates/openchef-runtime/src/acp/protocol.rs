@@ -38,6 +38,15 @@ pub(crate) fn find_option<'a>(opts: &'a [ConfigOption], id: &str) -> Option<&'a 
     opts.iter().find(|o| o.id == id)
 }
 
+/// The ACP mode in which an agent asks before edits and commands (#538, D-102): the
+/// name every ACP agent measured so far gives it (agy, Qwen Code).
+pub(crate) const ASKING_MODE: &str = "default";
+
+/// Whether the session's `mode` option offers [`ASKING_MODE`].
+pub(crate) fn offers_asking_mode(opts: &[ConfigOption]) -> bool {
+    find_option(opts, "mode").is_some_and(|m| m.options.iter().any(|v| v.value == ASKING_MODE))
+}
+
 /// agy's thinking levels on the normalized scale; `xhigh` is agy's highest.
 fn thought_effort(value: &str) -> Option<Effort> {
     match value {
@@ -49,10 +58,14 @@ fn thought_effort(value: &str) -> Option<Effort> {
     }
 }
 
-/// The `thought_level` for `effort` among the values the current model offers; `None`
-/// leaves agy's default.
-pub(crate) fn thought_level(effort: Option<Effort>, opts: &[ConfigOption]) -> Option<String> {
-    let option = find_option(opts, "thought_level")?;
+/// The value of the effort option `key` for `effort` among the values the current
+/// model offers; `None` leaves the CLI's default.
+pub(crate) fn thought_level(
+    key: &str,
+    effort: Option<Effort>,
+    opts: &[ConfigOption],
+) -> Option<String> {
+    let option = find_option(opts, key)?;
     effort?;
     let mut offered: Vec<(Effort, &str)> = Vec::new();
     for v in &option.options {
@@ -155,17 +168,6 @@ pub(crate) fn classify_error(message: &str) -> FailureKind {
     }
 }
 
-/// Whether a turn's whole answer is agy's account check (`⚠ Verification Required`):
-/// agy ends such a turn normally, but the Google account must be verified in the
-/// browser before any prompt runs (`agy -p` prints "Eligibility check failed").
-pub(crate) fn account_unverified(answer: &str) -> bool {
-    answer
-        .trim()
-        .trim_start_matches('⚠')
-        .trim()
-        .eq_ignore_ascii_case("verification required")
-}
-
 #[derive(Debug, Default, Clone, Deserialize)]
 pub(crate) struct Location {
     #[serde(default)]
@@ -192,6 +194,12 @@ pub(crate) struct Update {
     pub(crate) raw_input: Value,
     #[serde(default, rename = "rawOutput")]
     pub(crate) raw_output: Value,
+    /// A `usage_update`'s session cost.
+    #[serde(default, rename = "cost")]
+    pub(crate) cost: Value,
+    /// Cursor names its tool here (`x.ai/tool.name`), not in `name`.
+    #[serde(default, rename = "_meta")]
+    pub(crate) meta: Value,
     #[serde(default)]
     pub(crate) locations: Option<Vec<Location>>,
 }
@@ -205,6 +213,23 @@ pub(crate) struct UpdateParams {
 }
 
 impl Update {
+    /// A `usage_update`'s session cost in USD (`cost: {amount, currency}`).
+    pub(crate) fn cost_usd(&self) -> Option<f64> {
+        let cost = &self.cost;
+        (cost["currency"] == "USD")
+            .then(|| cost["amount"].as_f64())
+            .flatten()
+    }
+
+    /// The CLI's own name of the tool: `name`, or Cursor's `_meta["x.ai/tool"].name`.
+    pub(crate) fn tool(&self) -> &str {
+        if self.name.is_empty() {
+            self.meta["x.ai/tool"]["name"].as_str().unwrap_or("")
+        } else {
+            &self.name
+        }
+    }
+
     /// The text of an `agent_message_chunk`.
     pub(crate) fn chunk_text(&self) -> &str {
         if self.content["type"] == "text" {
@@ -216,8 +241,16 @@ impl Update {
 
     /// A finished tool call; a command that exited non-zero is an error.
     pub(crate) fn result(&self) -> ToolResult {
-        let exit_code = self.raw_output["exit_code"].as_i64();
+        // Cursor CLI names it `exitCode`, beside `stdout` and `stderr`.
+        let exit_code = self.raw_output["exit_code"]
+            .as_i64()
+            .or_else(|| self.raw_output["exitCode"].as_i64());
+        let field = |k: &str| self.raw_output[k].as_str().unwrap_or("");
         let mut text = match &self.raw_output {
+            // Cursor CLI: a command's streams, or the content of a file it read.
+            Value::Object(o) if !o.contains_key("output") => {
+                [field("stdout"), field("stderr"), field("content")].concat()
+            }
             Value::Object(o)
                 if o.get("output")
                     .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
@@ -276,10 +309,39 @@ fn known_tool(name: &str) -> Option<&'static str> {
 }
 
 /// Maps an agy tool to OpenChef's vocabulary; `ask_user` names OpenChef's MCP server.
-/// MCP tools appear as `mcp_<server>_<tool>`.
-pub(crate) fn tool_name(name: &str, kind: &str, ask_user: Option<&str>) -> String {
+/// MCP tools appear as `mcp_<server>_<tool>`, or since agy 1.5 as `call_mcp_tool`
+/// whose input names the server and tool.
+pub(crate) fn tool_name(name: &str, kind: &str, input: &Value, ask_user: Option<&str>) -> String {
     if let Some(n) = known_tool(name) {
         return n.to_owned();
+    }
+    // Cursor CLI's, named by `cursor::cli::describe`.
+    if name.starts_with("mcp__") {
+        return name.to_owned();
+    }
+    // Cursor: `use_tool` (and its request, `variant: "MCPTool"`) with `server__tool`.
+    if (name == "use_tool" || input["variant"] == "MCPTool")
+        && let Some((server, tool)) = input["tool_name"].as_str().and_then(|t| t.split_once("__"))
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("mcp__{server}__{tool}");
+    }
+    if name == "call_mcp_tool"
+        && let (Some(server), Some(tool)) =
+            (input["ServerName"].as_str(), input["ToolName"].as_str())
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("mcp__{server}__{tool}");
+    }
+    // OpenCode: `<server>_<tool>` for OpenChef's own server (no other server can take
+    // that name: OpenChef sessions read no project configuration, D-090).
+    if let Some(server) = ask_user
+        && let Some(tool) = name.strip_prefix(&format!("{server}_"))
+        && !tool.is_empty()
+    {
+        return format!("mcp__{server}__{tool}");
     }
     if let Some(rest) = name.strip_prefix("mcp_") {
         if let Some(server) = ask_user
@@ -328,6 +390,11 @@ impl PermissionParams {
             .map(|o| o.option_id.as_str())
     }
 
+    /// Whether the request has an option with this id.
+    pub(crate) fn offers(&self, id: &str) -> bool {
+        self.options.iter().any(|o| o.option_id == id)
+    }
+
     /// The normalized request.
     pub(crate) fn approval_request(
         &self,
@@ -336,12 +403,16 @@ impl PermissionParams {
         ask_user: Option<&str>,
     ) -> ApprovalRequest {
         let tc = &self.tool_call;
-        let tool = tool_name(&tc.name, &tc.tool_kind, ask_user);
+        let tool = tool_name(tc.tool(), &tc.tool_kind, &tc.raw_input, ask_user);
         let input = &tc.raw_input;
         let field = |k: &str| input[k].as_str().unwrap_or("").to_owned();
         let mut description = field("toolSummary");
-        let (kind, command) = if tc.tool_kind == "execute" || tool == "Bash" {
+        let (kind, command) = if tool == "Bash" {
+            // agy names it `CommandLine`, OpenCode `command`.
             let mut command = field("CommandLine");
+            if command.is_empty() {
+                command = field("command");
+            }
             if command.is_empty() {
                 command.clone_from(&tc.title);
             }
@@ -359,9 +430,15 @@ impl PermissionParams {
         };
         let mut paths: Vec<String> = Vec::new();
         let locations = tc.locations.iter().flatten().map(|l| l.path.clone());
-        for p in [field("Path"), field("TargetFile"), field("AbsolutePath")]
-            .into_iter()
-            .chain(locations)
+        for p in [
+            field("Path"),
+            field("TargetFile"),
+            field("AbsolutePath"),
+            field("path"),
+            field("file_path"),
+        ]
+        .into_iter()
+        .chain(locations)
         {
             if !p.is_empty() && !paths.contains(&p) {
                 paths.push(p);
@@ -419,8 +496,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ConfigOption, OptionValue, PermissionParams, PromptResult, Update, account_unverified,
-        add_usage, classify_error, mcp_servers, signature, stop_failure, thought_level, tool_name,
+        ConfigOption, OptionValue, PermissionParams, PromptResult, Update, add_usage,
+        classify_error, mcp_servers, signature, stop_failure, thought_level, tool_name,
     };
     use crate::{FailureKind, McpServer, RequestKind, SessionRef, Usage};
 
@@ -458,19 +535,28 @@ mod tests {
             (None, &full, None),
         ];
         for (e, o, want) in cases {
-            assert_eq!(thought_level(e, o).as_deref(), want, "{e:?}");
+            assert_eq!(
+                thought_level("thought_level", e, o).as_deref(),
+                want,
+                "{e:?}"
+            );
         }
         let model_only = vec![ConfigOption {
             id: "model".into(),
             ..ConfigOption::default()
         }];
         assert_eq!(
-            thought_level(Some(Effort::Low), &model_only),
+            thought_level("thought_level", Some(Effort::Low), &model_only),
             None,
             "no thinking option"
         );
         assert_eq!(
-            thought_level(Some(Effort::Low), &opts(&["medium", "high"])).as_deref(),
+            thought_level(
+                "thought_level",
+                Some(Effort::Low),
+                &opts(&["medium", "high"])
+            )
+            .as_deref(),
             Some("medium"),
             "lowest offered"
         );
@@ -531,17 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn unverified_account_answer() {
-        // The exact text agy 1.5.23 sends when the account needs verification (#195).
-        assert!(account_unverified("\n⚠ Verification Required\n"));
-        assert!(account_unverified("Verification required"));
-        assert!(!account_unverified(
-            "Verification required for step 2: run the tests"
-        ));
-        assert!(!account_unverified("{\"findings\": []}"));
-    }
-
-    #[test]
     fn tool_names() {
         let cases = [
             ("run_command", "execute", None, "Bash"),
@@ -567,12 +642,35 @@ mod tests {
                 Some("openchef"),
                 "mcp__github__list_prs",
             ),
+            (
+                "openchef_say",
+                "other",
+                Some("openchef"),
+                "mcp__openchef__say",
+            ),
+            ("openchef_", "other", Some("openchef"), "openchef_"),
             ("brand_new_exec", "execute", None, "Bash"),
             ("brand_new", "other", None, "brand_new"),
             ("", "think", None, "think"),
         ];
         for (name, kind, ask, want) in cases {
-            assert_eq!(tool_name(name, kind, ask), want, "{name}/{kind}");
+            assert_eq!(
+                tool_name(name, kind, &Value::Null, ask),
+                want,
+                "{name}/{kind}"
+            );
+        }
+        let call = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool, "Arguments": {}});
+        for (input, want) in [
+            (call("openchef", "ask_user"), "mcp__openchef__ask_user"),
+            (call("github", "list_prs"), "mcp__github__list_prs"),
+            (json!({"ServerName": "github"}), "Bash"),
+        ] {
+            assert_eq!(
+                tool_name("call_mcp_tool", "execute", &input, Some("openchef")),
+                want,
+                "{input}"
+            );
         }
     }
 
@@ -621,6 +719,50 @@ mod tests {
         let r = mcp.approval_request(session(), &Value::Null, Some("openchef"));
         assert!(
             r.kind == RequestKind::Tool && r.tool == "mcp__openchef__ask_user",
+            "{r:?}"
+        );
+        // agy 1.5.28: an MCP call is `call_mcp_tool` of kind execute, naming the server
+        // and tool in its input; it is that MCP tool, not a command.
+        let call = parse(
+            json!({"toolCall": {"name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool say", "status": "pending",
+            "toolCallId": "call_1", "rawInput": {"Arguments": {"conversation": 1, "text": "Hi"}, "ServerName": "openchef", "ToolName": "say"}}}),
+        );
+        let r = call.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::Tool && r.tool == "mcp__openchef__say" && r.command.is_none(),
+            "{r:?}"
+        );
+        // Cursor (grok 2.0.15): no `name`, the tool in `_meta`, the input under `variant`.
+        let cursor_mcp = parse(
+            json!({"toolCall": {"kind": "other", "title": "openchef__say",
+            "rawInput": {"variant": "MCPTool", "tool_name": "openchef__say", "tool_input": {"text": "hi"}},
+            "_meta": {"x.ai/tool": {"name": "use_tool", "kind": "use_tool"}}}}),
+        );
+        let r = cursor_mcp.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::Tool && r.tool == "mcp__openchef__say",
+            "{r:?}"
+        );
+        let cursor_bash = parse(
+            json!({"toolCall": {"kind": "execute", "title": "Execute `echo hi > out.txt`",
+            "rawInput": {"variant": "Bash", "command": "echo hi > out.txt", "is_background": false},
+            "_meta": {"x.ai/tool": {"name": "run_terminal_command", "kind": "execute"}}}}),
+        );
+        let r = cursor_bash.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::Command
+                && r.tool == "Bash"
+                && r.command.as_deref() == Some("echo hi > out.txt"),
+            "{r:?}"
+        );
+        let cursor_edit = parse(
+            json!({"toolCall": {"kind": "edit", "title": "Edit `/w/calc.py`",
+            "rawInput": {"file_path": "/w/calc.py"},
+            "_meta": {"x.ai/tool": {"name": "search_replace", "kind": "edit"}}}}),
+        );
+        let r = cursor_edit.approval_request(session(), &Value::Null, Some("openchef"));
+        assert!(
+            r.kind == RequestKind::FileChange && r.tool == "Edit" && r.paths == ["/w/calc.py"],
             "{r:?}"
         );
         let plain = parse(

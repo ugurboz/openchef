@@ -156,6 +156,7 @@ impl Env {
                     log_path: None,
                     on_spawn: None,
                     confine: None,
+                    read_dirs: Vec::new(),
                 })
             },
         );
@@ -275,7 +276,8 @@ fn ask(
     summary: &str,
 ) -> NewApproval {
     NewApproval {
-        task_id: id.clone(),
+        task_id: Some(id.clone()),
+        conversation: None,
         agent: agent.into(),
         kind,
         tool: tool.map(Into::into),
@@ -343,8 +345,13 @@ async fn eventful(e: &Env) -> TaskId {
         backend: Backend::Local,
         importance: Importance::High,
         plan_approved_by_user: false,
+        conversation: None,
         verify: None,
         agent_pin: None,
+        model_pin: None,
+        needs: Vec::new(),
+        council: false,
+        chef_pick: false,
         unattended: true,
         permissions: PermissionMode::Manual,
         branch: None,

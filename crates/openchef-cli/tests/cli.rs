@@ -90,6 +90,7 @@ fn fake_env(installed: &[&'static str], logged_in: &[&'static str]) -> Env {
                 mechanism: "test keep-awake".to_owned(),
                 still_sleeps: vec!["closing the lid".to_owned()],
             })),
+            probe_acp: false,
         },
         paths,
         _dir: dir,
@@ -125,6 +126,40 @@ fn doctor_without_config() {
     ] {
         assert!(out.contains(want), "missing {want:?}:\n{out}");
     }
+}
+
+/// D-095: doctor lists the ACP registry's agents installed here, with what starts them.
+#[test]
+fn doctor_lists_installed_acp_agents() {
+    let env = fake_env(&["claude", "qwen", "goose"], &["claude"]);
+    let (code, out, _) = run_with(&env, &["doctor"]);
+    assert_eq!(code, exit::OK, "{out}");
+    for want in [
+        "ACP agent",
+        "qwen-code",
+        "Qwen Code",
+        "/fake/qwen",
+        "goose",
+        "/fake/goose",
+    ] {
+        assert!(out.contains(want), "missing {want:?}:\n{out}");
+    }
+    let (_, json, _) = run_with(&env, &["doctor", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let qwen = v["acp_agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "qwen-code")
+        .unwrap();
+    // The registry's arguments first; a login this machine has may follow (Qwen's).
+    assert_eq!(
+        qwen["args"].as_array().unwrap()[..2],
+        [
+            serde_json::json!("--acp"),
+            serde_json::json!("--experimental-skills")
+        ]
+    );
 }
 
 #[test]
@@ -321,7 +356,7 @@ fn init_errors() {
     assert_eq!(code, exit::FAILURE);
     assert!(err.contains("no usable agent CLI"), "{err}");
     let env = fake_env(&["claude"], &["claude"]);
-    for bad in ["cursor=pro", "claude=gold", "claude"] {
+    for bad in ["windsurf=pro", "claude=gold", "claude"] {
         assert_eq!(
             run_with(&env, &["init", "--plan", bad]).0,
             exit::FAILURE,

@@ -235,11 +235,19 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         "plain" => write!(out, ", folder not tracked")?,
         _ => {}
     }
-    write!(out, ")\nstatus   {}", t.status)?;
-    if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {
+    let reason = t.reason.as_deref().filter(|r| !r.is_empty());
+    // A full pool is tried again every 30 s: no reset to wait for (#503).
+    let session = t.status == "waiting_quota"
+        && reason.is_some_and(|r| openchef_api::wait_label(r) != "waiting for quota");
+    if session {
+        write!(out, ")\nstatus   waiting for a free session")?;
+    } else {
+        write!(out, ")\nstatus   {}", t.status)?;
+    }
+    if let Some(reason) = reason {
         write!(out, ": {reason}")?;
     }
-    if let Some(at) = &t.resume_at {
+    if let Some(at) = t.resume_at.as_ref().filter(|_| !session) {
         write!(out, " (resumes {})", short_time(at))?;
     }
     write!(out, "\nrepo     {}\n", t.repo)?;
@@ -320,7 +328,13 @@ fn write_attempts(
         if a.role != AttemptRole::Implement.as_str() {
             write!(out, "{} ", a.role)?;
         }
-        write!(out, "{} on {}: {}", a.agent, a.pool, a.status)?;
+        // #545: what runs (D-097), else the agent from an older daemon.
+        let runs = match (a.runtime.as_str(), a.model.as_str()) {
+            ("", _) => a.agent.clone(),
+            (runtime, "") => runtime.to_owned(),
+            (runtime, model) => format!("{runtime} · {model}"),
+        };
+        write!(out, "{runs} on {}: {}", a.pool, a.status)?;
         if let Some(outcome) = a.outcome.as_deref().filter(|o| !o.is_empty())
             && a.status != AttemptStatus::Succeeded.as_str()
         {
@@ -481,21 +495,34 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
 /// running (§3), but only on the first dial. A redial after the daemon went away does
 /// not start it again, so `openchef daemon stop` is not undone by an open TUI; the TUI
 /// keeps redialing and reconnects once the daemon is started. Errors are the
-/// user-facing text.
+/// user-facing text; a start that failed stays the reason while the daemon is not
+/// running (#483), so "not running" does not hide why.
 pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
     let (start, paths) = (deps.start_daemon.clone(), paths.clone());
     let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let failed: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::default();
     std::sync::Arc::new(move || {
-        let (start, paths) = (start.clone(), paths.clone());
+        let (start, paths, failed) = (start.clone(), paths.clone(), failed.clone());
         let first = first.swap(false, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
             match Client::dial(&paths.socket, CLIENT_NAME).await {
                 Err(openchef_api::Error::NotRunning) if first => {}
+                Err(openchef_api::Error::NotRunning) => {
+                    let why = failed.lock().ok().and_then(|f| f.clone());
+                    return Err(why.unwrap_or_else(|| friendly(&openchef_api::Error::NotRunning)));
+                }
                 other => return other.map_err(|e| friendly(&e)),
             }
-            match start {
-                Some(start) => start(&paths).map_err(|e| format!("{e:#}"))?,
-                None => drop(launch(&paths).await.map_err(|e| format!("{e:#}"))?),
+            let started = match start {
+                Some(start) => start(&paths),
+                None => launch(&paths).await.map(drop),
+            };
+            if let Err(e) = started {
+                let why = format!("{}{}", openchef_tui::NOT_STARTED, not_started(&paths, &e));
+                if let Ok(mut f) = failed.lock() {
+                    *f = Some(why.clone());
+                }
+                return Err(why);
             }
             Client::dial(&paths.socket, CLIENT_NAME)
                 .await
@@ -504,12 +531,111 @@ pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
     })
 }
 
+/// Why the daemon did not start, in a line the TUI can show: the configuration's
+/// problems when it does not load (what `openchef doctor` lists), else the start error.
+fn not_started(paths: &Paths, e: &anyhow::Error) -> String {
+    match openchef_config::Config::load(&paths.config) {
+        Err(openchef_config::Error::Invalid { problems, .. }) => {
+            format!("config.toml is invalid: {}", problems.join(" · "))
+        }
+        Err(
+            bad @ (openchef_config::Error::Read { .. }
+            | openchef_config::Error::Write { .. }
+            | openchef_config::Error::Syntax { .. }),
+        ) => bad.to_string(),
+        Err(
+            openchef_config::Error::NotFound { .. }
+            | openchef_config::Error::Encode(_)
+            | openchef_config::Error::Registry { .. }
+            | openchef_config::Error::NoHome,
+        )
+        | Ok(_) => format!("{e:#}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// #503: `openchef status` says a task in a full pool waits for a free session,
+    /// with no resume time (the router tries again every 30 s), and keeps the quota
+    /// wording and its reset time for a real quota wait.
+    #[test]
+    fn status_says_a_full_pool_waits_for_a_free_session() {
+        let detail = |reason: &str| -> TaskDetail {
+            serde_json::from_value(serde_json::json!({
+                "task": {"id": "3p06wmvcf0", "kind": "run", "status": "waiting_quota",
+                         "prompt": "p", "repo": "/r", "permissionMode": "acceptEdits",
+                         "reason": reason, "resumeAt": "2026-12-14T21:34:00Z",
+                         "createdAt": "2026-12-14T21:00:00Z",
+                         "updatedAt": "2026-12-14T21:00:00Z"},
+                "steps": [], "attempts": [], "driving": false
+            }))
+            .unwrap()
+        };
+        let status = |d: &TaskDetail| {
+            let mut out = Vec::new();
+            write_detail(&mut out, d).unwrap();
+            let s = String::from_utf8(out).unwrap();
+            s.lines()
+                .find(|l| l.starts_with("status"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            status(&detail("haiku: claude is full (2/2 sessions)")),
+            "status   waiting for a free session: haiku: claude is full (2/2 sessions)"
+        );
+        let quota = status(&detail("claude: 5h limit"));
+        assert!(
+            quota.starts_with("status   waiting_quota: claude: 5h limit (resumes "),
+            "{quota}"
+        );
+    }
+
+    /// #545: an attempt names what runs (`claude · haiku`), not the agent's config name,
+    /// and an older daemon's attempt with no runtime keeps the agent.
+    #[test]
+    fn status_names_what_runs_for_an_attempt() {
+        let detail = |runtime: &str, model: &str| -> TaskDetail {
+            serde_json::from_value(serde_json::json!({
+                "task": {"id": "vh3dsdn5jn", "kind": "run", "status": "running",
+                         "prompt": "p", "repo": "/r", "permissionMode": "acceptEdits",
+                         "createdAt": "2026-12-16T00:00:00Z",
+                         "updatedAt": "2026-12-16T00:00:00Z"},
+                "steps": [],
+                "attempts": [{"id": 16, "step": 0, "role": "implement", "agent": "opus",
+                              "runtime": runtime, "model": model, "pool": "claude",
+                              "status": "running", "startedAt": "2026-12-16T00:00:00Z"}],
+                "driving": false
+            }))
+            .unwrap()
+        };
+        let attempt = |d: &TaskDetail| {
+            let mut out = Vec::new();
+            write_detail(&mut out, d).unwrap();
+            let s = String::from_utf8(out).unwrap();
+            s.lines()
+                .find(|l| l.starts_with("  attempt"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            attempt(&detail("claude", "haiku")),
+            "  attempt 16  claude · haiku on claude: running"
+        );
+        assert_eq!(
+            attempt(&detail("claude", "")),
+            "  attempt 16  claude on claude: running"
+        );
+        assert_eq!(
+            attempt(&detail("", "")),
+            "  attempt 16  opus on claude: running"
+        );
+    }
 
     /// The TUI starts a daemon that is not running only when it opens: a daemon gone
     /// later (`openchef daemon stop`) stays stopped, and the TUI says so.
@@ -534,5 +660,36 @@ mod tests {
         let again = connect().await.err().unwrap_or_default();
         assert_eq!(starts.load(Ordering::SeqCst), 1, "not started on a redial");
         assert!(again.contains("not running"), "{again}");
+    }
+
+    /// #483: a start that failed over an invalid `config.toml` says which problem, and
+    /// stays the reason on every redial instead of "not running".
+    #[tokio::test]
+    async fn a_failed_start_stays_the_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::in_home(home.path()).unwrap();
+        std::fs::write(
+            &paths.config,
+            "[pools.paid]\nprovider = \"anthropic\"\nbilling = \"api\"\n\
+             api_key_env = \"ANTHROPIC_API_KEY\"\n",
+        )
+        .unwrap();
+        let mut deps = Deps::system();
+        deps.start_daemon = Some(Arc::new(|_: &Paths| {
+            Err(anyhow::anyhow!(
+                "daemon: exited during start (exit status: 1)"
+            ))
+        }));
+        let connect = tui_connect(&deps, &paths);
+        let first = connect().await.err().unwrap_or_default();
+        let why = first
+            .strip_prefix(openchef_tui::NOT_STARTED)
+            .unwrap_or_else(|| panic!("{first}"));
+        assert!(
+            why.starts_with("config.toml is invalid: pools.paid: an api pool needs"),
+            "{why}"
+        );
+        let again = connect().await.err().unwrap_or_default();
+        assert_eq!(again, first, "the reason stays on a redial");
     }
 }

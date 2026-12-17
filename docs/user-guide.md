@@ -13,15 +13,19 @@ trimmed but not edited.
 
 ### 1. Ask Chef
 
-Run `openchef` inside the repository and tell Chef what you want:
+Run `openchef` inside the repository, or anywhere and name the project ("in shop, add a
+discount code…"): Chef finds it and moves there, and picks up that project's last
+conversation. Tell Chef what you want:
 
 ```text
 add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused
 ```
 
-Chef decides how to run it. A small, clear change like this one becomes a single-step
-task; a larger one, or one you ask to see first, gets a plan (step 2). Chef says what it
-started:
+Chef decides how to run it. A quick look or an explanation it does itself, like Claude
+Code, but it only reads your folder: every change, a one-line fix too, is a task, so it
+gets its own worktree, OpenChef's checks and `openchef undo`. A change like this one
+becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
+first, gets a plan (step 2). Chef says what it started and why:
 
 ```text
 chef › I started this as a single-step task (eh1zc7rfar). It will add the SAVE10 code, which
@@ -84,16 +88,25 @@ chef › I started planning the shipping change as task 7yerregphb. No work will
        4.99 shipping is added after the discount. Tell me if you want it the other way.
 ```
 
-The plan then opens in a box: `1` approves, `2` rejects, `3` opens it in your editor,
-`esc` keeps it for later (`/approvals` brings it back).
+The plan then opens in a box. `↑↓` move `❯` and `enter` chooses; `1` `2` `3` are
+shortcuts. `1` starts the work, `2` opens the plan in your editor, and `3` opens a field
+under it: what you type goes to Chef, which changes the plan or answers (an empty field
+and `enter` go back to the choices). A long plan scrolls with `pgup` `pgdn`. `esc` keeps
+it for later (`/plan` brings it back). To drop the plan, tell Chef ("cancel it") or run
+`openchef plan reject`.
 
 ```text
-┌ plan — 1 approve · 2 reject · 3 edit · ↑↓ scroll · esc later ──────────────┐
+┌ plan · 7yerregphb — ↑↓ enter · esc later ──────────────────────────────────┐
 │ Add shipping to the cart (cart.py): orders with a subtotal of 50 or mor…   │
 │                                                                            │
 │ 1. Add shipping charge to total() with tests  [high]                       │
 │    files   cart.py, tests/test_cart.py                                     │
 │    verify  python3 -m unittest discover -s tests -t . -v                   │
+│                                                                            │
+│ Would you like to proceed?                                                 │
+│ ❯ 1. Yes, start the work                                                   │
+│   2. Edit the plan in your editor                                          │
+│   3. No, tell Chef what to change                                          │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -140,6 +153,10 @@ OpenChef runs the step's `verify` command itself after the agent says it is done
 counts as done only when it passes. An agent of a different provider reviews the step,
 and the branch is checked and audited as a whole at the end.
 
+In the TUI each running agent has a line under the conversation that says what it does
+at this moment. Press `↓` on an empty input, or type `/view`, to watch all of them live;
+`enter` fills the screen with one, `esc` goes back.
+
 ### 4. The result
 
 With the default `[chef] merge = "auto"`, Chef merges finished, verified work into your
@@ -168,6 +185,16 @@ Set `[chef] merge = "ask"` in `config.toml` to have Chef wait for you, then brin
 branch in yourself with `openchef merge 7yerregphb`. `openchef report 7yerregphb` sums
 up what the task did: its steps, verifications, failovers and anything still waiting for
 you.
+
+### 5. Put it online
+
+Ask for it, at the start or at any time later ("put it on GitHub", "publish it"). Chef
+pushes the merged work to the project's remote. A project that has none gets a new GitHub
+repository, private unless you say public; this uses GitHub's own program, signed in once
+with `gh auth login`. Tasks themselves never push.
+
+For a website, connect that repository once at its host (on Vercel:
+<https://vercel.com/new>, *Import*, *Deploy*). Each later publish then updates the site.
 
 ## Away: let the work finish while you are gone
 

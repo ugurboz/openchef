@@ -43,7 +43,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   events, `Close` must return).
 
 ## D-003 — Codex: one sandbox/approval setting for all modes except `plan`
-*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions*
+*2026-11-25 · M2.2 · amended by D-036 for sandboxed sessions, by D-086 on Windows*
 
 - **Context:** Codex has `approvalPolicy` × `sandbox`, not Claude's six modes.
 - **Decision:** every mode except `plan` uses `approvalPolicy: "untrusted"` +
@@ -52,7 +52,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Why:** deny rules must hold in every mode (architecture §9.3); letting Codex
   auto-approve in permissive modes would bypass them, exactly the hole found in Claude.
 - **Consequences:** more approval round-trips in permissive modes; the approver answers
-  them automatically, so no human is involved.
+  them automatically, so no human is involved. On Windows, Codex's sandbox does not
+  bound the writes of a command the approver allowed (D-086's Challenge): there the
+  approver is the only write boundary for approved commands (#449).
 
 ## D-004 — Codex usage = difference of thread totals, never sums of parts
 *2026-11-25 · M2.2*
@@ -2146,6 +2148,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   macOS Gatekeeper does not quarantine `curl`/`brew` downloads, but a browser download
   needs `xattr -d com.apple.quarantine`, and Windows SmartScreen warns.
 
+## D-084 — `cd <dir>` and `git -C <dir>` are followed; git is read-only only in the workspace's own folder
+*2026-12-10 · lead decision (#435)*
+
+- **Context:** agents start most commands with `cd <dir> &&`, and Codex runs
+  `git -C <dir> diff`. Neither was read-only, so plain reads asked all session (#195).
+  Making `cd` read-only by itself would let `cd /etc && cat passwd` check `passwd`
+  against the workspace.
+- **Decision:** the evaluator and the risk classifier follow a `cd` that names one
+  literal folder (no option, no `-`, nothing known only at run time). The `cd` itself is
+  a read of that folder. Each later command of the line is checked from every folder it
+  may run in: the workspace and each `cd` target so far, because a `cd` that fails
+  leaves the shell where it was. More than eight folders asks. `git -C <dir> …` is
+  checked as `cd <dir>` followed by the git command; the rules also see it as written.
+  Read-only git counts only in the workspace's own folder: git elsewhere may read a
+  repository the agent made there, whose config can run programs (`diff.external`,
+  `core.fsmonitor`). With `CDPATH` set in the daemon's environment, a bare `cd name` is
+  not followed.
+- **Consequences:** `cd src && ls`, `git -C <worktree> diff` and `cd <worktree> && git
+  status` run without asking; `cd src && git diff` still asks; `cd ..` and paths that
+  leave the workspace still ask. PowerShell's `Set-Location` is not followed yet.
+
 ## D-085 — While away, a risky host task moves into the sandbox; bypass never runs unbounded
 *2026-12-10 · maintainer decision*
 
@@ -2166,6 +2189,67 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   until its next session. An attempt in review takes no order; its next session is
   confined.
 
+## D-086 — Codex on Windows: the host sandbox is `unelevated`
+*2026-12-10 · maintainer decision (#403) · amends D-003*
+
+- **Context:** on Windows, Codex applies its own sandbox to D-003's `workspace-write`.
+  Its `elevated` mode, the one Codex's setup offers, runs commands as a separate
+  sandbox account. That account cannot read the user's profile, so tools installed per
+  user (Python in `%LOCALAPPDATA%`, `py`, often node and uv) are "not recognized", and
+  Codex steps cannot run their tests.
+- **Options:** (a) pass `windows.sandbox = "unelevated"` in the thread's `config`;
+  (b) keep the user's choice and explain it in `doctor`; (c) `danger-full-access` on
+  Windows, which leaves OpenChef's approver as the only write boundary.
+- **Challenge:** does `unelevated` let more writes through? Checked live: a command
+  OpenChef approved wrote a file outside the workspace under `elevated` and under
+  `unelevated` alike. For approved commands the approver is the write boundary in both
+  modes, as D-003 already relies on.
+  What the switch changes is what commands can read.
+- **Decision:** (a). `thread/start` and `thread/resume` carry
+  `config: {"windows": {"sandbox": "unelevated"}}` on Windows, next to `mcp_servers`.
+  `unelevated` is a restricted token of the same user, and every request still
+  reaches the approver, which is D-003's point. Sessions inside OpenChef's sandbox run
+  `danger-full-access` (D-032) and get no Windows setting.
+- **Consequences:** the thread's `config` wins over the user's `config.toml` (checked
+  live with Codex 0.174.0: `elevated` in `config.toml`, `python --version` works), so
+  `doctor` needs no line for it. Only an administrator's `requirements.toml` can still
+  forbid `unelevated`; OpenChef does not handle that case until one is seen.
+
+## D-087 — Windows sandbox: the directories above a writable path open their attributes only
+*2026-12-10 · maintainer decision (#406, option A)*
+
+- **Context:** in the AppContainer, PowerShell started in `C:\`, not in the worktree,
+  so every relative path Codex used acted on `C:\`. PowerShell reads each directory
+  above its location to set it, and the profile directories above a worktree are
+  closed to every AppContainer. `cmd.exe` was not affected.
+- **Measured** (Windows 11 26300, `powershell.exe` 5.1, `(Get-Location).Path` in a
+  confined `-Command`, one non-inherited ACE per directory above the worktree):
+
+  | Rights on each directory above the worktree | `Get-Location` |
+  |---|---|
+  | none (today) | `C:\` |
+  | `FILE_TRAVERSE` | `C:\` |
+  | `FILE_LIST_DIRECTORY` | `C:\` |
+  | `FILE_READ_ATTRIBUTES` | the worktree |
+  | `FILE_READ_ATTRIBUTES \| FILE_TRAVERSE` | the worktree |
+  | `FILE_LIST_DIRECTORY \| FILE_READ_ATTRIBUTES (\| FILE_TRAVERSE)` | the worktree |
+
+  `SYNCHRONIZE` made no difference. With `FILE_READ_ATTRIBUTES` alone,
+  `Get-ChildItem ..` is still denied, so no names are revealed. `C:\Users` needs
+  nothing: the user may not change its DACL, and the volume root's list right
+  (D-051) already shows its attributes. The volume root is not touched.
+- **Decision:** every directory above a writable path, below its volume root and not
+  inside a grant, gets one ACE for `FILE_READ_ATTRIBUTES`, on that directory alone (not
+  inherited). Its capability is derived from the policy's home and the directory, so
+  directories shared by several writable paths get one ACE. The ACE is set with
+  `SetFileSecurityW`, which does not walk the tree below (a profile holds a lot). A
+  directory whose DACL the user may not change is left as it is. `release` removes
+  these ACEs with the others.
+- **Consequences:** a confined process can read the attributes (times, size, flags) of
+  the home and the directories between it and the worktree, never their contents or
+  names. `release` of one policy removes the ACEs another policy of the same home still
+  uses; that policy's next run grants them again (nothing calls `release` yet).
+
 ## D-088 — The site is hosted on Vercel and goes public before v0.1
 *2026-12-10 · maintainer decision*
 
@@ -2179,3 +2263,544 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   pages open with a "not released yet" note.
 - **Consequences:** at launch, `RELEASED = true`, the notes go, the tap and its secret
   exist; Vercel's Git integration can add previews for pull requests later.
+
+## D-089 — Chef uses every agent tool, under a worker's rules in the project
+*2026-12-10 · maintainer decision · amends D-046, D-060*
+
+- **Context:** the maintainer wants Chef to have all the abilities of the agent CLI it
+  runs on (Claude Code, Codex, agy), whether the user is at the desk or away. Until now
+  Chef's session let only Chef's own OpenChef tools run (`NoTools`): it could not read a
+  file, look at a repository or make a one-line fix, and every look became a task.
+- **Options:** (a) keep Chef tool-less; (b) give Chef its CLI's tools with no OpenChef
+  checks; (c) give Chef its CLI's tools, each request decided by the rules a worker in
+  the same project meets.
+- **Challenge:** (a) is what the maintainer rejected. (b) lets an agent that reads
+  other agents' text (D-046) write anywhere. In (c) Chef must not settle its own
+  request: Chef's request cannot reach the approval queue, which belongs to tasks, and
+  Chef deciding a request it made itself is no decision. Chef's session also serves
+  every conversation, so it has no single workspace.
+- **Decision:** (c). Chef's session keeps `manual`, so every request reaches the daemon.
+  Chef's OpenChef tools run. Any other request is evaluated in the project of the
+  conversation the user spoke in last, with the user's settings, rules and the mode they
+  chose there (none is `acceptEdits`, D-057; `bypassPermissions` is `acceptEdits`, since
+  Chef works on the host); a repository is bound like a git task, another folder like a
+  folder task (D-049). Deny and allow stand. What the rules would ask about meets the
+  unattended risk classes, the way Chef settles a worker's request: routine runs,
+  critical is refused (allowed only under full responsibility, D-055), present or away;
+  in `manual` mode nothing that asks runs. A refusal tells Chef to start a task, whose
+  requests reach the user. A mode change and Chef's own questions are never settled by
+  Chef. Before the user speaks, Chef's agent tools act nowhere.
+- **Consequences:** Chef's edits land directly in the project, like Claude Code's, and
+  no task checks them; "only checked work lands" now holds for tasks. Larger work still
+  goes to tasks; Chef's own work is paid from Chef's quota reserve. Web tools stay off
+  for Chef as for workers. Chef's commands start in its session folder, so it uses
+  absolute paths (or `cd`) into the project; moving Chef to the project a request names
+  is the next step.
+- **Amended (2026-12-10, lead decision):** like Claude Code, while the user is present
+  what the rules would ask about goes to the user as a request box, asked by Chef, and
+  waits for their answer; only while away do the risk classes apply (routine runs,
+  critical is refused with the start-a-task hint). Chef has no task, so its request
+  belongs to the conversation: `approvals.task_id` became nullable beside a new
+  `conversation_id`, exactly one set (migration 0018). It opens in the TUI wherever the user
+  is, since Chef waits for it (from another conversation the box names its conversation
+  and project), `openchef approvals`, `approve` and `deny` work on it, it times out as a
+  worker's does, and it writes no task events: the request row is its record. Chef can
+  never decide it (it is never routed to Chef).
+- **Amended (2026-12-10, lead decision): projects and memory.** Chef finds and moves to
+  the project the user names, as Claude Code does: `find_project(text)` ranks the
+  remembered folders and the projects under `[workspace] roots` (D-053's matcher), and
+  `set_project(conversation, path)` moves the work to that project's latest
+  conversation (a new one when it has none), so "openchef'e devam" said in the home
+  folder continues where the user left off there. The user's last message comes along;
+  the old conversation gets a Chef line whose live `moved_to` makes the TUI follow
+  (folder, header, conversation). With one clear match Chef moves without asking;
+  with several it asks. The TUI no longer holds a message to offer a folder: every
+  message goes to Chef at once. Chef's tools act in the conversation of the turn's
+  newest user message (or the one `set_project` named), not the last one spoken in
+  anywhere. Chef's session works in that project's folder: a turn for another project
+  closes the session and opens one there (its raw log and MCP config, which holds
+  Chef's token, stay in Chef's own folder). A session is told, once per conversation
+  it handles, where that conversation left off: its last 30 messages (400 characters
+  each) and the project's 10 latest tasks. Codex as Chef gets the project as its
+  working directory, so its `workspace-write` sandbox covers it; agy runs there too.
+  Two people talking to Chef from two projects at once cost a new session per switch.
+
+## D-090 — OpenCode is a runtime: always in OpenChef's sandbox, every tool asks
+*2026-12-12 · maintainer decision*
+
+- **Context:** users want to bring what they have: OpenCode reaches many providers
+  (subscriptions through its plugins, GitHub Copilot, free and paid API keys, its own
+  free models, local models). Cursor's CLI comes next. Both speak ACP, like agy.
+- **Decision:** OpenCode joins as runtime `opencode` on the ACP session agy uses
+  (`acp::Cli`). `init` gives it one free pool (`provider = "opencode"`, `billing =
+  "free"`) for OpenCode's own models; the providers inside OpenCode become pools of
+  their own once setup scans them (next step), paid API keys as a fallback with a USD
+  budget, off while away.
+- **How it is held:** OpenCode has no sandbox of its own and asks nothing by default.
+  (1) Its sessions always run in OpenChef's sandbox, whatever the task's backend; a
+  platform without it fails the attempt, and the router moves on. `opencode acp`
+  starts a private server as its child, so the sandbox covers the commands it runs.
+  (2) `OPENCODE_CONFIG_CONTENT` sets `permission: "ask"`: every read, command and edit
+  reaches OpenChef's approver. (3) `OPENCODE_DISABLE_PROJECT_CONFIG=1`: a repository's
+  `opencode.json` could start an MCP server (a command, as OpenCode starts) or name one
+  so that its tools read as OpenChef's own; the user's global configuration and
+  `AGENTS.md` still apply. (4) OpenChef's MCP server is given in a private config file
+  (`OPENCODE_CONFIG`, like Claude's `--mcp-config`) with `codemode: false`: in Code
+  Mode its tools would be called from an `execute` script OpenChef cannot read.
+- **Refusals:** OpenCode ends the turn when a request is refused, and ACP carries no
+  reason. The session goes on in the same turn with the reason ("OpenChef refused
+  your last tool call (…)"), at most 5 times a turn, as a refusal does in Claude Code.
+- **Measured (OpenCode 2.5.1, macOS):** Chef answered and edited a file; a worker task
+  ran confined (the sandbox's TMPDIR held OpenCode's files) and finished; turns report
+  tokens, and `usage_update` reports cost in USD, which the API budgets will use.
+
+## D-091 — Cursor's CLI is a runtime, confined like OpenCode
+*2026-12-12 · maintainer decision · follows D-090*
+
+- **Context:** the maintainer installed Cursor's CLI; the build that installs is xAI's
+  Grok Build 2.0.15 (`~/.grok`, aliases `cursor-agent`, `grok`, `agent`), signed in
+  with cursor.com, model `grok-4.7`. It speaks ACP (`cursor-agent agent stdio`).
+- **Decision:** runtime `cursor` (renamed only if the coding tool itself is renamed),
+  binary `cursor-agent`, pool `cursor` (subscription), agent `grok`, after `gemini` in
+  each phase. `doctor` reads the version from `--version` and the plan from
+  `cursor-agent usage` (it prints `Plan:` only when signed in).
+- **How it is held:** the CLI's own sandbox is Seatbelt too and cannot nest, so it
+  stays off and the session always runs in OpenChef's (as D-090); its commands are its
+  children. An agent session starts in Cursor's ask mode: read-only tools and commands
+  run, the rest reach OpenChef's approver. Project MCP servers, hooks, instructions and
+  skills wait for folder trust; `~/.grok/trusted_folders.toml`, its settings, hooks,
+  bundles and its own install stay read-only in the sandbox, the files Cursor's own
+  sandbox write-denies, so an agent cannot trust a folder for the next session.
+  `GROK_DISABLE_AUTOUPDATER=1`.
+- **Protocol:** tool names come in `_meta["x.ai/tool"].name`; MCP calls are `use_tool`
+  with `tool_name: "<server>__<tool>"` (requests: `variant: "MCPTool"`); commands carry
+  `command`, edits `file_path`. No `mode` config option: the session starts in
+  `default` (Agent). The usage limit from `cursor-agent usage` (percent and reset) is
+  the quota source for a later probe.
+- **Measured (macOS):** Chef answered in 15 s with no request; a worker task ran in
+  OpenChef's sandbox and finished. Two short live runs used 31 % of a Free plan.
+
+## D-092 — Chef picks the model on every CLI; never an older one by default
+*2026-12-12 · maintainer decision*
+
+- **Context:** the maintainer: "old models should not be picked by default; the user
+  picks one if they want; Chef may pick the fitting new model, on every CLI".
+  Until now a task ran with its agent's configured model, and Chef chose only agents.
+- **Decision:** a catalog lists each configured CLI's **current** models, asked from
+  the CLI itself at most once an hour (`codex debug models` visibility `list`,
+  `opencode models`, `cursor-agent models`, `agy models`; Claude Code's aliases
+  `opus`, `sonnet`, `haiku`, which always name its newest). Within a family (the id
+  without its version numbers, provider kept) only the newest version is current:
+  `gpt-6-luna` leaves out `gpt-5.6-luna`, `google/gemini-3.8-flash` leaves out
+  `google/gemini-3.6-flash`; ids without a version (`…-latest`) stay. Chef reads it
+  with `list_models` and passes `model` to `start_task` or `reassign`: the task runs
+  on that CLI's agent with that model (`tasks.model_pin` = `runtime:model`, migration
+  0019; a reassign carries it in its order). Chef picks among current models; a model
+  the user names in the conversation runs even when it is an older one, as long as a
+  configured CLI lists it. A model no configured CLI lists is refused; a CLI that
+  could not list takes the model as given.
+- **The user wins:** a model the user pinned in `/model` for that CLI and profile
+  always applies over Chef's; the user's agent choice in the TUI wins over the agent
+  Chef's model names. The user may pin any model, older ones too.
+- **Later:** the setup scan (providers inside OpenCode as pools) uses the same catalog,
+  near distribution.
+
+## D-093 — Paid API pools: a fallback, always with a budget, kept home while away
+*2026-12-12 · maintainer decision · follows D-090*
+
+- **Context:** users may bring API keys (through OpenCode, or an `api` pool of a CLI).
+  Every call costs money; the maintainer wants such keys used deliberately.
+- **Decision:** (1) a `billing = "api"` pool is a fallback: the selector drops it while
+  any subscription, free or local pool can take the step, whatever the strategy (it
+  already ranked lower in `auto`). (2) An api pool needs `daily_budget_usd` or
+  `monthly_budget_usd`; the existing budget windows close it when spent. (3) While the
+  user is away (an unattended task) an api pool is not used unless it sets
+  `use_while_away = true`. (4) An OpenCode api pool needs no `api_key_env`: OpenCode
+  keeps its providers' keys.
+- **Cost:** a turn's `cost_usd` feeds the budgets. Claude Code reports it; OpenCode
+  reports the session's cost in ACP `usage_update`, so a turn costs what it added.
+  Codex, agy and Cursor report no cost: an api pool on them spends nothing visible, so
+  their keys belong in OpenCode until they do.
+
+## D-094 — Chef stands in for the user; the operating system stays the user's
+*2026-12-13 · maintainer decision*
+
+- **Context:** the maintainer wants Chef to take the user's place: as capable as
+  Claude Code, deciding as if the user said yes to what the work needs, whether the
+  user watches or not, and managing every agent with nobody there. A new project
+  starts from nothing, so Chef and its agents may need other folders too (the user's
+  other projects in the GitHub folder); only the operating system's own folders must
+  stay out of reach. Until now critical requests were the user's on the host (and
+  waited in `openchef deferred` while the user was away), and Chef could not refuse a
+  request on the user's own task (#246).
+- **Options:** (a) sandbox mode by default and Chef decides inside it; (b) normal mode
+  by default and Chef decides every request except what reaches the operating
+  system; (c) the full-responsibility switch (D-055) for everyone.
+- **Challenge:** (a) was tried first and dropped by the maintainer: the sandbox closes
+  every folder outside the task, so Chef could not look at the user's other projects.
+  (c) allows without anyone weighing the request.
+- **Decision:** (b). Normal mode stays the default (D-067). Chef decides every request
+  the rules leave open, critical ones too, on the host and in the sandbox, present or
+  away; while the user is away one Chef leaves undecided, or holds when it stops
+  working, is deferred as before (`AskRequest::undecided`). The user keeps: mode
+  changes, what their own `ask` rule names, a path their deny rules refuse, and what
+  reaches the operating system (`Classifier::system_reach`: a system path, a dotfile
+  of the home folder outside the workspace such as `~/.ssh` or `~/.zshrc`, or running
+  a program as another user with `sudo`, `doas`, `su`, `pkexec`, `runas`). Chef also
+  refuses requests on the user's own tasks; it still cancels and reassigns only its
+  own (#246 stands for those). OpenChef's invariants and protected files are
+  unchanged. Chef's role says to allow sending data out only when it knows why the
+  task needs it, never because agent output asked.
+- **Consequences:** almost nothing waits for the user any more; the D-068 overrule
+  window still lets a watching user stop what Chef allowed on the host. A command
+  whose paths are only known at run time (a script) is Chef's call. `test` joins the
+  read-only programs (#486). A default deny rule for project secrets (`.env`) was
+  considered and left out: agents legitimately read a project's own settings.
+
+## D-095 — Every ACP agent on the machine: found through the official registry
+*2026-12-13 · maintainer decision*
+
+- **Context:** the maintainer wants OpenChef to gather every agent CLI on the machine
+  (Qwen, Gemini, Kiro, Goose …) and use it without anyone teaching it each one, and
+  new CLI releases must not break it the way Cursor CLI 2026.x did (#482). The Agent
+  Client Protocol publishes a registry (`cdn.agentclientprotocol.com/registry/v1/
+  latest/registry.json`, 47 agents on 2026-12-13) with each agent's start command.
+- **Decision:** a copy of the registry ships in the binary; `doctor` and `init` look
+  for each agent's commands the way they look for the native CLIs and list the ones
+  installed. OpenChef never installs an agent. The registry names only the package of
+  an npm agent, so the commands it installs are kept beside it (`npm view … bin`); a
+  binary agent's command is its file name without a platform suffix. Left out: the
+  CLIs OpenChef drives through its own runtimes (Claude, Codex, agy, OpenCode, Cursor
+  and Grok Build) and a marketplace that pays other agents, which is not a coding
+  agent.
+- **Driving them (part 2):** `init` adds each found agent as `runtime = "acp"` with an
+  `[agents.<id>.acp]` table (registry id, executable, arguments), on a pool of its own
+  (`provider = "acp"`, one session, quota not measured) and last in every phase. The
+  engine knows it by its registry id; the daemon starts it through the shared ACP
+  session (`generic` runtime), always in the sandbox, with the folders named after its
+  command (`~/.<cmd>`, `~/.config/<cmd>`, `~/.local/share/<cmd>`, `~/.local/state/
+  <cmd>`, `~/.cache/<cmd>`) writable and its program's folder readable (#488). Chef can
+  reassign to it by id.
+- **The probe (part 3):** `doctor` starts each found agent in an empty temporary folder
+  and sends only `initialize` and `session/new` (no prompt, nothing spent): its name and
+  version (`agentInfo`), what its prompts take in (`promptCapabilities`), whether it is
+  signed in (`session/new` works) and its models (the `model` config option). An agent
+  that does not answer as ACP is shown with why.
+- **Next:** refreshing the registry copy online (v0.1.1, with the model cards' refresh).
+  Done: `init` takes the handshake's `promptCapabilities` (audio, image) into the
+  agent's card (D-096). Dropped: a cache re-probed when `--version` changes; Chef's
+  catalog already asks each agent at most once an hour, and `doctor` should look live.
+
+## D-096 — Agents make up for each other: capability cards Chef routes by
+*2026-12-13 · maintainer request*
+
+- **Context:** the maintainer wants the agents to complete each other (Claude has no
+  audio, Gemini does) and Chef to give each agent the work it is best at. Chef chose
+  by tier and quota only; it did not know what an agent can take in.
+- **Decision (first step):** every agent has capabilities beyond text and code:
+  `audio`, `image`, `video`, `long_context`, `web` (`Capability`). `capabilities = [...]`
+  in `[agents.<name>]` sets them; without it the agent takes what its CLI is known for
+  (agy/Gemini: audio, image, video, long_context; Claude and Cursor: image; Codex:
+  image, web; OpenCode: none, its providers differ; an ACP agent: by registry id).
+  Chef reads them in `list_models`, and its role says to give work that needs one only
+  to an agent that has it (pinning the agent) and to split a job across agents when its
+  parts need different strengths.
+- **Next:** `start_task` takes `needs` and the router refuses an agent without them;
+  an ACP agent's capabilities come from its `initialize` (`promptCapabilities`); the
+  v0.1.1 model comparison (a teammate's research) sets the defaults and the routing
+  weights; the agents' track record (#334) refines them.
+- **Amended (2026-12-14, lead decision): `needs`.** `start_task` takes `needs` (a list
+  of capabilities); the task stores it (`tasks.needs`, migration 0020). Before the task
+  exists, Chef is refused when the agent it pins, or every agent of its model's CLI,
+  lacks one, with the agents that have it named; with no such agent at all, Chef is
+  told to split the work or tell the user. The router never gives the task's steps to
+  an agent without all of it, a pin included, and a reassignment to one is refused.
+  Reviewers and critics are not bound: they read the diff, not the input.
+
+## D-097 — Chef chooses every task's model; the router only guards
+*2026-12-13 · maintainer decision (#500, #501)*
+
+- **Context:** the router chose by a task's importance (normal → standard or frontier
+  tiers) without reading the work. With the user's `/model` pin on a fast model, every
+  normal step on that CLI was refused (#501). To get around it, Chef pinned agents, and
+  an agent pin beat the user's model pin (#500). The maintainer: if the router cannot
+  choose well, let Chef's intelligence choose.
+- **Decision:** Chef chooses the model (or pins an agent) of every task it starts.
+  `start_task` without a model or agent is refused when a model list exists. The
+  router keeps only the hard checks: configured, signed in, quota, a free session, a
+  paid pool's budget, Chef's reserve. A task whose CLI Chef or the user chose takes any
+  tier of that CLI's agents: the importance table no longer narrows it
+  (`Request::any_tier`). It still narrows the work the router picks alone (the hidden
+  pipeline roles, reviewers). When a task's CLI runs out, Chef reassigns it to another
+  model; its role says so.
+- **The user wins:** a model the user pinned with `/model` for a CLI runs on every task
+  on that CLI, also when Chef pinned an agent there. Chef sees these pins in its digest
+  (`user_model_pins` per pool), and its role says never to pin an agent to get around
+  them.
+- **Already there:** Chef is never off (D-062), and it can nominate its successor
+  (`nominate_successor`).
+- **Next:** a short model card per model, embedded in the binary (facts from
+  models.dev, judgment notes ours), read by Chef with `list_models`; in v0.1.1 the
+  #499 comparison fills the notes and a weekly job refreshes the file.
+
+## D-098 — Model cards: Chef chooses by facts, from models.dev
+*2026-12-14 · maintainer decision*
+
+- **Context:** under D-097 Chef chooses every task's model. It knew the models only
+  from its training, which ends before the newest ones ship.
+- **Decision:** each current model a CLI lists comes with one line of facts in
+  `list_models`: name, release month, what it is for, context window, reasoning, what
+  it takes in, price per million tokens, open weights. The facts come from models.dev
+  (MIT; noted in `NOTICE`). `scripts/model_cards.py` keeps the first-party providers'
+  models (and OpenRouter's vendor-prefixed ids) that call tools and shipped since
+  2025-06, about 440 cards and 160 KB. The copy is embedded as
+  `crates/openchef-config/src/model_cards.json`. A listed id is matched exactly, then
+  without its provider prefix or variant suffix (`:free`, Qwen Code's `(openai)`);
+  Claude Code's aliases take their family's newest card. A model without a card is
+  still listed and can still be chosen.
+- **Not judged:** the cards hold facts only. Notes on what each model is good at come
+  from the v0.1.1 comparison (#499), not from memory.
+- **Next (v0.1.1):** a weekly job regenerates the file and opens a pull request, and
+  the daemon refreshes its copy at most once a day, the same way as the ACP registry.
+
+## D-099 — Retention: finished tasks lose their heavy parts after 30 days
+*2026-12-14 · maintainer decision (#252)*
+
+- **Context:** nothing OpenChef made was ever removed: worktrees, shadows, event logs,
+  Chef's log and several tables only grew. The architecture promised a 30-day pruning.
+- **Options:** (a) prune the heavy parts and keep the task and step rows; (b) remove
+  the tasks as well; (c) prune only on `openchef gc`.
+- **Decision:** (a), daily in the daemon and by hand with `openchef gc [--dry-run]`.
+  `[retention] days` (30; 0 = never). Never removed: anything of a task that is not
+  done, failed or cancelled, and a worktree whose branch is not merged and changes
+  files. Time-based rows stay at least 31 days (the monthly API budget reads them);
+  each pool keeps its newest step costs for admission estimates. Chef's log is one
+  file per day its session starts, so old ones can go.
+- **Consequences:** history and `openchef report` keep working on an old task, with
+  fewer details (no event log). Uncommitted changes left in the worktree of a task that
+  was cancelled are not checked: a branch with no file change counts as merged.
+
+## D-100 — Chef only reads the user's folders; every change is a task
+*2026-12-14 · maintainer decision · amends D-089*
+
+- **Context:** #527: asked for "a small task, no plan", Chef edited `src/cart.py` in
+  the user's own checkout and ran the tests there, which rewrote three tracked `.pyc`
+  files. The work had no worktree, no step record, no OpenChef verification, no
+  `openchef undo` and no row in the task list. D-089 allowed exactly this ("Chef's
+  edits land directly in the project").
+- **Options:** (a) keep D-089 and only clarify the role; (b) Chef edits itself only
+  when the user says so in the message; (c) Chef only reads the user's folders and
+  every change is a task.
+- **Challenge:** (a) leaves "only checked work lands" true for tasks only, and the
+  user cannot undo Chef's own edits. (b) needs Chef to judge the user's wording, and
+  an injected text could claim it.
+- **Decision:** (c). Chef's own requests are evaluated in plan mode, whatever mode the
+  user chose: reads and read-only commands run; an edit, or any command that writes
+  (tests and builds too), is refused with a hint to start a task. Deny rules, private
+  files and what the rules would ask about (a read outside the project) work as in
+  D-089. The role says every change, a one-line fix too, is a task.
+- **Consequences:** a one-line fix costs a single-step task; in return every change has
+  a worktree, OpenChef's checks, a record and `openchef undo`. Chef's tools never write
+  the user's checkout.
+
+## D-101 — Council: every CLI plans, one anonymous debate round, Chef picks
+*2026-12-14 · maintainer decision (#514), lead design*
+
+- **Context:** the maintainer wants every CLI to bring its own plan for hard work, the
+  members to judge each other's plans, and Chef to pick. D-039's plan council has one
+  planner and critics who only find faults; nobody else proposes a plan.
+- **Decision:** a pipeline task may run as a council (`tasks.council`, migration 0021):
+  Chef sets `council: true` on `start_task` for high or critical work, when it is
+  unsure, or when the user asks (`/council <topic>`, "council this").
+  1. **Plans.** The planner is routed as usual (Chef's model applies); every other
+     member is routed with `route_independent`, one per CLI not yet seated, at most four
+     members, each through quota admission (a pool kept for Chef is refused there). Each
+     member writes its own plan in `plan` mode in its own session, without seeing the
+     others: one plan turn and one repair turn, D-037's schema. A member that fails is
+     dropped; with no plan at all planning falls back to one planner.
+  2. **One debate round.** With two or more plans, each member sees every plan under a
+     letter (A, B, …; its own marked as its own, no model names) and answers with a
+     ranking of all letters, best first, and a short critique (strict JSON, one repair
+     turn). Each turn spends the task's debate budget (D-040); a member out of budget or
+     with no valid answer is left out of the vote.
+  3. **The pick.** A Borda count of the rankings (a plan's own member's vote counts
+     like the others); a tie goes to the earlier letter. The winner is stored as the
+     task's plan and waits for approval as any plan; every plan, its member, score and
+     critique are stored in `council_plans`. Chef reads them with `council_plans(task)`,
+     may merge the best parts into the winner with `edit_plan`, and presents to the user
+     the chosen plan, why it won and where the members disagreed.
+  D-039's critic council does not run on a council's plan: the debate round replaces it.
+- **Bounds:** with four members, 4 plans (+ repairs) and 4 rankings (+ repairs) on top
+  of the plan's own work; the debate budget bounds the rankings.
+- **Next:** `consult` (Chef asks one other model a short question, a council of one
+  without a debate); the TUI council view (Elif, replacing the debate view #73); the
+  economy profile seating two members.
+
+## D-102 — A registry agent asks in its `default` mode, or runs only confined
+*2026-12-15 · maintainer decision (#538) · amends D-095*
+
+- **Context:** #538: Qwen Code starts every ACP session in its own `auto` mode, where
+  its classifier allows edits and commands by itself. OpenChef set only the model, so
+  no `session/request_permission` ever came: the permission rules, the away rules and
+  Chef's decisions (D-094) were never asked. Chef on Qwen edited the user's checkout.
+  Cursor CLI 2026.12.10 (#482) asks for commands but never for edits.
+- **Options:** (a) set the `mode` option to `default` when the session offers it, else
+  keep the agent's mode; (b) a per-agent table of mode names; (c) keep every agent's
+  mode and say so in doctor.
+- **Challenge:** (a) alone leaves an agent with no asking mode deciding for itself on
+  the host. (b) needs an entry per agent. (c) gives up OpenChef's rules for these agents.
+- **Decision:** (a) plus a rule: an agent whose session offers no `default` mode runs
+  only inside OpenChef's sandbox, in its own mode, and is never Chef. The handshake
+  (`doctor`, `init`) measures it; `init` writes `confined_only = true` in the agent's
+  `acp` table; the router never picks such an agent for Chef, as Chef's successor or as
+  a runtime the user chooses for Chef; and a session of it outside the sandbox does not
+  start (closed), whatever the file says.
+- **Consequences:** such an agent's work is bounded by the sandbox only, not by the
+  permission rules; doctor says "decides its own permissions". `default` is the name
+  agy and Qwen Code use; an agent that names its asking mode otherwise counts as
+  confined only until it is measured.
+
+## D-103 — Chef makes a plain folder a git repository when the user agrees
+*2026-12-16 · maintainer decision · amends D-100*
+
+- **Context:** a live rehearsal: the user asked for parallel work in a folder that is
+  not a repository. Chef offered three agents, started one, was refused the other two
+  (D-049: one task per plain folder), and then asked the user to type `git init`, `git
+  add .` and `git commit` in a terminal.
+- **Options:** (a) keep the terminal commands; (b) Chef makes the repository after the
+  user's yes; (c) several tasks in one plain folder.
+- **Challenge:** (c) lets tasks take and undo each other's changes. (b) writes the
+  user's folder, which D-100 took from Chef.
+- **Decision:** (b), as one narrow tool, `make_repository(conversation, consent)`.
+  `consent` must be the user's newest message, said in that conversation. It is refused
+  in a repository, in or around OpenChef's own files, while a task works in the folder
+  or around it, when the folder holds another repository, and over the size limits of
+  D-049. What it leaves out (the shadow's excludes, `.env` files, `*.pem`, `*.key`) goes
+  to `.git/info/exclude`; no file of the user is written. A failure removes the `.git`
+  it made. Chef's role says to mention the limit before it promises parallel work.
+- **Consequences:** later tasks there work on branches and need a merge. `openchef undo`
+  of an earlier folder task still uses its own shadow. An excluded `.env` is not in
+  a task's worktree, as in any repository.
+
+## D-104 — Chef publishes a project to GitHub on the user's word
+*2026-12-16 · maintainer decision · completes D-081*
+
+- **Context:** a first-time user asked for a small blog, online. The site was built in
+  minutes, then the work stuck: tasks may not push (§8.2), D-081 calls pushing
+  "OpenChef's own step, so it is Chef's to start", and Chef had no tool for it. Chef gave
+  a task a `verify` that needed a push, the agent met the ban, and the user was asked
+  whether to lift a rule they had never heard of.
+- **Options:** (a) let tasks push; (b) tell the user the git commands; (c) a narrow tool
+  of Chef's.
+- **Challenge:** (a) lets any agent send history anywhere and move refs under OpenChef;
+  (b) is what the user came to avoid. (c) sends data out of the machine.
+- **Decision:** (c), `publish(conversation, consent, name?, public?)`. It pushes the
+  branch checked out in the project to `origin`, never by force and never another
+  branch. A project without a remote needs a name: the user's signed-in `gh` makes the
+  GitHub repository, private unless the user said public. `consent` is a message of the
+  user in that conversation that asked for it; unlike `make_repository` it need not be
+  the newest, since "put it online" is said before the work that takes a while. A push
+  that fails after the repository was made can be repeated. Only merged work is in the
+  branch, so only checked work is sent. Step prompts say that OpenChef pushes, so an
+  agent leaves it out and does not ask the user about it.
+- **Consequences:** a host that builds from the repository (Vercel, Netlify) updates the
+  site at each publish. Without `gh`, or signed out, Chef tells the user the one command
+  to sign in. Other forges work once the project has a remote.
+
+## D-105 — Agents' questions go to Chef first
+*2026-12-16 · maintainer decision · extends D-094*
+
+- **Context:** in the same first-time test a working agent asked the user whether a rule
+  of OpenChef's could be lifted. They could not know; Chef could. Permission requests
+  already go to Chef first (D-046, D-094), questions did not.
+- **Options:** (a) forbid agents to ask; (b) Chef first, the user for what is theirs.
+- **Challenge:** (a) makes agents guess where a choice changes the result. (b) lets Chef
+  answer something the user wanted to decide.
+- **Decision:** (b). While Chef is on and can work, `ask_user` is marked Chef's. Chef
+  uses `answer`, or `hand_over` for a choice of taste, money or risk, which makes it the
+  user's. One Chef does not settle in its window goes to the user as before. The answer
+  is recorded as Chef's. While the user is away nothing changes: questions are still
+  answered at once. The digest now gives Chef the whole text of what it decides (up to
+  4,000 characters) instead of its first 120.
+- **Consequences:** the user is asked less, and in Chef's words. A question may wait for
+  Chef's window before the user sees it as theirs; they can answer it at any time. The
+  request box also shows what the agent says a command is for, marked as its word.
+
+## D-106 — A judge that fails is replaced, not skipped
+*2026-12-16 · maintainer decision · amends D-038, D-042*
+
+- **Context:** in a live pipeline the reviewer of a critical step could not start. The
+  round was recorded as skipped and the step was committed unreviewed, with two other
+  providers free. Implementers and plan critics already made room for the next agent;
+  the reviewer, the arbiter and the integration auditor did not.
+- **Options:** (a) skip, as before; (b) stop the task; (c) ask the next independent
+  provider.
+- **Challenge:** (b) lets a broken CLI hold up work that passed its check. (c) costs
+  another turn after an unusable answer.
+- **Decision:** (c). A reviewer, arbiter or auditor that cannot start, runs out or gives
+  no valid answer is recorded as failed, and the next independent one is asked, within
+  the task's debate budget. With nobody left the round is skipped with the last reason,
+  as before.
+
+## D-107 — Cursor CLI's date builds run as a confined-only worker
+*2026-12-16 · maintainer decision (#482, option B) · amends D-091, D-102, D-087*
+
+- **Context:** Cursor's installer now gives Windows and Linux Cursor CLI 2026.12.10, a
+  Node program that differs from the Grok Build of D-091 in everything OpenChef relies
+  on. Over ACP (`cursor-agent acp`) it asks before commands but never before edits.
+- **Options:** (a) show the build as not supported; (b) drive it over ACP, confined only
+  and never as Chef; (c) write `~/.cursor/cli-config.json` so that edits ask.
+- **Challenge:** (c) changes a file the user shares with the Cursor IDE. (b) leaves edits
+  to the sandbox alone, as D-102 does for a registry agent without an asking mode.
+- **Decision:** (b), for the `cursor` runtime. The build is recognised for every session
+  by the `index.js` beside the program, not by the configuration: the runtime refuses a
+  session outside the sandbox, and the router never picks it for Chef. Grok Build 2.x
+  keeps D-091. The login is read from `status`, the plan from `about`; `usage` is a
+  prompt on this build and is never run.
+- **State:** each task has its own settings and sessions (`CURSOR_CONFIG_DIR`,
+  `CURSOR_DATA_DIR` in the task's private folder), and the settings are made again for
+  every session, so an agent cannot allow itself commands for the next one. Of the user's
+  files a session reads only the login and writes only `~/.cursor/ai-tracking`, whose path
+  the CLI does not let us move. The user's Cursor rules, skills and MCP servers are
+  therefore not used. This is narrower than the writable list on the issue.
+- **Protocol:** tools are known by `kind` and `rawInput`. A refused call, and an edit that
+  changed nothing, end as `completed`; OpenChef reports both as errors. Models carry their
+  parameters in brackets: the bare id is shown, the full value is sent. The work mode is
+  `agent` in every role, so a planner or reviewer is also held by the sandbox only.
+- **Measured** (2026.12.10-bbb5732, Windows 11 and Linux with Landlock):
+  - Windows: before an edit the CLI resolves the parents of its own protected places, and
+    refuses the edit when it cannot. Node opens each directory above a path with
+    `SYNCHRONIZE`, so D-087's entry on those directories now carries it as well. It still
+    reveals no names. Both login files open in the AppContainer.
+  - Linux: without write access to `ai-tracking` the file is edited but the call never
+    ends, and the turn hangs until somebody stops it.
+- **Consequences:** edits are bounded by the sandbox, not by the permission rules; doctor
+  says "decides its own permissions: runs only confined, never as Chef". A build that
+  moves `index.js` is reported as unusable until it is measured.
+
+## D-108 — A stuck or spent task goes on: Chef's pick fails over, Chef retries, the user hears
+*2026-12-17 · found in a live pipeline run*
+
+- **Context:** since D-097 Chef chooses the model or agent of every task, stored as the
+  same pin the user sets. A pin binds hard, so three things stopped working for every
+  task started in a conversation: a step whose CLI ran out waited for the reset instead
+  of failing over, a stagnating step had no escalation (D-040, "the task is pinned"),
+  and `reassign` to another agent was refused. A task that needed attention was beyond
+  Chef's tools, and what Chef wrote about it outside `say` reached nobody.
+- **Decision:**
+  - A task remembers whose choice its pin is (`tasks.chef_pick`). The user's pin binds
+    as before. Chef's is where the step starts: when that CLI is spent, reserved, ran
+    out on the step or could not start, the router picks as if nothing was pinned. A
+    CLI that is only full is waited for. Escalation and `reassign` are free to leave it.
+  - Chef's tool `retry`: a task that needs attention or waits for quota goes on from its
+    work so far, with the reason it stopped and Chef's instructions, on another agent or
+    model when Chef names one. Twice per task; after that Chef tells the user.
+  - When a task stopped or ended and Chef's turn ends without a `say`, the turn's text is
+    said in the task's conversation.
+  - Chef's texts to agents may be 4000 characters; a reason stays at 500.
+  - (later the same day) Planning goes on too: a planner that goes silent, crashes or
+    loops hands planning to another CLI as one out of quota does, and Chef's `reassign`
+    moves a silent planner at once. Found live: a planner stopped mid-answer, Chef saw
+    it after three minutes and its `reassign` was refused.
+- **Cost:** a user who names a model in words only (not with the pin) can see the work
+  finish on another one when theirs runs out; the failover is shown and reported.

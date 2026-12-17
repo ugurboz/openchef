@@ -420,7 +420,8 @@ async fn unattended_migration_keeps_approvals() {
     let deferred = store
         .record_approval(
             openchef_store::NewApproval {
-                task_id: id.clone(),
+                task_id: Some(id.clone()),
+                conversation: None,
                 agent: "opus".into(),
                 kind: openchef_core::ApprovalKind::Command,
                 tool: Some("Bash".into()),

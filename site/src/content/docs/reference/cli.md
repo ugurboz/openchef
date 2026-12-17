@@ -39,6 +39,7 @@ Commands:
   projects   The projects OpenChef knows, or the ones a text names
   chef       Chef, the agent that supervises the others
   away       Tell OpenChef you are away, or back (D-079)
+  gc         Remove what finished tasks left behind (#252)
   chat       Say something to Chef and print its answer
 
 Options:
@@ -81,7 +82,7 @@ Options:
 ```text
 Check installed agent CLIs, logins and configuration.
 
-Reports which agent CLIs (claude, codex, agy) are installed, their versions and login state, and whether the configuration is valid. Exits non-zero when no agent CLI is usable or the configuration is invalid.
+Reports which agent CLIs (claude, codex, agy, opencode, cursor-agent) are installed, their versions and login state, and whether the configuration is valid. Exits non-zero when no agent CLI is usable or the configuration is invalid.
 
 Usage: openchef doctor [OPTIONS]
 
@@ -701,7 +702,7 @@ Options:
 ```text
 The projects OpenChef knows, or the ones a text names.
 
-Without TEXT, lists the folders tasks ran in, most recent first. With TEXT, shows the projects it names, from that memory and from the project folders on disk ([workspace] roots in config.toml), best first.
+Without TEXT, lists the folders tasks ran in or you talked to Chef about, most recent first. With TEXT, shows the projects it names, from that memory and from the project folders on disk ([workspace] roots in config.toml), best first.
 
 Usage: openchef projects [OPTIONS] [TEXT]...
 
@@ -761,6 +762,29 @@ Options:
 
       --no-sandbox
           While away, start new tasks without the OS sandbox
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef gc`
+
+```text
+Remove what finished tasks left behind (#252).
+
+Done, failed and cancelled tasks older than `[retention] days` (30 unless set; 0 keeps everything) lose their worktrees, event logs and table rows; their task and steps stay for history and `openchef report`. A worktree whose work is not merged is kept. The daemon does this once a day; --dry-run only shows it.
+
+Usage: openchef gc [OPTIONS]
+
+Options:
+      --dry-run
+          Only show what would be removed
+
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
 
       --json
           Print as JSON

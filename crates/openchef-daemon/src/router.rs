@@ -67,6 +67,8 @@ pub(crate) struct QuotaRouter {
     /// Running attempts with their task and pool, for `max_concurrent` (D-064). A
     /// small leaf value, never held across `.await` (D-030).
     running: Mutex<HashMap<i64, (TaskId, String)>>,
+    /// `cursor-agent` is Cursor CLI here, which never asks before it edits (D-107).
+    cursor_cli: bool,
 }
 
 /// How long a step waits before routing again when every pool it may use is full.
@@ -98,7 +100,15 @@ impl QuotaRouter {
             chef_pool: Mutex::new(None),
             chef_runtime: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
+            cursor_cli: false,
         }
+    }
+
+    /// The same router where `cursor-agent` is Cursor CLI or not. It is told what is
+    /// installed, not what the configuration says: that may be older (D-107).
+    pub(crate) fn with_cursor_cli(mut self, cursor_cli: bool) -> Self {
+        self.cursor_cli = cursor_cli;
+        self
     }
 
     /// Counts `attempt` of `task` on `agent`'s pool until it or its task ends (D-064).
@@ -236,6 +246,19 @@ impl QuotaRouter {
         *self.models.lock().unwrap_or_else(PoisonError::into_inner) = models;
     }
 
+    /// `a` decides its own edits and commands, so it runs only confined and is never
+    /// Chef (#538, D-102; Cursor CLI, D-107).
+    fn confined_only(&self, a: &Agent) -> bool {
+        if self.cursor_cli && a.runtime == openchef_runtime::cursor::NAME {
+            return true;
+        }
+        self.config()
+            .agents
+            .get(&a.name)
+            .and_then(|c| c.acp.as_ref())
+            .is_some_and(|acp| acp.confined_only)
+    }
+
     /// The `/model` column agent `a`'s pool runs in now.
     fn column(
         &self,
@@ -248,6 +271,27 @@ impl QuotaRouter {
             models.profile.unwrap_or(pool.effort_profile),
             pool.plan_tier,
         ))
+    }
+
+    /// The models the user pinned with `/model` for the CLIs on `pool`, as
+    /// `runtime: model` (D-097): Chef sees them, and they win over its choice.
+    pub(crate) fn user_pins(&self, pool: &str) -> Vec<String> {
+        let models = self.models();
+        let mut out: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|a| a.pool == pool)
+            .filter_map(|a| {
+                Some(format!(
+                    "{}: {}",
+                    a.runtime,
+                    self.pin_of(a, &models)?.model?
+                ))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// The pin of agent `a`'s cell, if any.
@@ -290,15 +334,44 @@ impl QuotaRouter {
     /// A runtime no configured agent uses.
     pub(crate) fn set_chef_runtime(&self, runtime: Option<String>) -> Result<(), String> {
         if let Some(r) = &runtime
-            && !self.agents.iter().any(|a| &a.runtime == r)
+            && !self
+                .agents
+                .iter()
+                .any(|a| &a.runtime == r && !self.confined_only(a))
         {
-            return Err(format!("no configured agent runs on {r}"));
+            return Err(format!("no configured agent that can be Chef runs on {r}"));
         }
         *self
             .chef_runtime
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = runtime;
         Ok(())
+    }
+
+    /// Each runtime Chef may run on, in configured order, with its pool's quota, so the
+    /// quick panel can mark one out of quota (#383). A runtime that cannot be Chef now
+    /// says when it is back.
+    pub(crate) fn chef_runtimes(&self) -> Vec<openchef_api::ChefRuntimeWire> {
+        let mut out: Vec<openchef_api::ChefRuntimeWire> = Vec::new();
+        for a in &self.agents {
+            if self.confined_only(a) || out.iter().any(|c| c.runtime == a.runtime) {
+                continue;
+            }
+            let pick = self.chef_among(Some(&a.runtime));
+            let pool = pick
+                .as_ref()
+                .map_or_else(|_| a.pool.clone(), |p| p.pool.clone());
+            let (health, free) = self.room(&pool);
+            out.push(openchef_api::ChefRuntimeWire {
+                runtime: a.runtime.clone(),
+                pool,
+                health: health.as_str().to_owned(),
+                used: (health != Health::Unknown).then(|| crate::settings::percent_u8(1.0 - free)),
+                ready: pick.is_ok(),
+                back_at: pick.err().and_then(|e| e.resume_at),
+            });
+        }
+        out
     }
 
     /// [`Self::chef`] among the agents of `runtime`, or all of them.
@@ -309,7 +382,7 @@ impl QuotaRouter {
         let mut refused = Vec::new();
         let mut best: Option<(openchef_core::Tier, Agent, Option<openchef_config::Pin>)> = None;
         for a in &self.agents {
-            if runtime.is_some_and(|r| a.runtime != r) {
+            if runtime.is_some_and(|r| a.runtime != r) || self.confined_only(a) {
                 continue;
             }
             let pin = self
@@ -331,6 +404,9 @@ impl QuotaRouter {
             best = Some((c.tier, a.clone(), pin));
         }
         let Some((_, a, pin)) = best else {
+            if self.agents.iter().all(|a| self.confined_only(a)) {
+                return Err(no_agent(NEVER_CHEF.into(), &[], false));
+            }
             return Err(no_agent("no agent can be Chef now".into(), &refused, true));
         };
         Ok(Agent {
@@ -362,7 +438,7 @@ impl QuotaRouter {
         let mut refused = Vec::new();
         let mut best: Option<(bool, f64, Agent, Option<openchef_config::Pin>)> = None;
         for a in &self.agents {
-            if a.pool == leaving_pool {
+            if a.pool == leaving_pool || self.confined_only(a) {
                 continue;
             }
             let pin = self
@@ -411,7 +487,7 @@ impl QuotaRouter {
         for a in self
             .agents
             .iter()
-            .filter(|a| a.pool == current.pool && a.name != current.name)
+            .filter(|a| a.pool == current.pool && a.name != current.name && !self.confined_only(a))
         {
             let c = tier_of(a);
             if c.excluded || c.tier >= ceiling || best.is_some_and(|(t, _)| t >= c.tier) {
@@ -426,7 +502,8 @@ impl QuotaRouter {
     }
 
     /// What every cell of the matrix resolves to now, without quota: for a runtime the
-    /// first configured agent of it a normal step may use (a pinned model narrows it),
+    /// first configured agent of it a normal step may use (a pinned model narrows it,
+    /// and any tier runs it, D-097),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
     /// §7.4's for that column's profile.
     pub(crate) fn preview(
@@ -452,17 +529,21 @@ impl QuotaRouter {
                 let allowed = openchef_router::allowed_tiers(importance);
                 let chosen = self.agents.iter().find(|a| {
                     let of_row = match target {
-                        Target::Chef => true,
+                        Target::Chef => !self.confined_only(a),
                         Target::Runtime(r) => a.runtime == r.as_str(),
                     };
                     let model_ok = pin
                         .and_then(|p| p.model.as_deref())
                         .is_none_or(|m| a.model.as_deref() == Some(m));
-                    let tier_ok = self
-                        .config()
-                        .agents
-                        .get(&a.name)
-                        .is_some_and(|c| allowed.contains(&c.tier));
+                    // D-097: a model pin is the user's consent to that model on any
+                    // work, whatever its agent's tier; Chef's too, as `chef_among` starts it.
+                    let consented = pin.and_then(|p| p.model.as_deref()).is_some();
+                    let tier_ok = consented
+                        || self
+                            .config()
+                            .agents
+                            .get(&a.name)
+                            .is_some_and(|c| allowed.contains(&c.tier));
                     of_row && model_ok && tier_ok
                 });
                 let Some(a) = chosen else {
@@ -492,6 +573,14 @@ impl QuotaRouter {
             }
         }
         out
+    }
+
+    /// Whether `pool` is paid per use and kept for when the user is at the desk (D-093).
+    fn paid_and_kept_home(&self, pool: &str) -> bool {
+        self.config()
+            .pools
+            .get(pool)
+            .is_some_and(|p| p.billing == openchef_config::Billing::Api && !p.use_while_away)
     }
 
     /// Whether a model pin rules agent `a` out: its cell pins another model.
@@ -561,7 +650,15 @@ impl QuotaRouter {
         // A full pool frees a slot when an attempt ends; route again shortly.
         // shortcut: counts come from attempt events, so two steps routed in the same
         // instant may both take the last slot; a per-pool lease would close it.
-        let reset = if full { Some(now + FULL_RETRY) } else { reset };
+        // Chef's reserve opens again when the tightest window resets: the task waits
+        // for quota then rather than needing the user (live check, 2026-12-13).
+        let reset = if full {
+            Some(now + FULL_RETRY)
+        } else if reserved {
+            reset.or_else(|| reset_in.map(|d| now + d))
+        } else {
+            reset
+        };
         let refusal = refusal.map(|r| Refusal {
             reason: format!("{}: {r}", a.name),
             reset,
@@ -612,6 +709,10 @@ fn quota_bound(cands: &[Candidate]) -> bool {
             .all(|c| c.excluded || c.health == Health::Exhausted)
 }
 
+/// Why no agent can be Chef when each one decides its own permissions (D-102, D-107):
+/// waiting for quota would not help.
+pub(crate) const NEVER_CHEF: &str = "every agent set up here runs only confined, so none can be Chef: install and sign in to Claude Code, Codex or OpenCode, then run `openchef init --force`";
+
 fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
     let resume_at = refused.iter().filter_map(|r| r.reset).min();
     let reason = if refused.is_empty() {
@@ -628,6 +729,31 @@ fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
 }
 
 impl QuotaRouter {
+    /// Why the agent `name` cannot take `task`'s work: what the task needs that the
+    /// agent does not take in (D-096); `None` when it takes all of it.
+    fn lacks(&self, task: &Task, name: &str) -> Option<String> {
+        if task.needs.is_empty() {
+            return None;
+        }
+        let has = self
+            .config()
+            .agents
+            .get(name)
+            .map_or_default(openchef_config::Agent::capabilities);
+        let missing: Vec<&str> = task
+            .needs
+            .iter()
+            .filter(|c| !has.contains(c))
+            .map(|c| c.as_str())
+            .collect();
+        (!missing.is_empty()).then(|| {
+            format!(
+                "agent {name} does not take in {} (the task needs it)",
+                missing.join(", ")
+            )
+        })
+    }
+
     /// [`Router::route`] among the agents of `runtime` (every agent when `None`).
     fn route_among(
         &self,
@@ -642,6 +768,14 @@ impl QuotaRouter {
         let mut cands = Vec::new();
         let mut refused = Vec::new();
         let models = self.models();
+        // Chef's model keeps the step on its CLI (D-092, #484); the `/model` matrix then
+        // picks the agent there.
+        let runtime = runtime.or_else(|| {
+            task.agent_pin
+                .is_none()
+                .then(|| task.model_pin.as_deref()?.split_once(':').map(|(r, _)| r))
+                .flatten()
+        });
         for a in self
             .agents
             .iter()
@@ -650,13 +784,35 @@ impl QuotaRouter {
             if task.agent_pin.as_ref().is_some_and(|pin| *pin != a.name) {
                 continue;
             }
+            // D-096: only an agent that takes in what the work needs; a pin does not
+            // lift it.
+            if let Some(why) = self.lacks(task, &a.name) {
+                if task.agent_pin.is_some() {
+                    return Err(no_agent(format!("pinned {why}"), &refused, false));
+                }
+                refused.push(Refusal {
+                    reason: why,
+                    reset: None,
+                });
+                continue;
+            }
             // An explicit agent pin on the task wins over the `/model` matrix.
             if task.agent_pin.is_none() && self.pinned_away(a, &models) {
                 continue;
             }
-            let (c, r) = self.candidate(a, &view, now, exclude, false);
-            cands.push(c);
+            let (mut c, r) = self.candidate(a, &view, now, exclude, false);
             refused.extend(r);
+            if task.unattended && !c.excluded && self.paid_and_kept_home(&a.pool) {
+                c.excluded = true;
+                refused.push(Refusal {
+                    reason: format!(
+                        "{}: pool {} is paid per use and not used while you are away (use_while_away)",
+                        a.name, a.pool
+                    ),
+                    reset: None,
+                });
+            }
+            cands.push(c);
         }
         let pick = if let Some(pin) = &task.agent_pin {
             // A pin disables selection (§7.3), not admission.
@@ -687,6 +843,8 @@ impl QuotaRouter {
             let req = Request {
                 strategy,
                 importance,
+                // D-097: a CLI Chef or the user chose takes any of its agents' tiers.
+                any_tier: runtime.is_some(),
             };
             let decided = {
                 let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
@@ -703,17 +861,71 @@ impl QuotaRouter {
                 false,
             ));
         };
-        Ok(self.effort(a, importance, &view, now))
+        Ok(self.with_task_model(task, self.effort(a, importance, &view, now)))
+    }
+
+    /// Whether Chef's pick for `task` only waits for a free session, which comes soon
+    /// and on the CLI Chef chose.
+    fn pick_is_busy(&self, task: &Task, exclude: &[String]) -> bool {
+        let runtime = task.model_pin.as_deref().and_then(|p| p.split_once(':'));
+        self.agents.iter().any(|a| {
+            let picked = match &task.agent_pin {
+                Some(pin) => *pin == a.name,
+                None => runtime.is_some_and(|(r, _)| r == a.runtime),
+            };
+            picked
+                && !exclude.contains(&a.pool)
+                && self.busy(&a.pool) >= self.capacity(&a.pool)
+                && self.quota.view().health(&a.pool, self.quota.now()).0 != Health::Exhausted
+        })
+    }
+
+    /// `a` with the model the user pinned with `/model` on its CLI, also when Chef
+    /// pinned the agent (D-097, #500); else with the model Chef chose for `task` when
+    /// `a` runs on that model's CLI (D-092).
+    fn with_task_model(&self, task: &Task, a: Agent) -> Agent {
+        if let Some(model) = self.pin_of(&a, &self.models()).and_then(|p| p.model) {
+            return Agent {
+                model: Some(model),
+                ..a
+            };
+        }
+        let Some((runtime, model)) = task.model_pin.as_deref().and_then(|p| p.split_once(':'))
+        else {
+            return a;
+        };
+        if a.runtime != runtime || model.is_empty() {
+            return a;
+        }
+        Agent {
+            model: Some(model.to_owned()),
+            ..a
+        }
     }
 }
 
 impl Router for QuotaRouter {
     fn route(&self, task: &Task, step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
-        self.route_among(task, step, exclude, None)
+        let no = match self.route_among(task, step, exclude, None) {
+            Err(no) if task.chef_pick && no.quota && !self.pick_is_busy(task, exclude) => no,
+            done => return done,
+        };
+        // D-108: Chef's pick is spent or cannot run. The step goes on elsewhere, as an
+        // unpinned one does, instead of waiting for the reset.
+        let free = Task {
+            agent_pin: None,
+            model_pin: None,
+            ..task.clone()
+        };
+        self.route_among(&free, step, exclude, None)
+            .map_err(|other| NoAgent {
+                resume_at: [no.resume_at, other.resume_at].into_iter().flatten().min(),
+                ..other
+            })
     }
 
     fn route_runtime(&self, task: &Task, step: &Step, runtime: &str) -> Result<Agent, NoAgent> {
-        let pinned = task.agent_pin.as_deref();
+        let pinned = task.user_pin();
         if let Some(pin) =
             pinned.filter(|p| self.agent_named(p).is_some_and(|a| a.runtime != runtime))
         {
@@ -730,7 +942,11 @@ impl Router for QuotaRouter {
                 false,
             ));
         }
-        self.route_among(task, step, &[], Some(runtime))
+        let unpinned = Task {
+            agent_pin: task.user_pin().map(str::to_owned),
+            ..task.clone()
+        };
+        self.route_among(&unpinned, step, &[], Some(runtime))
             .map_err(|e| NoAgent {
                 reason: format!("no {runtime} agent: {}", e.reason),
                 ..e
@@ -742,16 +958,19 @@ impl Router for QuotaRouter {
     }
 
     fn admit_named(&self, task: &Task, name: &str) -> Result<Agent, String> {
-        if let Some(pin) = task.agent_pin.as_deref().filter(|p| *p != name) {
+        if let Some(pin) = task.user_pin().filter(|p| *p != name) {
             return Err(format!("task {} is pinned to {pin}", task.id));
         }
         let a = self
             .agent_named(name)
             .ok_or_else(|| format!("no agent named {name}"))?;
+        if let Some(why) = self.lacks(task, name) {
+            return Err(why);
+        }
         let (_, refused) = self.candidate(&a, &self.quota.view(), self.quota.now(), &[], false);
         match refused {
             Some(r) => Err(r.reason),
-            None => Ok(a),
+            None => Ok(self.with_task_model(task, a)),
         }
     }
 
@@ -788,6 +1007,7 @@ impl Router for QuotaRouter {
         let req = Request {
             strategy,
             importance,
+            any_tier: false,
         };
         let decided = {
             let mut counters = self
@@ -904,6 +1124,7 @@ mod tests {
             api_key_env: None,
             daily_budget_usd: None,
             monthly_budget_usd: None,
+            use_while_away: false,
         }
     }
 
@@ -914,6 +1135,8 @@ mod tests {
             pool: pool.into(),
             tier: Tier::Frontier,
             effort: None,
+            acp: None,
+            capabilities: None,
         }
     }
 
@@ -946,6 +1169,7 @@ mod tests {
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
+            retention: openchef_config::Retention::default(),
         }
     }
 
@@ -985,6 +1209,45 @@ mod tests {
 
     /// D-069: Chef's `reassign` by runtime takes the router's pick among that runtime's
     /// agents, under the same capacity and pin rules; when none fits, the router's reason.
+    /// D-096: a task that needs audio goes only to an agent that takes it in; a pinned
+    /// agent without it, a reassignment to one, or no such agent at all is refused
+    /// with the reason.
+    #[test]
+    fn a_task_goes_only_to_an_agent_that_takes_in_what_it_needs() {
+        use openchef_core::Capability::{Audio, Image};
+        let mut cfg = config(Strategy::Ordered);
+        if let Some(gpt) = cfg.agents.get_mut("gpt") {
+            gpt.capabilities = Some(vec![Audio, Image]);
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let (mut task, step) = work(Importance::Normal, None);
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus");
+        task.needs = vec![Audio];
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "gpt");
+        let err = r.admit_named(&task, "opus").unwrap_err();
+        assert!(err.contains("does not take in audio"), "{err}");
+        assert_eq!(r.admit_named(&task, "gpt").unwrap().name, "gpt");
+        task.agent_pin = Some("opus".into());
+        let err = r.route(&task, &step, &[]).unwrap_err();
+        assert!(
+            err.reason.contains("agent opus does not take in audio"),
+            "{}",
+            err.reason
+        );
+        task.agent_pin = None;
+        task.needs = vec![Audio, openchef_core::Capability::Video];
+        let err = r.route(&task, &step, &[]).unwrap_err();
+        assert!(
+            err.reason.contains("gpt does not take in video"),
+            "{}",
+            err.reason
+        );
+        assert!(!err.quota, "waiting does not help");
+    }
+
     #[test]
     fn reassign_by_runtime_routes_within_the_runtime() {
         let mut cfg = config(Strategy::Ordered);
@@ -1013,6 +1276,173 @@ mod tests {
             r.route_runtime(&pinned, &step, "claude").unwrap().name,
             "opus"
         );
+    }
+
+    /// D-092, #484: Chef's model runs on its CLI's agent, not another CLI's, and never
+    /// over the user's `/model` pin.
+    #[test]
+    fn chefs_model_runs_on_its_cli_unless_the_user_pinned_one() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(
+            &config(Strategy::Ordered),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        );
+        let (mut task, step) = work(Importance::Normal, None);
+        task.model_pin = Some("codex:gpt-6-luna".into());
+        let routed = r.route(&task, &step, &[]).unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("gpt", Some("gpt-6-luna")),
+            "#484: Chef's model keeps the step on its CLI; ordered alone picks opus"
+        );
+        let gpt = r.route_runtime(&task, &step, "codex").unwrap();
+        assert_eq!(gpt.model.as_deref(), Some("gpt-6-luna"));
+        let claude = r.route_runtime(&task, &step, "claude").unwrap();
+        assert_ne!(claude.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(
+            r.admit_named(&task, "gpt").unwrap().model.as_deref(),
+            Some("gpt-6-luna")
+        );
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Codex)),
+                Pin {
+                    model: Some("gpt".into()),
+                    effort: None,
+                },
+            );
+        }
+        r.set_models(models);
+        assert_ne!(
+            r.admit_named(&task, "gpt").unwrap().model.as_deref(),
+            Some("gpt-6-luna"),
+            "the user's pin wins"
+        );
+    }
+
+    /// D-108: a step whose CLI Chef chose goes on elsewhere when that CLI is spent or
+    /// ran out on it, waits for a busy one, and never leaves the user's own pin.
+    #[test]
+    fn chefs_pick_fails_over_and_the_users_does_not() {
+        let cfg = config(Strategy::Ordered);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let ran_out = ["claude-max".to_owned()];
+        let (by_agent, step) = work(Importance::Normal, Some("opus"));
+        let mut by_model = by_agent.clone();
+        by_model.agent_pin = None;
+        by_model.model_pin = Some("claude:opus".into());
+        for mut task in [by_agent, by_model] {
+            let user = r.route(&task, &step, &ran_out);
+            assert!(user.is_err(), "the user's choice waits: {user:?}");
+            task.chef_pick = true;
+            assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus");
+            assert_eq!(r.route(&task, &step, &ran_out).unwrap().name, "gpt");
+            assert_eq!(r.admit_named(&task, "gpt").unwrap().name, "gpt");
+        }
+        let (mut task, step) = work(Importance::Normal, Some("opus"));
+        task.chef_pick = true;
+        q.set("claude-max", 1.0, H4);
+        assert_eq!(
+            r.route(&task, &step, &[]).unwrap().name,
+            "gpt",
+            "spent before the step started"
+        );
+    }
+
+    /// D-097: the user's `/model` pin to a fast model runs normal work on that CLI
+    /// (#501), and wins over an agent Chef pinned there (#500); Chef sees the pin.
+    #[test]
+    fn the_users_model_pin_wins_over_tiers_and_chefs_agent_pin() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "haiku".into(),
+            AgentConfig {
+                model: Some("haiku".into()),
+                tier: Tier::Fast,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Claude)),
+                Pin {
+                    model: Some("haiku".into()),
+                    effort: None,
+                },
+            );
+        }
+        r.set_models(models);
+        assert_eq!(r.user_pins("claude-max"), vec!["claude: haiku".to_owned()]);
+        assert_eq!(r.user_pins("chatgpt"), Vec::<String>::new());
+
+        let (mut task, step) = work(Importance::Normal, None);
+        task.model_pin = Some("claude:opus".into());
+        let routed = r.route(&task, &step, &[]).unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("haiku", Some("haiku")),
+            "#501: a normal step on a CLI pinned to a fast model is not refused"
+        );
+
+        let (pinned, step) = work(Importance::Normal, Some("opus"));
+        let routed = r.route(&pinned, &step, &[]).unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("opus", Some("haiku")),
+            "#500: Chef's agent pin does not get around the user's model pin"
+        );
+    }
+
+    /// D-093: a paid pool is a fallback, and while the user is away it is not used
+    /// unless `use_while_away` says so.
+    #[test]
+    fn a_paid_pool_is_a_fallback_and_kept_home_while_away() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools.insert(
+            "paid".into(),
+            Pool {
+                billing: Billing::Api,
+                api_key_env: Some("KEY".into()),
+                daily_budget_usd: Some(5.0),
+                ..pool(Provider::OpenAi, PlanTier::Api)
+            },
+        );
+        cfg.agents
+            .insert("metered".into(), agent(Runtime::Codex, "paid"));
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let (mut task, step) = work(Importance::Normal, None);
+        assert_ne!(r.route(&task, &step, &[]).unwrap().name, "metered");
+        let others = ["claude-max".to_owned(), "chatgpt".to_owned()];
+        assert_eq!(
+            r.route(&task, &step, &others).unwrap().name,
+            "metered",
+            "the paid pool when nothing else can work"
+        );
+        task.unattended = true;
+        let away = r.route(&task, &step, &others).unwrap_err();
+        assert!(
+            away.reason.contains("not used while you are away"),
+            "{away}"
+        );
+        cfg.pools.get_mut("paid").unwrap().use_while_away = true;
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        assert_eq!(r.route(&task, &step, &others).unwrap().name, "metered");
     }
 
     const H4: Duration = Duration::from_hours(4);
@@ -1450,8 +1880,18 @@ mod tests {
         assert_eq!(r.busy(&agent.pool), 0);
     }
 
+    /// An attempt of `task` started again on `agent`.
+    fn started_again(task: &TaskId, q: &FakeQuota, agent: &str) -> openchef_engine::Event {
+        let mut ev =
+            openchef_engine::Event::new(task, q.now(), openchef_engine::EventKind::AttemptStarted);
+        ev.attempt = Some(13);
+        ev.agent = Some(agent.to_owned());
+        ev
+    }
+
     /// #245 through the event tap: a cancelled task frees its slot although its attempt
-    /// sent no `attempt_ended`; a non-final status keeps it.
+    /// sent no `attempt_ended`; needing attention frees it too (#485); waiting for quota
+    /// keeps it.
     #[test]
     fn capacity_tap_frees_the_slots_of_a_cancelled_task() {
         use openchef_engine::{Event, EventKind, Sink as _};
@@ -1476,6 +1916,9 @@ mod tests {
         };
         tap.publish(status("waiting_quota"));
         assert_eq!(r.busy(&agent.pool), 1, "not final: the slot stays");
+        tap.publish(status("needs_attention"));
+        assert_eq!(r.busy(&agent.pool), 0, "#485: needs attention frees it");
+        tap.publish(started_again(&task, &q, &agent.name));
         tap.publish(status("cancelled"));
         assert_eq!(r.busy(&agent.pool), 0, "cancelled: the slot is free");
     }
@@ -1566,6 +2009,77 @@ mod tests {
         assert!(none.resume_at.is_some(), "{none:?}");
     }
 
+    /// #538, D-102: an ACP agent with no asking mode is never Chef, nor its successor,
+    /// nor a runtime the user can choose for Chef, however much quota it has.
+    #[test]
+    fn a_confined_only_agent_is_never_chef() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools
+            .insert("qwen-code".to_owned(), pool(Provider::Acp, PlanTier::Pro));
+        cfg.agents.insert(
+            "qwen-code".to_owned(),
+            AgentConfig {
+                acp: Some(openchef_config::AcpCommand {
+                    id: "qwen-code".into(),
+                    command: "qwen".into(),
+                    args: vec!["--acp".into()],
+                    confined_only: true,
+                }),
+                ..agent(Runtime::Acp, "qwen-code")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.90, H4);
+        q.set("qwen-code", 0.0, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        assert_eq!(r.chef_successor("claude-max", None).unwrap().name, "gpt");
+        assert!(
+            r.chef_successor("claude-max", Some("qwen-code"))
+                .is_ok_and(|a| a.name == "gpt")
+        );
+        assert!(r.set_chef_runtime(Some("qwen-code".into())).is_err());
+        assert!(r.chef_runtimes().iter().all(|c| c.runtime != "qwen-code"));
+        q.set("claude-max", 1.0, H4);
+        q.set("chatgpt", 1.0, H4);
+        assert!(r.chef().is_err(), "qwen-code does not step in");
+    }
+
+    /// D-107: Cursor CLI is never Chef, whatever the configuration says; Grok Build under
+    /// the same runtime name still may be.
+    #[test]
+    fn cursor_cli_is_never_chef() {
+        let mut cfg = config(Strategy::Ordered);
+        cfg.pools
+            .insert("cursor".to_owned(), pool(Provider::Cursor, PlanTier::Pro));
+        cfg.agents
+            .insert("grok".to_owned(), agent(Runtime::Cursor, "cursor"));
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 1.0, H4);
+        q.set("chatgpt", 1.0, H4);
+        let router = |cursor_cli| {
+            QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>)
+                .with_cursor_cli(cursor_cli)
+        };
+        assert!(
+            router(false)
+                .set_chef_runtime(Some("cursor".into()))
+                .is_ok()
+        );
+        let dated = router(true);
+        assert!(dated.set_chef_runtime(Some("cursor".into())).is_err());
+        assert!(dated.chef_runtimes().iter().all(|c| c.runtime != "cursor"));
+        assert!(dated.chef().is_err(), "Cursor CLI does not step in");
+        cfg.agents.retain(|name, _| name == "grok");
+        let alone =
+            QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>).with_cursor_cli(true);
+        assert_eq!(
+            alone.chef().unwrap_err().reason,
+            super::NEVER_CHEF,
+            "not quota"
+        );
+    }
+
     /// The quick panel's Chef row: a chosen runtime wins while one of its agents may
     /// work, the router's pick when none can; an unknown runtime is refused.
     #[test]
@@ -1594,6 +2108,39 @@ mod tests {
         r.set_chef_runtime(None).unwrap();
         assert_eq!(r.chef_runtime(), None);
         assert!(r.set_chef_runtime(Some("gemini".into())).is_err());
+    }
+
+    /// #383: each runtime Chef may run on, with its pool's health and the share used; a
+    /// runtime whose pool is exhausted is not ready and says when it is back.
+    #[test]
+    fn chef_runtimes_mark_a_pool_out_of_quota() {
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.90, H4);
+        q.set("chatgpt", 1.0, H4);
+        let r = QuotaRouter::new(
+            &config(Strategy::Ordered),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        );
+        let all = r.chef_runtimes();
+        let of = |name: &str| {
+            all.iter()
+                .find(|c| c.runtime == name)
+                .unwrap_or_else(|| panic!("{name} missing from {all:?}"))
+        };
+        let claude = of("claude");
+        assert_eq!(claude.pool, "claude-max");
+        assert_eq!(claude.health, "red");
+        assert_eq!(claude.used, Some(90));
+        assert!(claude.ready);
+        assert_eq!(claude.back_at, None);
+        let codex = of("codex");
+        assert_eq!(codex.health, "exhausted");
+        assert!(!codex.ready);
+        assert_eq!(codex.back_at, Some(NOW + H4));
+        let runtimes: Vec<&str> = all.iter().map(|c| c.runtime.as_str()).collect();
+        let mut unique = runtimes.clone();
+        unique.dedup();
+        assert_eq!(runtimes, unique, "one entry per runtime");
     }
 
     /// R7.C1b: with Chef's pool at the reserve, a worker step goes to another pool (or
@@ -1634,6 +2181,10 @@ mod tests {
         assert_eq!(r.chef_reserve(other.0), None, "#145: other pools unchanged");
         let err = worker(Some(&chef.name)).unwrap_err();
         assert!(err.reason.contains("reserved for Chef"), "{err:?}");
+        assert!(
+            err.resume_at.is_some(),
+            "a pinned worker waits for the reset, not for the user: {err:?}"
+        );
         assert_eq!(worker(None).unwrap().name, other.1, "routed elsewhere");
         assert_eq!(
             r.chef().unwrap().name,
@@ -1714,5 +2265,46 @@ mod tests {
             "high",
             "Chef plans at high importance"
         );
+
+        // D-097: a CLI pinned to a fast model runs it; only a model no agent runs is
+        // none eligible.
+        cfg.agents.insert(
+            "haiku".into(),
+            AgentConfig {
+                model: Some("haiku".into()),
+                tier: Tier::Fast,
+                ..agent(Runtime::Claude, "claude-max")
+            },
+        );
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let pin = |m: &str| Pin {
+            model: Some(m.into()),
+            effort: None,
+        };
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Claude)),
+            pin("haiku"),
+        );
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Codex)),
+            pin("gpt-0"),
+        );
+        let p = r.preview(&models, &targets);
+        let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
+        assert_eq!(cell("economy", "claude").model, "haiku");
+        assert_eq!(cell("economy", "codex").effort, "none eligible");
+
+        // Chef pinned to a fast model runs it too (`chef_among` has no tier rule), so
+        // the preview must not call it none eligible.
+        for c in Column::ALL {
+            models.pins.insert((*c, Target::Chef), pin("haiku"));
+        }
+        let p = r.preview(&models, &targets);
+        let chef = p
+            .iter()
+            .find(|x| x.column == "economy" && x.target == "chef")
+            .unwrap();
+        assert_eq!(chef.model, "haiku");
+        assert_ne!(chef.effort, "none eligible");
     }
 }

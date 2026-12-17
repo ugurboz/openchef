@@ -12,6 +12,36 @@ use crate::router::Agent;
 use crate::session::Live;
 
 /// Awaits an optional future; never completes when there is none.
+/// How a notice about a swapped model starts; Chef is told of such a notice.
+pub const MODEL_SWAP: &str = "asked for model ";
+
+/// Why a turn's models do not include the one asked for (#497 idea c): a CLI may
+/// replace a model it cannot serve without saying so. `None` when one of them matches
+/// (Claude Code also calls a small model for its own chores) or the CLI reports none.
+pub(crate) fn model_swap(want: &str, served: &[String]) -> Option<String> {
+    let bare = |m: &str| -> String {
+        let m = m.split_once('(').map_or(m, |(id, _)| id).trim();
+        let m = m.split_once(':').map_or(m, |(id, _)| id);
+        m.rsplit_once('/')
+            .map_or(m, |(_, id)| id)
+            .to_ascii_lowercase()
+    };
+    let w = bare(want);
+    if served.is_empty()
+        || w.is_empty()
+        || served.iter().any(|m| {
+            let m = bare(m);
+            m.contains(&w) || w.contains(&m)
+        })
+    {
+        return None;
+    }
+    Some(format!(
+        "{MODEL_SWAP}{want}, but the turn ran on {}",
+        served.join(", ")
+    ))
+}
+
 async fn poll_optional<F: Future + Unpin>(f: &mut Option<F>) -> F::Output {
     match f {
         Some(f) => f.await,
@@ -83,6 +113,11 @@ impl Run<'_> {
             TurnEnd::Steered(_) => (TurnStatus::Interrupted, "steered by Chef".to_owned()),
         };
         self.store().end_turn(row.id, status, &outcome).await?;
+        if let (TurnEnd::Completed(r), Some(want)) = (&end, agent.model.as_deref())
+            && let Some(note) = model_swap(want, &r.models)
+        {
+            self.notice(a.step_index, Some(a.id), note);
+        }
         Ok(end)
     }
 
@@ -253,5 +288,36 @@ impl Run<'_> {
                 "the turn failed without details",
             )),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_swap;
+
+    fn served(m: &[&str]) -> Vec<String> {
+        m.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// #497 c: a model the CLI swapped is noted; an alias, a provider prefix, a
+    /// variant suffix or a helper model next to the asked one are not.
+    #[test]
+    fn a_swapped_model_is_noted() {
+        assert_eq!(
+            model_swap("opus", &served(&["claude-opus-5-5", "claude-haiku-4-5"])),
+            None
+        );
+        assert_eq!(
+            model_swap(
+                "openai/gpt-oss-120b:free(openai)",
+                &served(&["openai/gpt-oss-120b"])
+            ),
+            None
+        );
+        assert_eq!(model_swap("gpt-6-luna", &[]), None, "nothing reported");
+        assert_eq!(
+            model_swap("gemini-3.8-pro", &served(&["gemini-3.8-flash"])).as_deref(),
+            Some("asked for model gemini-3.8-pro, but the turn ran on gemini-3.8-flash")
+        );
     }
 }

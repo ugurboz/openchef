@@ -11,8 +11,10 @@
 //! grant `ALL APPLICATION PACKAGES` read and execute. Each path of the policy gets its
 //! own capability SID (derived from the access and the path) and an ACE for it, so a
 //! process opens exactly its own policy's paths, and an ACE left on disk opens nothing
-//! to anyone else. ACEs are kept between runs: propagating one through a large tree is
-//! slow (S3 D.12 item 6). [`release`] removes them.
+//! to anyone else. The directories above a writable path get an ACE that lets the
+//! process read their attributes and nothing else, which PowerShell needs to start in
+//! its directory (D-087). ACEs are kept between runs: propagating one through a large
+//! tree is slow (S3 D.12 item 6). [`release`] removes them.
 
 mod acl;
 mod sid;
@@ -56,6 +58,7 @@ fn capability(access: Access, path: &Path) -> Result<Sid, Error> {
     let kind = match access {
         Access::Read => "read",
         Access::Write => "write",
+        Access::Attributes => "attributes",
     };
     let name = format!(
         "openchef.sandbox.{kind}:{}",
@@ -64,16 +67,24 @@ fn capability(access: Access, path: &Path) -> Result<Sid, Error> {
     Sid::capability(&name).map_err(|e| unavailable("capability SID", &e))
 }
 
+/// The capability that lets `policy`'s processes read `ancestor`'s attributes. It names
+/// the home too, so the policies of one home share one ACE per ancestor, and another
+/// home's `release` (a test's) never removes it.
+fn ancestor_capability(policy: &Policy, ancestor: &Path) -> Result<Sid, Error> {
+    let name = format!(
+        "openchef.sandbox.attributes:{}|{}",
+        policy.home.to_string_lossy().to_lowercase(),
+        ancestor.to_string_lossy().to_lowercase()
+    );
+    Sid::capability(&name).map_err(|e| unavailable("capability SID", &e))
+}
+
 /// The paths a policy opens, with their access. Refuses a grant that contains a
-/// private path: an inherited ACE would open it.
+/// private path: an inherited ACE would open it. A writable path that holds a protected
+/// one is split as on Linux (#290): it is only readable, and its other entries are
+/// writable one by one.
 fn grants(policy: &Policy) -> Result<Vec<(PathBuf, Access)>, Error> {
-    let out: Vec<(PathBuf, Access)> = policy
-        .writable
-        .iter()
-        .map(|p| (p.clone(), Access::Write))
-        .chain(policy.readable.iter().map(|p| (p.clone(), Access::Read)))
-        .collect();
-    for (granted, _) in &out {
+    for granted in policy.writable.iter().chain(&policy.readable) {
         if let Some(p) = policy.private.iter().find(|p| p.starts_with(granted)) {
             return Err(Error::Policy(format!(
                 "{} would expose the private path {}",
@@ -82,7 +93,47 @@ fn grants(policy: &Policy) -> Result<Vec<(PathBuf, Access)>, Error> {
             )));
         }
     }
+    let mut read = policy.readable.clone();
+    let mut write = Vec::new();
+    for p in &policy.writable {
+        crate::policy::split(p.clone(), &policy.protected, &mut read, &mut write);
+    }
+    let mut out: Vec<(PathBuf, Access)> = Vec::new();
+    // Codex's login file is writable twice: on its own and as an entry of `.codex`.
+    for g in write
+        .into_iter()
+        .map(|p| (p, Access::Write))
+        .chain(read.into_iter().map(|p| (p, Access::Read)))
+    {
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
     Ok(out)
+}
+
+/// The existing directories above the writable and readable paths, below their volume
+/// roots, that no grant already covers, each once. PowerShell reads their attributes to
+/// set its location (D-087); Node reads them to resolve a script's real path, so an npm
+/// agent under `%APPDATA%\npm` starts (#510).
+fn ancestors(policy: &Policy) -> Vec<PathBuf> {
+    let granted = |a: &Path| {
+        policy
+            .writable
+            .iter()
+            .chain(&policy.readable)
+            .any(|g| a.starts_with(g))
+    };
+    let mut out: Vec<PathBuf> = Vec::new();
+    for w in policy.writable.iter().chain(&policy.readable) {
+        // `skip(1)`: the path itself; a path without a parent is the volume root.
+        for a in w.ancestors().skip(1).filter(|a| a.parent().is_some()) {
+            if !granted(a) && !out.iter().any(|o| o == a) && a.exists() {
+                out.push(a.to_path_buf());
+            }
+        }
+    }
+    out
 }
 
 /// Refuses a grant that a confined process could have redirected: a writable path, or a
@@ -187,6 +238,19 @@ fn open(policy: &Policy) -> Result<Vec<Sid>, Error> {
             .map_err(|e| Error::Unavailable(format!("grant {}: {e}", path.display())))?;
         caps.push(cap);
     }
+    for path in ancestors(policy) {
+        let cap = ancestor_capability(policy, &path)?;
+        match acl::grant(&path, &cap, Access::Attributes) {
+            Ok(()) => caps.push(cap),
+            // A directory the user may not change (`C:\Users`) stays as it is: the
+            // volume root's list right already shows its attributes, and at worst
+            // PowerShell starts in the root as before.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => {
+                return Err(Error::Unavailable(format!("grant {}: {e}", path.display())));
+            }
+        }
+    }
     Ok(caps)
 }
 
@@ -199,7 +263,12 @@ pub(crate) fn release(policy: &Policy) -> Result<(), Error> {
             continue;
         }
         let cap = capability(access, &path)?;
-        acl::revoke(&path, &cap)
+        acl::revoke(&path, &cap, access)
+            .map_err(|e| Error::Unavailable(format!("revoke {}: {e}", path.display())))?;
+    }
+    for path in ancestors(policy) {
+        let cap = ancestor_capability(policy, &path)?;
+        acl::revoke(&path, &cap, Access::Attributes)
             .map_err(|e| Error::Unavailable(format!("revoke {}: {e}", path.display())))?;
     }
     Ok(())
@@ -423,7 +492,7 @@ mod tests {
 
     use super::sid::Sid;
     use super::volumes::Unconfined;
-    use super::{Access, acl, capability, grants, refusals, refuse_links};
+    use super::{Access, acl, ancestors, capability, grants, refusals, refuse_links};
     use crate::Policy;
 
     #[test]
@@ -527,6 +596,47 @@ mod tests {
         assert!(acl::attributes_open_to(&system_root, &cap).is_ok());
     }
 
+    /// #290: a writable state home holding protected paths is only readable; its
+    /// other entries are writable, its protected ones readable, a link is not granted.
+    #[test]
+    fn protected_paths_split_their_directory() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path().to_path_buf();
+        let state = home.join(".codex");
+        for d in ["sessions", "plugins/cache"] {
+            std::fs::create_dir_all(state.join(d)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        for f in ["config.toml", "auth.json", "state_5.sqlite"] {
+            std::fs::write(state.join(f), "x").unwrap_or_else(|e| panic!("{e}"));
+        }
+        junction(&state.join("link"), &home);
+        let p = Policy {
+            home: home.clone(),
+            writable: vec![state.clone(), state.join("auth.json")],
+            protected: vec![state.join("config.toml"), state.join("plugins")],
+            ..Policy::default()
+        };
+        let g = grants(&p).unwrap_or_else(|e| panic!("{e}"));
+        let has = |p: PathBuf, a: Access| g.iter().filter(|x| **x == (p.clone(), a)).count();
+        assert_eq!(has(state.clone(), Access::Read), 1, "{g:?}");
+        assert_eq!(has(state.clone(), Access::Write), 0, "{g:?}");
+        for w in ["sessions", "auth.json", "state_5.sqlite"] {
+            assert_eq!(has(state.join(w), Access::Write), 1, "{w}: {g:?}");
+        }
+        for r in ["config.toml", "plugins"] {
+            assert_eq!(has(state.join(r), Access::Read), 1, "{r}: {g:?}");
+            assert!(
+                !g.iter()
+                    .any(|(p, a)| *a == Access::Write && state.join(r).starts_with(p)),
+                "{r} writable: {g:?}"
+            );
+        }
+        assert!(
+            !g.iter().any(|(p, _)| p.starts_with(state.join("link"))),
+            "a junction's target was granted: {g:?}"
+        );
+    }
+
     #[test]
     fn private_paths_are_never_granted() {
         let home = PathBuf::from(r"C:\h");
@@ -554,6 +664,39 @@ mod tests {
                 (home.join(".cargo"), Access::Read)
             ]
         );
+    }
+
+    /// Each existing directory above a writable path once, the volume root and
+    /// directories a grant already covers left out.
+    #[test]
+    fn ancestors_are_listed_once_below_the_volume_root() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path().join("h");
+        let writable = vec![
+            home.join("ws"),
+            home.join("ws").join("sub"),
+            home.join("tmp").join("t"),
+            home.join("a").join("b"),
+        ];
+        for w in &writable {
+            std::fs::create_dir_all(w).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let p = Policy {
+            home: home.clone(),
+            writable: [writable, vec![home.join("missing").join("m")]].concat(),
+            readable: vec![home.join("tmp"), home.join("r").join("npm")],
+            private: Vec::new(),
+            protected: Vec::new(),
+        };
+        std::fs::create_dir_all(home.join("r").join("npm")).unwrap_or_else(|e| panic!("{e}"));
+        let mut want: Vec<PathBuf> = home
+            .ancestors()
+            .filter(|a| a.parent().is_some())
+            .map(PathBuf::from)
+            .collect();
+        want.push(home.join("a"));
+        want.push(home.join("r"));
+        assert_eq!(ancestors(&p), want);
     }
 
     /// `mklink /J link target`: a junction needs no privilege, so a confined process can

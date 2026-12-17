@@ -22,21 +22,47 @@ pub(crate) struct DaemonKitchen {
     pub(crate) home: std::path::PathBuf,
     /// Chef's tool-only token (D-048).
     pub(crate) token: String,
+    /// Decides Chef's tool requests, in the project the user spoke about last (D-089).
+    pub(crate) tools: Arc<ChefTools>,
 }
 
 impl Kitchen for DaemonKitchen {
+    fn heard(&self, acting: Acting) {
+        self.tools.heard(acting);
+    }
+
+    fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
+        let service = self.service.get().cloned();
+        Box::pin(async move {
+            let Some(s) = service else {
+                return String::new();
+            };
+            let mut out = String::new();
+            for id in conversations {
+                out.push_str(&left_off(&s, id).await);
+            }
+            out
+        })
+    }
+
     fn agent(&self) -> Result<Agent, String> {
         self.router.chef().map_err(|e| e.reason)
     }
 
-    fn spec(&self, agent: &Agent) -> Result<SessionSpec, String> {
+    fn spec(&self, agent: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("create {}: {e}", self.dir.display()))?;
+        // The project Chef handles (D-089); its own folder when there is none or it is
+        // gone. The raw log and the MCP config with Chef's token stay in its own folder.
+        let work = dir
+            .filter(|d| d.is_dir())
+            .map_or_else(|| self.dir.clone(), std::path::Path::to_path_buf);
         Ok(SessionSpec {
-            dir: self.dir.clone(),
+            dir: work,
             model: agent.model.clone(),
             effort: agent.effort,
-            // Manual: every tool comes to `NoTools`, which lets only Chef's own run.
+            // Manual: every tool comes to `ChefTools`, which applies the user's mode
+            // and the worker's rules in the project (D-089).
             mode: openchef_core::PermissionMode::Manual,
             deny_rules: openchef_runtime::INVARIANT_DENY_RULES
                 .iter()
@@ -45,7 +71,7 @@ impl Kitchen for DaemonKitchen {
             ask_rules: Vec::new(),
             web_access: false,
             env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
-            approver: Arc::new(NoTools),
+            approver: Arc::clone(&self.tools) as Arc<dyn openchef_runtime::Approver>,
             ask_user: Some(openchef_runtime::McpServer {
                 name: openchef_api::mcp::SERVER_NAME.to_owned(),
                 command: self.exe.clone(),
@@ -59,9 +85,16 @@ impl Kitchen for DaemonKitchen {
                 ],
                 tool_timeout: None,
             }),
-            log_path: Some(self.dir.join("raw.jsonl")),
+            // One log per day Chef's session starts, so `gc` can drop old ones (#252).
+            log_path: Some(self.dir.join(format!(
+                "raw-{}.jsonl",
+                time::OffsetDateTime::now_utc().date()
+            ))),
             on_spawn: None,
             confine: None,
+            // Chef checks a task's work by reading its worktree (#509); its approver
+            // allows reads there and refuses edits.
+            read_dirs: vec![self.tools.worktrees().to_path_buf()],
         })
     }
 
@@ -128,13 +161,7 @@ impl Kitchen for DaemonKitchen {
                     .await
                     .unwrap_or_default()
                     .iter()
-                    .map(|a| {
-                        let whose = if a.chef { "yours" } else { "user's" };
-                        one_line(&format!(
-                            "{} ({whose}) task {} {}: {}",
-                            a.id, a.task_id, a.kind, a.summary
-                        ))
-                    })
+                    .map(pending_line)
                     .collect();
             }
             let pools = quota.report(false).await.map_or_else(
@@ -150,6 +177,11 @@ impl Kitchen for DaemonKitchen {
                                 router.busy(&p.state.pool),
                                 router.capacity(&p.state.pool)
                             ));
+                            // D-097: the user's `/model` pins win over Chef's model.
+                            let pins = router.user_pins(&p.state.pool);
+                            if !pins.is_empty() {
+                                v["user_model_pins"] = serde_json::json!(pins);
+                            }
                             // D-065: how much workers still lean on Chef's own pool.
                             let spare = router.spare_factor(&p.state.pool);
                             if spare < 1.0 {
@@ -199,6 +231,24 @@ impl Kitchen for DaemonKitchen {
         }));
     }
 
+    fn announce_task(&self, task: TaskId, otherwise: Vec<i64>, text: String) {
+        let (Some(chat), Some(service)) = (self.chat.get().cloned(), self.service.get().cloned())
+        else {
+            return;
+        };
+        drop(tokio::spawn(async move {
+            let own = service
+                .get(&task)
+                .await
+                .ok()
+                .and_then(|d| d.task.conversation);
+            for c in own.map_or(otherwise, |c| vec![c]) {
+                // Best effort, as `announce`: a deleted conversation has no reader.
+                let _said = chat.chef_said(c, &text, Vec::new(), None).await;
+            }
+        }));
+    }
+
     fn release(&self) {
         if let Some(s) = self.service.get() {
             s.release_chef_all();
@@ -241,4 +291,78 @@ pub(super) fn label(a: &Agent) -> String {
         Some(e) => format!("{} ({model}, {e})", a.name),
         None => format!("{} ({model})", a.name),
     }
+}
+
+/// How many of a conversation's last messages a new session reads (D-089).
+const MEMORY_MESSAGES: u32 = 30;
+/// How many characters of each message it reads.
+const MEMORY_CHARS: usize = 400;
+/// How many of the project's latest tasks it reads.
+const MEMORY_TASKS: usize = 10;
+
+/// Where conversation `id` left off (D-089): its last messages and its project's
+/// latest tasks, bounded. Empty when there is nothing to tell or it cannot be read.
+pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> String {
+    let Ok((conv, messages)) = s.conversation(id, MEMORY_MESSAGES).await else {
+        return String::new();
+    };
+    let folder = conv.folder.to_string_lossy();
+    let mut out =
+        format!("Where conversation {id} ({folder}) left off, before this turn (oldest first):\n");
+    for m in &messages {
+        use std::fmt::Write as _;
+        // Writing to a String cannot fail.
+        let _written = writeln!(
+            out,
+            "- message {}, {}: {}",
+            m.id,
+            m.role,
+            short(&m.text.lines().collect::<Vec<_>>().join(" "), MEMORY_CHARS)
+        );
+    }
+    let filter = openchef_store::TaskFilter {
+        active: false,
+        limit: Some(200),
+    };
+    let tasks: Vec<String> = s
+        .list(filter)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.repo_root == conv.folder)
+        .take(MEMORY_TASKS)
+        .map(|t| {
+            format!(
+                "- {} {}: {}\n",
+                t.id,
+                t.status,
+                openchef_engine::service::title(&t.prompt)
+            )
+        })
+        .collect();
+    if !tasks.is_empty() {
+        out.push_str("Latest tasks in this project, newest first:\n");
+        out.extend(tasks);
+    }
+    out.push('\n');
+    out
+}
+
+/// A pending request in the digest. Chef decides its own on all of it, not on its
+/// beginning; a request of the user's is one short line.
+fn pending_line(a: &openchef_core::Approval) -> String {
+    let whose = if a.chef { "yours" } else { "user's" };
+    let on = a.task_id.as_ref().map_or_else(
+        || format!("your own, conversation {}", a.conversation.unwrap_or(0)),
+        |t| format!("task {t}"),
+    );
+    let head = format!("{} ({whose}) {on} {}: ", a.id, a.kind);
+    if !a.chef {
+        return one_line(&format!("{head}{}", a.summary));
+    }
+    let mut said = a.summary.lines().collect::<Vec<_>>().join(" ⏎ ");
+    if a.kind == openchef_core::ApprovalKind::Question && !a.options.is_empty() {
+        said = format!("{said} (suggested: {})", a.options.join(" / "));
+    }
+    format!("{head}{}", short(&said, DECIDED_ON))
 }

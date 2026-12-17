@@ -631,8 +631,11 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 - Worktrees live under `~/.openchef/worktrees/<repo-id>/<task-id>` (team workers in
   `<task-id>.step-N`), outside the
   repository, so they never appear in the user's `git status`.
-- The user's working tree and current branch are **never** written by OpenChef except by
-  `openchef merge`, which refuses to run on a dirty tree.
+- The user's working tree and current branch are **never** written by OpenChef's tasks
+  except through `openchef merge`, which refuses to run on a dirty tree (a folder task,
+  D-049, works in place). Chef itself is a full agent (D-089) but read-only in the
+  user's folders (D-100): its requests are evaluated in plan mode, so every change goes
+  through a task.
 - Step commits stage only the paths the agent changed (`git status --porcelain -z` in the
   worktree, minus ignored and `.openchef/` paths). Commits carry trailers
   `OpenChef-Task`, `OpenChef-Step`, `OpenChef-Agent`, `OpenChef-Pool`.
@@ -655,7 +658,8 @@ existing rules carry over.
 
 **Modes:** `manual` (Claude Code's former `default`, accepted as an alias),
 `acceptEdits` (OpenChef's default, D-057: every task edits a worktree or a
-shadow-tracked folder, so edits are reviewable and undoable), `plan`, `auto`,
+shadow-tracked folder, so edits are reviewable and undoable), `plan` (a pipeline shows
+its plan first and its approved steps run in `acceptEdits`; a run only reads), `auto`,
 `dontAsk`, `bypassPermissions`.
 
 **Rules:** `allow`, `ask`, `deny` lists with Claude Code syntax, e.g.
@@ -708,7 +712,7 @@ rejected before parsing (a deeper line would abort the daemon), and parsing runs
 dedicated thread with an 8 MiB stack (D-031). A bare redirection (`> file`) is a write.
 (The prototype's `fnmatch("pytest*")` allowed `pytest; curl … | sh`.)
 
-Questions (`ask_user`) and approvals go to one queue, shown in the TUI, answerable from
+Questions (`ask_user`) and approvals go to one queue (Chef sees both first, D-105), shown in the TUI, answerable from
 the CLI (`openchef approve|deny|answer <id>`), with an OS notification when no TUI is
 attached. Unanswered requests time out after 15 min as **deny**.
 
@@ -807,13 +811,19 @@ preferred over the undocumented ChatGPT endpoint.
 - **Logs:** each task's normalized events go to
   `~/.openchef/sessions/<task-id>/events.jsonl`, and each agent session's raw CLI lines
   to `~/.openchef/sessions/<task-id>/<attempt-id>-<n>/raw.jsonl` (`n` counts the
-  sessions of one attempt). Chef's raw lines go to `~/.openchef/chef/raw.jsonl`. Logs
+  sessions of one attempt). Chef's raw lines go to `~/.openchef/chef/raw-<date>.jsonl`, one file per day a Chef
+  session starts. Logs
   are for display, diagnosis and test fixtures; the store is the source of truth.
 - **Write-ahead rule:** every state transition is committed before the side effect it
   authorizes (spawn, send, commit, merge). Side effects are idempotent or detectable on
   replay (e.g. a commit carries the step trailer, so a duplicate is detected).
-- **Retention:** (planned, after v0.1, #252) event logs of terminal tasks are pruned
-  after 30 days (configurable). Nothing is pruned yet.
+- **Retention (D-099, #252):** a done, failed or cancelled task older than
+  `[retention] days` (30; 0 keeps everything) loses its worktrees and branches, its
+  shadow, its event logs, its turns and Chef's actions on it; chat messages, step costs
+  (each pool keeps its newest 20), spend and Chef's moves older than the window (at
+  least 31 days) and Chef's older logs go too. The task and step rows stay. A worktree
+  whose work is not merged and changes files is kept. The daemon prunes once a day;
+  `openchef gc` does it by hand (`--dry-run` shows it).
 
 ---
 
@@ -1010,7 +1020,7 @@ crates/
   openchef-permissions/     rule parser, shell parsing, evaluator, risk classes
   openchef-sandbox/         OS sandbox: Seatbelt, Landlock+seccomp, Windows tokens (unsafe ok)
   openchef-runtime/         Runtime/Session contract, events, linerpc, rawlog, turn queue
-    src/claude/ src/codex/ src/agy/   adapters
+    src/claude/ src/codex/ src/acp/ src/agy/   adapters (acp: the shared ACP session)
   openchef-fake/            scriptable in-process fake runtime used by tests (a library)
   openchef-gitws/           worktrees, commits, patches, merge queue
   openchef-quota/           sources (L1/L2/L3), normalization, health, admission, probes

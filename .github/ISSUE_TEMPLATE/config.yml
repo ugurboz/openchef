@@ -10,5 +10,5 @@ contact_links:
     url: https://github.com/ugurboz/openchef/security/advisories/new
     about: Report privately, never in a public issue (SECURITY.md).
   - name: Documentation
-    url: https://ugurboz.github.io/openchef/
+    url: https://openchef-agent.vercel.app/
     about: Install, quickstart, configuration and the CLI reference.

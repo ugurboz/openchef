@@ -15,7 +15,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -25,8 +25,8 @@ use openchef_core::{
     TaskStatus, TurnKind, TurnStatus,
 };
 use openchef_store::{
-    ApprovalFilter, Error, NewApproval, NewAttempt, NewSession, OpenOptions, StepChange, Store,
-    TaskChange, TaskFilter,
+    ApprovalFilter, Error, NewApproval, NewAttempt, NewSession, OpenOptions, Role, StepChange,
+    Store, TaskChange, TaskFilter,
 };
 use time::OffsetDateTime;
 use time::macros::datetime;
@@ -76,8 +76,13 @@ fn new_run_task() -> (Task, Vec<Step>) {
         backend: Backend::Local,
         importance: Importance::Normal,
         plan_approved_by_user: false,
+        conversation: None,
         verify: None,
         agent_pin: None,
+        model_pin: None,
+        needs: Vec::new(),
+        council: false,
+        chef_pick: false,
         unattended: false,
         workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,
@@ -184,6 +189,12 @@ async fn create_and_read_task() {
     let db = open_domain().await;
     let (mut task, steps) = new_run_task();
     task.agent_pin = Some("opus".to_owned());
+    task.conversation = Some(7);
+    // D-096: what the work needs survives the store.
+    task.needs = vec![
+        openchef_core::Capability::Audio,
+        openchef_core::Capability::LongContext,
+    ];
     let (created, _) = db.create_task(task, steps).await.unwrap();
     assert_ne!(created.created_at, OffsetDateTime::UNIX_EPOCH);
     assert_eq!(created.created_at, created.updated_at);
@@ -214,6 +225,32 @@ async fn folders_are_remembered_by_last_use() {
     );
     assert!(got[0].last_used > got[1].last_used);
     assert_eq!(db.folders(1).await.unwrap().len(), 1, "the limit holds");
+}
+
+/// #458: a folder the user only talked to Chef about is remembered, with no tasks; a
+/// conversation with no user message is not.
+#[tokio::test]
+async fn folders_include_conversations_the_user_spoke_in() {
+    let db = open_domain().await;
+    let (mut task, steps) = new_run_task();
+    task.repo_root = PathBuf::from("/a");
+    db.create_task(task, steps).await.unwrap();
+    let talked = db.create_conversation(Path::new("/c"), "t").await.unwrap();
+    db.add_message(talked.id, Role::User, "fix the readme", Vec::new())
+        .await
+        .unwrap();
+    let silent = db.create_conversation(Path::new("/s"), "t").await.unwrap();
+    db.add_message(silent.id, Role::Chef, "hello", Vec::new())
+        .await
+        .unwrap();
+    let seen: Vec<(PathBuf, u32)> = db
+        .folders(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.path, f.tasks))
+        .collect();
+    assert_eq!(seen, [(PathBuf::from("/c"), 0), (PathBuf::from("/a"), 1)]);
 }
 
 /// A named change that makes a valid new task invalid.
@@ -328,6 +365,7 @@ async fn transition_task() {
             TaskStatus::WaitingQuota,
             TaskChange {
                 resume_at: Some(resume),
+                reason: Some("claude is full (1/1 sessions)".to_owned()),
                 ..TaskChange::default()
             },
         )
@@ -335,6 +373,8 @@ async fn transition_task() {
         .unwrap();
     assert_eq!(got.status, TaskStatus::WaitingQuota);
     assert_eq!(got.resume_at, Some(resume));
+    // #503: the list says why a task waits: a full pool is not a quota reset.
+    assert_eq!(got.reason.as_deref(), Some("claude is full (1/1 sessions)"));
     assert!(got.updated_at > task.updated_at);
     let got = db
         .transition_task(
@@ -522,6 +562,44 @@ async fn set_workspace() {
             .is_conflict(),
         "terminal task"
     );
+}
+
+/// #253: retries spent are stored; a failed step the user retries starts with a fresh
+/// budget.
+#[tokio::test]
+async fn retried_failed_step_gets_a_fresh_budget() {
+    let db = open_domain().await;
+    let task = create_run(&db).await;
+    let id = &task.id;
+    let retry = StepChange {
+        verified_commit: None,
+        count_retry: true,
+    };
+    let _running = db
+        .transition_step(
+            id,
+            1,
+            StepStatus::Pending,
+            StepStatus::Running,
+            StepChange::default(),
+        )
+        .await
+        .unwrap();
+    let mut s = db
+        .transition_step(id, 1, StepStatus::Running, StepStatus::Running, retry)
+        .await
+        .unwrap();
+    assert_eq!(s.retries, 1);
+    for (from, to) in [
+        (StepStatus::Running, StepStatus::Failed),
+        (StepStatus::Failed, StepStatus::Pending),
+    ] {
+        s = db
+            .transition_step(id, 1, from, to, StepChange::default())
+            .await
+            .unwrap();
+    }
+    assert_eq!(s.retries, 0);
 }
 
 #[tokio::test]
@@ -1284,7 +1362,8 @@ async fn delete_task_cascades() {
 async fn queue(db: &Store, task: &TaskId, kind: ApprovalKind) -> openchef_core::Approval {
     let question = kind == ApprovalKind::Question;
     db.create_approval(NewApproval {
-        task_id: task.clone(),
+        task_id: Some(task.clone()),
+        conversation: None,
         agent: "opus".into(),
         kind,
         tool: (!question).then(|| "Bash".to_owned()),
@@ -1401,7 +1480,8 @@ async fn approval_needs_active_task() {
     .unwrap();
     let r = db
         .create_approval(NewApproval {
-            task_id: t.id.clone(),
+            task_id: Some(t.id.clone()),
+            conversation: None,
             agent: "opus".into(),
             kind: ApprovalKind::Command,
             tool: None,
@@ -1418,7 +1498,8 @@ async fn approval_needs_active_task() {
     );
     let empty = db
         .create_approval(NewApproval {
-            task_id: t.id.clone(),
+            task_id: Some(t.id.clone()),
+            conversation: None,
             agent: String::new(),
             kind: ApprovalKind::Command,
             tool: None,
@@ -1479,4 +1560,107 @@ async fn decide_approval_race() {
         }
     }
     assert_eq!(wins, 1, "{wins} decisions won");
+}
+
+/// #528: a task's request names what runs for it, from the agent's latest attempt on
+/// the task, when it is queued and when it is read; with no attempt it names nobody.
+#[tokio::test]
+async fn a_request_names_what_runs_for_its_task() {
+    let db = open_domain().await;
+    let (task, _) = start_attempt(&db.store).await;
+    let asked = queue(&db.store, &task.id, ApprovalKind::Command).await;
+    assert_eq!(asked.runs.as_deref(), Some("claude · claude-opus-5-5"));
+    assert_eq!(asked.who(), "claude · claude-opus-5-5");
+    let read = db.store.approval(asked.id).await.unwrap();
+    assert_eq!(read.runs, asked.runs);
+    let other = create_run(&db.store).await;
+    let none = queue(&db.store, &other.id, ApprovalKind::Command).await;
+    assert!(none.runs.is_none());
+    assert_eq!(none.who(), "opus");
+}
+
+/// #252: a finished task's turns and Chef's actions are pruned, a running task's are
+/// not; time-based rows go only before the window; a dry run only counts.
+#[tokio::test]
+async fn prune_finished_tasks_and_old_rows() {
+    let db = open_domain().await;
+    let (done, a) = start_attempt(&db).await;
+    let s = open_session(&db, &a).await;
+    let _ = db.begin_turn(s.id, TurnKind::Prompt, "go").await.unwrap();
+    let _ = db
+        .transition_task(
+            &done.id,
+            TaskStatus::Running,
+            TaskStatus::Cancelled,
+            reason("user"),
+        )
+        .await
+        .unwrap();
+    let row = |message: &str| openchef_store::ChefActionRow {
+        at: datetime!(2026-11-25 10:00:00 UTC),
+        agent: "chef".into(),
+        tool: "cancel".into(),
+        message: message.into(),
+    };
+    db.record_chef_action(&done.id, row("old")).await.unwrap();
+    let (live, b) = start_attempt(&db).await;
+    let t = db
+        .record_session(session(b.id, &b.runtime, 4243))
+        .await
+        .unwrap();
+    db.open_session(t.id, "n2").await.unwrap();
+    let _ = db.begin_turn(t.id, TurnKind::Prompt, "go").await.unwrap();
+    db.record_chef_action(&live.id, row("live")).await.unwrap();
+    db.record_spend("api", 1.0, datetime!(2026-10-01 00:00:00 UTC))
+        .await
+        .unwrap();
+    db.record_spend("api", 1.0, datetime!(2026-12-20 00:00:00 UTC))
+        .await
+        .unwrap();
+
+    let old = db
+        .finished_before(datetime!(2026-12-30 00:00:00 UTC))
+        .await
+        .unwrap();
+    assert_eq!(
+        old.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+        std::slice::from_ref(&done.id)
+    );
+    assert_eq!(
+        db.finished_before(datetime!(2026-11-01 00:00:00 UTC))
+            .await
+            .unwrap(),
+        []
+    );
+    let window = datetime!(2026-12-01 00:00:00 UTC);
+    let counted = db
+        .prune(vec![done.id.clone()], window, 20, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        (counted.turns, counted.chef_actions, counted.spend),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        db.turns(s.id).await.unwrap().len(),
+        1,
+        "a dry run removes nothing"
+    );
+    let pruned = db
+        .prune(vec![done.id.clone()], window, 20, false)
+        .await
+        .unwrap();
+    assert_eq!(pruned, counted);
+    assert_eq!(db.turns(s.id).await.unwrap(), []);
+    assert_eq!(db.chef_actions(&done.id).await.unwrap(), []);
+    assert_eq!(
+        db.turns(t.id).await.unwrap().len(),
+        1,
+        "the live task keeps its turns"
+    );
+    assert_eq!(db.chef_actions(&live.id).await.unwrap().len(), 1);
+    assert_eq!(
+        db.task(&done.id).await.unwrap().status,
+        TaskStatus::Cancelled
+    );
 }

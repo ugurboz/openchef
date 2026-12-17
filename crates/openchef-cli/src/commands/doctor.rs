@@ -2,10 +2,11 @@
 //! quota probes, the sandbox and keep-awake.
 
 use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 
 use openchef_api::{Client, ProbeStatus, QuotaParams};
-use openchef_config::{Config, Error as ConfigError, Login, Paths, RuntimeStatus};
+use openchef_config::{Config, Error as ConfigError, Login, Paths, Runtime, RuntimeStatus};
 use openchef_procs::AwakeCheck;
 use serde::Serialize;
 
@@ -33,6 +34,9 @@ pub(crate) struct Report {
     pub(crate) paths: Paths,
     pub(crate) config: ConfigReport,
     pub(crate) runtimes: Vec<RuntimeStatus>,
+    /// The other agent CLIs of the ACP registry installed here (D-095).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) acp_agents: Vec<AcpAgent>,
     pub(crate) sandbox: SandboxReport,
     /// How unattended tasks keep the machine awake and what still sleeps it (§21.1);
     /// optional, so it never makes the report unhealthy.
@@ -50,12 +54,127 @@ pub(crate) struct Report {
     pub(crate) healthy: bool,
 }
 
+/// An agent of the ACP registry installed here (D-095).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one handshake"
+)]
+#[derive(Debug, Serialize)]
+pub(crate) struct AcpAgent {
+    /// The registry id: its runtime name.
+    pub(crate) id: String,
+    /// Its display name.
+    pub(crate) name: String,
+    /// The executable that will be started.
+    pub(crate) path: std::path::PathBuf,
+    /// The arguments that start its ACP server.
+    pub(crate) args: Vec<String>,
+    /// Its handshake: signed in, its version and models (D-095); absent when it did not
+    /// answer as an ACP agent, with why in `problem`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) version: Option<String>,
+    pub(crate) signed_in: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) problem: Option<String>,
+    /// Its prompts take audio / images (`promptCapabilities`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) audio: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) image: bool,
+    /// Signed in, but its session has no mode that asks before edits and commands: it
+    /// runs only confined, never as Chef (#538, D-102).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) confined_only: bool,
+}
+
+/// What `doctor` says of an agent that decides its own edits (D-102, D-107).
+const CONFINED_ONLY: &str = "decides its own permissions: runs only confined, never as Chef";
+
+/// What `doctor` says of a program that did not shake hands.
+const NOT_ACP: &str = "does not answer as an ACP agent";
+
+/// How long each step of an ACP agent's handshake may take in `doctor`.
+const ACP_PROBE_WAIT: Duration = Duration::from_secs(10);
+
+/// Shakes hands with `a` in an empty folder (D-095): no prompt, nothing spent.
+fn probe_acp(a: &mut AcpAgent) {
+    let dir = std::env::temp_dir().join(format!("openchef-acp-probe-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        a.problem = Some(format!("no folder for the handshake: {e}"));
+        return;
+    }
+    let rt = match client_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            a.problem = Some(format!("{e:#}"));
+            return;
+        }
+    };
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    let got = rt.block_on(openchef_runtime::acp::probe(
+        &a.path,
+        &a.args,
+        &dir,
+        env,
+        ACP_PROBE_WAIT,
+    ));
+    rt.shutdown_background();
+    // An empty folder left behind is harmless; the next probe reuses its name.
+    drop(std::fs::remove_dir_all(&dir));
+    match got {
+        Ok(p) => {
+            a.version = p.version;
+            a.signed_in = p.signed_in;
+            a.models = p.models;
+            a.problem = p.problem;
+            a.audio = p.audio;
+            a.image = p.image;
+            a.confined_only = p.signed_in && !p.asks;
+        }
+        Err(e) => a.problem = Some(format!("{NOT_ACP}: {e}")),
+    }
+}
+
+/// The registry's agents installed here; a registry that cannot be read finds none
+/// (a test keeps the shipped copy readable).
+pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
+    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
+    deps.detector
+        .acp_agents(&registry)
+        .into_iter()
+        .map(|f| {
+            let mut a = AcpAgent {
+                id: f.agent.id,
+                name: f.agent.name,
+                path: f.path,
+                args: f.agent.args,
+                version: None,
+                signed_in: false,
+                models: Vec::new(),
+                problem: None,
+                audio: false,
+                image: false,
+                confined_only: false,
+            };
+            if deps.probe_acp {
+                probe_acp(&mut a);
+            }
+            a
+        })
+        .collect()
+}
+
 /// Whether `--sandbox` can run here (§21.3); optional, so it never makes the report
 /// unhealthy.
 #[derive(Debug, Serialize)]
 pub(crate) struct SandboxReport {
     pub(crate) available: bool,
     pub(crate) detail: String,
+    /// Why Codex cannot start inside the sandbox yet, and what to do (#290).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) codex: Option<String>,
 }
 
 fn sandbox(deps: &Deps) -> SandboxReport {
@@ -69,12 +188,31 @@ fn sandbox(deps: &Deps) -> SandboxReport {
         Ok(detail) => SandboxReport {
             available: true,
             detail,
+            codex: None,
         },
         Err(detail) => SandboxReport {
             available: false,
             detail,
+            codex: None,
         },
     }
+}
+
+/// What `doctor` can see of #290 before Codex runs: a Codex state home without any
+/// SQLite database means Codex never ran outside the sandbox, and inside it Codex
+/// cannot create them, so it exits at start. A database that a newer Codex adds is
+/// only known once Codex starts; the session failure says so then.
+fn codex_without_databases(state: &Path) -> Option<String> {
+    let any = std::fs::read_dir(state)
+        .ok()?
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().is_some_and(|x| x == "sqlite"));
+    (!any).then(|| {
+        format!(
+            "Codex has no databases yet, so it cannot start inside the sandbox: {}",
+            openchef_runtime::codex::OUTSIDE_SANDBOX_HINT
+        )
+    })
 }
 
 pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
@@ -104,11 +242,22 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
     let healthy =
         runtimes.iter().any(RuntimeStatus::usable) && config.status != ConfigStatus::Invalid;
     let daemon = daemon_probes(paths);
+    let mut sandbox = sandbox(deps);
+    if sandbox.available
+        && runtimes
+            .iter()
+            .any(|r| r.runtime == Runtime::Codex && r.found)
+    {
+        // The daemon confines Codex's state home under the user's home, not CODEX_HOME.
+        sandbox.codex =
+            std::env::home_dir().and_then(|h| codex_without_databases(&h.join(".codex")));
+    }
     Report {
         paths: paths.clone(),
         config,
         runtimes,
-        sandbox: sandbox(deps),
+        acp_agents: acp_agents(deps),
+        sandbox,
         keep_awake: deps
             .awake
             .as_ref()
@@ -220,12 +369,17 @@ pub(crate) fn state(s: &RuntimeStatus) -> String {
         Some(d) if !d.is_empty() => format!("{text} ({d})"),
         _ => text.to_owned(),
     };
-    match (&s.problem, s.login) {
-        (Some(problem), _) => problem.clone(),
+    let mut state = match (&s.problem, s.login) {
+        (Some(problem), _) => return problem.clone(),
         (None, Login::LoggedIn) => with("logged in"),
         (None, Login::LoggedOut) => with("NOT logged in"),
         (None, Login::Unknown) => with("login unknown"),
+    };
+    if s.confined_only {
+        state.push_str(" · ");
+        state.push_str(CONFINED_ONLY);
     }
+    state
 }
 
 fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
@@ -263,12 +417,46 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         ]);
     }
     write!(out, "\n{}", table(&rows))?;
+    if !r.acp_agents.is_empty() {
+        let mut rows = vec![vec![
+            "ACP agent".to_owned(),
+            "Name".to_owned(),
+            "Status".to_owned(),
+            "Path".to_owned(),
+        ]];
+        for a in &r.acp_agents {
+            let status = match (&a.problem, a.signed_in) {
+                (Some(p), false) if !p.starts_with(NOT_ACP) => {
+                    format!("NOT signed in ({p})")
+                }
+                (Some(p), _) => p.clone(),
+                (None, true) if a.models.is_empty() => "ready".to_owned(),
+                (None, true) => format!("ready · {} models", a.models.len()),
+                (None, false) => "found".to_owned(),
+            };
+            let status = if a.confined_only {
+                format!("{status} · {CONFINED_ONLY}")
+            } else {
+                status
+            };
+            rows.push(vec![
+                a.id.clone(),
+                a.name.clone(),
+                status,
+                a.path.display().to_string(),
+            ]);
+        }
+        write!(out, "\n{}", table(&rows))?;
+    }
     render_probes(out, &r.probes)?;
     if let Some(error) = &r.probes_error {
         writeln!(out, "\nQuota probes: {error}")?;
     }
     if r.sandbox.available {
         writeln!(out, "\nSandbox: available ({})", r.sandbox.detail)?;
+        if let Some(codex) = &r.sandbox.codex {
+            writeln!(out, "  - {codex}")?;
+        }
     } else {
         writeln!(
             out,
@@ -289,7 +477,7 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
         } else {
             writeln!(
                 out,
-                "\nOpenChef cannot run yet: install and log in to at least one of claude, codex or agy."
+                "\nOpenChef cannot run yet: install and log in to at least one of claude, codex, agy, opencode or cursor-agent."
             )?;
         }
     }
@@ -356,9 +544,11 @@ mod tests {
                 problems: Vec::new(),
             },
             runtimes: Vec::new(),
+            acp_agents: Vec::new(),
             sandbox: SandboxReport {
                 available: true,
                 detail: "test".to_owned(),
+                codex: None,
             },
             keep_awake: AwakeCheck {
                 available: true,
@@ -508,5 +698,32 @@ Keep-awake: unavailable (systemd-inhibit --what=idle:sleep)"
             out.contains("changed shape") && out.contains("chatgpt"),
             "doctor:\n{out}"
         );
+    }
+
+    /// #290: Codex without any database cannot start in the sandbox; `doctor` says what
+    /// to do, and says nothing once Codex has made them or when there is no state home.
+    #[test]
+    fn doctor_says_when_codex_has_no_databases() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join(".codex");
+        assert_eq!(codex_without_databases(&state), None, "no state home");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::write(state.join("auth.json"), "{}").unwrap();
+        let hint = codex_without_databases(&state).unwrap();
+        assert!(
+            hint.contains("run Codex once outside the sandbox"),
+            "{hint}"
+        );
+        let mut r = report_in(home.path());
+        r.sandbox.codex = Some(hint.clone());
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains(&format!("Sandbox: available (test)\n  - {hint}\n")),
+            "{out}"
+        );
+        std::fs::write(state.join("state_5.sqlite"), "").unwrap();
+        assert_eq!(codex_without_databases(&state), None);
     }
 }

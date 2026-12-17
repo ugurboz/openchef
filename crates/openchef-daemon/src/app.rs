@@ -15,6 +15,8 @@ use openchef_engine::{Agent, Config as EngineConfig, DynRuntime, Runtimes, SpecF
 use openchef_runtime::agy::{AgyOptions, AgyRuntime};
 use openchef_runtime::claude::{ClaudeOptions, ClaudeRuntime};
 use openchef_runtime::codex::{CodexOptions, CodexRuntime};
+use openchef_runtime::cursor::{CursorOptions, CursorRuntime};
+use openchef_runtime::opencode::{OpenCodeOptions, OpenCodeRuntime};
 use openchef_runtime::{McpServer, SessionSpec};
 use openchef_store::Store;
 use time::{OffsetDateTime, UtcOffset};
@@ -113,19 +115,24 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
-    let agents: Vec<String> = cfg.agents.keys().cloned().collect();
     methods.extend(approval_methods(&service, &paths, Arc::clone(&router)));
     let reserve_of = Arc::clone(&router);
     methods.extend(quota_methods(
         quota.clone(),
         Arc::new(move |pool| reserve_of.chef_reserve(pool)),
     ));
+    let finder = Arc::new(crate::projects::Finder::new(
+        service.clone(),
+        &cfg.workspace.roots,
+    ));
     let hands = crate::chef::Hands {
+        finder: Some(Arc::clone(&finder)),
         chat: Some(chat.clone()),
         chef: chef.clone(),
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
-        agents,
+        agents: cfg.agents.keys().cloned().collect(),
+        catalog: Some(crate::catalog::Catalog::shared(&cfg)),
         config_file: Some(paths.config.clone()),
         away: Some(Arc::clone(&away)),
     };
@@ -135,11 +142,7 @@ async fn services(
         hands,
     ));
     methods.extend(crate::away::away_methods(away));
-    methods.extend(crate::sandbox::check_methods(|| {
-        openchef_sandbox::check()
-            .map(|s| format!("{}: {}", s.mechanism, s.detail))
-            .map_err(|e| e.to_string())
-    }));
+    methods.extend(crate::sandbox::system_check_methods());
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {
@@ -148,10 +151,8 @@ async fn services(
         })
     };
     methods.extend(crate::chat::chat_methods(chat, on_said));
-    methods.extend(crate::projects::project_methods(
-        service.clone(),
-        &cfg.workspace.roots,
-    ));
+    methods.extend(crate::projects::project_methods(finder));
+    methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
     methods.extend(crate::settings::settings_methods(
         router,
         chef.clone(),
@@ -223,8 +224,45 @@ async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Q
     .await
 }
 
-/// The agent CLIs OpenChef drives.
-fn runtimes(version: &str) -> Runtimes {
+/// The sandbox policies of this daemon's sessions.
+fn sandboxes(
+    cfg: &Config,
+    paths: &Paths,
+    policies: &Policies,
+    exe: &std::path::Path,
+) -> Result<Sandboxes, String> {
+    Ok(Sandboxes {
+        exe: exe.to_path_buf(),
+        home: std::env::home_dir().ok_or("cannot locate the user's home directory")?,
+        paths: paths.clone(),
+        private: policies.private.clone(),
+        acp: acp_commands(cfg),
+    })
+}
+
+/// The ACP agents `cfg` configures (D-095): registry id → the executable it starts.
+fn acp_commands(cfg: &Config) -> Arc<std::collections::BTreeMap<String, std::path::PathBuf>> {
+    Arc::new(
+        cfg.agents
+            .values()
+            .filter_map(|a| a.acp.as_ref())
+            .map(|a| (a.id.clone(), a.command.clone()))
+            .collect(),
+    )
+}
+
+/// The router over `cfg`'s agents, told which CLI `cursor-agent` is here (D-107).
+fn router(cfg: &Config, quota: &Quota) -> Arc<QuotaRouter> {
+    let cursor = std::path::Path::new(crate::sandbox::CURSOR);
+    Arc::new(
+        QuotaRouter::new(cfg, Arc::new(quota.clone()))
+            .with_cursor_cli(openchef_runtime::cursor::is_cursor_cli(cursor)),
+    )
+}
+
+/// The agent CLIs OpenChef drives: the native ones, and each ACP agent `cfg`
+/// configures under its registry id (D-095).
+fn runtimes(version: &str, cfg: &Config) -> Runtimes {
     let claude = ClaudeRuntime::new(ClaudeOptions::default());
     let codex = CodexRuntime::new(CodexOptions {
         client_version: version.to_owned(),
@@ -234,11 +272,46 @@ fn runtimes(version: &str) -> Runtimes {
         client_version: version.to_owned(),
         ..AgyOptions::default()
     });
+    let opencode = OpenCodeRuntime::new(OpenCodeOptions {
+        client_version: version.to_owned(),
+        ..OpenCodeOptions::default()
+    });
+    let cursor = CursorRuntime::new(CursorOptions {
+        client_version: version.to_owned(),
+        ..CursorOptions::default()
+    });
     let mut runtimes: Runtimes = HashMap::new();
     runtimes.insert("claude".into(), Arc::new(claude) as Arc<dyn DynRuntime>);
     runtimes.insert("codex".into(), Arc::new(codex) as Arc<dyn DynRuntime>);
     runtimes.insert("agy".into(), Arc::new(agy) as Arc<dyn DynRuntime>);
+    runtimes.insert("opencode".into(), Arc::new(opencode) as Arc<dyn DynRuntime>);
+    runtimes.insert("cursor".into(), Arc::new(cursor) as Arc<dyn DynRuntime>);
+    for a in cfg.agents.values().filter_map(|a| a.acp.as_ref()) {
+        let options = openchef_runtime::generic::GenericOptions::new(
+            a.command.clone(),
+            a.args.clone(),
+            version.to_owned(),
+        );
+        let runtime = openchef_runtime::generic::GenericRuntime::new(options);
+        runtimes.insert(a.id.clone(), Arc::new(runtime) as Arc<dyn DynRuntime>);
+    }
     runtimes
+}
+
+/// Chef's agent tools (D-089): the workers' policies and risk classes, the approval
+/// queue for asking the user, and the away switch.
+fn chef_tools(
+    policies: &Policies,
+    classes: &openchef_permissions::Classes,
+    queue: &LateQueue,
+    away: &Arc<crate::away::Away>,
+) -> crate::chef::ChefTools {
+    crate::chef::ChefTools::new(
+        policies.clone(),
+        classes.clone(),
+        Arc::new(queue.clone()),
+        Arc::clone(away),
+    )
 }
 
 /// Chef over the daemon's agents (D-046); the service is connected through `cell`
@@ -249,7 +322,7 @@ fn start_chef(
     router: &Arc<QuotaRouter>,
     quota: &Quota,
     runtimes: Runtimes,
-    (exe, token): (PathBuf, String),
+    (exe, token, tools): (PathBuf, String, crate::chef::ChefTools),
     (cell, chat): (
         &Arc<std::sync::OnceLock<Service>>,
         &Arc<std::sync::OnceLock<crate::chat::Chat>>,
@@ -267,20 +340,11 @@ fn start_chef(
             exe,
             home: paths.home.clone(),
             token,
+            tools: Arc::new(tools),
         }),
         runtimes,
         (&cfg.chef).into(),
     )
-}
-
-/// Checks a pipeline's verification commands with the task's policy and the risk
-/// classes (#206).
-fn verify_check(
-    policies: &Policies,
-    classes: &openchef_permissions::Classes,
-) -> openchef_engine::CheckVerify {
-    let (policies, classes) = (policies.clone(), classes.clone());
-    Arc::new(move |t: &Task, command: &str| policies.check_verify(t, &classes, command))
 }
 
 /// The unattended risk classes, checked once at start: a bad rule must not surface
@@ -330,21 +394,16 @@ fn build(
 ) -> Result<Built, String> {
     // The user's away switch (D-079), one for every session and method.
     let away = Arc::new(crate::away::Away::load(&paths.home.join("away.json")));
-    let runtimes = runtimes(version);
+    let runtimes = runtimes(version, cfg);
     let chef_runtimes = runtimes.clone();
 
-    let router = Arc::new(QuotaRouter::new(cfg, Arc::new(quota.clone())));
+    let router = router(cfg, quota);
     let policies = Policies::new(paths)?;
     let classes = unattended_classes(&cfg.unattended)?;
     let queue = LateQueue::default();
     let exe =
         std::env::current_exe().map_err(|e| format!("locate the openchef executable: {e}"))?;
-    let sandboxes = Sandboxes {
-        exe: exe.clone(),
-        home: std::env::home_dir().ok_or("cannot locate the user's home directory")?,
-        paths: paths.clone(),
-        private: policies.private.clone(),
-    };
+    let sandboxes = sandboxes(cfg, paths, &policies, &exe)?;
     let cell = Arc::new(std::sync::OnceLock::new());
     let chat_cell = Arc::new(std::sync::OnceLock::new());
     let chef = start_chef(
@@ -353,10 +412,13 @@ fn build(
         &router,
         quota,
         chef_runtimes,
-        (exe.clone(), tokens.chef()),
+        (
+            exe.clone(),
+            tokens.chef(),
+            chef_tools(&policies, &classes, &queue, &away),
+        ),
         (&cell, &chat_cell),
     );
-    let check_verify = verify_check(&policies, &classes);
     let session = SessionDeps {
         sandboxes: sandboxes.clone(),
         exe: exe.clone(),
@@ -365,7 +427,7 @@ fn build(
         pools: cfg.pools.clone(),
         policies: policies.clone(),
         queue: queue.clone(),
-        classes,
+        classes: classes.clone(),
         tokens,
         chef_ready: chef.ready(),
         away: Arc::clone(&away),
@@ -383,7 +445,13 @@ fn build(
     engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
-    engine.check_verify = Some(check_verify);
+    engine.check_verify = Some(crate::verify::check(
+        &policies,
+        &classes,
+        Arc::new(queue.clone()),
+        chef.ready(),
+        Arc::clone(&away),
+    ));
     engine.pool_exhausted = Some({
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
@@ -505,13 +573,15 @@ impl SessionDeps {
         let t = &*away_task(t, self.away.is_on());
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
-        let confine = if t.backend == Backend::Sandbox {
-            let c = self.sandboxes.session(t, &a.runtime)?;
-            env = with_env(env, c.env);
-            Some(c.confine)
-        } else {
-            None
-        };
+        // OpenCode has no sandbox of its own: its sessions are always confined (D-090).
+        let confine =
+            if t.backend == Backend::Sandbox || crate::sandbox::always_confined(&a.runtime) {
+                let c = self.sandboxes.session(t, &a.runtime)?;
+                env = with_env(env, c.env);
+                Some(c.confine)
+            } else {
+                None
+            };
         Ok(SessionSpec {
             dir: t.worktree.clone().unwrap_or_default(),
             model: None,
@@ -534,7 +604,6 @@ impl SessionDeps {
                 }),
                 chef: Some(ChefRoute {
                     classes: self.classifier(t)?,
-                    sandboxed: t.backend == Backend::Sandbox,
                     ready: Arc::clone(&self.chef_ready),
                 }),
                 reload: Some(self.reload(t, role)),
@@ -545,6 +614,7 @@ impl SessionDeps {
             log_path: None,
             on_spawn: None,
             confine,
+            read_dirs: Vec::new(),
         })
     }
 
@@ -641,7 +711,7 @@ pub fn agents(cfg: &Config) -> Vec<Agent> {
         .into_iter()
         .filter_map(|name| {
             cfg.agents.get(&name).map(|a| Agent {
-                runtime: a.runtime.to_string(),
+                runtime: a.runtime_name(),
                 model: a.model.clone(),
                 pool: a.pool.clone(),
                 effort: a.effort,
@@ -674,6 +744,8 @@ mod tests {
             pool: pool.into(),
             tier: Tier::Standard,
             effort,
+            acp: None,
+            capabilities: None,
         }
     }
 
@@ -707,6 +779,7 @@ mod tests {
             workspace: openchef_config::Workspace::default(),
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
+            retention: openchef_config::Retention::default(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
@@ -726,6 +799,7 @@ mod tests {
                 paths: openchef_config::Paths::in_home(&dir.path().join("oc"))
                     .unwrap_or_else(|e| panic!("{e}")),
                 private: Vec::new(),
+                acp: std::sync::Arc::default(),
             },
             exe: "/bin/openchef".into(),
             home: dir.path().join("h"),
@@ -831,6 +905,7 @@ mod tests {
                 paths: openchef_config::Paths::in_home(&dir.path().join("oc"))
                     .unwrap_or_else(|e| panic!("{e}")),
                 private: Vec::new(),
+                acp: std::sync::Arc::default(),
             },
             exe: "/bin/openchef".into(),
             home: dir.path().join("h"),

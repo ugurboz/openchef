@@ -11,8 +11,8 @@ use toml::de::{DeTable, DeValue};
 
 use crate::Error;
 use crate::model::{
-    Agent, Billing, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, GlyphChoice, Layout, Phase,
-    PhaseRouting, PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
+    Agent, Billing, Capability, Config, DEFAULT_MAX_CONCURRENT, EffortProfile, GlyphChoice, Layout,
+    Phase, PhaseRouting, PlanTier, Pool, Provider, Quota, Runtime, Strategy, Tui,
 };
 use crate::models::{Column, Models, Pin, Target};
 
@@ -40,6 +40,29 @@ struct RawConfig {
     chef: RawChef,
     #[serde(default, skip_serializing_if = "RawSandbox::is_empty")]
     sandbox: RawSandbox,
+    #[serde(default, skip_serializing_if = "RawRetention::is_empty")]
+    retention: RawRetention,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawRetention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    days: Option<u32>,
+}
+
+impl RawRetention {
+    const fn is_empty(&self) -> bool {
+        self.days.is_none()
+    }
+}
+
+impl From<crate::model::Retention> for RawRetention {
+    /// The default is not written.
+    fn from(r: crate::model::Retention) -> Self {
+        Self {
+            days: (r != crate::model::Retention::default()).then_some(r.days),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -198,6 +221,8 @@ struct RawPool {
     daily_budget_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     monthly_budget_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    use_while_away: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -212,6 +237,23 @@ struct RawAgent {
     tier: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acp: Option<RawAcp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Vec<String>>,
+}
+
+/// `[agents.<name>.acp]` (D-095).
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawAcp {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    confined_only: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -311,6 +353,7 @@ const POOL: Schema = Schema::Keys(&[
     ("api_key_env", Schema::Leaf),
     ("daily_budget_usd", Schema::Leaf),
     ("monthly_budget_usd", Schema::Leaf),
+    ("use_while_away", Schema::Leaf),
 ]);
 const AGENT: Schema = Schema::Keys(&[
     ("runtime", Schema::Leaf),
@@ -318,6 +361,16 @@ const AGENT: Schema = Schema::Keys(&[
     ("pool", Schema::Leaf),
     ("tier", Schema::Leaf),
     ("effort", Schema::Leaf),
+    ("capabilities", Schema::Leaf),
+    (
+        "acp",
+        Schema::Keys(&[
+            ("id", Schema::Leaf),
+            ("command", Schema::Leaf),
+            ("args", Schema::Leaf),
+            ("confined_only", Schema::Leaf),
+        ]),
+    ),
 ]);
 const PHASE: Schema = Schema::Keys(&[
     ("strategy", Schema::Leaf),
@@ -368,6 +421,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("unattended", UNATTENDED),
     ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
     ("sandbox", Schema::Keys(&[("default", Schema::Leaf)])),
+    ("retention", Schema::Keys(&[("days", Schema::Leaf)])),
     (
         "chef",
         Schema::Keys(&[
@@ -504,6 +558,12 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
     let sandbox = crate::model::Sandbox {
         default: raw.sandbox.default.unwrap_or(false),
     };
+    let retention = raw
+        .retention
+        .days
+        .map_or_else(crate::model::Retention::default, |days| {
+            crate::model::Retention { days }
+        });
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -517,6 +577,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             workspace,
             chef,
             sandbox,
+            retention,
         })
     } else {
         Err(p.0)
@@ -575,7 +636,9 @@ fn validate_pools(raw: &BTreeMap<String, RawPool>, p: &mut Problems) -> BTreeMap
         };
         let is_api = billing == Some(Billing::Api);
         let api_key_env = rp.api_key_env.clone().filter(|s| !s.is_empty());
-        match (is_api, &api_key_env) {
+        // OpenCode keeps its providers' keys itself (D-090).
+        let own_keys = provider == Some(Provider::OpenCode);
+        match (is_api && !own_keys, &api_key_env) {
             (true, None) => p.add(format!(
                 "{key}.api_key_env: required for api billing (subscription keys are never used implicitly)"
             )),
@@ -589,6 +652,18 @@ fn validate_pools(raw: &BTreeMap<String, RawPool>, p: &mut Problems) -> BTreeMap
         }
         if !is_api && (daily > 0.0 || monthly > 0.0) {
             p.add(format!("{key}: USD budgets apply to billing = \"api\" pools; subscriptions have quota windows"));
+        }
+        // D-093: a pay-per-use pool always has a ceiling.
+        if is_api && daily <= 0.0 && monthly <= 0.0 {
+            p.add(format!(
+                "{key}: an api pool needs daily_budget_usd or monthly_budget_usd (D-093)"
+            ));
+        }
+        let use_while_away = rp.use_while_away.unwrap_or(false);
+        if use_while_away && !is_api {
+            p.add(format!(
+                "{key}.use_while_away: only for billing = \"api\" pools"
+            ));
         }
         if let (
             Some(provider),
@@ -607,6 +682,7 @@ fn validate_pools(raw: &BTreeMap<String, RawPool>, p: &mut Problems) -> BTreeMap
                 api_key_env,
                 daily_budget_usd: Some(daily).filter(|d| *d > 0.0),
                 monthly_budget_usd: Some(monthly).filter(|m| *m > 0.0),
+                use_while_away,
             };
             let _previous = out.insert(name.clone(), pool);
         }
@@ -634,18 +710,73 @@ fn validate_agents(
         if !pools.contains_key(&ra.pool) {
             p.add(format!("{key}.pool: unknown pool {:?}", ra.pool));
         }
-        if let (Some(runtime), Some(tier), Some(effort)) = (runtime, tier, effort) {
+        let acp = validate_acp(&key, runtime, ra.acp.as_ref(), p).ok();
+        let capabilities = match &ra.capabilities {
+            None => Some(None),
+            Some(list) => list
+                .iter()
+                .map(|c| p.one_of(&format!("{key}.capabilities"), c, Capability::ALL))
+                .collect::<Option<Vec<_>>>()
+                .map(Some),
+        };
+        if let (Some(runtime), Some(tier), Some(effort), Some(acp), Some(capabilities)) =
+            (runtime, tier, effort, acp, capabilities)
+        {
             let agent = Agent {
                 runtime,
                 model: ra.model.clone().filter(|m| !m.is_empty()),
                 pool: ra.pool.clone(),
                 tier,
                 effort,
+                acp,
+                capabilities,
             };
             let _previous = out.insert(name.clone(), agent);
         }
     }
     out
+}
+
+/// An ACP agent's `acp` table (D-095): required for `runtime = "acp"`, refused for any
+/// other runtime; its id must not be a native runtime's name. `Err` is a problem,
+/// already added.
+fn validate_acp(
+    key: &str,
+    runtime: Option<Runtime>,
+    raw: Option<&RawAcp>,
+    p: &mut Problems,
+) -> Result<Option<crate::model::AcpCommand>, ()> {
+    match (runtime, raw) {
+        (Some(Runtime::Acp), None) => {
+            p.add(format!("{key}.acp: an acp agent needs id and command"));
+            Err(())
+        }
+        (Some(Runtime::Acp), Some(a)) => {
+            let id = a.id.trim();
+            let native = Runtime::NATIVE.iter().any(|r| r.as_str() == id) || id == "acp";
+            if id.is_empty() || a.command.trim().is_empty() {
+                p.add(format!("{key}.acp: id and command are required"));
+                return Err(());
+            }
+            if native || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                p.add(format!("{key}.acp.id: {id:?} cannot name an acp agent"));
+                return Err(());
+            }
+            Ok(Some(crate::model::AcpCommand {
+                id: id.to_owned(),
+                command: a.command.trim().into(),
+                args: a.args.clone(),
+                confined_only: a.confined_only,
+            }))
+        }
+        (Some(_), Some(_)) => {
+            p.add(format!(
+                "{key}.acp: only an agent with runtime = \"acp\" has one"
+            ));
+            Err(())
+        }
+        (Some(_) | None, None) | (None, Some(_)) => Ok(None),
+    }
 }
 
 fn validate_routing(
@@ -1034,24 +1165,26 @@ fn encode_debate(debate: &Debate) -> RawDebate {
     raw
 }
 
+fn raw_pool(pool: &Pool) -> RawPool {
+    RawPool {
+        provider: pool.provider.to_string(),
+        billing: pool.billing.to_string(),
+        plan_tier: pool.plan_tier.map(|t| t.to_string()),
+        max_concurrent: Some(i64::from(pool.max_concurrent)),
+        effort_profile: Some(pool.effort_profile.to_string()),
+        api_key_env: pool.api_key_env.clone(),
+        daily_budget_usd: pool.daily_budget_usd,
+        monthly_budget_usd: pool.monthly_budget_usd,
+        use_while_away: Some(pool.use_while_away).filter(|b| *b),
+    }
+}
+
 pub(crate) fn encode(config: &Config) -> Result<String, Error> {
     let raw = RawConfig {
         pools: config
             .pools
             .iter()
-            .map(|(name, pool)| {
-                let raw = RawPool {
-                    provider: pool.provider.to_string(),
-                    billing: pool.billing.to_string(),
-                    plan_tier: pool.plan_tier.map(|t| t.to_string()),
-                    max_concurrent: Some(i64::from(pool.max_concurrent)),
-                    effort_profile: Some(pool.effort_profile.to_string()),
-                    api_key_env: pool.api_key_env.clone(),
-                    daily_budget_usd: pool.daily_budget_usd,
-                    monthly_budget_usd: pool.monthly_budget_usd,
-                };
-                (name.clone(), raw)
-            })
+            .map(|(name, pool)| (name.clone(), raw_pool(pool)))
             .collect(),
         agents: config
             .agents
@@ -1063,6 +1196,16 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
                     pool: agent.pool.clone(),
                     tier: agent.tier.to_string(),
                     effort: agent.effort.map(|e| e.to_string()),
+                    capabilities: agent
+                        .capabilities
+                        .as_ref()
+                        .map(|c| c.iter().map(ToString::to_string).collect()),
+                    acp: agent.acp.as_ref().map(|a| RawAcp {
+                        id: a.id.clone(),
+                        command: a.command.to_string_lossy().into_owned(),
+                        args: a.args.clone(),
+                        confined_only: a.confined_only,
+                    }),
                 };
                 (name.clone(), raw)
             })
@@ -1123,6 +1266,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
         sandbox: RawSandbox {
             default: config.sandbox.default.then_some(true),
         },
+        retention: RawRetention::from(config.retention),
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
             glyphs: (config.tui.glyphs != GlyphChoice::default())

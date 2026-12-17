@@ -5,7 +5,7 @@
 //! performs the side effect it authorizes (write-ahead rule, §11).
 
 use openchef_core::{
-    Kind, StateMachine as _, Step, StepStatus, Task, TaskId, TaskStatus, validate_plan,
+    Capability, Kind, StateMachine as _, Step, StepStatus, Task, TaskId, TaskStatus, validate_plan,
 };
 use rusqlite::{OptionalExtension as _, Row, Transaction, params};
 use time::OffsetDateTime;
@@ -28,7 +28,7 @@ pub struct TaskFilter {
 /// A folder tasks ran in: OpenChef's memory of the user's projects (D-053).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRow {
-    /// The folder (a task's `repo_root`).
+    /// The folder (a task's `repo_root`, or a conversation's folder).
     pub path: std::path::PathBuf,
     /// How many tasks ran there.
     pub tasks: u32,
@@ -57,8 +57,8 @@ pub struct StepChange {
     pub count_retry: bool,
 }
 
-const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user";
+pub(crate) const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council, chef_pick";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -87,7 +87,32 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
         workspace: parse_enum("tasks.workspace", &text(18)?)?,
         verify: opt(19)?,
         plan_approved_by_user: r.get::<_, i64>(20)? != 0,
+        conversation: r.get(21)?,
+        model_pin: opt(22)?,
+        needs: opt(23)?
+            .as_deref()
+            .map_or_else(|| Ok(Vec::new()), parse_needs)?,
+        council: r.get::<_, i64>(24)? != 0,
+        chef_pick: r.get::<_, i64>(25)? != 0,
     })
+}
+
+/// `audio,image`; `None` for no needs.
+fn format_needs(needs: &[Capability]) -> Option<String> {
+    (!needs.is_empty()).then(|| {
+        needs
+            .iter()
+            .map(|c| c.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
+
+fn parse_needs(text: &str) -> Result<Vec<Capability>, Error> {
+    text.split(',')
+        .filter(|c| !c.is_empty())
+        .map(|c| parse_enum("tasks.needs", c))
+        .collect()
 }
 
 pub(crate) fn scan_step(r: &Row<'_>) -> Result<Step, Error> {
@@ -213,7 +238,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -235,7 +260,12 @@ impl Store {
                     i64::from(task.unattended),
                     task.workspace.as_str(),
                     task.verify.as_deref().and_then(non_empty),
-                    i64::from(task.plan_approved_by_user)
+                    i64::from(task.plan_approved_by_user),
+                    task.conversation,
+                    task.model_pin.as_deref().and_then(non_empty),
+                    format_needs(&task.needs),
+                    i64::from(task.council),
+                    i64::from(task.chef_pick)
                 ],
             )?;
             for s in &steps {
@@ -281,7 +311,9 @@ impl Store {
         .await
     }
 
-    /// The folders tasks ran in, most recently used first, at most `limit`.
+    /// The folders tasks ran in or the user talked to Chef about (#458: Chef does small
+    /// work itself, D-089), most recently used first, at most `limit`. Times share one
+    /// fixed-width format, so the newest is the largest text.
     ///
     /// # Errors
     ///
@@ -289,8 +321,14 @@ impl Store {
     pub async fn folders(&self, limit: u32) -> Result<Vec<FolderRow>, Error> {
         self.read(move |c| {
             let mut stmt = c.prepare(
-                "SELECT repo_root, COUNT(*), MAX(created_at) FROM tasks \
-                 GROUP BY repo_root ORDER BY MAX(created_at) DESC, repo_root LIMIT ?1",
+                "SELECT path, SUM(n), MAX(last) FROM ( \
+                   SELECT repo_root AS path, COUNT(*) AS n, MAX(created_at) AS last \
+                   FROM tasks GROUP BY repo_root \
+                   UNION ALL \
+                   SELECT c.folder, 0, MAX(m.at) FROM conversations c \
+                   JOIN messages m ON m.conversation_id = c.id AND m.role = 'user' \
+                   GROUP BY c.folder \
+                 ) GROUP BY path ORDER BY MAX(last) DESC, path LIMIT ?1",
             )?;
             let rows = stmt.query_map([limit], |r| {
                 Ok((
@@ -304,7 +342,7 @@ impl Store {
                 Ok(FolderRow {
                     path: path.into(),
                     tasks,
-                    last_used: parse_time("tasks.created_at", &last)?,
+                    last_used: parse_time("folders.last_used", &last)?,
                 })
             })
             .collect()
@@ -336,7 +374,11 @@ impl Store {
         }
         if !matches!(
             to,
-            TaskStatus::NeedsAttention | TaskStatus::Failed | TaskStatus::Cancelled
+            // A wait keeps its reason too: a full pool is not a quota reset (#503).
+            TaskStatus::NeedsAttention
+                | TaskStatus::Failed
+                | TaskStatus::Cancelled
+                | TaskStatus::WaitingQuota
         ) {
             change.reason = None;
         }
@@ -484,6 +526,59 @@ impl Store {
         .await
     }
 
+    /// Replaces a task's own verification command (#460: Chef edits it with the plan);
+    /// `None` or an empty command drops it. `false` for an unknown task.
+    pub async fn set_verify(&self, id: &TaskId, verify: Option<String>) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET verify = ?1, updated_at = ?2 WHERE id = ?3",
+                params![verify.as_deref().and_then(non_empty), now, id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// Sets the model Chef chose (`runtime:model`, D-092); `None` clears it.
+    pub async fn set_model(&self, id: &TaskId, model: Option<String>) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET model_pin = ?1, updated_at = ?2 WHERE id = ?3",
+                params![model.as_deref().and_then(non_empty), now, id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// Moves a task to another agent or model of Chef's choice (D-108).
+    pub async fn set_chef_pick(
+        &self,
+        id: &TaskId,
+        agent: Option<String>,
+        model: Option<String>,
+    ) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET agent_pin = ?1, model_pin = ?2, chef_pick = 1, updated_at = ?3 WHERE id = ?4",
+                params![
+                    agent.as_deref().and_then(non_empty),
+                    model.as_deref().and_then(non_empty),
+                    now,
+                    id.as_str()
+                ],
+            )
+        })
+        .await
+    }
+
     /// A task's steps in order.
     pub async fn steps(&self, id: &TaskId) -> Result<Vec<Step>, Error> {
         let id = id.clone();
@@ -498,7 +593,8 @@ impl Store {
     }
 
     /// Moves a step from `from` to `to` and returns it. The task must be active: steps
-    /// only change while the engine drives the task.
+    /// only change while the engine drives the task. A failed step the user retries
+    /// (`failed → pending`) starts with a fresh retry budget (#253).
     pub async fn transition_step(
         &self,
         id: &TaskId,
@@ -535,9 +631,19 @@ impl Store {
             require_active(tx, id.as_str())?;
             let ok = exec_one(
                 tx,
-                "UPDATE steps SET status = ?1, retries = retries + ?2, verified_commit = COALESCE(?3, verified_commit), \
+                "UPDATE steps SET status = ?1, \
+                 retries = CASE WHEN ?7 = 'failed' THEN 0 ELSE retries + ?2 END, \
+                 verified_commit = COALESCE(?3, verified_commit), \
                  updated_at = ?4 WHERE task_id = ?5 AND idx = ?6 AND status = ?7",
-                params![to.as_str(), retry, commit, now, id.as_str(), index, from.as_str()],
+                params![
+                    to.as_str(),
+                    retry,
+                    commit,
+                    now,
+                    id.as_str(),
+                    index,
+                    from.as_str()
+                ],
             )?;
             if !ok {
                 return Err(cas_failed(

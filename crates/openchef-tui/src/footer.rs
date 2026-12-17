@@ -44,7 +44,7 @@ fn keys(app: &App) -> &'static str {
     match app.focus {
         Focus::Agents if app.zoom => "esc all agents · tab tasks",
         Focus::Agents if app.board => "←→ agent · enter full · tab tasks · esc chat",
-        Focus::Agents => "↑↓ agent · enter board · tab tasks · esc chat",
+        Focus::Agents => "↑↓ agent · enter view · tab tasks · esc chat",
         Focus::List => "↑↓ select · enter open · tab next · esc input",
         Focus::Task => "↑↓ scroll · ctrl+o debate · ← tasks · esc input",
         Focus::Input if !app.menu().is_empty() => "↑↓ choose · tab complete · enter run · esc hide",
@@ -68,9 +68,13 @@ pub fn mode_line(app: &App, width: u16) -> Line<'static> {
         ),
         Span::styled(" (ctrl+t)", dim),
         Span::styled(" · ", dim),
-        if app.sandbox {
+        if app.sandbox || app.away_sandbox() {
             Span::styled(
-                "▣ sandbox",
+                if app.sandbox {
+                    "▣ sandbox"
+                } else {
+                    "▣ sandbox (away)"
+                },
                 Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
             )
         } else {
@@ -122,10 +126,11 @@ fn chef(app: &App) -> String {
         .economy
         .as_ref()
         .map_or_else(String::new, |e| format!(" · saving quota: {e}"));
-    format!("{who} {}{economy}", c.state)
+    format!("{who} {}{economy}", app.chef_state())
 }
 
-/// `◉ Chef <model·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046).
+/// `◉ Chef <model·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046); the
+/// layout and the count only while agents run.
 #[must_use]
 pub fn status_line(app: &App) -> Line<'static> {
     let dim = Style::new().fg(DIM);
@@ -134,14 +139,32 @@ pub fn status_line(app: &App) -> Line<'static> {
     let mut spans = vec![
         Span::styled(" ◉ Chef", Style::new().fg(ACCENT)),
         Span::styled(chef(app), dim),
-        sep(),
-        Span::styled(app.layout.to_string(), dim),
-        sep(),
-        Span::styled(
+    ];
+    if agents > 0 {
+        // The layout arranges running agents: it says nothing without one.
+        spans.push(sep());
+        spans.push(Span::styled(app.layout.to_string(), dim));
+        spans.push(sep());
+        spans.push(Span::styled(
             format!("{agents} agent{}", if agents == 1 { "" } else { "s" }),
             dim,
-        ),
-    ];
+        ));
+        if !app.board {
+            // A button: it stands out, and says its own key.
+            let key = if app.input.text().is_empty() {
+                " ↓ view "
+            } else {
+                " /view "
+            };
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(
+                key,
+                Style::new()
+                    .fg(ACCENT)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
+            ));
+        }
+    }
     for extra in [
         app.options.agent.as_deref(),
         app.options.importance.as_deref(),
@@ -188,16 +211,21 @@ pub fn happening(ev: &openchef_engine::Event, offset: time::UtcOffset) -> Option
         EventKind::StepIntegrated => format!("{step} integrated ({status})"),
         EventKind::Stagnated => format!("{step} stagnated: {msg}"),
         // Approval events carry the request itself, not a message (#316).
+        // #545: what runs for the task (`claude · haiku`), else the event's agent.
         EventKind::ApprovalRequested => format!(
             " {} asks: {}",
-            ev.agent.as_deref().unwrap_or("an agent"),
+            ev.approval
+                .as_ref()
+                .and_then(|a| a.runs.as_deref())
+                .or(ev.agent.as_deref())
+                .unwrap_or("an agent"),
             crate::transcript::asked(ev, msg)
         ),
         EventKind::ApprovalDecided => {
             format!(" decided: {}", crate::transcript::decided(ev, msg))
         }
         EventKind::TaskStatus => match status {
-            "waiting_quota" => format!(" waiting for quota: {msg}"),
+            "waiting_quota" => format!(" {}: {msg}", openchef_api::wait_label(msg)),
             "done" => " done".to_owned(),
             "failed" => format!(" failed: {msg}"),
             "needs_attention" => format!(" needs attention: {msg}"),

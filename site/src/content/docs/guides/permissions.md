@@ -4,7 +4,7 @@ description: Claude Code's permission modes and rule syntax, applied to every ag
 ---
 
 OpenChef uses Claude Code's permission vocabulary unchanged, so rules you already know
-carry over, and the same rules apply to Codex and Antigravity.
+carry over, and the same rules apply to every other agent.
 
 ## Modes
 
@@ -12,7 +12,7 @@ carry over, and the same rules apply to Codex and Antigravity.
 |---|---|
 | `manual` | Anything not allowed by a rule is asked. `default` is accepted as an alias. |
 | `acceptEdits` (default) | File edits in the worktree are accepted; commands follow the rules. |
-| `plan` | Read-only. Planners and reviewers always run in this mode. |
+| `plan` | You see the plan first; nothing changes until you approve it, then its steps run as in `acceptEdits`. Planners and reviewers always stay read-only. |
 | `auto` | The runtime's own judgement, within the deny rules. |
 | `dontAsk` | Anything that would be asked is denied. |
 | `bypassPermissions` | Everything except deny rules and built-in invariants is allowed. Only in a worktree or the sandbox. |
@@ -65,5 +65,6 @@ openchef approve <id>
 openchef deny <id> "why"
 ```
 
-Requests nobody answers are denied after 15 minutes. Chef settles routine requests for
-you, so most of what reaches you is a real decision.
+Chef decides most requests for you and records why. Yours are the ones that reach the
+operating system (system folders, your dotfiles, `sudo`) and the ones your own `ask` or
+`deny` rules name. Requests nobody answers are denied after 15 minutes.

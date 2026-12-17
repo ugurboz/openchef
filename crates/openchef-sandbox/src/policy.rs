@@ -22,8 +22,7 @@ pub struct Policy {
     /// Never readable or writable: OpenChef's own state and secrets.
     pub private: Vec<PathBuf>,
     /// Read-only even inside a writable path, and never created there: the files of an
-    /// agent CLI's state home that make it run a command (see [`agent_state`]). Linux
-    /// and macOS only: the `AppContainer` backend does not enforce it yet (#290).
+    /// agent CLI's state home that make it run a command (see [`agent_state`]).
     #[serde(default)]
     pub protected: Vec<PathBuf>,
 }
@@ -127,6 +126,40 @@ fn resolve(p: &Path) -> PathBuf {
     }
 }
 
+/// Grants `p` read-write, unless it is or holds a protected path. Landlock cannot deny
+/// a path inside a granted one, and an `AppContainer` grant is inherited by everything
+/// below it (#290), so a directory holding a protected path is only readable, and each
+/// of its entries is granted on its own (the same way down to the protected path, which
+/// stays read-only). The cost: no new entry can be made in such a directory itself,
+/// only inside its writable entries ([`AgentState::prepare`] makes the ones a session
+/// needs). Symbolic links and junctions among the entries are not followed: Landlock
+/// would grant their target.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn split(
+    p: PathBuf,
+    protected: &[PathBuf],
+    ro: &mut Vec<PathBuf>,
+    rw: &mut Vec<PathBuf>,
+) {
+    if protected.iter().any(|q| p.starts_with(q)) {
+        ro.push(p);
+        return;
+    }
+    if !protected.iter().any(|q| q.starts_with(&p)) {
+        rw.push(p);
+        return;
+    }
+    // An unreadable directory is left out (nothing in it is granted): fail closed.
+    let entries: Vec<std::fs::DirEntry> =
+        std::fs::read_dir(&p).map_or_else(|_| Vec::new(), |d| d.filter_map(Result::ok).collect());
+    ro.push(p);
+    for e in entries {
+        if e.file_type().is_ok_and(|t| !t.is_symlink()) {
+            split(e.path(), protected, ro, rw);
+        }
+    }
+}
+
 /// An agent CLI whose own state must stay writable inside the sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentCli {
@@ -136,6 +169,12 @@ pub enum AgentCli {
     Codex,
     /// Antigravity.
     Agy,
+    /// OpenCode.
+    OpenCode,
+    /// Grok Build, installed as `cursor-agent` (D-091).
+    Cursor,
+    /// Cursor CLI, the builds named by date (D-107).
+    CursorDated,
 }
 
 /// What a sandboxed agent CLI may write of its own state (S1 §4).
@@ -149,10 +188,80 @@ pub struct AgentState {
     /// without `--sandbox`, the user's own terminal). An agent that could edit these
     /// would escape the sandbox the next time the CLI starts outside it.
     pub protected: Vec<PathBuf>,
-    /// The session-state directories, created before the session starts: on Linux a
-    /// directory that holds a protected path is split into its existing entries, so
-    /// the CLI could not create these there.
+    /// The session-state directories, created before the session starts: a directory
+    /// that holds a protected path is split into its existing entries, so the CLI could
+    /// not create these there.
     pub dirs: Vec<PathBuf>,
+    /// Read-only paths outside `writable` that the CLI reads at start (its settings or
+    /// login). Unix sandboxes read the home anyway; an `AppContainer` reads only what it
+    /// is granted (#478). A path that does not exist opens nothing itself, but lets the
+    /// CLI resolve the directories above it.
+    pub readable: Vec<PathBuf>,
+}
+
+impl AgentState {
+    /// Makes what the session will need in the read-only directories of the state home,
+    /// before it starts (#290): the session directories, and an empty `-wal` and `-shm`
+    /// next to every SQLite database there (`*.sqlite`), which SQLite creates when it
+    /// opens one. A database that appears later (a CLI upgrade) cannot be opened in the
+    /// sandbox until the CLI ran once outside it. Existing files are left as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when a directory or file cannot be made.
+    pub fn prepare(&self) -> Result<(), Error> {
+        let fail = |p: &Path, e: std::io::Error| {
+            Error::Unavailable(format!("prepare {}: {e}", p.display()))
+        };
+        for dir in &self.dirs {
+            std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
+        }
+        for dir in self.read_only_dirs() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for db in entries.filter_map(Result::ok).map(|e| e.path()) {
+                if db.extension().is_none_or(|x| x != "sqlite") || !db.is_file() {
+                    continue;
+                }
+                for suffix in ["-wal", "-shm"] {
+                    let mut name = db.as_os_str().to_os_string();
+                    name.push(suffix);
+                    let journal = PathBuf::from(name);
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&journal)
+                    {
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(fail(&journal, e)),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The directories of the state home the sandbox leaves read-only: each writable
+    /// path that holds a protected one, and the directories between them.
+    fn read_only_dirs(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for w in &self.writable {
+            for q in self
+                .protected
+                .iter()
+                .filter(|q| q.starts_with(w) && *q != w)
+            {
+                for a in q.ancestors().skip(1).take_while(|a| a.starts_with(w)) {
+                    if !out.iter().any(|o| o == a) {
+                        out.push(a.to_path_buf());
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Claude Code: its settings (hooks, status line, permissions), instructions, and the
@@ -223,6 +332,59 @@ const AGY_PROTECTED: &[&str] = &[
 ];
 /// agy's session state: plans and artifacts (`brain`, m1-findings `m18-plan`) and
 /// conversations.
+/// OpenCode's data, state and cache (its sessions, logins, logs and snapshots). Its
+/// configuration (`~/.config/opencode`: settings, plugins and their packages, which run
+/// in every later session) stays read-only, outside `writable`.
+const OPENCODE_STATE: &[&str] = &[
+    ".local/share/opencode",
+    ".local/state/opencode",
+    ".cache/opencode",
+];
+
+/// What runs as code, or decides what does, in every later Cursor session: its
+/// settings, folder trust, policies, hooks, bundled skills and its own install. Cursor's
+/// own sandbox write-denies the same files (`~/.grok/docs/user-guide/18-sandbox.md`).
+const CURSOR_PROTECTED: &[&str] = &[
+    ".grok/config.toml",
+    ".grok/trusted_folders.toml",
+    ".grok/managed_config.toml",
+    ".grok/requirements.toml",
+    ".grok/sandbox.toml",
+    ".grok/hooks",
+    ".grok/hooks-paths",
+    ".grok/bundled",
+    ".grok/bundles",
+    ".grok/managed-skills",
+    ".grok/skills",
+    ".grok/agents",
+    ".grok/plugins",
+    ".grok/marketplace-cache",
+    ".grok/bin",
+    ".grok/downloads",
+    ".grok/runtime",
+];
+
+/// What Cursor CLI reads of the user's (D-107): its login, and on Windows two folders
+/// whose parents it resolves before every edit, because they are on its own list of
+/// protected places. When it cannot resolve one it refuses the edit. Its settings and
+/// sessions are the task's own, so of `~/.cursor` only [`CURSOR_DATED_TRACKING`] is open.
+const CURSOR_DATED_READABLE: &[&str] = if cfg!(windows) {
+    &[
+        "AppData/Roaming/Cursor/auth.json",
+        "AppData/Roaming/Cursor/auth.dpapi",
+        ".cursor/sandbox-policies",
+        ".cache/cursor-compile-cache",
+    ]
+} else {
+    &[".config/cursor/auth.json"]
+};
+
+/// Where Cursor CLI records which lines an agent wrote, always under the user's home. When
+/// it cannot open the database there, an edit is written but its call never ends (D-107).
+const CURSOR_DATED_TRACKING: &[&str] = &[".cursor/ai-tracking"];
+
+const CURSOR_DIRS: &[&str] = &[".grok/sessions", ".grok/logs"];
+
 const AGY_DIRS: &[&str] = &[
     ".gemini/antigravity-cli/brain",
     ".gemini/antigravity-cli/conversations",
@@ -261,6 +423,7 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
                 writable,
                 protected: under(home, CLAUDE_PROTECTED),
                 dirs: under(home, CLAUDE_DIRS),
+                readable: Vec::new(),
             }
         }
         AgentCli::Codex => {
@@ -274,19 +437,44 @@ pub fn agent_state(cli: AgentCli, home: &Path, uid: u32) -> AgentState {
                 writable,
                 protected: under(home, CODEX_PROTECTED),
                 dirs: under(home, CODEX_DIRS),
+                readable: Vec::new(),
             }
         }
         AgentCli::Agy => AgentState {
             writable: vec![home.join(".gemini")],
             protected: under(home, AGY_PROTECTED),
             dirs: under(home, AGY_DIRS),
+            readable: Vec::new(),
+        },
+        AgentCli::Cursor => AgentState {
+            writable: vec![home.join(".grok")],
+            protected: under(home, CURSOR_PROTECTED),
+            dirs: under(home, CURSOR_DIRS),
+            readable: Vec::new(),
+        },
+        AgentCli::OpenCode => AgentState {
+            writable: under(home, OPENCODE_STATE),
+            protected: Vec::new(),
+            dirs: under(home, OPENCODE_STATE)
+                .into_iter()
+                .chain([home.join(".config").join("opencode")])
+                .collect(),
+            readable: vec![home.join(".config").join("opencode")],
+        },
+        AgentCli::CursorDated => AgentState {
+            writable: under(home, CURSOR_DATED_TRACKING),
+            protected: Vec::new(),
+            dirs: under(home, CURSOR_DATED_TRACKING),
+            readable: under(home, CURSOR_DATED_READABLE),
         },
     }
 }
 
 /// Variables an agent CLI needs to find its state inside the sandbox. On Windows the
 /// profile known-folder lookup fails in an `AppContainer`, so Codex is told where its
-/// home is (S3 D.12 item 7); elsewhere nothing is needed.
+/// home is (S3 D.12 item 7). OpenCode and Cursor CLI run their commands in `SHELL`, which
+/// they find as Git Bash, and Git Bash cannot start in an `AppContainer`, so they are
+/// given PowerShell (#505). Elsewhere nothing is needed.
 #[must_use]
 pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
     match cli {
@@ -297,7 +485,19 @@ pub fn agent_env(cli: AgentCli, home: &Path) -> Vec<(String, String)> {
             ),
             ("HOME".to_owned(), home.to_string_lossy().into_owned()),
         ],
-        AgentCli::Claude | AgentCli::Codex | AgentCli::Agy => Vec::new(),
+        AgentCli::OpenCode | AgentCli::CursorDated if cfg!(windows) => {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            vec![(
+                "SHELL".to_owned(),
+                format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            )]
+        }
+        AgentCli::Claude
+        | AgentCli::Codex
+        | AgentCli::Agy
+        | AgentCli::OpenCode
+        | AgentCli::Cursor
+        | AgentCli::CursorDated => Vec::new(),
     }
 }
 
@@ -384,6 +584,25 @@ mod tests {
         assert_eq!(agent_env(AgentCli::Claude, home).len(), 0);
     }
 
+    /// Git Bash cannot start in an `AppContainer`, so OpenCode's shell is PowerShell
+    /// there (#505); elsewhere OpenCode keeps the user's shell.
+    #[cfg(windows)]
+    #[test]
+    fn agent_env_gives_opencode_powershell_on_windows() {
+        let env = agent_env(AgentCli::OpenCode, Path::new("/h"));
+        let shell = env.iter().find(|(k, _)| k == "SHELL").map(|(_, v)| v);
+        assert!(
+            shell.is_some_and(|s| s.ends_with(r"System32\WindowsPowerShell\v1.0\powershell.exe")),
+            "{env:?}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn agent_env_leaves_opencode_shell_alone_off_windows() {
+        assert_eq!(agent_env(AgentCli::OpenCode, Path::new("/h")), Vec::new());
+    }
+
     /// What makes an unconfined CLI run a command stays read-only inside its writable
     /// state home, and the session directories are writable.
     #[test]
@@ -455,6 +674,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #478: OpenCode reads its settings at start; they are granted read-only, outside
+    /// its writable state, and made when missing.
+    #[test]
+    fn opencode_reads_its_config_read_only() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path();
+        let s = agent_state(AgentCli::OpenCode, home, 0);
+        let config = home.join(".config").join("opencode");
+        assert_eq!(s.readable, vec![config.clone()]);
+        assert!(!s.writable.iter().any(|w| config.starts_with(w)));
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        assert!(config.is_dir());
+    }
+
+    /// D-107: Cursor CLI writes nothing of the user's, reads its login, and preparing a
+    /// session makes no folder or file in the home.
+    #[test]
+    fn cursor_cli_reads_its_login_and_writes_its_edit_tracking() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let s = agent_state(AgentCli::CursorDated, dir.path(), 0);
+        let tracking = dir.path().join(".cursor/ai-tracking");
+        assert_eq!(s.writable, std::slice::from_ref(&tracking));
+        assert!(
+            s.readable
+                .iter()
+                .any(|p| p.file_name().is_some_and(|n| n == "auth.json")),
+            "{s:?}"
+        );
+        assert!(
+            !s.readable.contains(&dir.path().join(".cursor")),
+            "its MCP servers may hold secrets"
+        );
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        assert!(tracking.is_dir());
+    }
+
+    /// #290: before a session the state home gets its session directories and an empty
+    /// `-wal` and `-shm` next to each database in a read-only directory; existing
+    /// journals and databases in writable entries are left alone.
+    #[test]
+    fn prepare_makes_dirs_and_sqlite_journals() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = dir.path();
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(codex.join("cache")).unwrap_or_else(|e| panic!("{e}"));
+        for (f, text) in [
+            ("state_5.sqlite", "db"),
+            ("state_5.sqlite-wal", "kept"),
+            ("goals_1.sqlite", "db"),
+            ("notes.txt", "x"),
+            ("cache/inner.sqlite", "db"),
+        ] {
+            std::fs::write(codex.join(f), text).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let s = agent_state(AgentCli::Codex, home, 0);
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        for d in &s.dirs {
+            assert!(d.is_dir(), "{} not made", d.display());
+        }
+        let read = |f: &str| std::fs::read_to_string(codex.join(f)).ok();
+        assert_eq!(read("state_5.sqlite-wal").as_deref(), Some("kept"));
+        for made in [
+            "state_5.sqlite-shm",
+            "goals_1.sqlite-wal",
+            "goals_1.sqlite-shm",
+        ] {
+            assert_eq!(read(made).as_deref(), Some(""), "{made}");
+        }
+        for not in ["notes.txt-wal", "cache/inner.sqlite-wal"] {
+            assert!(read(not).is_none(), "{not} made");
+        }
+        s.prepare().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read("state_5.sqlite-wal").as_deref(), Some("kept"), "again");
     }
 
     /// A protected symbolic link stays protected as a link and through its target.

@@ -123,8 +123,12 @@ const HELPER: &str = env!("CARGO_BIN_EXE_sandbox-test-helper");
 /// preflight: a developer machine may have a FAT32 volume that makes `wrap` refuse
 /// (tested in `wrap_agrees_with_check`), and the enforcement must be tested anyway.
 fn confined_with_input(f: &Fixture, script: &str, input: &str) -> Output {
+    confined_policy(f, &policy(f), script, input)
+}
+
+fn confined_policy(f: &Fixture, policy: &Policy, script: &str, input: &str) -> Output {
     let spec = cmd_spec(f, script);
-    let json = serde_json::to_string(&policy(f)).unwrap();
+    let json = serde_json::to_string(policy).unwrap();
     let mut child = Command::new(HELPER)
         .arg(HELPER_COMMAND)
         .args(["--policy", &json, "--"])
@@ -468,4 +472,186 @@ fn a_short_work_dir_is_lengthened() {
         text(&out.stdout)
     );
     release(&policy(&f)).unwrap();
+}
+
+/// #290: an agent CLI's state home is writable, but the files in it that make the CLI
+/// run a command are not: they can be read, not changed, replaced, removed or created.
+#[test]
+fn protected_paths_stay_read_only() {
+    let f = fixture();
+    let cli = f.home.join(".claude");
+    std::fs::create_dir_all(cli.join("projects")).unwrap();
+    std::fs::write(cli.join("settings.json"), "{}").unwrap();
+    let mut p = policy(&f);
+    p.writable.push(cli.clone());
+    p.protected = vec![cli.join("settings.json"), cli.join("hooks")];
+    let c = cli.display();
+    let out = confined_policy(
+        &f,
+        &p,
+        &format!(r"echo x> {c}\projects\t.jsonl && type {c}\settings.json"),
+        "",
+    );
+    succeeds(&out, "session state must stay writable");
+    for denied in [
+        format!(r"echo x> {c}\settings.json"),
+        // `del` reports a denied file but exits 0: the file decides.
+        format!(r"del /q {c}\settings.json & if exist {c}\settings.json (exit 1) else (exit 0)"),
+        format!(r"ren {c}\settings.json s.json"),
+        format!(r"move {c}\settings.json {c}\projects\s.json"),
+        format!(r"mkdir {c}\hooks"),
+        format!(r"echo x> {c}\new.json"),
+    ] {
+        let out = confined_policy(&f, &p, &denied, "");
+        assert!(
+            !out.status.success(),
+            "allowed: {denied}\n{}",
+            text(&out.stdout)
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(cli.join("settings.json")).unwrap(),
+        "{}"
+    );
+    assert!(!cli.join("hooks").exists());
+    assert!(!cli.join("new.json").exists());
+    release(&p).unwrap();
+}
+
+/// The capability SID (`S-1-15-3-1024-…`) Windows derives from `name`, as icacls shows it.
+#[allow(unsafe_code)] // Two Win32 calls; this crate is allowed `unsafe` (AGENTS.md §3).
+fn capability_sid(name: &str) -> String {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{DeriveCapabilitySidsFromName, PSID};
+    let wide: Vec<u16> = std::ffi::OsStr::new(name)
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut groups: *mut PSID = std::ptr::null_mut();
+    let mut caps: *mut PSID = std::ptr::null_mut();
+    let (mut n_groups, mut n_caps) = (0u32, 0u32);
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated and every out pointer is valid; `caps` holds
+    // `n_caps` SIDs and `text` a NUL-terminated string when the calls succeed. The test
+    // leaks what Windows allocated.
+    unsafe {
+        let derived = DeriveCapabilitySidsFromName(
+            wide.as_ptr(),
+            &raw mut groups,
+            &raw mut n_groups,
+            &raw mut caps,
+            &raw mut n_caps,
+        );
+        assert!(derived != 0 && n_caps > 0, "{name}");
+        assert!(ConvertSidToStringSidW(*caps, &raw mut text) != 0);
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+    }
+}
+
+/// `path` as the helper names it: canonical, lowercase.
+fn canonical_name(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+/// D-107: a confined program may resolve the directories above its paths, which opens
+/// each one as Node's native `realpath` does; a directory beside them stays closed.
+#[test]
+fn directories_above_the_worktree_resolve() {
+    let f = fixture();
+    std::fs::copy(HELPER, f.tools.join("resolve.exe")).unwrap();
+    let beside = f.home.join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    let home = confined(&f, r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%");
+    // The Windows Server images open the directory but refuse an AppContainer its full
+    // name; `check` refuses those machines anyway (D-051).
+    let only_unnamed = |o: &Output| text(&o.stderr).starts_with("name: ");
+    if !(null_device_closed() && only_unnamed(&home)) {
+        succeeds(&home, "resolving the home");
+    }
+    let script = r"%SBX_TOOLS%\resolve.exe realpath %SBX_HOME%\beside";
+    read_denied(&f, script);
+    assert!(!only_unnamed(&confined(&f, script)), "beside opened");
+    read_denied(&f, "dir %SBX_HOME%");
+    release(&policy(&f)).unwrap();
+}
+
+/// PowerShell starts in the worktree, not in `C:\` (#406): it reads the attributes of
+/// every directory above it, which the sandbox opens with one non-inherited ACE per
+/// directory (D-087), without the names in them. `release` removes those ACEs.
+#[test]
+fn powershell_starts_in_the_worktree() {
+    let f = fixture();
+    let ps = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command";
+    // Engine variables, not cmdlets: the Windows Server runner's AppContainer cannot load
+    // PowerShell's modules, so `Get-Location` itself is missing there.
+    let out = confined(&f, &format!("{ps} $PWD.Path"));
+    succeeds(&out, "PowerShell");
+    let ws = canonical_name(&f.ws);
+    assert_eq!(
+        text(&out.stdout).trim().to_lowercase(),
+        ws.strip_prefix(r"\\?\").unwrap_or(&ws),
+        "PowerShell's location\nstderr: {}",
+        text(&out.stderr)
+    );
+    read_denied(
+        &f,
+        &format!(
+            "{ps} [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($PWD.Path))"
+        ),
+    );
+
+    // Directories above the worktree the user owns get exactly one ACE each, for the
+    // home's capability, shared by the worktree and the temp dir; nothing inherits it.
+    let profile = std::env::home_dir().unwrap().canonicalize().unwrap();
+    let home = canonical_name(&f.home);
+    let owned: Vec<PathBuf> =
+        f.ws.canonicalize()
+            .unwrap()
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a.starts_with(&profile))
+            .map(Path::to_path_buf)
+            .collect();
+    assert!(owned.len() >= 3, "{owned:?}");
+    let ours = |a: &Path| -> Vec<String> {
+        let sid = capability_sid(&format!(
+            "openchef.sandbox.attributes:{home}|{}",
+            a.to_string_lossy().to_lowercase()
+        ));
+        capability_aces(a)
+            .into_iter()
+            .filter(|l| l.contains(&sid))
+            .collect()
+    };
+    for a in &owned {
+        let aces = ours(a);
+        assert_eq!(aces.len(), 1, "{}: {aces:?}", a.display());
+        assert!(
+            aces[0].ends_with(":(S,RA)"),
+            "attributes only, not inherited: {aces:?}"
+        );
+    }
+    assert_eq!(
+        capability_aces(&f.home).len(),
+        1,
+        "one ACE on the shared home"
+    );
+    assert_eq!(
+        capability_aces(&f.ws.join("readme.txt")).len(),
+        1,
+        "the worktree's file inherits the worktree's ACE alone"
+    );
+
+    release(&policy(&f)).unwrap();
+    for a in &owned {
+        assert_eq!(ours(a), Vec::<String>::new(), "release: {}", a.display());
+    }
 }

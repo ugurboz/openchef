@@ -67,12 +67,15 @@ fn by_runtime(statuses: Vec<RuntimeStatus>) -> BTreeMap<Runtime, RuntimeStatus> 
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one case per runtime")]
 fn detect_all_installed_and_logged_in() {
     let d = fake(
         &[
             ("claude", "/bin/claude"),
             ("codex", "/bin/codex"),
             ("agy", "/bin/agy"),
+            ("opencode", "/bin/opencode"),
+            ("cursor-agent", "/bin/cursor-agent"),
         ],
         &[
             ("/bin/claude --version", out("2.1.325 (Claude Code)\n")),
@@ -90,6 +93,21 @@ fn detect_all_installed_and_logged_in() {
                 }),
             ),
             ("/bin/agy --version", out("1.5.16\n")),
+            ("/bin/opencode --version", out("opencode v2.5.1\n")),
+            (
+                "/bin/cursor-agent --version",
+                out("grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]\n"),
+            ),
+            (
+                "/bin/cursor-agent usage",
+                out(
+                    "Plan: Free\nUsage: 0%\nNext reset: January 11, 01:51\nYou are logged in with cursor.com.\n",
+                ),
+            ),
+            (
+                "/bin/opencode auth list",
+                out("Gemini API key  someone@example.com  stored\nGitHub Copilot  OAuth  stored\n"),
+            ),
         ],
     );
     let got = by_runtime(d.detect());
@@ -102,6 +120,7 @@ fn detect_all_installed_and_logged_in() {
         login,
         login_detail: Some(detail.to_owned()),
         problem: None,
+        confined_only: false,
     };
     assert_eq!(
         got[&Runtime::Claude],
@@ -134,6 +153,28 @@ fn detect_all_installed_and_logged_in() {
             "1.5.16",
             Login::Unknown,
             "agy has no login status command"
+        )
+    );
+    assert_eq!(
+        got[&Runtime::OpenCode],
+        status(
+            Runtime::OpenCode,
+            "opencode",
+            "/bin/opencode",
+            "2.5.1",
+            Login::LoggedIn,
+            "2 providers"
+        )
+    );
+    assert_eq!(
+        got[&Runtime::Cursor],
+        status(
+            Runtime::Cursor,
+            "cursor-agent",
+            "/bin/cursor-agent",
+            "2.0.15",
+            Login::LoggedIn,
+            "Free plan"
         )
     );
     assert!(got.values().all(RuntimeStatus::usable));
@@ -170,6 +211,112 @@ fn detect_problems() {
             && got[&Runtime::Agy].problem.is_some()
             && !got[&Runtime::Agy].usable()
     );
+}
+
+/// D-107, #479: a date build that does not lie beside Cursor CLI's files, and an OpenCode
+/// before 2.x, are found but not usable, and nothing past `--version` is run (the fake has
+/// no other answer).
+#[test]
+fn unmeasured_builds_are_not_supported() {
+    let d = fake(
+        &[
+            ("cursor-agent", "/bin/cursor-agent"),
+            ("opencode", "/bin/opencode"),
+        ],
+        &[
+            ("/bin/cursor-agent --version", out("2026.12.10-bbb5732\n")),
+            ("/bin/opencode --version", out("1.19.6\n")),
+        ],
+    );
+    let got = by_runtime(d.detect());
+    for (runtime, version, why) in [
+        (Runtime::Cursor, "2026.12.10-bbb5732", "no index.js"),
+        (Runtime::OpenCode, "1.19.6", "too old"),
+    ] {
+        let st = &got[&runtime];
+        assert_eq!(st.version.as_deref(), Some(version));
+        assert!(
+            st.found && !st.usable() && st.problem.as_deref().is_some_and(|p| p.contains(why)),
+            "{st:?}"
+        );
+    }
+}
+
+/// Doctor over the Cursor CLI `program` starts (with `script`), signed in or not.
+fn cursor_cli(
+    resolved: Result<PathBuf, ProgramProblem>,
+    command: &str,
+    status: &str,
+) -> RuntimeStatus {
+    let answers = [
+        ("--version", "2026.12.10-bbb5732\n"),
+        ("status", status),
+        (
+            "about",
+            "About Cursor CLI\n\nCLI Version         2026.12.10-bbb5732\nSubscription Tier   Free\nUser Email          someone@example.com\n",
+        ),
+    ];
+    let d = Detector::with_resolver(
+        move |bin| match bin {
+            "cursor-agent" => resolved.clone(),
+            _ => Err(ProgramProblem::NotFound),
+        },
+        Table(
+            answers
+                .iter()
+                .map(|(args, text)| (format!("{command} {args}"), out(text)))
+                .collect(),
+        ),
+        Duration::from_secs(1),
+    );
+    by_runtime(d.detect()).remove(&Runtime::Cursor).unwrap()
+}
+
+/// D-107: Cursor CLI is usable, only confined; its login and plan come from `status` and
+/// `about` (never `usage`: the fake has no answer), without the account's address.
+#[test]
+fn cursor_cli_is_usable_only_confined() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = dir.path().join("cursor-agent");
+    for f in [&launcher, &dir.path().join("index.js")] {
+        std::fs::write(f, "").unwrap();
+    }
+    let run = launcher.display().to_string();
+    let st = cursor_cli(
+        Ok(launcher.clone()),
+        &run,
+        " \u{2713} Logged in as someone@example.com\n",
+    );
+    assert_eq!(st.version.as_deref(), Some("2026.12.10-bbb5732"));
+    assert!(st.usable() && st.confined_only, "{st:?}");
+    assert_eq!(
+        (st.login, st.login_detail.as_deref()),
+        (Login::LoggedIn, Some("Free plan"))
+    );
+    let out = cursor_cli(Ok(launcher), &run, "Not logged in\n");
+    assert_eq!(out.login, Login::LoggedOut, "{out:?}");
+}
+
+/// #507, #482: on Windows Cursor CLI installs only script shims; doctor runs the build
+/// behind them with its own Node.
+#[cfg(windows)]
+#[test]
+fn cursor_shim_runs_its_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = dir.path().join("versions").join("2026.12.10-bbb5732");
+    std::fs::create_dir_all(&build).unwrap();
+    let (node, script) = (build.join("node.exe"), build.join("index.js"));
+    let shim = dir.path().join("cursor-agent.cmd");
+    for f in [&node, &script, &shim] {
+        std::fs::write(f, "").unwrap();
+    }
+    let st = cursor_cli(
+        Err(ProgramProblem::ScriptShim { shim }),
+        &format!("{} {}", node.display(), script.display()),
+        "Logged in\n",
+    );
+    assert!(st.usable() && st.confined_only, "{st:?}");
+    assert_eq!(st.path, Some(node));
 }
 
 /// #61: a CLI installed only as a script shim fails its check without being run, and

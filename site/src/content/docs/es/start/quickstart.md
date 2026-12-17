@@ -15,7 +15,7 @@ desde el código fuente con `cargo install --git https://github.com/ugurboz/open
 openchef init
 ```
 
-`init` busca los CLI de agentes en tu `PATH` (`claude`, `codex`, `agy`), comprueba el estado
+`init` busca los CLI de agentes en tu `PATH` (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` y otros que hablan ACP), comprueba el estado
 de su sesión, pregunta qué plan tiene cada cuenta y escribe `~/.openchef/config.toml` con un
 grupo por suscripción y unos pocos agentes por grupo. También pregunta si OpenChef puede leer
 las sesiones de tus CLI para consultar el uso del plan ([sondeos de cuota](../../concepts/quota/)).

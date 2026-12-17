@@ -100,39 +100,13 @@ fn grants(policy: &Policy) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Error> {
     }
     let mut writable = Vec::new();
     for p in rw {
-        split(p, &policy.protected, &mut ro, &mut writable);
+        crate::policy::split(p, &policy.protected, &mut ro, &mut writable);
     }
     let exists = |p: &PathBuf| p.exists();
     Ok((
         ro.into_iter().filter(exists).collect(),
         writable.into_iter().filter(exists).collect(),
     ))
-}
-
-/// Grants `p` read-write, unless it is or holds a protected path. Landlock cannot deny
-/// a path inside a granted one, so a directory holding a protected path is only
-/// readable, and each of its entries is granted on its own (the same way down to the
-/// protected path, which stays read-only). The cost: no new entry can be made in such
-/// a directory itself, only inside its writable entries. Symbolic links among the
-/// entries are not followed: Landlock would grant their target.
-fn split(p: PathBuf, protected: &[PathBuf], ro: &mut Vec<PathBuf>, rw: &mut Vec<PathBuf>) {
-    if protected.iter().any(|q| p.starts_with(q)) {
-        ro.push(p);
-        return;
-    }
-    if !protected.iter().any(|q| q.starts_with(&p)) {
-        rw.push(p);
-        return;
-    }
-    // An unreadable directory is left out (nothing in it is granted): fail closed.
-    let entries: Vec<std::fs::DirEntry> =
-        std::fs::read_dir(&p).map_or_else(|_| Vec::new(), |d| d.filter_map(Result::ok).collect());
-    ro.push(p);
-    for e in entries {
-        if e.file_type().is_ok_and(|t| !t.is_symlink()) {
-            split(e.path(), protected, ro, rw);
-        }
-    }
 }
 
 fn landlock(policy: &Policy) -> Result<RulesetStatus, Error> {

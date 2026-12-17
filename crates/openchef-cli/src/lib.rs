@@ -52,6 +52,9 @@ pub struct Deps {
     pub sandbox: Option<SandboxProbe>,
     /// `doctor`'s keep-awake check; `None` is the platform's real one.
     pub awake: Option<AwakeProbe>,
+    /// `doctor` shakes hands with each ACP agent it finds (D-095); off in tests whose
+    /// agents are not real programs.
+    pub probe_acp: bool,
 }
 
 impl std::fmt::Debug for Deps {
@@ -79,6 +82,7 @@ impl Deps {
             mcp_stdio: None,
             sandbox: None,
             awake: None,
+            probe_acp: true,
         }
     }
 

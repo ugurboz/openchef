@@ -10,6 +10,8 @@ pub use chat::MAX_NAME;
 mod create;
 mod events;
 mod finish;
+mod gc;
+pub use gc::{GcOptions, GcReport};
 mod inner;
 mod plans;
 mod report;
@@ -124,6 +126,10 @@ impl std::fmt::Debug for Deps {
 
 /// A request to start a single-step task (`openchef run`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent choices of one request"
+)]
 pub struct RunRequest {
     /// What to do.
     pub prompt: String,
@@ -133,6 +139,14 @@ pub struct RunRequest {
     pub verify: Option<String>,
     /// Pins an agent; `None` lets the router choose.
     pub agent: Option<String>,
+    /// The model Chef chose, as `runtime:model` (D-092); `None` keeps the agent's.
+    pub model: Option<String>,
+    /// `agent` and `model` are Chef's choice, not the user's (D-108).
+    pub chef_pick: bool,
+    /// What the work needs its agent to take in beyond text (D-096).
+    pub needs: Vec<openchef_core::Capability>,
+    /// A pipeline planned by a council (D-101); a run has no plan and ignores it.
+    pub council: bool,
     /// Defaults to normal.
     pub importance: Option<Importance>,
     /// The task's permission mode; `None` uses the repository's default.
@@ -145,6 +159,18 @@ pub struct RunRequest {
     pub mode: Option<Mode>,
     /// After plan approval nothing waits for a person (D-044).
     pub unattended: bool,
+    /// The conversation Chef starts it from (#446).
+    pub conversation: Option<i64>,
+}
+
+/// How Chef has a stopped task tried again (D-108).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rescue {
+    /// What the next agent must know or do otherwise.
+    pub advice: String,
+    /// The agent that goes on and, with it, the model as `runtime:model`; `None` keeps
+    /// the task's.
+    pub pick: Option<(String, Option<String>)>,
 }
 
 /// Where an admitted request works, before a folder gets its shadow (D-049).
@@ -182,7 +208,7 @@ impl Drop for Admission<'_> {
 /// The refusal of a folder that task `id` works in, at or around `folder`.
 fn folder_busy(id: &TaskId, folder: &Path) -> Error {
     Error::Invalid(format!(
-        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes)",
+        "task {id} is working in {}; wait for it or cancel it (two tasks in one folder would take, and undo, each other's changes; in a git repository tasks run side by side)",
         folder.display()
     ))
 }
@@ -419,6 +445,12 @@ impl Service {
         Ok(killed)
     }
 
+    /// Cancelled when the service stops: background work tied to it ends then.
+    #[must_use]
+    pub fn stopping(&self) -> CancellationToken {
+        self.inner.life.clone()
+    }
+
     /// Ends every engine run, leaving tasks for recovery on the next start (§5.4), and
     /// waits for them up to `timeout`.
     ///
@@ -441,6 +473,15 @@ impl Service {
         let waited = tokio::time::timeout(timeout, self.inner.tracker.wait()).await;
         self.inner.events.close();
         waited.map_err(|_| Error::StopTimeout)
+    }
+
+    /// A council task's plans (D-101) in letter order; empty without a council.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    pub async fn council(&self, id: &TaskId) -> Result<Vec<openchef_store::CouncilPlan>, Error> {
+        Ok(self.inner.store.council(id).await?)
     }
 
     /// A task's detail.
@@ -487,7 +528,8 @@ impl Service {
         Ok(self.inner.store.tasks(filter).await?)
     }
 
-    /// The folders tasks ran in, most recently used first (D-053).
+    /// The folders tasks ran in or the user talked to Chef about, most recently used
+    /// first (D-053, #458).
     ///
     /// # Errors
     ///
@@ -606,6 +648,20 @@ impl Service {
     ///
     /// [`Error::Invalid`] for a task in any other status.
     pub async fn retry(&self, id: &TaskId) -> Result<Task, Error> {
+        self.retry_as(id, None).await
+    }
+
+    /// As [`Service::retry`], by Chef (D-108): the step goes on from the work as it is,
+    /// with Chef's advice and, when it names one, on another agent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::retry`], and for an agent the user's pin or its pool refuses.
+    pub async fn rescue(&self, id: &TaskId, r: Rescue) -> Result<Task, Error> {
+        self.retry_as(id, Some(r)).await
+    }
+
+    async fn retry_as(&self, id: &TaskId, rescue: Option<Rescue>) -> Result<Task, Error> {
         let t = self.inner.store.task(id).await?;
         if !matches!(
             t.status,
@@ -616,6 +672,14 @@ impl Service {
                 t.status
             )));
         }
+        let by = if rescue.is_some() {
+            "retried by Chef"
+        } else {
+            "retried by the user"
+        };
+        if let Some(r) = rescue {
+            self.prepare_rescue(&t, r).await?;
+        }
         let to = self.inner.resume_status(&t).await?;
         let got = self
             .inner
@@ -625,9 +689,47 @@ impl Service {
         if let Some((_, timer)) = self.inner.state().timers.remove(id) {
             timer.cancel();
         }
-        self.inner.status_event(id, to, "retried by the user");
+        self.inner.status_event(id, to, by);
         self.inner.drive(id);
         Ok(got)
+    }
+
+    /// Stores Chef's pick for `t` and leaves its advice for the step that stopped.
+    async fn prepare_rescue(&self, t: &Task, r: Rescue) -> Result<(), Error> {
+        if let Some((agent, model)) = r.pick {
+            let mut moved = t.clone();
+            moved.model_pin.clone_from(&model);
+            self.inner
+                .engine
+                .cfg
+                .router
+                .admit_named(&moved, &agent)
+                .map_err(|why| Error::Invalid(format!("cannot retry on {agent}: {why}")))?;
+            // A model names its CLI, so the user's `/model` pin there still wins (#484).
+            let agent = model.is_none().then_some(agent);
+            self.inner.store.set_chef_pick(&t.id, agent, model).await?;
+        }
+        let steps = self.inner.store.steps(&t.id).await?;
+        let stopped = steps
+            .iter()
+            .find(|s| s.status == openchef_core::StepStatus::Failed)
+            .or_else(|| {
+                steps
+                    .iter()
+                    .find(|s| s.status != openchef_core::StepStatus::Verified)
+            });
+        if let Some(s) = stopped {
+            let why = t.reason.as_deref().unwrap_or("it did not finish");
+            self.inner.engine.board.advise(
+                &t.id,
+                s.index,
+                format!(
+                    "An earlier attempt at this step stopped: {why}. {}",
+                    r.advice
+                ),
+            );
+        }
+        Ok(())
     }
 
     /// Gives a running implementer attempt Chef's order (D-046): its turn loop takes it
@@ -651,26 +753,47 @@ impl Service {
             .iter()
             .find(|a| a.id == attempt)
             .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
-        if a.status != openchef_core::AttemptStatus::Running
-            || a.role != openchef_core::AttemptRole::Implement
-        {
+        // A planner only moves: it has no work to steer. A council's members plan beside
+        // each other, so a silent one is dropped, not moved.
+        let takes = match a.role {
+            openchef_core::AttemptRole::Implement => true,
+            openchef_core::AttemptRole::Plan => {
+                matches!(order, crate::steer::Order::Reassign { .. })
+                    && !self.inner.store.task(task).await?.council
+            }
+            openchef_core::AttemptRole::Review
+            | openchef_core::AttemptRole::Council
+            | openchef_core::AttemptRole::Arbiter
+            | openchef_core::AttemptRole::Audit => false,
+        };
+        if a.status != openchef_core::AttemptStatus::Running || !takes {
             return Err(Error::Invalid(format!(
-                "attempt {attempt} is not a running implementer ({} {})",
+                "attempt {attempt} cannot take this order ({} {}): message, restart and \
+                 reassign reach a running implementer, reassign also a running planner",
                 a.role, a.status
             )));
         }
-        if let crate::steer::Order::Reassign { agent, .. } = &order {
-            let t = self.inner.store.task(task).await?;
-            self.inner
+        let mut order = order;
+        if let crate::steer::Order::Reassign { agent, model, .. } = &mut order {
+            let mut t = self.inner.store.task(task).await?;
+            t.model_pin.clone_from(model);
+            let admitted = self
+                .inner
                 .engine
                 .cfg
                 .router
                 .admit_named(&t, agent)
                 .map_err(|why| Error::Invalid(format!("cannot reassign to {agent}: {why}")))?;
+            // The router applied Chef's model where it may (D-092): the agent's model now.
+            let chosen = model
+                .as_deref()
+                .and_then(|m| m.split_once(':'))
+                .map(|(_, m)| m.to_owned());
+            *model = chosen.filter(|m| admitted.model.as_deref() == Some(m.as_str()));
         }
         if !self.inner.engine.board.post(attempt, order) {
             return Err(Error::Invalid(format!(
-                "attempt {attempt} has finished implementing (its step is in review)"
+                "attempt {attempt} has finished its work (it is in review)"
             )));
         }
         Ok(())
@@ -731,7 +854,8 @@ impl Service {
             .find(|a| a.id == attempt)
             .ok_or_else(|| Error::Invalid(format!("task {task} has no attempt {attempt}")))?;
         let t = self.inner.store.task(task).await?;
-        let steps = self.inner.store.steps(task).await?;
+        let mut steps = self.inner.store.steps(task).await?;
+        steps.push(crate::planning::planning_step(&t, self.inner.now()));
         let step = steps
             .iter()
             .find(|s| s.index == a.step_index)

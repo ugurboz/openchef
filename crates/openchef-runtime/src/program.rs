@@ -32,7 +32,7 @@ impl fmt::Display for ProgramProblem {
             Self::ScriptShim { shim } => write!(
                 f,
                 "only a script shim was found ({}) and no native executable behind it; \
-                 reinstall the CLI or set its binary to the native executable",
+                 reinstall the CLI or put its native executable first on PATH",
                 shim.display()
             ),
         }
@@ -53,6 +53,37 @@ pub fn resolve_program(binary: &Path) -> Result<PathBuf, ProgramProblem> {
 /// [`resolve_program`] for an adapter about to start `runtime`'s CLI.
 pub(crate) fn start_program(runtime: &'static str, binary: &Path) -> Result<PathBuf, Error> {
     resolve_program(binary).map_err(|problem| Error::Start {
+        runtime,
+        message: format!("start {}: {problem}", binary.display()),
+    })
+}
+
+/// What starts an ACP registry agent (D-095): a native executable, and on Windows the
+/// script Node runs when the agent is an npm package of JavaScript only (#510).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// The native executable started.
+    pub program: PathBuf,
+    /// The entry script given to `program` before the agent's own arguments.
+    pub script: Option<PathBuf>,
+}
+
+/// [`resolve_program`], and on Windows also an npm shim that only runs Node with a
+/// script of its own package (Gemini CLI, Qwen Code): it starts as the native
+/// `node.exe` with that script, never through `cmd /c` (#510). Only the ACP registry's
+/// agents and Cursor CLI (#482) start this way; the other native runtimes keep
+/// [`resolve_program`].
+///
+/// # Errors
+///
+/// [`ProgramProblem`] when neither a native executable nor such a shim exists.
+pub fn resolve_launch(binary: &Path) -> Result<Launch, ProgramProblem> {
+    Search::from_env().resolve_launch(binary)
+}
+
+/// [`resolve_launch`] for an ACP registry agent about to start.
+pub(crate) fn start_launch(runtime: &'static str, binary: &Path) -> Result<Launch, Error> {
+    resolve_launch(binary).map_err(|problem| Error::Start {
         runtime,
         message: format!("start {}: {problem}", binary.display()),
     })
@@ -124,19 +155,99 @@ impl Search {
         }))
     }
 
-    /// The native executable an npm script shim launches: the shim names its package
+    fn resolve_launch(&self, binary: &Path) -> Result<Launch, ProgramProblem> {
+        match self.resolve(binary) {
+            Ok(program) => Ok(Launch {
+                program,
+                script: None,
+            }),
+            Err(ProgramProblem::ScriptShim { shim }) => self
+                .node_behind(&shim)
+                .ok_or(ProgramProblem::ScriptShim { shim }),
+            Err(ProgramProblem::NotFound) => Err(ProgramProblem::NotFound),
+        }
+    }
+
+    /// Node and the script an npm shim runs with it (`"%_prog%"  "%dp0%\node_modules\
+    /// <package>\…\<entry>.js" %*`). Node is the `node.exe` beside the shim, as the shim
+    /// itself prefers, or else the first on `PATH`. Cursor's shim runs the newest build
+    /// beside it instead ([`newest_build`]).
+    fn node_behind(&self, shim: &Path) -> Option<Launch> {
+        let dir = shim.parent()?;
+        if let Some(build) = newest_build(&dir.join("versions")) {
+            return Some(build);
+        }
+        let text = std::fs::read(shim).ok()?;
+        let script = dir.join(npm_script(&String::from_utf8_lossy(&text))?);
+        if !script.is_file() {
+            return None;
+        }
+        let beside = dir.join("node.exe");
+        let program = if beside.is_file() {
+            beside
+        } else {
+            self.dirs
+                .iter()
+                .find_map(|d| native_in(d, Path::new("node")))?
+        };
+        Some(Launch {
+            program,
+            script: Some(script),
+        })
+    }
+
+    /// The native executable an npm script shim launches: the `.exe` the shim runs
+    /// itself (OpenCode's `bin\opencode.exe`), or else the shim names its package
     /// (`node_modules\<package>\…`), and the package, or one of its own dependencies,
     /// vendors `vendor\<triple>\bin\<name>.exe`.
     fn native_behind(&self, shim: &Path) -> Option<PathBuf> {
         let dir = shim.parent()?;
         let exe = Path::new(shim.file_stem()?).with_extension("exe");
         let text = std::fs::read(shim).ok()?;
-        let package = dir.join(npm_package(&String::from_utf8_lossy(&text))?);
+        let text = String::from_utf8_lossy(&text);
+        if let Some(target) = npm_exe(&text).map(|t| dir.join(t))
+            && target.is_file()
+        {
+            return Some(target);
+        }
+        let package = dir.join(npm_package(&text)?);
         let vendored = |root: &Path| root.join("vendor").join(self.triple).join("bin").join(&exe);
         std::iter::once(vendored(&package))
             .chain(dependencies(&package).iter().map(|d| vendored(d)))
             .find(|c| c.is_file())
     }
+}
+
+/// What Cursor CLI's Windows shim starts (#482): `node.exe` with `index.js` of the
+/// newest `versions\<YYYY.MM.DD[-HH-MM-SS]-commit>` folder. The shim itself runs them
+/// through PowerShell, which an adapter never starts.
+fn newest_build(versions: &Path) -> Option<Launch> {
+    let newest = read_dirs(versions)
+        .into_iter()
+        .filter_map(|d| Some((build_date(d.file_name()?.to_str()?)?, d)))
+        .max()?
+        .1;
+    let (program, script) = (newest.join("node.exe"), newest.join("index.js"));
+    (program.is_file() && script.is_file()).then_some(Launch {
+        program,
+        script: Some(script),
+    })
+}
+
+/// The date, and the time when it has one, in a Cursor CLI build's name
+/// (`2026.12.10-bbb5732`, `2026.12.10-09-30-00-bbb5732`); `None` for another name.
+fn build_date(name: &str) -> Option<Vec<u32>> {
+    let (date, rest) = name.split_once('-')?;
+    let (time, commit) = rest.rsplit_once('-').unwrap_or(("", rest));
+    let numbers = |text: &str, sep: char| -> Option<Vec<u32>> {
+        text.split(sep).map(|n| n.parse().ok()).collect()
+    };
+    let mut key = numbers(date, '.').filter(|d| d.len() == 3 && d[0] >= 2000)?;
+    if !time.is_empty() {
+        key.extend(numbers(time, '-').filter(|t| t.len() == 3)?);
+    }
+    let is_commit = !commit.is_empty() && commit.chars().all(|c| c.is_ascii_hexdigit());
+    is_commit.then_some(key)
 }
 
 /// A native executable named `binary` in `dir` (Windows rules).
@@ -195,6 +306,40 @@ fn npm_package(shim: &str) -> Option<PathBuf> {
     Some(package)
 }
 
+/// The `.exe`, relative to the shim's directory, that an npm shim runs directly: the
+/// first `node_modules\…\<name>.exe` in its text, without `..`.
+fn npm_exe(shim: &str) -> Option<PathBuf> {
+    let start = shim.find("node_modules")?;
+    let path = shim[start..]
+        .split(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+        .next()?;
+    let path = PathBuf::from_iter(path.split(['\\', '/']));
+    let is_exe = has_extension(&path, &["exe"]);
+    let escapes = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    (is_exe && !escapes).then_some(path)
+}
+
+/// The script, relative to the shim's directory, that an npm `.cmd` shim runs with Node:
+/// the `"%_prog%"  "%dp0%\node_modules\…\<entry>.js"` line, without `..`. A shim that
+/// gives Node options first (a `#!/usr/bin/env -S node --flag` package) is not mapped:
+/// they would be lost.
+fn npm_script(shim: &str) -> Option<PathBuf> {
+    let rest = shim.split("\"%_prog%\"").nth(1)?.trim_start();
+    let path = rest.strip_prefix("\"%dp0%\\")?.split('"').next()?;
+    let path = PathBuf::from_iter(path.split(['\\', '/']));
+    let starts_in_modules = path
+        .components()
+        .next()
+        .is_some_and(|c| c.as_os_str() == "node_modules");
+    let is_script = has_extension(&path, &["js", "mjs", "cjs"]);
+    let escapes = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    (starts_in_modules && is_script && !escapes).then_some(path)
+}
+
 /// The packages installed under `package\node_modules` (scoped ones included).
 fn dependencies(package: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -246,7 +391,7 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    use super::{ProgramProblem, Search, npm_package};
+    use super::{Launch, ProgramProblem, Search, build_date, npm_exe, npm_package, npm_script};
 
     const TRIPLE: &str = "x86_64-pc-windows-msvc";
 
@@ -318,6 +463,237 @@ mod tests {
             windows(&[npm.path()]).resolve(Path::new("tool")).unwrap(),
             exe
         );
+    }
+
+    /// #477: OpenCode's shim (opencode-ai 1.19.6) runs the package's native `bin` itself.
+    #[test]
+    fn npm_shim_that_runs_an_exe_resolves_to_it() {
+        let npm = tempfile::tempdir().unwrap();
+        touch(
+            &npm.path().join("opencode.cmd"),
+            "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\
+             \"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe\"   %*\r\n",
+        );
+        touch(
+            &npm.path().join("opencode.ps1"),
+            "  & \"$basedir/node_modules/opencode-ai/bin/opencode.exe\"   $args\n",
+        );
+        let exe = touch(
+            &npm.path().join("node_modules/opencode-ai/bin/opencode.exe"),
+            "MZ",
+        );
+        let search = windows(&[npm.path()]);
+        assert_eq!(search.resolve(Path::new("opencode")).unwrap(), exe);
+        let ps1 = npm.path().join("opencode.ps1");
+        assert_eq!(search.resolve(&ps1).unwrap(), exe, "the PowerShell shim");
+    }
+
+    #[test]
+    fn npm_exe_paths() {
+        let parts = |p: &[&str]| p.iter().collect::<PathBuf>();
+        assert_eq!(
+            npm_exe("\"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe\" %*"),
+            Some(parts(&[
+                "node_modules",
+                "opencode-ai",
+                "bin",
+                "opencode.exe"
+            ]))
+        );
+        assert_eq!(npm_exe(CODEX_CMD), None, "a JavaScript launcher");
+        assert_eq!(
+            npm_exe("\"%dp0%\\node_modules\\..\\..\\evil.exe\""),
+            None,
+            "a path out of node_modules"
+        );
+        assert_eq!(npm_exe("@ECHO off"), None);
+    }
+
+    /// The `qwen.cmd` npm writes (Qwen Code 0.30.0), trimmed to what matters.
+    const QWEN_CMD: &str = "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  \
+        SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\
+        endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \
+        \"%dp0%\\node_modules\\@qwen-code\\qwen-code\\cli-entry.js\" %*\r\n";
+
+    /// #510: an agent of JavaScript only starts as Node with its entry script, Node
+    /// taken from `PATH`; the native runtimes' lookup still refuses the shim.
+    #[test]
+    fn npm_javascript_shim_launches_node_with_its_script() {
+        let npm = tempfile::tempdir().unwrap();
+        let nodejs = tempfile::tempdir().unwrap();
+        let shim = touch(&npm.path().join("qwen.cmd"), QWEN_CMD);
+        let script = touch(
+            &npm.path()
+                .join("node_modules/@qwen-code/qwen-code/cli-entry.js"),
+            "// entry",
+        );
+        let node = touch(&nodejs.path().join("node.exe"), "MZ");
+        let search = windows(&[npm.path(), nodejs.path()]);
+        let expected = Launch {
+            program: node,
+            script: Some(script),
+        };
+        assert_eq!(search.resolve_launch(Path::new("qwen")).unwrap(), expected);
+        assert_eq!(
+            search.resolve_launch(&shim).unwrap(),
+            expected,
+            "the shim as a path"
+        );
+        assert_eq!(
+            search.resolve(Path::new("qwen")).unwrap_err(),
+            ProgramProblem::ScriptShim { shim }
+        );
+    }
+
+    /// #482: Cursor CLI's shim starts as the newest build's own Node with its script;
+    /// other folders in `versions` are not builds.
+    #[test]
+    fn cursor_shim_launches_its_newest_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = touch(&dir.path().join("cursor-agent.cmd"), "@echo off\r\n");
+        touch(&dir.path().join("versions/promote-staged.cmd"), "");
+        for name in [
+            "2026.9.30-aaaaaaa",
+            "2026.12.10-bbb5732",
+            "2026.12.9-23-59-59-ccccccc",
+            "staged",
+        ] {
+            touch(
+                &dir.path().join("versions").join(name).join("node.exe"),
+                "MZ",
+            );
+            touch(&dir.path().join("versions").join(name).join("index.js"), "");
+        }
+        let build = dir.path().join("versions").join("2026.12.10-bbb5732");
+        let expected = Launch {
+            program: build.join("node.exe"),
+            script: Some(build.join("index.js")),
+        };
+        let search = windows(&[dir.path()]);
+        let found = search.resolve_launch(Path::new("cursor-agent")).unwrap();
+        assert_eq!(found, expected);
+        std::fs::remove_file(build.join("index.js")).unwrap();
+        assert_eq!(
+            search.resolve_launch(&shim).unwrap_err(),
+            ProgramProblem::ScriptShim { shim },
+            "a broken build is refused, never replaced by an older one"
+        );
+    }
+
+    #[test]
+    fn cursor_build_names() {
+        assert_eq!(build_date("2026.12.10-bbb5732"), Some(vec![2026, 12, 10]));
+        assert_eq!(
+            build_date("2026.12.10-09-30-00-bbb5732"),
+            Some(vec![2026, 12, 10, 9, 30, 0])
+        );
+        for name in [
+            "2.0.15",
+            "2026.12.10",
+            "2026.12-bbb5732",
+            "staged-1",
+            "2026.12.10-x",
+        ] {
+            assert_eq!(build_date(name), None, "{name}");
+        }
+    }
+
+    /// The shim prefers a `node.exe` beside itself, as npm's own shim does.
+    #[test]
+    fn node_beside_the_shim_wins() {
+        let npm = tempfile::tempdir().unwrap();
+        let nodejs = tempfile::tempdir().unwrap();
+        touch(&npm.path().join("qwen.cmd"), QWEN_CMD);
+        touch(
+            &npm.path()
+                .join("node_modules/@qwen-code/qwen-code/cli-entry.js"),
+            "// entry",
+        );
+        let beside = touch(&npm.path().join("node.exe"), "MZ");
+        touch(&nodejs.path().join("node.exe"), "MZ");
+        let search = windows(&[nodejs.path(), npm.path()]);
+        assert_eq!(
+            search.resolve_launch(Path::new("qwen")).unwrap().program,
+            beside
+        );
+    }
+
+    #[test]
+    fn javascript_shim_without_node_or_script_is_refused() {
+        let npm = tempfile::tempdir().unwrap();
+        let shim = touch(&npm.path().join("qwen.cmd"), QWEN_CMD);
+        let search = windows(&[npm.path()]);
+        let refused = ProgramProblem::ScriptShim { shim: shim.clone() };
+        assert_eq!(
+            search.resolve_launch(Path::new("qwen")).unwrap_err(),
+            refused,
+            "no script"
+        );
+        touch(
+            &npm.path()
+                .join("node_modules/@qwen-code/qwen-code/cli-entry.js"),
+            "// entry",
+        );
+        assert_eq!(
+            search.resolve_launch(Path::new("qwen")).unwrap_err(),
+            refused,
+            "no Node"
+        );
+    }
+
+    /// A native program needs no Node: the launch is the program alone.
+    #[test]
+    fn native_program_launches_alone() {
+        let npm = tempfile::tempdir().unwrap();
+        let exe = npm_codex(npm.path());
+        let search = windows(&[npm.path()]);
+        assert_eq!(
+            search.resolve_launch(Path::new("codex")).unwrap(),
+            Launch {
+                program: exe,
+                script: None
+            }
+        );
+    }
+
+    #[test]
+    fn npm_script_paths() {
+        let parts = |p: &[&str]| p.iter().collect::<PathBuf>();
+        assert_eq!(
+            npm_script(QWEN_CMD),
+            Some(parts(&[
+                "node_modules",
+                "@qwen-code",
+                "qwen-code",
+                "cli-entry.js"
+            ]))
+        );
+        assert_eq!(
+            npm_script(CODEX_CMD),
+            Some(parts(&[
+                "node_modules",
+                "@openai",
+                "codex",
+                "bin",
+                "codex.js"
+            ]))
+        );
+        assert_eq!(
+            npm_script("\"%_prog%\" --no-warnings \"%dp0%\\node_modules\\t\\t.js\" %*"),
+            None,
+            "Node options first"
+        );
+        assert_eq!(
+            npm_script("\"%_prog%\"  \"%dp0%\\node_modules\\..\\..\\evil.js\" %*"),
+            None,
+            "a path out of node_modules"
+        );
+        assert_eq!(
+            npm_script("\"%_prog%\"  \"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe\""),
+            None,
+            "not a script"
+        );
+        assert_eq!(npm_script("@ECHO off"), None);
     }
 
     #[test]

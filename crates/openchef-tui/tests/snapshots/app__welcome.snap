@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · /work/repo                                                                           ● 0 tasks · 0 agents
+ ◉ OpenChef · repo                                                                                    ● no task running
                                                                                     │ Quota
                                                                                     │ reading…
                                                                                     │
@@ -25,4 +25,4 @@ expression: "screen(&app, 120, 24)"
  › talk to Chef, or / for commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
- ◉ Chef — · grid · 0 agents
+ ◉ Chef —
