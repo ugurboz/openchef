@@ -1031,6 +1031,29 @@ fn command_v_is_a_lookup_and_command_still_wraps() {
     }
 }
 
+/// A bracket test only looks, and a program known only at run time is asked about: neither
+/// is a git command, so the git invariants do not refuse the line. Found live: every
+/// `if [ -f x ]; then …` an agent ran was refused as `git commit`.
+#[test]
+fn bracket_tests_and_unknown_programs_are_not_git() {
+    let e = evaluator(policy(PermissionMode::AcceptEdits, &[], &[], &[]));
+    for (c, want) in [
+        ("[ -f a ] && ls", Decision::Allow),
+        ("if [ -f a ]; then echo b; else exit 1; fi", Decision::Allow),
+        ("ls || true", Decision::Allow),
+        ("[ -f a ] && python3 a.py", Decision::Ask),
+        ("[ \"$x\" = 1 ] && ls", Decision::Ask),
+        ("[ab] x", Decision::Ask),
+        ("\"$PY\" a.py", Decision::Ask),
+        ("$HOME/.venv/bin/python a.py", Decision::Ask),
+        ("[ -f a ] && git push", Decision::Deny),
+        ("[ -f a ] > .git/config", Decision::Deny),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {v:?}");
+    }
+}
+
 /// A wrapper option the splitter does not know may take a value or not: the command
 /// is only known at run time, so it asks.
 #[test]

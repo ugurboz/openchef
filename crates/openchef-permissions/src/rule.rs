@@ -149,7 +149,8 @@ impl Rule {
                 args: words,
                 ..s.clone()
             }),
-            None => want_program.as_deref() == Some("git"),
+            // A program known only at run time (`"$PY" a.py`) is asked about instead.
+            None => !s.args.is_empty() && want_program.as_deref() == Some("git"),
         }
     }
 
