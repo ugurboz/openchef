@@ -1175,7 +1175,7 @@ starts nothing on its own, and Chef's new tasks start in the OS sandbox (§21.3)
 the user said not to. The first message after returning offers to turn it off. While
 away, nothing may block on a human:
 
-- **Keep-awake** while the task is active: `caffeinate -i` (macOS),
+- **Keep-awake** while any task works, the user away or not (D-109): `caffeinate -i` (macOS),
   `systemd-inhibit --what=idle:sleep` (Linux), `SetThreadExecutionState` (Windows).
   `openchef doctor` warns about conditions that still sleep the machine (e.g. a closed
   laptop lid on battery).

@@ -484,7 +484,7 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The keep-awake line and what still sleeps the machine during unattended tasks.
+/// The keep-awake line and what still sleeps the machine while tasks run.
 fn render_awake(out: &mut dyn Write, a: &AwakeCheck) -> anyhow::Result<()> {
     if a.available {
         writeln!(
@@ -502,7 +502,7 @@ Keep-awake: unavailable ({}); unattended tasks run, but the machine may sleep",
         )?;
     }
     if !a.still_sleeps.is_empty() {
-        writeln!(out, "Still sleeps the machine during unattended tasks:")?;
+        writeln!(out, "Still sleeps the machine while tasks run:")?;
         for s in &a.still_sleeps {
             writeln!(out, "  - {s}")?;
         }
