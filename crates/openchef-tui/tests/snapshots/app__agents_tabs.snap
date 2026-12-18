@@ -6,20 +6,20 @@ expression: "screen(&app, 140, 24)"
  ‹ Chat                                                                                                 │
  ✻ claude · sonnet │ ◆ codex · gpt-5 │ ● agy · gemini │                                                 │                 ○
 ────────────────────────────────────────────────────────────────────────────────────────────────────────│         ╭───────┴───────╮
-›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                  │         ●               ○
-    Moving the refund rule into the service.                                                            │     ╭───┴───╮       ╭───┴───╮
-                                                                                                        │     ●       ●       ○       ○
-                                                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
-                                                                                                        │   ●   ●   ●   ●   ●   ◉   ○   ○
-                                                                                                        │ ◉ delivery › implement › last ste…
-                                                                                                        │ 8/15 stages
-                                                                                                        │
-                                                                                                        │ Active
-                                                                                                        │
-                                                                                                        │ ● add rate limiting
-                                                                                                        │   step 2 implement ✻ claude
-                                                                                                        │   step 1 review    ◆ codex
-                                                                                                        │   plan plan      ● agy
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────╮│         ●               ○
+│›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                ││     ╭───┴───╮       ╭───┴───╮
+│    Moving the refund rule into the service.                                                          ││     ●       ●       ○       ○
+│                                                                                                      ││   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+│                                                                                                      ││   ●   ●   ●   ●   ●   ◉   ○   ○
+│                                                                                                      ││ ◉ delivery › implement › last ste…
+│                                                                                                      ││ 8/15 stages
+│                                                                                                      ││
+│                                                                                                      ││ Active
+│                                                                                                      ││
+│                                                                                                      ││ ● add rate limiting
+│                                                                                                      ││   step 2 implement ✻ claude
+│                                                                                                      ││   step 1 review    ◆ codex
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯│   plan plan      ● agy
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                                     ↑  │

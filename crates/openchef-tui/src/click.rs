@@ -57,6 +57,8 @@ pub enum Target {
     Send,
     /// Steps a row of the settings panel back or (`true`) forward.
     Step(usize, bool),
+    /// The waiting requests (`/approvals`).
+    Approvals,
     /// Asks whether to stop the shown agent's task.
     Stop,
     /// Stops it (`/cancel`).
@@ -188,6 +190,7 @@ impl App {
                 return self.command(crate::input::Command::Cancel);
             }
             Target::KeepGoing => self.stop_asked = false,
+            Target::Approvals => return self.command(crate::input::Command::Approvals),
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(
                     crossterm::event::KeyCode::Char(c),

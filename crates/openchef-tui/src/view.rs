@@ -84,11 +84,6 @@ pub(crate) fn title(text: &str, focused: bool) -> Line<'static> {
     Line::styled(format!(" {text}"), style)
 }
 
-/// A horizontal rule.
-fn rule(width: u16) -> Line<'static> {
-    Line::styled("─".repeat(usize::from(width)), dim())
-}
-
 /// Draws `app` on `terminal` and takes the page size from the height drawn: on Windows
 /// a resize event carries the console buffer's size, thousands of rows in conhost,
 /// not the window's (R6.6).
@@ -696,7 +691,8 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         app.hits.borrow_mut().push((area, Target::Agent(0)));
         return;
     }
-    let [top, between, bottom] = Layout::vertical([
+    // A blank row between the top card and the ones below.
+    let [top, _gap, bottom] = Layout::vertical([
         Constraint::Ratio(1, 2),
         Constraint::Length(1),
         Constraint::Min(1),
@@ -704,14 +700,15 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
     .areas(area);
     cell(app, &agents[0], at == 0, focused, f, top);
     app.hits.borrow_mut().push((top, Target::Agent(0)));
-    f.render_widget(Paragraph::new(rule(between.width)), between);
     let columns = u32::try_from(below).unwrap_or(1);
     let cells = Layout::horizontal((0..below).map(|_| Constraint::Ratio(1, columns))).split(bottom);
     for (i, r) in cells.iter().enumerate() {
-        let borders = if i > 0 { Borders::LEFT } else { Borders::NONE };
-        let block = Block::new().borders(borders).border_style(dim());
-        let inner = block.inner(*r);
-        f.render_widget(block, *r);
+        // One column apart, so two cards' edges never touch.
+        let inner = if i > 0 {
+            Rect::new(r.x + 1, r.y, r.width.saturating_sub(1), r.height)
+        } else {
+            *r
+        };
         cell(app, &agents[i + 1], at == i + 1, focused, f, inner);
         app.hits.borrow_mut().push((*r, Target::Agent(i + 1)));
     }
@@ -793,6 +790,38 @@ fn agent_list(
     cell(app, &agents[at], true, focused, f, inner);
 }
 
+/// The bottom line of a card whose agent waits for the user: what it wants, and a
+/// button to answer.
+fn ask_line(app: &App, r: &openchef_core::Approval, f: &mut Frame<'_>, ask: Rect) {
+    let what = r
+        .tool
+        .as_deref()
+        .map_or_else(|| r.summary.clone(), |t| format!("{t}({})", r.summary));
+    f.render_widget(
+        Paragraph::new(Line::from(vec![Span::styled(
+            format!(
+                " ⚠ wants: {}",
+                first_line(&what, usize::from(ask.width).saturating_sub(25))
+            ),
+            Style::new().fg(Color::Yellow),
+        )])),
+        ask,
+    );
+    let answer = " Answer › ";
+    let wide = u16::try_from(answer.chars().count()).unwrap_or(0);
+    if ask.width > wide + 20 {
+        let button = Rect::new(ask.right() - wide, ask.y, wide, 1);
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                answer,
+                Style::new().fg(Color::Black).bg(Color::Yellow),
+            )),
+            button,
+        );
+        app.hits.borrow_mut().push((button, Target::Approvals));
+    }
+}
+
 /// One agent: `glyph runtime · model   task › step › role`, then its latest events.
 fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let since = &elapsed(app, &a.attempt.started_at);
@@ -803,11 +832,19 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
             .is_some_and(|t| t.as_str() == a.task.task.id)
             && r.agent == a.attempt.agent
     });
-    let area = if asks.is_some() {
-        let block = Block::new()
-            .borders(Borders::LEFT)
-            .border_set(ratatui::symbols::border::THICK)
-            .border_style(Style::new().fg(Color::Yellow));
+    // Each agent is a card (the approved mock-up); its edge says whether it needs you.
+    let edge = if asks.is_some() {
+        Style::new().fg(Color::Yellow)
+    } else if selected {
+        Style::new().fg(ACCENT)
+    } else {
+        dim()
+    };
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(edge);
+    let area = if area.height >= 4 && area.width >= 12 {
         let inner = block.inner(area);
         f.render_widget(block, area);
         inner
@@ -821,23 +858,7 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     ])
     .areas(area);
     if let Some(r) = asks {
-        let what = r
-            .tool
-            .as_deref()
-            .map_or_else(|| r.summary.clone(), |t| format!("{t}({})", r.summary));
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(
-                        " ⚠ wants: {}",
-                        first_line(&what, usize::from(ask.width).saturating_sub(25))
-                    ),
-                    Style::new().fg(Color::Yellow),
-                ),
-                Span::styled("  /approvals", dim()),
-            ])),
-            ask,
-        );
+        ask_line(app, r, f, ask);
     }
     let (glyph, style) = runtime_mark(&a.attempt.runtime);
     let marker = if selected && focused { "›" } else { " " };

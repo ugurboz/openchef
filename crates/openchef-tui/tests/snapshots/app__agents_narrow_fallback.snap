@@ -7,11 +7,11 @@ expression: "screen(&app, 90, 16)"
  the grid does not fit this terminal; showing tabs
  ✻ claude · sonnet │ ◆ codex · gpt-5 │ ● agy · gemini │
 ──────────────────────────────────────────────────────────────────────────────────────────
-›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement
-    Moving the refund rule into the service.
-
-
-
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                  │
+│    Moving the refund rule into the service.                                            │
+│                                                                                        │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
 
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                   ↑  │

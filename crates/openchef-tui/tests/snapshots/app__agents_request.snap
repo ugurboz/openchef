@@ -4,22 +4,22 @@ expression: "screen(&app, 140, 24)"
 ---
  ◉ OpenChef · repo                                       Chat    Agents 3 •    Work                                              + New chat
  ‹ Chat                                                                                                 │
- ✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                  │                 ○
-    Moving the refund rule into the service.                                                            │         ╭───────┴───────╮
-                                                                                                        │         ●               ○
-                                                                                                        │     ╭───┴───╮       ╭───┴───╮
-                                                                                                        │     ●       ●       ○       ○
-                                                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
-                                                                                                        │   ●   ●   ●   ●   ●   ◉   ○   ○
-                                                                                                        │ ◉ delivery › implement › last ste…
-────────────────────────────────────────────────────────────────────────────────────────────────────────│ 8/15 stages
-┃ ◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review  │ ● agy · gemini   aaaaaaaaa1 › plan › plan         │
-┃    Blocker: the migration adds a NOT NULL column. │    Three steps: table, screen, check.             │ Active
-┃                                                   │                                                   │
-┃                                                   │                                                   │ ● add rate limiting
-┃                                                   │                                                   │   step 2 implement ✻ claude
-┃                                                   │                                                   │   step 1 review    ◆ codex
-┃ ⚠ wants: Edit(prisma/migrations/00…  /approvals   │                                                   │   plan plan      ● agy
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────╮│                 ○
+│ ✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                                                ││         ╭───────┴───────╮
+│    Moving the refund rule into the service.                                                          ││         ●               ○
+│                                                                                                      ││     ╭───┴───╮       ╭───┴───╮
+│                                                                                                      ││     ●       ●       ○       ○
+│                                                                                                      ││   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+│                                                                                                      ││   ●   ●   ●   ●   ●   ◉   ○   ○
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯│ ◉ delivery › implement › last ste…
+                                                                                                        │ 8/15 stages
+╭──────────────────────────────────────────────────╮ ╭─────────────────────────────────────────────────╮│
+│ ◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › revi…  │ │ ● agy · gemini   aaaaaaaaa1 › plan › plan       ││ Active
+│    Blocker: the migration adds a NOT NULL column.│ │    Three steps: table, screen, check.           ││
+│                                                  │ │                                                 ││ ● add rate limiting
+│                                                  │ │                                                 ││   step 2 implement ✻ claude
+│ ⚠ wants: Edit(prisma/migrations/0…      Answer › │ │                                                 ││   step 1 review    ◆ codex
+╰──────────────────────────────────────────────────╯ ╰─────────────────────────────────────────────────╯│   plan plan      ● agy
  1 waiting · /approvals to open
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                                     ↑  │
