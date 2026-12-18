@@ -1399,15 +1399,21 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {
-        let width = usize::from(area.width).saturating_sub(18);
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(" event ", dim()),
-                Span::raw(first_line(last, width)),
-                Span::styled("  ctrl+e all", dim()),
-            ])),
+        let width = usize::from(area.width).saturating_sub(20);
+        let line = crate::click::line(
+            vec![
+                (Span::styled(" event ", dim()), None),
+                (Span::raw(first_line(last, width)), None),
+                (Span::raw("  "), None),
+                (
+                    Span::styled("All events ›", Style::new().fg(ACCENT)),
+                    Some(Target::Events),
+                ),
+            ],
             area,
+            &app.hits,
         );
+        f.render_widget(Paragraph::new(line), area);
         return;
     }
     if let Some(n) = &app.notice {
