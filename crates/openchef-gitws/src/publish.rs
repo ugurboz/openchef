@@ -1,5 +1,5 @@
-//! The user's own branch goes to its remote (D-104): tasks never push (§8.2), so this is
-//! how finished work reaches GitHub.
+//! The branch a task's work landed on goes to its remote (D-104, D-110): tasks never push
+//! (§8.2), so this is how finished work reaches GitHub.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -29,34 +29,53 @@ pub struct Published {
     pub branch: String,
     /// The GitHub repository was made now.
     pub created: bool,
-    /// The folder holds changes in no commit: they were not published.
+    /// The pushed branch is open in the folder, which holds changes in no commit: they
+    /// were not published.
     pub uncommitted: bool,
 }
 
-/// Pushes the branch checked out in `dir`'s repository to `origin`, never by force. With
-/// no `origin`, makes the GitHub repository `new` with the user's `gh` first.
+/// Pushes `branch` of `dir`'s repository to `origin`, never by force and no other branch,
+/// whichever is checked out. With no `origin`, makes the GitHub repository `new` with the
+/// user's `gh` first.
 ///
 /// # Errors
 ///
-/// [`Error::Invalid`] when there is nothing to push to, for an unusable name, a detached
-/// head, or when `gh` is missing or refuses; git failures.
-pub async fn publish(dir: &Path, new: Option<&NewRemote>) -> Result<Published, Error> {
-    publish_with(dir, new, &Git::system(), Path::new("gh")).await
+/// [`Error::Invalid`] when the branch does not exist, there is nothing to push to, for an
+/// unusable name, or when `gh` is missing or refuses; git failures.
+pub async fn publish(
+    dir: &Path,
+    branch: &str,
+    new: Option<&NewRemote>,
+) -> Result<Published, Error> {
+    publish_with(dir, branch, new, &Git::system(), Path::new("gh")).await
 }
 
 pub(crate) async fn publish_with(
     dir: &Path,
+    branch: &str,
     new: Option<&NewRemote>,
     git: &Git,
     gh: &Path,
 ) -> Result<Published, Error> {
     let repo = Repo::open(dir).await?;
     let root = repo.root.as_path();
-    let branch = git
+    let full = format!("refs/heads/{branch}");
+    if git
+        .line(root, &["rev-parse", "--verify", "--quiet", &full])
+        .await
+        .is_err()
+    {
+        return Err(Error::Invalid(format!(
+            "the project has no branch {branch} any more, so it cannot be pushed"
+        )));
+    }
+    // A detached head opens no branch, which is an answer here.
+    let open = git
         .line(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .await
-        .map_err(|_| Error::Invalid("no branch is checked out, so none can be pushed".into()))?;
-    let uncommitted = !git.line(root, &["status", "--porcelain"]).await?.is_empty();
+        .ok();
+    let uncommitted = open.as_deref() == Some(branch)
+        && !git.line(root, &["status", "--porcelain"]).await?.is_empty();
     // Fails without an origin, which is an answer here.
     let origin = git.line(root, &["remote", "get-url", "origin"]).await.ok();
     let created = match (&origin, new) {
@@ -79,7 +98,7 @@ pub(crate) async fn publish_with(
         }
         (Some(_), _) => false,
     };
-    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    let refspec = format!("{full}:{full}");
     let args = ["push", "--quiet", "--set-upstream", "origin", &refspec];
     tokio::time::timeout(LIMIT, git.run(root, None, &args))
         .await
@@ -87,7 +106,7 @@ pub(crate) async fn publish_with(
     let url = git.line(root, &["remote", "get-url", "origin"]).await?;
     Ok(Published {
         remote: without_credentials(&url),
-        branch,
+        branch: branch.to_owned(),
         created,
         uncommitted,
     })

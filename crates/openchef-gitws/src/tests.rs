@@ -1199,8 +1199,8 @@ async fn a_folder_becomes_a_repository() {
     assert!(!parent.path().join(".git").exists(), "nothing left behind");
 }
 
-/// D-104: the checked-out branch goes to `origin`, never by force and without
-/// credentials in the answer; without a remote a name is needed.
+/// D-104: the task's branch goes to `origin`, never by force and without credentials
+/// in the answer; without a remote a name is needed.
 #[tokio::test]
 async fn publish_pushes_the_branch() {
     use crate::publish::{NewRemote, publish_with};
@@ -1210,12 +1210,12 @@ async fn publish_pushes_the_branch() {
         name: "blog".into(),
         public: false,
     };
-    let alone = publish_with(&f.repo.root, None, &f.git, gh).await;
+    let alone = publish_with(&f.repo.root, "main", None, &f.git, gh).await;
     assert!(
         matches!(&alone, Err(Error::Invalid(m)) if m.contains("name")),
         "{alone:?}"
     );
-    let no_gh = publish_with(&f.repo.root, Some(&blog), &f.git, gh).await;
+    let no_gh = publish_with(&f.repo.root, "main", Some(&blog), &f.git, gh).await;
     assert!(
         matches!(&no_gh, Err(Error::Invalid(m)) if m.contains("gh auth login")),
         "{no_gh:?}"
@@ -1234,7 +1234,9 @@ async fn publish_pushes_the_branch() {
     must(&f.git, root, &["remote", "add", "origin", &bare_arg]).await;
     write(&root.join("draft.txt"), "not committed\n");
     // The name of the remote it has: a push that failed after `gh` is tried again.
-    let done = publish_with(root, Some(&blog), &f.git, gh).await.unwrap();
+    let done = publish_with(root, "main", Some(&blog), &f.git, gh)
+        .await
+        .unwrap();
     assert!(!done.created && done.uncommitted, "{done:?}");
     let sent = format!("refs/heads/{}", done.branch);
     assert_eq!(
@@ -1245,10 +1247,56 @@ async fn publish_pushes_the_branch() {
         name: "shop".into(),
         public: false,
     };
-    let refused = publish_with(root, Some(&other), &f.git, gh).await;
+    let refused = publish_with(root, "main", Some(&other), &f.git, gh).await;
     assert!(
         matches!(&refused, Err(Error::Invalid(m)) if m.contains("already")),
         "{refused:?}"
+    );
+}
+
+/// #575: with another branch checked out, only the task's branch is pushed; the open
+/// branch and the user's changes there stay home. A branch that is gone is refused.
+#[tokio::test]
+async fn publish_pushes_only_the_task_branch() {
+    use crate::publish::publish_with;
+    let f = new_repo().await;
+    let gh = Path::new("openchef-no-such-gh");
+    let root = &f.repo.root;
+    let away = tempfile::tempdir().unwrap();
+    let bare = away.path().join("blog.git");
+    let bare_arg = bare.to_string_lossy().into_owned();
+    must(
+        &f.git,
+        away.path(),
+        &["init", "--quiet", "--bare", &bare_arg],
+    )
+    .await;
+    must(&f.git, root, &["remote", "add", "origin", &bare_arg]).await;
+    must(&f.git, root, &["switch", "--quiet", "-c", "wip"]).await;
+    write(&root.join("wip.txt"), "the user's own work\n");
+    must(&f.git, root, &["add", "wip.txt"]).await;
+    must(&f.git, root, &["commit", "--quiet", "-m", "wip"]).await;
+    write(&root.join("draft.txt"), "not committed\n");
+
+    let done = publish_with(root, "main", None, &f.git, gh).await.unwrap();
+    assert_eq!(done.branch, "main");
+    assert!(!done.created && !done.uncommitted, "{done:?}");
+    assert_eq!(
+        must(&f.git, &bare, &["rev-parse", "refs/heads/main"]).await,
+        must(&f.git, root, &["rev-parse", "main"]).await
+    );
+    let heads = must(&f.git, &bare, &["for-each-ref", "--format=%(refname)"]).await;
+    assert_eq!(heads, "refs/heads/main", "only main was sent");
+    assert_eq!(
+        must(&f.git, root, &["symbolic-ref", "--short", "HEAD"]).await,
+        "wip"
+    );
+    assert!(root.join("draft.txt").exists());
+
+    let gone = publish_with(root, "feature", None, &f.git, gh).await;
+    assert!(
+        matches!(&gone, Err(Error::Invalid(m)) if m.contains("no branch feature")),
+        "{gone:?}"
     );
 }
 
@@ -1277,7 +1325,7 @@ async fn publish_makes_the_github_repository() {
         name: "blog".into(),
         public: false,
     };
-    let done = publish_with(&f.repo.root, Some(&blog), &f.git, &gh)
+    let done = publish_with(&f.repo.root, "main", Some(&blog), &f.git, &gh)
         .await
         .unwrap();
     assert!(done.created && !done.uncommitted, "{done:?}");
