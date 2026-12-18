@@ -264,6 +264,13 @@ pub struct Options {
 /// nothing is approved without it).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
+    /// A `▾` menu of the line under the input; `at` is the highlighted value.
+    Menu {
+        /// The setting it changes.
+        row: crate::quick::Row,
+        /// The highlighted value.
+        at: usize,
+    },
     /// The requests waiting for the user; `index` is the one shown.
     Approvals {
         /// The request shown.

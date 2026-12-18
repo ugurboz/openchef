@@ -121,6 +121,7 @@ impl App {
                 | Modal::Settings { .. }
                 | Modal::Sandbox { .. }
                 | Modal::Away { .. }
+                | Modal::Menu { .. }
                 | Modal::Plan { .. },
             )
             | None => {}

@@ -1111,6 +1111,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
             crate::picker::lines(settings.as_deref(), *row, *column),
         ),
         Modal::Away { choice } => ("away".to_owned(), crate::away::lines(*choice)),
+        Modal::Menu { row, at } => (
+            crate::menu::title(*row).to_owned(),
+            crate::menu::lines(app, *row, *at),
+        ),
         Modal::Quick { row, settings } => (
             "Quick settings — ←→ change · ↑↓ move · esc close".to_owned(),
             crate::quick::lines(app, *row, settings.as_deref(), inner_width(area)),

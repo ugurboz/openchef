@@ -4010,35 +4010,28 @@ fn the_top_bar_and_the_mode_line_click() {
     click(&mut app, "Chat");
     assert_eq!(app.focus, openchef_tui::app::Focus::Input);
 
-    // `▾` opens the panel on its row, to choose from.
-    let quick_row = |app: &App| match &app.modal {
-        Some(openchef_tui::app::Modal::Quick { row, .. }) => {
-            openchef_tui::quick::ROWS[*row].label_text()
-        }
-        other => panic!("{other:?}"),
-    };
+    // `▾` opens a small menu of values with what each means; a click picks one.
     click(&mut app, " ▾   isolated");
-    assert_eq!(quick_row(&app), "Permissions");
-    app.update(key(KeyCode::Esc));
-    click(&mut app, "isolated ▾");
-    assert_eq!(quick_row(&app), "Mode");
-    let shown = screen(&app, 140, 30);
-    let line = shown
-        .lines()
-        .position(|l| l.contains("Mode") && l.contains('›'))
-        .unwrap_or_else(|| panic!("{shown}"));
-    let column = shown
-        .lines()
-        .nth(line)
-        .unwrap()
-        .chars()
-        .position(|c| c == '›')
-        .unwrap();
-    app.update(Msg::Click(
-        u16::try_from(column).unwrap(),
-        u16::try_from(line).unwrap(),
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::app::Modal::Menu {
+            row: openchef_tui::quick::Row::Permissions,
+            ..
+        })
     ));
-    assert_eq!(app.mode(), "team", "› steps the value: {shown}");
+    let shown = screen(&app, 140, 30);
+    assert!(
+        shown.contains("What agents may do") && shown.contains("plan"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "3. plan");
+    app.update(Msg::Click(column, row));
+    assert_eq!(app.permissions(), "plan");
+    assert!(app.modal.is_none());
+    click(&mut app, "isolated ▾");
+    let (column, row) = spot(&app, "2. team");
+    app.update(Msg::Click(column, row));
+    assert_eq!(app.mode(), "team");
     app.update(key(KeyCode::Esc));
     assert_eq!(
         click(&mut app, "Away ○─"),
@@ -4213,19 +4206,24 @@ fn box_choices_and_agent_rows_click() {
 fn a_setting_command_without_a_value_opens_the_panel_on_its_row() {
     let mut app = connected();
     app.update(key(KeyCode::Esc));
-    for (command, label) in [
-        ("/mode", "Mode"),
-        ("/permissions", "Permissions"),
-        ("/importance", "Importance"),
+    for (command, row) in [
+        ("/mode", openchef_tui::quick::Row::Mode),
+        ("/permissions", openchef_tui::quick::Row::Permissions),
     ] {
         typed(&mut app, command);
-        let row = match &app.modal {
-            Some(openchef_tui::app::Modal::Quick { row, .. }) => *row,
-            other => panic!("{command}: {other:?}"),
-        };
-        assert_eq!(openchef_tui::quick::ROWS[row].label_text(), label);
+        assert!(
+            matches!(&app.modal, Some(openchef_tui::app::Modal::Menu { row: r, .. }) if *r == row),
+            "{command}: {:?}",
+            app.modal
+        );
         app.update(key(KeyCode::Esc));
     }
+    typed(&mut app, "/importance");
+    let row = match &app.modal {
+        Some(openchef_tui::app::Modal::Quick { row, .. }) => *row,
+        other => panic!("/importance: {other:?}"),
+    };
+    assert_eq!(openchef_tui::quick::ROWS[row].label_text(), "Importance");
 }
 
 /// 2026-12-18: the home screen offers earlier chats to click, not commands to learn.

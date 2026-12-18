@@ -135,8 +135,8 @@ impl App {
             }
             Target::Chats => return self.open_resume(),
             // `▾` promises a choice: the panel opens on the row, to choose from.
-            Target::Permissions => return self.open_quick_at("Permissions"),
-            Target::Mode => return self.open_quick_at("Mode"),
+            Target::Permissions => return self.open_menu(crate::quick::Row::Permissions),
+            Target::Mode => return self.open_menu(crate::quick::Row::Mode),
             Target::Sandbox => return self.open_sandbox(),
             Target::Task(i) if i < self.tasks.len() => {
                 self.selected = i;

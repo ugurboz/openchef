@@ -19,6 +19,7 @@ pub mod history;
 pub mod icon;
 pub mod input;
 pub mod keys;
+pub mod menu;
 pub mod picker;
 mod prompting;
 pub mod quick;
