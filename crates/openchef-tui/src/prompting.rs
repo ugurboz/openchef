@@ -81,7 +81,17 @@ impl App {
         if text.is_empty() || self.popup.is_some() {
             return Vec::new();
         }
-        if self.modal.is_some() {
+        // A box whose answers are digits steps aside, as for a typed letter (D-047).
+        if matches!(
+            self.modal,
+            Some(
+                crate::app::Modal::Away { .. }
+                    | crate::app::Modal::Sandbox { .. }
+                    | crate::app::Modal::Menu { .. }
+            )
+        ) {
+            self.dismiss_modal();
+        } else if self.modal.is_some() {
             self.paste_answer(&crate::keys::one_line(&text));
             return Vec::new();
         }
