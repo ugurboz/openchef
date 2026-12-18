@@ -136,6 +136,10 @@ where
                         spawn_folder_kind(dir, sender_for_observer.clone());
                         continue;
                     }
+                    if let Cmd::Copy(text) = c {
+                        copy_out(&text, &sender_for_observer);
+                        continue;
+                    }
                     if let Cmd::Remember(line) = c {
                         if let Some(path) = &app.history_file
                             && let Err(why) = crate::history::append(path, &line)
@@ -297,6 +301,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SetChef(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
+        | Cmd::Copy(_)
         | Cmd::FolderKind(_)
         | Cmd::WatchApprovals(_) => false,
     }
@@ -629,11 +634,24 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
         // The session writes the history file and asks git for a folder's kind itself;
         // these never reach the actor.
-        Cmd::Remember(_) | Cmd::FolderKind(_) => Msg::Tick,
+        Cmd::Remember(_) | Cmd::Copy(_) | Cmd::FolderKind(_) => Msg::Tick,
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),
         },
+    }
+}
+
+/// Writes `text` to the terminal's clipboard (OSC 52) between two draws, where the
+/// sequence moves no cursor; a failure reaches the user through `back`.
+fn copy_out(text: &str, back: &mpsc::Sender<Msg>) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout();
+    if let Err(e) = out
+        .write_all(crate::clipboard::osc52(text).as_bytes())
+        .and_then(|()| out.flush())
+    {
+        drop(back.try_send(Msg::Failed(format!("could not copy: {e}"))));
     }
 }
 

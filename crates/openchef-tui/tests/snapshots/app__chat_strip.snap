@@ -15,7 +15,7 @@ expression: "screen(&app, 120, 24)"
                                                                                     │ 8/15 stages
  you  › add rate limiting                                                           │
                                                                                     │ Active
- chef › Started: three agents are on it.                                            │
+ chef › Started: three agents are on it.  Copy                                      │
 ── working now ─────────────────────────────────────────────────────────────────────│ ● add rate limiting
 ›✻ claude · sonnet   aaaaaaaaa1 › step 2/2 › implement                              │   step 2 implement ✻ claude
  ◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review                                   │   step 1 review    ◆ codex
