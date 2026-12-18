@@ -497,7 +497,7 @@ pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<Spot>
         }
     }
     if let Some(last) = chat.messages.last().filter(|m| m.role == "chef") {
-        answer_buttons(&last.answers, LABEL + 1, &mut out, &mut marks);
+        answer_buttons(&last.answers, LABEL + 1, width, &mut out, &mut marks);
     }
     if chat.sending {
         out.push(Line::styled(" sending…", dim()));
@@ -505,28 +505,39 @@ pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<Spot>
     (out, marks)
 }
 
-/// The answers Chef offers to its last question, one row of buttons from column `at`.
+/// The answers Chef offers to its last question, buttons from column `at`; one that does
+/// not fit in `width` starts the next row (#589).
 fn answer_buttons(
     answers: &[String],
     at: usize,
+    width: usize,
     out: &mut Vec<Line<'static>>,
     marks: &mut Vec<Spot>,
 ) {
     if answers.is_empty() {
         return;
     }
-    let row = out.len();
     let mut spans = vec![Span::raw(" ".repeat(at))];
     let mut col = at;
     for (i, a) in answers.iter().enumerate() {
-        let label = format!(" {a} ");
+        let label = format!(
+            " {} ",
+            crate::transcript::first_line(a, width.saturating_sub(at + 2))
+        );
         let wide = label.chars().count();
+        if col > at && col + wide > width {
+            out.push(Line::from(std::mem::replace(
+                &mut spans,
+                vec![Span::raw(" ".repeat(at))],
+            )));
+            col = at;
+        }
         spans.push(Span::styled(
             label,
             Style::new().fg(Color::Black).bg(crate::view::ACCENT),
         ));
         marks.push((
-            row,
+            out.len(),
             u16::try_from(col).unwrap_or(u16::MAX),
             u16::try_from(wide).unwrap_or(u16::MAX),
             Mark::Answer(i),
@@ -549,7 +560,7 @@ fn hang(line: &str) -> usize {
 /// `text` in rows of at most `width` characters, broken between words where it can
 /// (a longer word is cut); its own line breaks are kept, and a list item's next rows
 /// stand under its text.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for para in text.lines() {
         let hang = hang(para);

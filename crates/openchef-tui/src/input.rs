@@ -178,6 +178,8 @@ pub enum Command {
     Permissions(String),
     /// `/quota`: each pool's health and resets.
     Quota,
+    /// `/clis`: the agent CLIs OpenChef can use.
+    Clis,
     /// `/help`.
     Help,
     /// `/cancel`: the opened task.
@@ -267,6 +269,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "permission mode of new tasks",
     ),
     ("/quota", "", "each pool's health and resets"),
+    (
+        "/clis",
+        "",
+        "the agent CLIs: signed in, ready, or what is missing",
+    ),
     (
         "/layout",
         "grid|tabs|list",
@@ -382,6 +389,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "importance" => one_of(arg, &IMPORTANCE, "/importance").map(Command::Importance),
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
+        "clis" => Ok(Command::Clis),
         "model" | "models" => Ok(Command::Model),
         "new" => Ok(Command::New),
         "resume" => Ok(Command::Resume),

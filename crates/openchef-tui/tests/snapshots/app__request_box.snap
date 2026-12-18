@@ -9,16 +9,16 @@ expression: "screen(&app, 100, 20)"
             │ Question · opus · task aaaaaaaaa1   │             │
             │                                     │             │
             │   Which database?                   │             │
-What should │                                     │ work with yo│
+  What shoul│                                     │he work with │
             │   1. sqlite                         │             │
-           ›│   2. postgres                       │ed           │
-           ›│ › m                                 │             │
-            └─────────────────────────────────────┘             │
-  Earlier chats ›                                               │
+            │   2. postgres                       │             │
+           ›│ › m                                 │ed           │
+           ›└─────────────────────────────────────┘             │
                                                                 │
+  Earlier chats ›                                               │
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · ⚠ 1 waiting · /approvals
+ ◉ Chef — · ⚠ 1 waiting · /approvals                                                      CLIs ›

@@ -878,7 +878,7 @@ review, merge) that fills in post-order, the current node pulsing while agents w
 `ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
 collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
 they were resolved) in the centre. At the bottom: the input between two rules with slash
-commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`); a mode line
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/clis`, `/help`); a mode line
 with the permission mode the next task starts with (`shift+tab` cycles `manual →
 acceptEdits → plan → auto` as Claude Code; the start value is the settings'
 `defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its

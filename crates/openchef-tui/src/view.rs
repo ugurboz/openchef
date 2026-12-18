@@ -150,12 +150,16 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
         keys_area,
     );
     let width = usize::from(bottom.width);
-    let quota = crate::footer::quota_summary(app);
+    let mut quota = crate::footer::quota_summary(app);
+    // Without room for the numbers the way to the screen stays (#592).
+    if quota.chars().count() + 25 > width {
+        crate::footer::CLIS_LABEL.clone_into(&mut quota);
+    }
     let quota_width = u16::try_from(quota.chars().count()).unwrap_or(0);
     // One column apart, so Chef's state never runs into the quota.
     let status_width = bottom.width.saturating_sub(quota_width + 1);
     if quota_width > 0 && status_width >= 24 {
-        let at = Rect::new(bottom.x + status_width, bottom.y, quota_width, 1);
+        let at = Rect::new(bottom.x + status_width + 1, bottom.y, quota_width, 1);
         app.hits.borrow_mut().push((at, crate::click::Target::Clis));
         f.render_widget(Paragraph::new(Line::styled(quota, dim())), at);
     }
@@ -174,7 +178,7 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
         },
     );
     if let Some(p) = &app.popup {
-        popup(p, f, centre_area, body);
+        app.popup_scroll.set(popup(p, f, centre_area, body));
     }
     if let Some(m) = &app.modal {
         modal(app, m, f, centre_area, body);
@@ -522,7 +526,6 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
     // The way back, to click (esc still works).
-    let [back, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let (text, target) = if app.zoom {
         (" ‹ All agents", Target::Unzoom)
     } else {
@@ -549,10 +552,12 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
             Some(Target::Stop),
         ));
     }
-    f.render_widget(
-        Paragraph::new(crate::click::line(items, back, &app.hits)),
-        back,
-    );
+    let rows = crate::click::rows(items, area.width);
+    let high = u16::try_from(rows.len()).unwrap_or(1);
+    let [back, area] = Layout::vertical([Constraint::Length(high), Constraint::Min(1)]).areas(area);
+    for (items, at) in rows.into_iter().zip(back.rows()) {
+        f.render_widget(Paragraph::new(crate::click::line(items, at, &app.hits)), at);
+    }
     if app.zoom {
         cell(app, &agents[at], true, focused, f, area);
         return;
@@ -595,12 +600,13 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
         lines.push(Line::styled(kind.clone(), Style::new().fg(Color::DarkGray)).centered());
         lines.push(Line::raw(""));
     }
-    lines.push(
-        Line::styled(
+    lines.extend(
+        crate::chat::wrap(
             "What should we build? Tell Chef below; it plans the work with you.",
-            Style::new(),
+            usize::from(area.width).saturating_sub(2),
         )
-        .centered(),
+        .into_iter()
+        .map(|l| Line::raw(l).centered()),
     );
     lines.push(Line::raw(""));
     let examples = [
@@ -705,8 +711,9 @@ fn grid_fits(count: usize, area: Rect) -> bool {
 fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let (_, below) = grid_rows(agents.len());
     if below == 0 {
-        cell(app, &agents[0], at == 0, focused, f, area);
+        // The card first: its `Answer ›` lies on top of it (#590).
         app.hits.borrow_mut().push((area, Target::Agent(0)));
+        cell(app, &agents[0], at == 0, focused, f, area);
         return;
     }
     // A blank row between the top card and the ones below.
@@ -716,8 +723,8 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         Constraint::Min(1),
     ])
     .areas(area);
-    cell(app, &agents[0], at == 0, focused, f, top);
     app.hits.borrow_mut().push((top, Target::Agent(0)));
+    cell(app, &agents[0], at == 0, focused, f, top);
     let columns = u32::try_from(below).unwrap_or(1);
     let cells = Layout::horizontal((0..below).map(|_| Constraint::Ratio(1, columns))).split(bottom);
     for (i, r) in cells.iter().enumerate() {
@@ -727,8 +734,8 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         } else {
             *r
         };
-        cell(app, &agents[i + 1], at == i + 1, focused, f, inner);
         app.hits.borrow_mut().push((*r, Target::Agent(i + 1)));
+        cell(app, &agents[i + 1], at == i + 1, focused, f, inner);
     }
     let hidden = agents.len().saturating_sub(crate::agents::GRID_MAX);
     if hidden > 0 {
@@ -836,7 +843,7 @@ fn ask_line(app: &App, r: &openchef_core::Approval, f: &mut Frame<'_>, ask: Rect
             )),
             button,
         );
-        app.hits.borrow_mut().push((button, Target::Approvals));
+        app.hits.borrow_mut().push((button, Target::Request(r.id)));
     }
 }
 
@@ -1417,7 +1424,8 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {
-        let width = usize::from(area.width).saturating_sub(20);
+        // " event " before it, two spaces and "All events ›" after.
+        let width = usize::from(area.width).saturating_sub(7 + 2 + 12);
         let line = crate::click::line(
             vec![
                 (Span::styled(" event ", dim()), None),
@@ -1453,8 +1461,9 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
 }
 
 /// A box over the panes, centred. One with more lines than the panes have rows shows a
-/// page from `scroll` on and says how to scroll and where it is.
-fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) {
+/// page from `scroll` on and says how to scroll and where it is. A line wider than the
+/// box goes on in the next row. Returns the furthest scroll and the rows of a page.
+fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) -> (usize, usize) {
     let width = p
         .lines
         .iter()
@@ -1465,12 +1474,13 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) {
         .unwrap_or(0)
         .saturating_add(4);
     let wide = u16::try_from(width).unwrap_or(u16::MAX).min(area.width);
-    let high = u16::try_from(p.lines.len() + 2)
+    let rows = wrapped(&p.lines, usize::from(wide.saturating_sub(3)));
+    let high = u16::try_from(rows.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
     let r = centred(home, area, wide, high);
     let shown = usize::from(high.saturating_sub(2)).max(1);
-    let last = p.lines.len().saturating_sub(shown);
+    let last = rows.len().saturating_sub(shown);
     let from = p.scroll.min(last);
     let mut block = Block::new()
         .borders(Borders::ALL)
@@ -1486,12 +1496,11 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) {
             .title_bottom(format!(
                 " {}–{} of {} ",
                 from + 1,
-                (from + shown).min(p.lines.len()),
-                p.lines.len()
+                (from + shown).min(rows.len()),
+                rows.len()
             ))
     };
-    let lines: Vec<Line<'_>> = p
-        .lines
+    let lines: Vec<Line<'_>> = rows
         .iter()
         .skip(from)
         .take(shown)
@@ -1499,6 +1508,7 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) {
         .collect();
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(lines).block(block), r);
+    (last, shown)
 }
 
 fn task(app: &App, f: &mut Frame<'_>, area: Rect) {

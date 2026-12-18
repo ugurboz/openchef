@@ -16,13 +16,13 @@ expression: shown
 │ /permissions [manual|acceptEdits|plan|auto|dontAsk|bypassPermissions]                            │
 │                              permission mode of new tasks                                        │
 │ /quota                       each pool's health and resets                                       │
+│ /clis                        the agent CLIs: signed in, ready, or what is missing                │
 │ /layout grid|tabs|list       how the running agents are arranged                                 │
 │ /view                        what each agent does right now, live (↓)                            │
-│ /side                        show or hide the right column (ctrl+b)                              │
-└ 1–15 of 40 ──────────────────────────────────────────────────────────────────────────────────────┘
+└ 1–15 of 42 ──────────────────────────────────────────────────────────────────────────────────────┘
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef —
+ ◉ Chef —                                                                                 CLIs ›

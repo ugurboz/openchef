@@ -9,16 +9,16 @@ expression: "screen(&app, 100, 20)"
              │                                                                       │
              │   npm test                                                            │
              │                                                                       │
-What should w│ Do you want to proceed?                                               │
+  What should│ Do you want to proceed?                                               │
              │ ❯ 1. Yes                                                              │
-           › │   2. Yes, and don't ask again for npm test commands in this project   │
+             │   2. Yes, and don't ask again for npm test commands in this project   │
            › │   3. No, and tell claude · haiku what to do differently (esc)         │
-             │   4. Yes, and never ask again (any project)                           │
-  Earlier cha└───────────────────────────────────────────────────────────────────────┘
-                                                                │
+           › │   4. Yes, and never ask again (any project)                           │
+             └───────────────────────────────────────────────────────────────────────┘
+  Earlier chats ›                                               │
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · ⚠ 1 waiting · /approvals
+ ◉ Chef — · ⚠ 1 waiting · /approvals                                                      CLIs ›
