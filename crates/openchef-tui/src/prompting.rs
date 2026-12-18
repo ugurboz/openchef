@@ -231,6 +231,7 @@ impl App {
                 self.options.permissions = Some(p);
             }
             Command::Quota => return self.show_quota(),
+            Command::Clis => return self.open_clis(),
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
             Command::New => return self.new_conversation(),

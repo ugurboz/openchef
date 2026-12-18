@@ -525,6 +525,8 @@ pub struct App {
     pub plan_scroll: std::cell::Cell<(usize, usize)>,
     /// The conversation's furthest scroll and its page, as last drawn.
     pub chat_scroll: std::cell::Cell<(usize, usize)>,
+    /// The popup's furthest scroll and its page, as last drawn: its lines wrap (#591).
+    pub popup_scroll: std::cell::Cell<(usize, usize)>,
     /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
     /// (#393).
     pub request_page: std::cell::Cell<usize>,
@@ -626,6 +628,7 @@ impl Default for App {
             request_scroll_max: std::cell::Cell::new(0),
             plan_scroll: std::cell::Cell::new((0, 1)),
             chat_scroll: std::cell::Cell::new((0, 1)),
+            popup_scroll: std::cell::Cell::new((0, 1)),
             request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
@@ -670,14 +673,6 @@ impl App {
     /// Lines one page scrolls: the rows of the event stream, at least one.
     pub(crate) fn page(&self) -> usize {
         usize::from(self.rows.saturating_sub(8)).max(1)
-    }
-
-    /// Lines a box over the panes shows at once: the panes' rows (the terminal without
-    /// header, notice, input, key and status lines) inside its border; at least one.
-    #[must_use]
-    pub fn popup_page(&self) -> usize {
-        let around = 7 + crate::footer::extra_lines(self).len() + 2;
-        usize::from(self.rows).saturating_sub(around).max(1)
     }
 
     /// A new connection: everything is read again; it has no watches, so the opened
@@ -765,7 +760,12 @@ impl App {
                 Vec::new()
             }
             Msg::Scroll(up) => {
-                self.scroll_chat(up);
+                // The wheel moves what lies on top (#591).
+                if self.popup.is_some() {
+                    self.scroll_popup(up);
+                } else {
+                    self.scroll_chat(up);
+                }
                 Vec::new()
             }
             Msg::Tick => self.tick(),

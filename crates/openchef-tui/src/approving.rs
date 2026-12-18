@@ -125,9 +125,20 @@ impl App {
             self.notice = Some("no request is waiting".to_owned());
             return;
         }
+        self.show_request(0);
+    }
+
+    /// Opens the request a card's `Answer ›` is about, not the first one waiting (#590).
+    pub(crate) fn open_request(&mut self, id: i64) {
+        if let Some(index) = self.approvals.iter().position(|a| a.id == id) {
+            self.show_request(index);
+        }
+    }
+
+    fn show_request(&mut self, index: usize) {
         self.dismissed.clear();
         self.modal = Some(Modal::Approvals {
-            index: 0,
+            index,
             answer: input::Line::default(),
             choice: 0,
         });

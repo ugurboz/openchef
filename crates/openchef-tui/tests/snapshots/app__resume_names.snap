@@ -9,12 +9,12 @@ expression: s
        │    fix the flaky login test                            yesterday                  │
        │    tidy the docs                                       4 days ago   /work/other   │
        │                                                                                   │
-What sh│    ↑↓ choose · enter open · esc close                                             │
+  What │    ↑↓ choose · enter open · esc close                                             │
        └───────────────────────────────────────────────────────────────────────────────────┘
-           › add a refund when a booking is cancelled           │
+                                                                │
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef —
+ ◉ Chef —                                                                                 CLIs ›
