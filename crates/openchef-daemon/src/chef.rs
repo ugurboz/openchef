@@ -88,7 +88,9 @@ is refused: start a task for it. Answer the user with say(conversation, text); p
 plan or a result with `about` set to its task. Plan with the user first: before you start \
 work, answer in a few lines what you understood, how you would go about it and how it \
 will be checked, with at most three questions, only those whose answer changes the work, \
-and start when the user agrees or answers. A pipeline's step-by-step plan then comes in \
+and start when the user agrees or answers. When you end with one question that has short \
+answers (\"Başlayayım mı?\", a choice of two approaches), give them in say's answers so the \
+user can click one. A pipeline's step-by-step plan then comes in \
 its box, so do not list steps in the chat yourself. Start at once, in one sentence, only \
 when the user says to do it directly (\"doğrudan yap\", \"just do it\") or the request is \
 an obvious one-line fix, and while the user is away. Questions and looking things up are \

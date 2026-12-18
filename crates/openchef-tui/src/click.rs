@@ -67,6 +67,8 @@ pub enum Target {
     StopNow,
     /// Copies this Chef message of the conversation to the clipboard.
     Copy(usize),
+    /// Sends this answer of the ones Chef offered under its last message.
+    Answer(usize),
     /// Keeps it going.
     KeepGoing,
 }
@@ -196,6 +198,18 @@ impl App {
             Target::KeepGoing => self.stop_asked = false,
             Target::Approvals => return self.command(crate::input::Command::Approvals),
             Target::Events => self.show_happenings(),
+            Target::Answer(i) => {
+                let Some(answer) = self
+                    .chat
+                    .messages
+                    .last()
+                    .and_then(|m| m.answers.get(i))
+                    .cloned()
+                else {
+                    return Vec::new();
+                };
+                return self.say(answer);
+            }
             Target::Copy(i) => {
                 let Some(m) = self.chat.messages.get(i) else {
                     return Vec::new();

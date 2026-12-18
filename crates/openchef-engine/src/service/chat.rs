@@ -16,6 +16,11 @@ const TITLE_CHARS: usize = 60;
 /// The longest name a conversation takes (#422): a few words, as a chat title.
 pub const MAX_NAME: usize = 60;
 
+/// How many answers Chef may offer under one question (#575).
+pub const ANSWERS: usize = 4;
+/// How long one offered answer may be, in characters.
+pub const ANSWER_LEN: usize = 40;
+
 impl Service {
     /// The project `dir` belongs to, spelled as tasks record it: a repository's root, or
     /// the folder itself outside any repository.
@@ -161,14 +166,41 @@ impl Service {
         text: &str,
         tasks: Vec<String>,
     ) -> Result<MessageRow, Error> {
+        self.chef_asked(conversation, text, tasks, Vec::new()).await
+    }
+
+    /// [`Service::chef_said`] with short answers the user can pick (#575): at most
+    /// [`ANSWERS`], each one line of at most [`ANSWER_LEN`] characters.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an empty message or answers beyond those limits; store
+    /// failures.
+    pub async fn chef_asked(
+        &self,
+        conversation: i64,
+        text: &str,
+        tasks: Vec<String>,
+        answers: Vec<String>,
+    ) -> Result<MessageRow, Error> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Chef's message is empty".into()));
         }
+        let answers: Vec<String> = answers.iter().map(|a| a.trim().to_owned()).collect();
+        if answers.len() > ANSWERS
+            || answers
+                .iter()
+                .any(|a| a.is_empty() || a.contains('\n') || a.chars().count() > ANSWER_LEN)
+        {
+            return Err(Error::Invalid(format!(
+                "answers: at most {ANSWERS}, each one line of 1-{ANSWER_LEN} characters"
+            )));
+        }
         Ok(self
             .inner
             .store
-            .add_message(conversation, Role::Chef, text, tasks)
+            .add_message_with(conversation, Role::Chef, text, tasks, answers)
             .await?)
     }
 

@@ -79,6 +79,8 @@ pub(super) struct Args {
     pub(super) sandbox: Option<bool>,
     /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
     pub(super) commits: Option<Vec<CommitArg>>,
+    /// `say`: short answers to the question asked, shown as buttons (#575).
+    pub(super) answers: Option<Vec<String>>,
     /// `merge_task`: the user wants the work in despite open review findings (#575).
     pub(super) as_is: Option<bool>,
     /// `set_project`: the project folder the conversation moves to (D-089).
@@ -476,7 +478,13 @@ impl Hands {
         let conversation = own.or(a.conversation).ok_or("say needs a conversation")?;
         let tasks = about.iter().map(ToString::to_string).collect();
         let msg = chat
-            .chef_said(conversation, text, tasks, a.name.as_deref())
+            .chef_said(
+                conversation,
+                text,
+                tasks,
+                a.answers.clone().unwrap_or_default(),
+                a.name.as_deref(),
+            )
             .await
             .map_err(|e| e.to_string())?;
         if let Some(id) = &about {

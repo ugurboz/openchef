@@ -427,13 +427,22 @@ pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
     marked_lines(chat, width).0
 }
 
-/// Where a Chef message's Copy sits in [`marked_lines`]: the line, its column, and the
-/// message's index.
-pub type CopyMark = (usize, u16, usize);
+/// What a clickable spot of [`marked_lines`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Copies the message at this index.
+    Copy(usize),
+    /// Sends the answer at this index of the last message's answers (#575).
+    Answer(usize),
+}
 
-/// [`lines`] with a ` Copy` after each Chef message's last row, and where each is.
+/// A clickable spot of [`marked_lines`]: its line, column and width.
+pub type Spot = (usize, u16, u16, Mark);
+
+/// [`lines`] with a ` Copy` after each Chef message's last row and, under the last
+/// message when it is Chef's, its answers as buttons; and where each of them is.
 #[must_use]
-pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<CopyMark>) {
+pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<Spot>) {
     const LABEL: usize = 7;
     const COPY: &str = "Copy";
     let mut marks = Vec::new();
@@ -469,7 +478,12 @@ pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<CopyM
                 last.spans.push(Span::raw("  "));
                 last.spans
                     .push(Span::styled(COPY, dim().add_modifier(Modifier::UNDERLINED)));
-                marks.push((out.len() - 1, u16::try_from(at).unwrap_or(u16::MAX), index));
+                marks.push((
+                    out.len() - 1,
+                    u16::try_from(at).unwrap_or(u16::MAX),
+                    4,
+                    Mark::Copy(index),
+                ));
             }
         }
         if chef && !m.tasks.is_empty() {
@@ -479,10 +493,45 @@ pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<CopyM
             ));
         }
     }
+    if let Some(last) = chat.messages.last().filter(|m| m.role == "chef") {
+        answer_buttons(&last.answers, LABEL + 1, &mut out, &mut marks);
+    }
     if chat.sending {
         out.push(Line::styled(" sending…", dim()));
     }
     (out, marks)
+}
+
+/// The answers Chef offers to its last question, one row of buttons from column `at`.
+fn answer_buttons(
+    answers: &[String],
+    at: usize,
+    out: &mut Vec<Line<'static>>,
+    marks: &mut Vec<Spot>,
+) {
+    if answers.is_empty() {
+        return;
+    }
+    let row = out.len();
+    let mut spans = vec![Span::raw(" ".repeat(at))];
+    let mut col = at;
+    for (i, a) in answers.iter().enumerate() {
+        let label = format!(" {a} ");
+        let wide = label.chars().count();
+        spans.push(Span::styled(
+            label,
+            Style::new().fg(Color::Black).bg(crate::view::ACCENT),
+        ));
+        marks.push((
+            row,
+            u16::try_from(col).unwrap_or(u16::MAX),
+            u16::try_from(wide).unwrap_or(u16::MAX),
+            Mark::Answer(i),
+        ));
+        spans.push(Span::raw("  "));
+        col += wide + 2;
+    }
+    out.push(Line::from(spans));
 }
 
 /// How wide the mark of a list item is: `- ` or `1. `; 0 for other text.
@@ -575,6 +624,7 @@ mod tests {
             role: role.into(),
             text: format!("m{id}"),
             tasks: Vec::new(),
+            answers: Vec::new(),
             at: String::new(),
             name: None,
             moved_to: None,

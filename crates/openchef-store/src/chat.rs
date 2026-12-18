@@ -82,12 +82,14 @@ pub struct MessageRow {
     pub text: String,
     /// The tasks it is about (a plan, a result).
     pub tasks: Vec<String>,
+    /// The short answers Chef offers to a question it asks (#575); empty otherwise.
+    pub answers: Vec<String>,
     /// When.
     pub at: OffsetDateTime,
 }
 
 const CONVERSATION_COLUMNS: &str = "id, folder, title, created_at, updated_at, choices, name";
-const MESSAGE_COLUMNS: &str = "id, conversation_id, role, text, tasks, at";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, role, text, tasks, at, answers";
 
 type RawConversation = (i64, String, String, String, String, String, Option<String>);
 
@@ -116,7 +118,7 @@ fn conversation_of(raw: RawConversation) -> Result<ConversationRow, Error> {
     })
 }
 
-type RawMessage = (i64, i64, String, String, String, String);
+type RawMessage = (i64, i64, String, String, String, String, String);
 
 fn message_row(r: &Row<'_>) -> rusqlite::Result<RawMessage> {
     Ok((
@@ -126,14 +128,19 @@ fn message_row(r: &Row<'_>) -> rusqlite::Result<RawMessage> {
         r.get(3)?,
         r.get(4)?,
         r.get(5)?,
+        r.get(6)?,
     ))
 }
 
 fn message_of(raw: RawMessage) -> Result<MessageRow, Error> {
-    let (id, conversation, role, text, tasks, at) = raw;
+    let (id, conversation, role, text, tasks, at, answers) = raw;
     let tasks = serde_json::from_str(&tasks).map_err(|_| Error::Corrupt {
         column: "messages.tasks",
         value: tasks.clone(),
+    })?;
+    let answers = serde_json::from_str(&answers).map_err(|_| Error::Corrupt {
+        column: "messages.answers",
+        value: answers.clone(),
     })?;
     Ok(MessageRow {
         id,
@@ -141,6 +148,7 @@ fn message_of(raw: RawMessage) -> Result<MessageRow, Error> {
         role: role.parse()?,
         text,
         tasks,
+        answers,
         at: parse_time("messages.at", &at)?,
     })
 }
@@ -283,8 +291,27 @@ impl Store {
         text: &str,
         tasks: Vec<String>,
     ) -> Result<MessageRow, Error> {
+        self.add_message_with(conversation, role, text, tasks, Vec::new())
+            .await
+    }
+
+    /// [`Store::add_message`] with the short answers Chef offers to its question.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::add_message`].
+    pub async fn add_message_with(
+        &self,
+        conversation: i64,
+        role: Role,
+        text: &str,
+        tasks: Vec<String>,
+        answers: Vec<String>,
+    ) -> Result<MessageRow, Error> {
         let tasks_json = serde_json::to_string(&tasks)
             .map_err(|e| Error::Invalid(format!("message tasks: {e}")))?;
+        let answers_json = serde_json::to_string(&answers)
+            .map_err(|e| Error::Invalid(format!("message answers: {e}")))?;
         let (text, now) = (text.to_owned(), self.now());
         self.write(move |tx| {
             let changed = tx.execute(
@@ -295,14 +322,15 @@ impl Store {
                 return Err(Error::NotFound(format!("conversation {conversation}")));
             }
             let _ = tx.execute(
-                "INSERT INTO messages (conversation_id, role, text, tasks, at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO messages (conversation_id, role, text, tasks, at, answers) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     conversation,
                     role.as_str(),
                     text,
                     tasks_json,
-                    format_time(now)
+                    format_time(now),
+                    answers_json
                 ],
             )?;
             Ok(MessageRow {
@@ -311,6 +339,7 @@ impl Store {
                 role,
                 text,
                 tasks,
+                answers,
                 at: now,
             })
         })
