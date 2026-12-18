@@ -596,26 +596,70 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
             .centered(),
         );
     }
-    lines.push(Line::raw(""));
-    let link = "Earlier chats ›";
-    let link_row = lines.len();
-    lines.push(Line::styled(link, Style::new().fg(ACCENT)).centered());
+    let (link_row, rows) = earlier_lines(app, &mut lines);
     let height = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
         .min(area.height);
     let top = area.y + area.height.saturating_sub(height) / 2;
-    let y = top + u16::try_from(link_row).unwrap_or(u16::MAX);
-    if y < top + height {
-        let wide = u16::try_from(link.chars().count()).unwrap_or(0);
-        let x = area.x + area.width.saturating_sub(wide) / 2;
-        app.hits
-            .borrow_mut()
-            .push((Rect::new(x, y, wide.min(area.width), 1), Target::Chats));
+    // The list's rows and the link below it click.
+    let wide = u16::try_from(EARLIER_WIDTH)
+        .unwrap_or(area.width)
+        .min(area.width);
+    let x = area.x + area.width.saturating_sub(wide) / 2;
+    let mut targets: Vec<(usize, Target)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (*r, Target::Earlier(i)))
+        .collect();
+    targets.push((link_row, Target::Chats));
+    for (row, target) in targets {
+        let y = top + u16::try_from(row).unwrap_or(u16::MAX);
+        if y < top + height {
+            app.hits
+                .borrow_mut()
+                .push((Rect::new(x, y, wide, 1), target));
+        }
     }
     f.render_widget(
         Paragraph::new(lines),
         Rect::new(area.x, top, area.width, height),
     );
+}
+
+/// The width of the home screen's list of earlier conversations.
+const EARLIER_WIDTH: usize = 60;
+
+/// The home screen's earlier conversations under a heading, then a link to all of
+/// them: the link's row and each conversation's.
+fn earlier_lines(app: &App, lines: &mut Vec<Line<'_>>) -> (usize, Vec<usize>) {
+    let mut rows = Vec::new();
+    lines.push(Line::raw(""));
+    if !app.earlier.is_empty() {
+        lines.push(Line::styled(format!("{:<EARLIER_WIDTH$}", "Earlier chats"), dim()).centered());
+        for c in &app.earlier {
+            let when = crate::chat::when(&c.updated_at, app.now, app.local_offset);
+            let room = EARLIER_WIDTH.saturating_sub(when.chars().count() + 3);
+            let label = first_line(c.name.as_deref().unwrap_or(&c.title), room);
+            rows.push(lines.len());
+            lines.push(
+                Line::from(vec![
+                    Span::styled("› ", Style::new().fg(ACCENT)),
+                    Span::raw(format!("{label:<room$}")),
+                    Span::styled(format!(" {when}"), dim()),
+                ])
+                .centered(),
+            );
+        }
+        lines.push(Line::raw(""));
+    }
+    let link = if app.earlier.is_empty() {
+        "Earlier chats ›"
+    } else {
+        "All chats ›"
+    };
+    let link_row = lines.len();
+    lines.push(Line::styled(format!("{link:<EARLIER_WIDTH$}"), Style::new().fg(ACCENT)).centered());
+    (link_row, rows)
 }
 
 /// The grid's rows: the first agent alone on top, up to three below.

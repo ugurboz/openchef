@@ -68,10 +68,19 @@ fn connected() -> App {
             Cmd::Chef,
             Cmd::Away,
             Cmd::WatchApprovals(String::new()),
-            Cmd::Clis
+            Cmd::Clis,
+            Cmd::ChatList {
+                dir: String::new(),
+                resume: true
+            }
         ],
         "D-068: the TUI shows its folder's requests"
     );
+    // The home screen's list of earlier conversations: none yet.
+    app.update(Msg::Conversations {
+        list: Vec::new(),
+        resume: true,
+    });
     assert_eq!(
         app.update(Msg::Tasks(vec![
             task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
@@ -197,7 +206,11 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::WatchApprovals(String::new()),
             Cmd::Clis,
             Cmd::Watch(A.into()),
-            Cmd::Get(A.into())
+            Cmd::Get(A.into()),
+            Cmd::ChatList {
+                dir: String::new(),
+                resume: true
+            }
         ]
     );
 }
@@ -3499,7 +3512,17 @@ fn new_resume_and_continue() {
     app.cwd = "/work/repo".into();
     app.chat.id = Some(4);
     app.chat.messages = vec![said(1, 4, "user", "hi")];
-    assert_eq!(typed(&mut app, "/new"), [Cmd::ChatUnwatch(4)]);
+    assert_eq!(
+        typed(&mut app, "/new"),
+        [
+            Cmd::ChatUnwatch(4),
+            Cmd::ChatList {
+                dir: "/work/repo".into(),
+                resume: true
+            }
+        ],
+        "a new conversation asks for the home screen's earlier ones"
+    );
     assert!(app.chat.id.is_none() && app.chat.messages.is_empty());
 
     assert_eq!(
@@ -4024,7 +4047,13 @@ fn the_top_bar_and_the_mode_line_click() {
             sandbox: true
         })]
     );
-    assert_eq!(click(&mut app, "+ New chat"), Vec::new());
+    assert_eq!(
+        click(&mut app, "+ New chat"),
+        [Cmd::ChatList {
+            dir: String::new(),
+            resume: true
+        }]
+    );
     assert!(
         app.notice
             .as_deref()
@@ -4210,4 +4239,37 @@ fn the_home_screen_opens_earlier_chats() {
     let (column, row) = spot(&app, "Earlier chats");
     let cmds = app.update(Msg::Click(column + 1, row));
     assert!(app.modal.is_some() || !cmds.is_empty(), "{shown}");
+}
+
+/// 2026-12-18 (mock-up): the home screen lists this folder's latest conversations; a
+/// row reopens one.
+#[test]
+fn the_home_screen_lists_earlier_chats_to_reopen() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.tasks.clear();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('x')));
+    app.update(key(KeyCode::Backspace));
+    let cmds = typed(&mut app, "/new");
+    assert!(cmds.contains(&Cmd::ChatList {
+        dir: "/work/repo".into(),
+        resume: true
+    }));
+    app.update(Msg::Conversations {
+        list: vec![
+            conversation(4, "add a dark mode"),
+            conversation(2, "rename the billing module"),
+        ],
+        resume: true,
+    });
+    assert!(app.modal.is_none(), "the home screen's list opens no box");
+    let shown = screen(&app, 120, 34);
+    assert!(
+        shown.contains("Earlier chats") && shown.contains("All chats ›"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "rename the billing module");
+    assert_eq!(app.update(Msg::Click(column, row)), [Cmd::ChatWatch(2)]);
+    assert_eq!(app.chat.id, Some(2));
 }

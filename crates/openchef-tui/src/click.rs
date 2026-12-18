@@ -51,6 +51,8 @@ pub enum Target {
     Key(char),
     /// From one agent back to all of them.
     Unzoom,
+    /// Opens the home screen's earlier conversation at this index.
+    Earlier(usize),
     /// Sends what is typed (`enter`).
     Send,
     /// Steps a row of the settings panel back or (`true`) forward.
@@ -153,6 +155,11 @@ impl App {
                 self.focus = Focus::Agents;
             }
             Target::Unzoom => self.zoom = false,
+            Target::Earlier(i) => {
+                if let Some(id) = self.earlier.get(i).map(|c| c.id) {
+                    return self.switch_to(id);
+                }
+            }
             Target::Send => return self.submit(),
             Target::Step(i, forward) => {
                 if let Some(crate::app::Modal::Quick { row, .. }) = self.modal.as_mut() {

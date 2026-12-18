@@ -19,7 +19,7 @@ expression: "screen(&app, 120, 30)"
          │   Importance   ‹ auto ›         the planner picks per step; sensitive files at least high         │
          │   Profile      ‹ auto ›         starts by plan (economy on entry plans), then follows the quota   │
          └───────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                   Earlier chats ›                                  │
+            Earlier chats ›                                                         │
                                                                                     │
                                                                                     │
                                                                                     │
