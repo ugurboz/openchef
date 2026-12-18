@@ -276,7 +276,7 @@ pub(crate) fn run(
     paths: &Paths,
     args: &InitArgs,
 ) -> anyhow::Result<i32> {
-    let plans = parse_plans(&args.plans)?;
+    let mut plans = parse_plans(&args.plans)?;
     // Before any question: answers to a run that then refuses would be lost (#206).
     if paths.config.exists() && !args.force && !args.dry_run {
         bail!(
@@ -290,6 +290,12 @@ pub(crate) fn run(
         .into_iter()
         .partition(RuntimeStatus::usable);
     let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
+    // --plan wins over the plan a CLI names itself.
+    for s in &usable {
+        if let Some(tier) = s.plan_tier() {
+            let _given = plans.entry(s.runtime).or_insert(tier);
+        }
+    }
     let mut config = default_config(&runtimes, &plans);
     // Every other agent of the ACP registry installed here joins too (D-095).
     let acp_skipped = signed_in_acp(deps, &mut config);

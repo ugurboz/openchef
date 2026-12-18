@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use openchef_config::{
-    CommandOutput, Detector, Login, Runner, Runtime, RuntimeStatus, SystemRunner,
+    CommandOutput, Detector, Login, PlanTier, Runner, Runtime, RuntimeStatus, SystemRunner,
 };
 use openchef_runtime::ProgramProblem;
 
@@ -293,8 +293,11 @@ fn cursor_cli_is_usable_only_confined() {
         (st.login, st.login_detail.as_deref()),
         (Login::LoggedIn, Some("Free plan"))
     );
+    // #575: init writes the plan the CLI named, and none for a signed-out CLI.
+    assert_eq!(st.plan_tier(), Some(PlanTier::Free));
     let out = cursor_cli(Ok(launcher), &run, "Not logged in\n");
     assert_eq!(out.login, Login::LoggedOut, "{out:?}");
+    assert_eq!(out.plan_tier(), None);
 }
 
 /// #507, #482: on Windows Cursor CLI installs only script shims; doctor runs the build
