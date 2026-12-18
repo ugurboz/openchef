@@ -3532,13 +3532,18 @@ fn new_resume_and_continue() {
             resume: true
         }]
     );
-    app.update(Msg::Conversations {
+    // The daemon answers in order: /new's list feeds the home screen, /resume's opens
+    // the box.
+    let both = || Msg::Conversations {
         list: vec![
             conversation(4, "add a dark mode"),
             conversation(2, "fix the flaky login test"),
         ],
         resume: true,
-    });
+    };
+    app.update(both());
+    assert!(app.modal.is_none());
+    app.update(both());
     insta::assert_snapshot!("resume", screen(&app, 100, 16));
     app.modal_opened = None;
     app.update(key(KeyCode::Down));
@@ -4374,4 +4379,31 @@ fn chef_answers_are_buttons_under_its_last_question() {
     ))));
     let shown = screen(&app, 120, 24);
     assert!(!shown.contains(" Evet, başla "), "answered: {shown}");
+}
+
+/// Found live 2026-12-18: the list asked at start and the one asked by New chat both
+/// came back; the second opened the `/resume` box over the conversation. Each quiet
+/// list feeds the home screen, and `/resume` still opens its box after them.
+#[test]
+fn the_home_screens_lists_never_open_the_resume_box() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    let cmds = typed(&mut app, "/new");
+    assert!(cmds.contains(&Cmd::ChatList {
+        dir: "/work/repo".into(),
+        resume: true
+    }));
+    typed(&mut app, "/resume");
+    let list = || Msg::Conversations {
+        list: vec![conversation(4, "add a dark mode")],
+        resume: true,
+    };
+    app.update(list());
+    assert!(app.modal.is_none(), "New chat's list is the home screen's");
+    app.update(list());
+    assert!(
+        matches!(app.modal, Some(openchef_tui::app::Modal::Resume { .. })),
+        "/resume's list opens the box: {:?}",
+        app.modal
+    );
 }

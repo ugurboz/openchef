@@ -417,8 +417,10 @@ pub struct App {
     pub clis_open: bool,
     /// This folder's latest conversations, for the home screen.
     pub earlier: Vec<openchef_api::ConversationWire>,
-    /// The next list of conversations is the home screen's, not a `/resume` box.
-    pub earlier_asked: bool,
+    /// How many lists of conversations asked for the home screen are still to come:
+    /// those go to the home screen, never into a `/resume` box. Answers come in the
+    /// order the calls went out.
+    pub earlier_asked: u8,
     /// "Stop this task" was clicked once: the agent view asks to be sure.
     pub stop_asked: bool,
     /// Work was chosen: every task in the centre.
@@ -572,7 +574,7 @@ impl Default for App {
             clis: None,
             clis_open: false,
             earlier: Vec::new(),
-            earlier_asked: false,
+            earlier_asked: 0,
             stop_asked: false,
             work: false,
             cli_row: None,
