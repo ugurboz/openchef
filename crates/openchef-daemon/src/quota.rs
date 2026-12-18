@@ -145,7 +145,6 @@ enum ProbeCommand {
     /// Runs every probe now, also for pools observed recently; replies each failure.
     Refresh(oneshot::Sender<BTreeMap<String, String>>),
     SetEnabled(bool),
-    Status(oneshot::Sender<Vec<ProbeStatus>>),
 }
 
 enum Record {
@@ -168,6 +167,10 @@ enum Record {
 pub struct Quota {
     commands: mpsc::Sender<Command>,
     probes: mpsc::Sender<ProbeCommand>,
+    /// Each probe's state as the runner last published it: read without waiting for
+    /// the runner, which may be busy probing (found live: `quota` waited 36 s for the
+    /// probes at start, and the TUI's calls behind it).
+    probe_status: watch::Receiver<Vec<ProbeStatus>>,
     view: watch::Receiver<Arc<View>>,
     store: Store,
     clock: Clock,
@@ -263,8 +266,10 @@ impl Quota {
         for p in &mut probe_list {
             p.set_enabled(probes_on);
         }
+        let (status, probe_status) = watch::channel(Vec::new());
         let runner = Runner {
             probers: probe_list,
+            status,
             interval: s.interval,
             clock: Arc::clone(&s.clock),
             view: view.clone(),
@@ -279,6 +284,7 @@ impl Quota {
         Ok(Self {
             commands,
             probes,
+            probe_status,
             view,
             store: s.store,
             clock: s.clock,
@@ -372,12 +378,8 @@ impl Quota {
             .await
             .map_err(|_| stopped())?;
         let pools = rx.await.map_err(|_| stopped())?;
-        let (tx, rx) = oneshot::channel();
-        self.probes
-            .send(ProbeCommand::Status(tx))
-            .await
-            .map_err(|_| stopped())?;
-        let mut probes = rx.await.map_err(|_| stopped())?;
+        // After a refresh the runner published before it replied.
+        let mut probes = self.probe_status.borrow().clone();
         for p in &mut probes {
             if p.problem.is_none() {
                 p.problem = failures.remove(&p.pool);
@@ -686,6 +688,8 @@ async fn write(store: Store, mut records: mpsc::Receiver<Record>) {
 /// The probe runner's state.
 struct Runner {
     probers: Vec<Prober>,
+    /// Where each probe's state is published for [`Quota::report`].
+    status: watch::Sender<Vec<ProbeStatus>>,
     interval: Duration,
     clock: Clock,
     view: watch::Receiver<Arc<View>>,
@@ -697,6 +701,7 @@ impl Runner {
     async fn run(mut self, mut commands: mpsc::Receiver<ProbeCommand>) {
         // Without probes the runner still answers status and switch commands.
         let scheduled = !self.probers.is_empty();
+        self.publish_status();
         let mut tick = tokio::time::interval(self.interval);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -723,21 +728,26 @@ impl Runner {
                 for p in &mut self.probers {
                     p.set_enabled(on);
                 }
-            }
-            ProbeCommand::Status(reply) => {
-                let now = (self.clock)();
-                let status = self
-                    .probers
-                    .iter()
-                    .map(|p| ProbeStatus {
-                        name: p.name().to_owned(),
-                        pool: p.pool().to_owned(),
-                        problem: p.status(now).err().map(|e| e.to_string()),
-                    })
-                    .collect();
-                let _sent = reply.send(status);
+                self.publish_status();
             }
         }
+    }
+
+    /// Publishes each probe's state now. A mute that ends shows as ended at the next
+    /// probe run (at most one interval later).
+    fn publish_status(&self) {
+        let now = (self.clock)();
+        let status = self
+            .probers
+            .iter()
+            .map(|p| ProbeStatus {
+                name: p.name().to_owned(),
+                pool: p.pool().to_owned(),
+                problem: p.status(now).err().map(|e| e.to_string()),
+            })
+            .collect();
+        // No reader left means the daemon is stopping.
+        let _readers = self.status.send(status);
     }
 
     /// Runs every probe once and returns each failure by pool. On the schedule
@@ -778,6 +788,7 @@ impl Runner {
                     let _previous = failures.insert(pool, e.to_string());
                 }
             }
+            self.publish_status();
         }
         failures
     }
@@ -1049,6 +1060,43 @@ mod tests {
             let body = self.body.as_bytes().to_vec();
             Box::pin(async move { Ok(body) })
         }
+    }
+
+    /// A provider that never answers until cancelled.
+    struct HangingFetcher;
+
+    impl Fetcher for HangingFetcher {
+        fn fetch(&self, cancel: CancellationToken) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+            Box::pin(async move {
+                cancel.cancelled().await;
+                Err(Error::Cancelled {
+                    host: "example.invalid".into(),
+                })
+            })
+        }
+    }
+
+    /// Found live: at start the runner probes, and `quota` (the TUI's, without
+    /// refresh) waited for it 36 s, holding up every call behind it.
+    #[tokio::test]
+    async fn a_report_does_not_wait_for_a_probe_in_flight() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let db = store(&dir).await;
+        let (c, _) = clock(datetime!(2026-11-26 12:00 UTC));
+        let hanging = Prober::new(
+            "claude-max",
+            "claude",
+            Box::new(HangingFetcher),
+            parse_claude,
+        );
+        let q = start(settings(&db, &c, vec![hanging])).await;
+        let r = tokio::time::timeout(Duration::from_secs(5), q.report(false))
+            .await
+            .unwrap_or_else(|_| panic!("the report waited for the probe"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.probes.len(), 1);
+        assert_eq!(r.probes[0].pool, "claude-max");
+        q.stop().await;
     }
 
     fn claude_probe(body: &'static str, calls: &Arc<AtomicUsize>) -> Prober {
