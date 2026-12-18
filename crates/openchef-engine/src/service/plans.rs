@@ -104,6 +104,12 @@ impl Service {
         merged_into(t, branch).await
     }
 
+    /// The project's commit and merge hooks, which the task's commits did not run
+    /// (#575). Empty for a folder task.
+    pub async fn commit_hooks(&self, t: &Task) -> Vec<String> {
+        commit_hooks(t).await
+    }
+
     async fn replan(&self, id: &TaskId, p: &Plan, by: &str) -> Result<Vec<Step>, Error> {
         let _t = self.inner.awaiting(id).await?;
         let problems = crate::plan::problems(p);

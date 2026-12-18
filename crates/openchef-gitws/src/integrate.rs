@@ -406,4 +406,53 @@ impl Repo {
             .await?
             .is_empty())
     }
+
+    /// The project's hooks git would run on a commit or a merge. OpenChef runs none
+    /// of them (they run arbitrary shell), so the user hears which were skipped.
+    /// Follows `core.hooksPath` (husky and the like); a hook git would not run (not
+    /// executable, a `.sample`) does not count. Empty when git cannot say.
+    pub async fn commit_hooks(&self) -> Vec<String> {
+        let Ok(dir) = self
+            .git
+            .line(
+                &self.root,
+                &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        let dir = std::path::Path::new(&dir);
+        COMMIT_HOOKS
+            .iter()
+            .filter(|h| runnable(&dir.join(h)))
+            .map(|h| (*h).to_owned())
+            .collect()
+    }
+}
+
+/// Hooks a commit or a merge in the user's checkout would run.
+const COMMIT_HOOKS: [&str; 6] = [
+    "pre-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-merge-commit",
+    "post-merge",
+];
+
+/// Whether git would run the hook file at `path`.
+fn runnable(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }

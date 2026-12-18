@@ -707,13 +707,7 @@ impl Hands {
             Some(
                 openchef_engine::service::Merged::FastForward(commit)
                 | openchef_engine::service::Merged::Merge(commit),
-            ) => {
-                format!(
-                    "merged into {} at {}",
-                    merged_task.base_branch.as_deref().unwrap_or("HEAD"),
-                    commit.chars().take(12).collect::<String>()
-                )
-            }
+            ) => merged_line(s, &merged_task, &commit).await,
             Some(openchef_engine::service::Merged::Nothing) => {
                 "nothing to merge: the task changed no file".to_owned()
             }
@@ -1446,4 +1440,23 @@ pub(super) async fn change_step(
             .await,
     );
     Ok(format!("task {id}: {} steps", steps.len()))
+}
+
+/// `merge_task`'s answer for a merge that went in, with the project's hooks that did
+/// not run (#575) for Chef to pass on.
+async fn merged_line(s: &Service, t: &openchef_core::Task, commit: &str) -> String {
+    let said = format!(
+        "merged into {} at {}",
+        t.base_branch.as_deref().unwrap_or("HEAD"),
+        commit.chars().take(12).collect::<String>()
+    );
+    let hooks = s.commit_hooks(t).await;
+    if hooks.is_empty() {
+        said
+    } else {
+        format!(
+            "{said}; tell the user: {}",
+            openchef_engine::service::hooks_note(&hooks)
+        )
+    }
 }

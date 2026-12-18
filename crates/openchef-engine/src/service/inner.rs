@@ -55,6 +55,12 @@ impl Inner {
                 into,
             });
         }
+        if matches!(
+            r.merge,
+            Some(report::Merge::Branch { .. } | report::Merge::Merged { .. })
+        ) {
+            r.hooks_skipped = commit_hooks(&task).await;
+        }
         Ok(r)
     }
 
@@ -482,6 +488,18 @@ pub(super) fn trimmed(v: Option<&str>) -> Option<String> {
     v.map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
+}
+
+/// The commit and merge hooks of a git task's repository, which none of its commits
+/// ran (#575); empty for a folder task or when the repository cannot be read.
+pub(super) async fn commit_hooks(t: &Task) -> Vec<String> {
+    if t.workspace != Workspace::Git {
+        return Vec::new();
+    }
+    match Repo::open(&t.repo_root).await {
+        Ok(repo) => repo.commit_hooks().await,
+        Err(_) => Vec::new(),
+    }
 }
 
 #[cfg(test)]

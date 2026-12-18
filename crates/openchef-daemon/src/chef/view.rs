@@ -90,6 +90,9 @@ pub(crate) fn add_answers(
     if !unreviewed.is_empty() {
         view["not_reviewed"] = serde_json::json!(unreviewed);
     }
+    if !report.hooks_skipped.is_empty() {
+        view["hooks_not_run"] = serde_json::json!(report.hooks_skipped);
+    }
 }
 
 /// Adds a task's requests deferred while the user was away (D-044) to its view: Chef

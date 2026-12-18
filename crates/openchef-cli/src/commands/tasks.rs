@@ -483,6 +483,14 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
                 m.conflicts.join(", ")
             ),
         };
+        let text = if m.hooks_skipped.is_empty() {
+            text
+        } else {
+            format!(
+                "{text}\n{}",
+                openchef_engine::service::hooks_note(&m.hooks_skipped)
+            )
+        };
         report(out, args.json, &m, &text)?;
         Ok(if m.outcome == "conflict" {
             exit::FAILURE

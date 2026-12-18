@@ -102,6 +102,10 @@ pub struct MergeResult {
     /// The conflicting files; the merge was aborted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+    /// The project's commit and merge hooks, which the task's commits did not run
+    /// (#575).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks_skipped: Vec<String>,
 }
 
 /// `task/undo`'s result (D-049).

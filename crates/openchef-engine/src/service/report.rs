@@ -72,6 +72,10 @@ pub struct Report {
     /// How to bring the work in; only for a done task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<Merge>,
+    /// The project's commit and merge hooks, none of which ran on the task's commits
+    /// (#575): the user runs their checks before they push.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks_skipped: Vec<String>,
 }
 
 /// One step of the report.
@@ -415,6 +419,7 @@ pub(crate) fn assemble(f: Facts<'_>) -> Report {
         findings: findings(f.findings),
         skipped_reviews: skipped_reviews(f),
         merge: merge(f.task),
+        hooks_skipped: Vec::new(),
     }
 }
 
@@ -1063,7 +1068,19 @@ impl Report {
                 }
             }
         }
+        if !self.hooks_skipped.is_empty() {
+            out.push(format!("  {}", hooks_note(&self.hooks_skipped)));
+        }
     }
+}
+
+/// What the user hears about the project's hooks OpenChef did not run (#575).
+#[must_use]
+pub fn hooks_note(hooks: &[String]) -> String {
+    format!(
+        "this project's git hooks did not run on the task's commits ({}); run your checks before you push",
+        hooks.join(", ")
+    )
 }
 
 fn section(out: &mut Vec<String>, name: &str) {
