@@ -16,7 +16,7 @@ use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
     chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, rescue_prompt,
-    resume_prompt, retry_prompt, stall_prompt, step_prompt,
+    resume_prompt, retry_prompt, stall_prompt, step_prompt, unchanged_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
@@ -512,6 +512,18 @@ impl Run<'_> {
             match self.run_turn(l, a, agent, kind, &msg, None).await? {
                 TurnEnd::Completed(_) => {
                     let outcome = self.verify(i).await?;
+                    // The check can pass on the old code: a resumed turn that left the
+                    // files as they were is asked once if the step is done (#599).
+                    if kind == TurnKind::Recovery
+                        && outcome.as_ref().is_none_or(|o| o.passed)
+                        && self.worktree()?.changed().await?.is_empty()
+                    {
+                        (kind, msg) = (
+                            TurnKind::Nudge,
+                            unchanged_prompt(&self.task, &self.steps[i], self.total()),
+                        );
+                        continue;
+                    }
                     match outcome {
                         None => return self.reviewed_commit(i, a, agent, live, progress).await,
                         Some(o) if o.passed => {
