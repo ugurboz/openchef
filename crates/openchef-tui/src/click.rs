@@ -51,6 +51,8 @@ pub enum Target {
     Key(char),
     /// From one agent back to all of them.
     Unzoom,
+    /// Steps a row of the settings panel back or (`true`) forward.
+    Step(usize, bool),
     /// Cancels the shown agent's task (`/cancel`).
     Stop,
 }
@@ -105,7 +107,7 @@ impl App {
         // A box answers only through its choices; what lies behind it waits.
         if self.modal.is_some() {
             return match target {
-                Some(t @ Target::Key(_)) => self.act_on(t),
+                Some(t @ (Target::Key(_) | Target::Step(..))) => self.act_on(t),
                 Some(_) | None => Vec::new(),
             };
         }
@@ -149,6 +151,20 @@ impl App {
                 self.focus = Focus::Agents;
             }
             Target::Unzoom => self.zoom = false,
+            Target::Step(i, forward) => {
+                if let Some(crate::app::Modal::Quick { row, .. }) = self.modal.as_mut() {
+                    *row = i;
+                }
+                let code = if forward {
+                    crossterm::event::KeyCode::Right
+                } else {
+                    crossterm::event::KeyCode::Left
+                };
+                return self.key(crossterm::event::KeyEvent::new(
+                    code,
+                    crossterm::event::KeyModifiers::NONE,
+                ));
+            }
             Target::Stop => return self.command(crate::input::Command::Cancel),
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(

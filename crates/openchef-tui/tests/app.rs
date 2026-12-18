@@ -3992,6 +3992,23 @@ fn the_top_bar_and_the_mode_line_click() {
     app.update(key(KeyCode::Esc));
     click(&mut app, "isolated ▾");
     assert_eq!(quick_row(&app), "Mode");
+    let shown = screen(&app, 140, 30);
+    let line = shown
+        .lines()
+        .position(|l| l.contains("Mode") && l.contains('›'))
+        .unwrap_or_else(|| panic!("{shown}"));
+    let column = shown
+        .lines()
+        .nth(line)
+        .unwrap()
+        .chars()
+        .position(|c| c == '›')
+        .unwrap();
+    app.update(Msg::Click(
+        u16::try_from(column).unwrap(),
+        u16::try_from(line).unwrap(),
+    ));
+    assert_eq!(app.mode(), "team", "› steps the value: {shown}");
     app.update(key(KeyCode::Esc));
     assert_eq!(
         click(&mut app, "Away ○─"),

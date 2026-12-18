@@ -1128,8 +1128,29 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
 
 /// A box's numbered choices (`❯ 1. Yes`, `  2. No`) click as their number.
 fn choice_hits(app: &App, body: &[Line<'_>], r: Rect) {
+    let quick = matches!(app.modal, Some(crate::app::Modal::Quick { .. }));
     for (row, line) in body.iter().enumerate() {
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        // The panel's `‹ value ›`: each arrow steps its row's value.
+        if quick {
+            let label = text.trim_start_matches([' ', '❯']).trim_start();
+            let at = crate::quick::ROWS
+                .iter()
+                .position(|q| label.starts_with(q.label_text()));
+            let y = r.y + 1 + u16::try_from(row).unwrap_or(u16::MAX);
+            for (arrow, forward) in [('‹', false), ('›', true)] {
+                let column = text.chars().position(|c| c == arrow);
+                if let (Some(i), Some(column)) = (at, column)
+                    && y + 1 < r.bottom()
+                {
+                    let x = r.x + 1 + u16::try_from(column).unwrap_or(u16::MAX);
+                    app.hits
+                        .borrow_mut()
+                        .push((Rect::new(x, y, 1, 1), Target::Step(i, forward)));
+                }
+            }
+            continue;
+        }
         let mut chars = text.trim_start_matches(' ').chars();
         let lead = chars.next();
         let rest: String = chars.collect();
