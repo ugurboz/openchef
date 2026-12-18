@@ -3297,7 +3297,83 @@ async fn publish_needs_the_user_to_have_asked() {
         .await
         .unwrap();
     let r = call(site.id.to_string(), asked.id, conv.id).await;
-    assert!(r.refused && r.text.contains("began on no branch"), "{r:?}");
+    assert!(
+        r.refused && r.text.contains("began on no branch") && r.text.contains("with branch"),
+        "{r:?}"
+    );
+}
+
+/// #583: a folder task's work, made a repository by Chef, is published with the branch
+/// the user names; publish takes exactly one of a task and a branch.
+#[tokio::test(flavor = "multi_thread")]
+async fn publish_takes_the_branch_the_user_names() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (conv, asked) =
+        d.s.user_said(dir.path(), None, "bir site yap, GitHub'a koy")
+            .await
+            .unwrap();
+    d.fake.push([Turn::completed("built")]);
+    let site =
+        d.s.run(openchef_engine::service::RunRequest {
+            prompt: "site".into(),
+            dir: dir.path().to_path_buf(),
+            conversation: Some(conv.id),
+            ..openchef_engine::service::RunRequest::default()
+        })
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if d.s.get(&site.id).await.unwrap().task.status == openchef_core::TaskStatus::Done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    std::fs::write(dir.path().join("index.html"), "x").unwrap();
+    let (_, yes) =
+        d.s.user_said(dir.path(), Some(conv.id), "olur, depo yap")
+            .await
+            .unwrap();
+    let made = d
+        .hands
+        .act(
+            "make_repository",
+            json!({"conversation": conv.id, "consent": yes.id, "reason": "to publish"}),
+        )
+        .await;
+    assert!(!made.refused, "{made:?}");
+    // git init names the first branch after the user's git config.
+    let out = std::process::Command::new("git")
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let first = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+
+    let call = |extra: serde_json::Value| {
+        let mut args =
+            json!({"conversation": conv.id, "consent": asked.id, "reason": "the user asked"});
+        if let (Some(args), Some(extra)) = (args.as_object_mut(), extra.as_object()) {
+            args.extend(extra.clone());
+        }
+        d.hands.act("publish", args)
+    };
+    let task = site.id.to_string();
+    for (extra, why) in [
+        (json!({"task": task}), "call again with branch"),
+        (json!({}), "or the branch the user named"),
+        (json!({"branch": "  "}), "or the branch the user named"),
+        (json!({"task": task, "branch": first}), "not both"),
+        (json!({"branch": "nope"}), "no branch nope"),
+        (json!({"branch": format!("{first}~0")}), "no branch"),
+    ] {
+        let r = call(extra).await;
+        assert!(r.refused && r.text.contains(why), "{why}: {r:?}");
+    }
+    // Past the branch check: the project has no remote, so a name is asked for.
+    let r = call(json!({"branch": first})).await;
+    assert!(r.refused && r.text.contains("on no remote yet"), "{r:?}");
 }
 
 /// #546: Chef reads what runs, not the config name of the agent that carries it.

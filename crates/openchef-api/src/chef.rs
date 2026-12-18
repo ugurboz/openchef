@@ -306,9 +306,9 @@ fn project_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "publish",
-            "Send to GitHub the branch the task's work landed on (the one it began on), whichever branch the user has open: a push to its remote, never forced. A project without one needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished task first, then call this with it. consent: the id of the user's message in this conversation that asked to publish.",
-            json!({ "conversation": { "type": "integer" }, "task": { "type": "string" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
-            &["conversation", "task", "consent", "reason"],
+            "Send one branch to GitHub: a push to its remote, never forced, whichever branch the user has open. Give exactly one of task or branch. task: a merged task that began on a branch; its work goes out. branch: for work with no task branch (a folder task, the user's own commits), the branch the user named; name it to the user in your answer. A project without a remote needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished task first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
+            json!({ "conversation": { "type": "integer" }, "task": { "type": "string" }, "branch": { "type": "string" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
+            &["conversation", "consent", "reason"],
         ),
     ]
 }

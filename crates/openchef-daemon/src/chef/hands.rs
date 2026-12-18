@@ -87,6 +87,24 @@ pub(super) struct Args {
     pub(super) path: Option<String>,
     /// `publish`: anyone may read the GitHub repository it makes (D-104).
     pub(super) public: Option<bool>,
+    /// `publish`: the branch the user named, for work with no task branch (#575).
+    pub(super) branch: Option<String>,
+}
+
+/// The branch `publish`'s task began on (D-110): its merged work is there.
+async fn task_branch(s: &Service, a: &Args, conversation: i64) -> Result<String, String> {
+    let work = task_of("publish", a)?;
+    let began = s.get(&work).await.map_err(|e| e.to_string())?.task;
+    if began.conversation != Some(conversation) {
+        return Err(format!(
+            "task {work} was not started in conversation {conversation}"
+        ));
+    }
+    began.base_branch.ok_or_else(|| {
+        format!(
+            "task {work} began on no branch, so there is none of its to push; ask the user which branch to send and call again with branch"
+        )
+    })
 }
 
 /// One commit of `merge_task` (D-078).
@@ -561,13 +579,12 @@ impl Hands {
         ))
     }
 
-    /// `publish` (D-104): the branch the task's work landed on (D-110) goes to its remote,
-    /// or to a GitHub repository made for it; never the branch that happens to be open.
-    /// `consent` is any message of the user in this conversation that asked for it: "put
-    /// it online" still stands when the work is done.
+    /// `publish` (D-104): the branch the task's work landed on (D-110), or the one the user
+    /// named, goes to its remote or to a GitHub repository made for it; never the branch
+    /// that happens to be open. `consent` is any message of the user in this conversation
+    /// that asked for it: "put it online" still stands when the work is done.
     pub(super) async fn publish(&self, s: &Service, a: &Args) -> Result<String, String> {
         text_of("publish", "reason", a.reason.as_deref())?;
-        let work = task_of("publish", a)?;
         let conversation = a.conversation.ok_or("publish needs a conversation")?;
         let id = a
             .consent
@@ -578,17 +595,18 @@ impl Hands {
                 "message {id} is not the user's in conversation {conversation}"
             ));
         }
-        let began = s.get(&work).await.map_err(|e| e.to_string())?.task;
-        if began.conversation != Some(conversation) {
-            return Err(format!(
-                "task {work} was not started in conversation {conversation}"
-            ));
-        }
-        let branch = began.base_branch.ok_or_else(|| {
-            format!(
-                "task {work} began on no branch, so there is none of its to push; ask the user which branch to send"
-            )
-        })?;
+        let named = a.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
+        let branch = match (a.task.is_some(), named) {
+            (true, None) => task_branch(s, a, conversation).await?,
+            (false, Some(named)) => named.to_owned(),
+            (true, Some(_)) => return Err("publish takes a task or a branch, not both".to_owned()),
+            (false, None) => {
+                return Err(
+                    "publish needs a task whose work goes out, or the branch the user named"
+                        .to_owned(),
+                );
+            }
+        };
         let (talk, _) = s
             .conversation(conversation, 1)
             .await

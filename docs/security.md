@@ -26,8 +26,8 @@ where each choice and its reason are written down.
   your answer, as a worker's request does. While you are away it runs only when it is
   routine (see Away); anything critical is refused and Chef starts a task for it.
   Chef never decides its own request. One of its tools sends your project out:
-  `publish` pushes the branch a task's work landed on, never another whichever is
-  checked out, to its remote, never by force, or to a GitHub repository it makes with
+  `publish` pushes the branch a task's work landed on, or for work with no task branch
+  the existing branch you named, never whichever is checked out, to its remote, never by force, or to a GitHub repository it makes with
   your signed-in `gh` (private unless you said public), only when you asked for it in
   that conversation (D-104). Another writes your folder itself:
   `make_repository` runs `git init` and a first commit in a folder that is not a

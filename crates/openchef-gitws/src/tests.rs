@@ -1298,6 +1298,12 @@ async fn publish_pushes_only_the_task_branch() {
         matches!(&gone, Err(Error::Invalid(m)) if m.contains("no branch feature")),
         "{gone:?}"
     );
+    // A revision is no branch, though rev-parse would resolve it.
+    let revision = publish_with(root, "main~0", None, &f.git, gh).await;
+    assert!(
+        matches!(&revision, Err(Error::Invalid(m)) if m.contains("no branch main~0")),
+        "{revision:?}"
+    );
 }
 
 /// D-104: without a remote, `gh` makes the repository, private unless asked otherwise.

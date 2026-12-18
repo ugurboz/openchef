@@ -60,8 +60,9 @@ pub(crate) async fn publish_with(
     let repo = Repo::open(dir).await?;
     let root = repo.root.as_path();
     let full = format!("refs/heads/{branch}");
+    // show-ref takes the exact ref only: a name like `main~1` would resolve in rev-parse.
     if git
-        .line(root, &["rev-parse", "--verify", "--quiet", &full])
+        .line(root, &["show-ref", "--verify", "--quiet", &full])
         .await
         .is_err()
     {
