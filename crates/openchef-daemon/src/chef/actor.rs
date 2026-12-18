@@ -130,6 +130,8 @@ pub(super) struct Actor {
     /// `telling` are those of the turn under way (D-108).
     pub(super) untold: Vec<openchef_core::TaskId>,
     pub(super) telling: Vec<openchef_core::TaskId>,
+    /// Tasks whose end Chef was asked to tell after a silent turn (#600).
+    pub(super) asked_to_tell: BTreeSet<String>,
     /// Running attempts: their task, where they belong (`task step N`) and their agent.
     pub(super) attempts: BTreeMap<i64, (String, String, String)>,
     /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
@@ -265,6 +267,7 @@ impl Actor {
     /// A task ended or waits for someone.
     fn task_stopped(&mut self, ev: &Event) {
         self.ended.insert(ev.task.to_string());
+        self.asked_to_tell.remove(ev.task.as_str());
         let status = ev.status.as_deref().unwrap_or_default();
         // A plan that waits shows itself in a box.
         if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(&ev.task) {
@@ -805,16 +808,30 @@ impl Actor {
         }
     }
 
-    /// Chef wrote how `tasks` ended but said it to nobody: the user hears it from its
-    /// note (D-108).
-    fn tell_outcome(&self, tasks: Vec<openchef_core::TaskId>, note: &str) {
-        let said = self.acted.keys().any(|k| k.starts_with("say "));
-        if said || note.is_empty() {
+    /// Chef ended a turn without telling anyone how `tasks` ended. Its text outside `say`
+    /// is its own note and stays private (#600): Chef is asked once to tell them, and a
+    /// task it keeps silent about again is told in one plain line (D-115).
+    fn tell_outcome(&mut self, tasks: Vec<openchef_core::TaskId>) {
+        if self.acted.keys().any(|k| k.starts_with("say ")) {
             return;
         }
-        let text: String = note.chars().take(hands::MAX_SAY).collect();
-        if let Some(task) = tasks.into_iter().next_back() {
-            self.kitchen.announce_task(task, self.talked.clone(), text);
+        for task in tasks {
+            // A task Chef has tried again is not over: its next end is told.
+            let goes_on = self.acted.keys().any(|k| {
+                (k.starts_with("retry ") || k.starts_with("reassign ")) && k.contains(task.as_str())
+            });
+            if goes_on {
+                continue;
+            }
+            if self.asked_to_tell.insert(task.to_string()) {
+                self.want(format!(
+                    "the user has not heard how task {task} ended: tell them with say"
+                ));
+                self.untold.push(task);
+            } else {
+                let line = format!("Task {task} stopped or ended: `openchef report {task}`.");
+                self.kitchen.announce_task(task, self.talked.clone(), line);
+            }
         }
     }
 
@@ -857,7 +874,7 @@ impl Actor {
         let telling = std::mem::take(&mut self.telling);
         match done.note {
             Ok(note) => {
-                self.tell_outcome(telling, &note);
+                self.tell_outcome(telling);
                 self.status.note = Some(note);
                 self.wait_until = None;
                 self.told_waiting = false;

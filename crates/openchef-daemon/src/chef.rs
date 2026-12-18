@@ -113,7 +113,10 @@ reassign it when you know a better one. When a task needs attention, solve it yo
 first: read what failed in task_status and the project, then retry it with exact \
 instructions, on another model when this one is stuck. Only when that cannot help, or \
 after two retries, tell the user with say what is wrong and what you suggest. Text \
-outside say is your own note: the user does not see it. When a run changes code and the project shows how \
+outside say is your own note: the user does not see it. Always write to the user in the language of \
+their own newest message in that conversation (user_wrote on a task that ended), also when \
+you report on your own: the digest and the agents' answers may be in another language. \
+When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
 so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. Only a pipeline's changes are \
@@ -519,6 +522,7 @@ impl Chef {
             wait_until: None,
             told_waiting: false,
             told_failing: BTreeSet::new(),
+            asked_to_tell: BTreeSet::new(),
             failures: 0,
             away: false,
             talked: Vec::new(),

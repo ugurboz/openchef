@@ -298,8 +298,7 @@ async fn an_ended_task_wakes_chef_and_reaches_the_digest() {
         "no turn for running or cancelled"
     );
     status("done");
-    r.until("one turn", |s| s.turns == 1 && s.state == "idle")
-        .await;
+    r.until("a turn", |s| s.turns >= 1).await;
     let sent = r.fake.turns();
     let want = format!("task {} done", r.task);
     assert!(sent[0].contains(&want), "{}", sent[0]);
@@ -311,8 +310,8 @@ async fn an_ended_task_wakes_chef_and_reaches_the_digest() {
     r.chef.stop().await;
 }
 
-/// D-108: how a task stopped reaches the user even when Chef only wrote it down; what
-/// Chef said itself is not said twice.
+/// D-108, D-115: how a task stopped reaches the user even when Chef only wrote it down:
+/// Chef is asked to tell them, then one plain line does. Its own note is never shown.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_untold_outcome_reaches_the_user() {
     let r = rig(settings(60, 60));
@@ -340,15 +339,50 @@ async fn an_untold_outcome_reaches_the_user() {
     );
     ev.status = Some("needs_attention".into());
     ChefTap(r.chef.clone()).publish(ev);
-    r.until("second turn", |s| s.turns == 2 && s.state == "idle")
+    // The second turn only wrote a note: Chef is asked, and writes a note again.
+    r.until("asked to tell", |s| s.turns == 3 && s.state == "idle")
         .await;
-    r.publish(EventKind::StepFinished, None);
-    r.until("third turn", |s| s.turns == 3 && s.state == "idle")
-        .await;
+    assert!(
+        r.whys
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .any(|w| w.contains("has not heard how task")),
+        "Chef was not asked"
+    );
     assert_eq!(
         *r.told.lock().unwrap(),
-        [(7, "the tests fail; I suggest opus".to_owned())]
+        [(
+            7,
+            format!("Task {0} stopped or ended: `openchef report {0}`.", r.task)
+        )]
     );
+    r.chef.stop().await;
+}
+
+/// #600: a task Chef tries again in a silent turn is not over: nobody is told yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_task_is_not_told_as_ended() {
+    let r = rig(settings(60, 60));
+    r.fake.push([Turn::editing("retried; not telling yet", |_| {
+        std::thread::sleep(Duration::from_secs(1));
+        Ok(())
+    })]);
+    let mut ev = Event::new(
+        &r.task,
+        time::OffsetDateTime::now_utc(),
+        EventKind::TaskStatus,
+    );
+    ev.status = Some("needs_attention".into());
+    ChefTap(r.chef.clone()).publish(ev);
+    r.until("the turn runs", |s| s.state == "thinking").await;
+    let key = format!("retry {}", serde_json::json!({ "task": r.task.as_str() }));
+    r.chef.acted(key, "retry: again".into()).await;
+    r.until("the turn ended", |s| s.turns == 1 && s.state == "idle")
+        .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(r.chef.status().await.turns, 1, "Chef is not asked to tell");
     r.chef.stop().await;
 }
 
