@@ -517,7 +517,19 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
     };
     let mut items = vec![(Span::styled(text, Style::new().fg(ACCENT)), Some(target))];
     // Only on one agent: a stray click on the board stops nothing.
-    if app.zoom {
+    if app.zoom && app.stop_asked {
+        items.push((Span::raw("   "), None));
+        items.push((Span::raw("Stop it? Finished steps stay.  "), None));
+        items.push((
+            Span::styled(" Stop ", Style::new().fg(Color::White).bg(Color::Red)),
+            Some(Target::StopNow),
+        ));
+        items.push((Span::raw("  "), None));
+        items.push((
+            Span::styled(" Keep going ", Style::new().bg(SURFACE_ON)),
+            Some(Target::KeepGoing),
+        ));
+    } else if app.zoom {
         items.push((Span::raw("   "), None));
         items.push((
             Span::styled("Stop this task", Style::new().fg(Color::Red)),

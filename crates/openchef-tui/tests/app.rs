@@ -4185,7 +4185,18 @@ fn box_choices_and_agent_rows_click() {
     assert!(app.zoom, "a second click on the same agent opens it whole");
     let _ = screen(&app, 120, 24);
     let (column, row) = spot(&app, "Stop this task");
-    let stopped = app.update(Msg::Click(column + 1, row));
+    assert_eq!(
+        app.update(Msg::Click(column + 1, row)),
+        Vec::new(),
+        "asks first"
+    );
+    let (column, row) = spot(&app, "Keep going");
+    app.update(Msg::Click(column + 1, row));
+    assert!(!app.stop_asked);
+    let (column, row) = spot(&app, "Stop this task");
+    app.update(Msg::Click(column + 1, row));
+    let (column, row) = spot(&app, " Stop    Keep");
+    let stopped = app.update(Msg::Click(column + 2, row));
     assert!(
         matches!(stopped.as_slice(), [Cmd::Cancel(_)]),
         "{stopped:?}"

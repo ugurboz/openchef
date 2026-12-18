@@ -417,6 +417,8 @@ pub struct App {
     pub earlier: Vec<openchef_api::ConversationWire>,
     /// The next list of conversations is the home screen's, not a `/resume` box.
     pub earlier_asked: bool,
+    /// "Stop this task" was clicked once: the agent view asks to be sure.
+    pub stop_asked: bool,
     /// Work was chosen: every task in the centre.
     pub work: bool,
     /// The CLIs screen's row whose details show.
@@ -569,6 +571,7 @@ impl Default for App {
             clis_open: false,
             earlier: Vec::new(),
             earlier_asked: false,
+            stop_asked: false,
             work: false,
             cli_row: None,
             tasks: Vec::new(),

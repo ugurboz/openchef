@@ -57,8 +57,12 @@ pub enum Target {
     Send,
     /// Steps a row of the settings panel back or (`true`) forward.
     Step(usize, bool),
-    /// Cancels the shown agent's task (`/cancel`).
+    /// Asks whether to stop the shown agent's task.
     Stop,
+    /// Stops it (`/cancel`).
+    StopNow,
+    /// Keeps it going.
+    KeepGoing,
 }
 
 /// The targets of the last frame, in drawing order: a later one lies on top.
@@ -154,7 +158,10 @@ impl App {
                 self.board = true;
                 self.focus = Focus::Agents;
             }
-            Target::Unzoom => self.zoom = false,
+            Target::Unzoom => {
+                self.zoom = false;
+                self.stop_asked = false;
+            }
             Target::Earlier(i) => {
                 if let Some(id) = self.earlier.get(i).map(|c| c.id) {
                     return self.switch_to(id);
@@ -175,7 +182,12 @@ impl App {
                     crossterm::event::KeyModifiers::NONE,
                 ));
             }
-            Target::Stop => return self.command(crate::input::Command::Cancel),
+            Target::Stop => self.stop_asked = true,
+            Target::StopNow => {
+                self.stop_asked = false;
+                return self.command(crate::input::Command::Cancel);
+            }
+            Target::KeepGoing => self.stop_asked = false,
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(
                     crossterm::event::KeyCode::Char(c),
@@ -193,6 +205,7 @@ impl App {
     /// Opens `section`; Agents only while one runs.
     pub(crate) fn go(&mut self, section: Section) {
         self.clis_open = false;
+        self.stop_asked = false;
         self.work = section == Section::Work;
         match section {
             Section::Chat => {
