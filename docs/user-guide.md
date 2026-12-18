@@ -179,6 +179,10 @@ c692b4d Add shipping to the cart (cart.py): orders with a subtotal of 50 or morâ
 193392a cart with subtotal
 ```
 
+Under that message, **See the changes** shows the patch in a box and **Take it back** asks
+Chef to undo it. `/diff` does the same for the opened task, `openchef diff <task>` in a
+terminal.
+
 Your branch gets clean commits, never one per step: one commit named after the task, or
 for a large task the few commits Chef chose, each saying what it does. A task that only
 looked or answered changes no file and has nothing to merge; Chef passes on what it found
@@ -260,6 +264,7 @@ openchef report <task>          # steps, failovers, what was allowed, deferred a
 openchef deferred               # deferred requests of every task
 openchef deferred approve <id>  # the agent that asked finishes that part
 openchef deferred reject <id> [reason]
+openchef diff <task>            # what the task changed, as a patch
 openchef merge <task>           # bring the work into your branch
 ```
 

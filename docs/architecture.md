@@ -845,6 +845,7 @@ openchef status [task]            # tasks and their steps
 openchef logs <task|session> -f   # follow normalized events
 openchef approve|deny <id> / openchef answer <id> "<text>"
 openchef retry|cancel <task>
+openchef diff <task>              # what a task changed, as a patch (also after a merge)
 openchef merge <task>             # bring a finished branch into the one it began on
 openchef away [on|off] [--no-sandbox]                   # walk away: the switch (§21, D-079)
 openchef deferred [approve|reject <id>]                # critical requests held back

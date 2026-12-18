@@ -69,6 +69,10 @@ pub enum Target {
     Copy(usize),
     /// Sends this answer of the ones Chef offered under its last message.
     Answer(usize),
+    /// Shows what a task changed: this message's task at the second index (#601).
+    Changes(usize, usize),
+    /// Asks Chef to take that task's change back.
+    TakeBack(usize, usize),
     /// Keeps it going.
     KeepGoing,
 }
@@ -161,6 +165,11 @@ impl App {
         }
     }
 
+    /// Task `t` of the conversation's message `m`.
+    fn task_of(&self, m: usize, t: usize) -> Option<String> {
+        self.chat.messages.get(m)?.tasks.get(t).cloned()
+    }
+
     fn act_on(&mut self, target: Target) -> Vec<Cmd> {
         match target {
             Target::Section(s) => self.go(s),
@@ -232,6 +241,15 @@ impl App {
                     return Vec::new();
                 };
                 return self.say(answer);
+            }
+            Target::Changes(m, t) => {
+                return self.task_of(m, t).map(Cmd::Diff).into_iter().collect();
+            }
+            Target::TakeBack(m, t) => {
+                let Some(id) = self.task_of(m, t) else {
+                    return Vec::new();
+                };
+                return self.say(format!("Take back task {id}"));
             }
             Target::Copy(i) => {
                 let Some(m) = self.chat.messages.get(i) else {

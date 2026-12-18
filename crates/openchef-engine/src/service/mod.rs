@@ -521,6 +521,17 @@ impl Service {
         self.inner.report(id).await
     }
 
+    /// What the task changed, as a patch (#601): the commits of its finished steps;
+    /// empty when it changed no file.
+    ///
+    /// # Errors
+    ///
+    /// When the task does not exist, its changes are not tracked or no longer kept, or
+    /// git fails.
+    pub async fn diff(&self, id: &TaskId) -> Result<String, Error> {
+        self.inner.diff(id).await
+    }
+
     /// Tasks, newest first.
     ///
     /// # Errors

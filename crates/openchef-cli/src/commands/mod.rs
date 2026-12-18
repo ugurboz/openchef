@@ -166,6 +166,7 @@ pub(crate) fn dispatch(
         Some(Command::Retry(args)) => tasks::act(out, &paths()?, &args, tasks::Action::Retry),
         Some(Command::Merge(args)) => tasks::merge(out, &paths()?, &args),
         Some(Command::Undo(args)) => tasks::undo(out, &paths()?, &args),
+        Some(Command::Diff(args)) => tasks::diff(out, &paths()?, &args),
         Some(Command::Report(args)) => report::run(out, &paths()?, &args),
         Some(Command::Quota(args)) => quota::run(out, &paths()?, &args),
         Some(Command::Projects(args)) => projects::run(out, &paths()?, &args),

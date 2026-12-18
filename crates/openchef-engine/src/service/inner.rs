@@ -64,6 +64,34 @@ impl Inner {
         Ok(r)
     }
 
+    /// What a task changed, from where it began to its last finished step.
+    pub(super) async fn diff(&self, id: &TaskId) -> Result<String, Error> {
+        /// A longer patch is for an editor, not for a box in the terminal.
+        const LIMIT: usize = 200_000;
+        let t = self.store.task(id).await?;
+        let untracked = || Error::Invalid(format!("OpenChef keeps no changes for task {id}"));
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let base = t.base_commit.as_deref().ok_or_else(untracked)?;
+        let mut patch = match (t.workspace, t.branch.as_deref()) {
+            (Workspace::Git, Some(branch)) => {
+                let repo = Repo::open(&t.repo_root).await.map_err(git)?;
+                repo.diff_between(base, branch, LIMIT).await.map_err(git)?
+            }
+            (Workspace::Folder, _) => {
+                match crate::engine::open_shadow(&self.engine.cfg, &t.id, &t.repo_root)? {
+                    Some(Tracked::Shadow(wt)) => wt.diff_from(base, LIMIT).await.map_err(git)?,
+                    Some(Tracked::Untracked { .. }) | None => return Err(untracked()),
+                }
+            }
+            (Workspace::Git | Workspace::Plain, _) => return Err(untracked()),
+        };
+        // Cut between characters: at most three bytes short of the limit.
+        if patch.len() + 3 >= LIMIT {
+            patch.push_str("\n… the rest is not shown: the change is too long\n");
+        }
+        Ok(patch)
+    }
+
     /// Whether a task surely changed no file: a step commit is made even for a step
     /// that only looked, so there is nothing to merge or undo. `false` when unsure.
     async fn changed_nothing(&self, t: &Task) -> bool {

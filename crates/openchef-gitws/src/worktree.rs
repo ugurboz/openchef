@@ -294,15 +294,7 @@ impl Worktree {
                 ],
             )
             .await?;
-        let mut text = String::from_utf8_lossy(&out).into_owned();
-        if text.len() > limit {
-            let mut cut = limit;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            text.truncate(cut);
-        }
-        Ok(text)
+        Ok(cut_text(&out, limit))
     }
 
     /// The step's uncommitted change for a reviewer: `git diff HEAD` of tracked files and
@@ -429,4 +421,17 @@ pub(crate) fn is_build_output(path: &str) -> bool {
         }
     }
     false
+}
+
+/// Git's output as text of at most `limit` bytes, cut between characters.
+pub(crate) fn cut_text(out: &[u8], limit: usize) -> String {
+    let mut text = String::from_utf8_lossy(out).into_owned();
+    if text.len() > limit {
+        let mut cut = limit;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    text
 }

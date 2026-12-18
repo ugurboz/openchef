@@ -459,6 +459,18 @@ pub(crate) fn undo(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyho
     })
 }
 
+/// `openchef diff`: what a task changed, as git writes it.
+pub(crate) fn diff(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
+    client_runtime()?.block_on(async {
+        let c = connect(None, paths).await?;
+        let result = c.diff(&args.task).await;
+        c.close();
+        let d = result.map_err(|e| api(&e))?;
+        report(out, args.json, &d, d.patch.trim_end())?;
+        Ok(exit::OK)
+    })
+}
+
 /// `openchef merge`: brings a done task's branch into the user's branch. A conflict
 /// fails with its files; nothing changed.
 pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {

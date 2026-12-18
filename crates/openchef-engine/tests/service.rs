@@ -434,7 +434,11 @@ async fn report_tells_a_merged_task() {
         "{:?}",
         before.merge
     );
+    let patch = s.diff(&t.id).await.unwrap();
+    assert!(patch.contains("+++ b/out.txt"), "{patch}");
     s.merge(&t.id).await.unwrap();
+    // #601: the change can still be looked at once it is merged.
+    assert_eq!(s.diff(&t.id).await.unwrap(), patch);
     let after = s.report(&t.id).await.unwrap();
     let Some(Merge::Merged { branch, into }) = &after.merge else {
         panic!("not reported as merged: {:?}", after.merge);

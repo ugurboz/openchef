@@ -19,7 +19,7 @@ expression: shown
 │ /clis                        the agent CLIs: signed in, ready, or what is missing                │
 │ /layout grid|tabs|list       how the running agents are arranged                                 │
 │ /view                        what each agent does right now, live (↓)                            │
-└ 1–15 of 42 ──────────────────────────────────────────────────────────────────────────────────────┘
+└ 1–15 of 43 ──────────────────────────────────────────────────────────────────────────────────────┘
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │

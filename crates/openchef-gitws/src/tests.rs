@@ -732,6 +732,17 @@ async fn changed_files_have_line_counts_only() {
         ]
     );
     assert!(f.repo.changed_files(&base, "no-such-branch").await.is_err());
+    let patch = f
+        .repo
+        .diff_between(&base, &wt.branch, 10_000)
+        .await
+        .unwrap();
+    assert!(
+        patch.contains("+++ b/feature.txt") && patch.contains("\n+changed\n"),
+        "{patch}"
+    );
+    let cut = f.repo.diff_between(&base, &wt.branch, 20).await.unwrap();
+    assert_eq!(cut.len(), 20);
 }
 
 #[tokio::test]

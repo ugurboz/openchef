@@ -88,6 +88,11 @@ pub(crate) enum Command {
     /// timestamps, Windows ACLs, alternate data streams and hard links are not restored.
     /// Refuses while the task runs, or when the folder changed since the task.
     Undo(TaskArgs),
+    /// Show what a task changed, as a patch.
+    ///
+    /// The commits of its finished steps, whether or not they are merged. Nothing is
+    /// printed when the task changed no file.
+    Diff(TaskArgs),
     /// Show what a task did: steps, failovers, approvals, deferred items, assumptions.
     ///
     /// The report an unattended task leaves for your return (an OS notification

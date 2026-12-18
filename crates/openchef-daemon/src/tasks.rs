@@ -113,6 +113,10 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
         method(&h, |h, _, p| async move { h.report(p).await }),
     );
     methods.insert(
+        openchef_api::METHOD_TASK_DIFF.into(),
+        method(&h, |h, _, p| async move { h.diff(p).await }),
+    );
+    methods.insert(
         METHOD_TASK_WATCH.into(),
         method(&h, |h, c, p| async move { h.watch(c, p).await }),
     );
@@ -356,6 +360,16 @@ impl Handlers {
             .await
             .map_err(|e| rpc_err(&e))?;
         encode(&r)
+    }
+
+    async fn diff(&self, params: Value) -> Result<Value, RpcError> {
+        let p: TaskParams = decode_required(params)?;
+        let patch = self
+            .service
+            .diff(&task_id(&p.id)?)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        encode(&openchef_api::TaskDiff { task: p.id, patch })
     }
 
     async fn cancel(&self, params: Value) -> Result<Value, RpcError> {
