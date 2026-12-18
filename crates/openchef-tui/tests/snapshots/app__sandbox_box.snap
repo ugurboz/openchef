@@ -2,13 +2,13 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · r                                                                                ● 1 open task · 0 agents
-                                                                                    │ Quota
-  ┌ /sandbox — normal or sandbox mode ───────────────────────────────────────────┐  │ reading…
-  │ Now: normal mode · applies to new tasks only                                 │  │
-  │                                                                              │  │ Tasks
-  │           normal (on the host)            sandbox                            │  │ ● add rate limiting
-  │ writes    where your rules allow          only the task's worktree           │  │ ✓ older but finished
+ ◉ OpenChef · r                                  Chat    Agents    Work                                      + New chat
+                                                                                    │ Active
+  ┌ /sandbox — normal or sandbox mode ───────────────────────────────────────────┐  │
+  │ Now: normal mode · applies to new tasks only                                 │  │ ● add rate limiting
+  │                                                                              │  │
+  │           normal (on the host)            sandbox                            │  │
+  │ writes    where your rules allow          only the task's worktree           │  │
   │ network   where your rules allow          as the sandbox policy allows       │  │
   │ requests  routine → Chef, critical → you  Chef decides all, in the sandbox   │  │
   │ overrule  2 s window after Chef allows    pending requests shown to you      │  │
@@ -21,8 +21,8 @@ expression: "screen(&app, 120, 24)"
   └──────────────────────────────────────────────────────────────────────────────┘  │
                                                                                     │
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                                                 ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef —

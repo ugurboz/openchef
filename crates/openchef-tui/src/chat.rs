@@ -68,9 +68,14 @@ impl Chat {
     }
 }
 
+/// How many earlier conversations the home screen lists.
+const EARLIER: usize = 5;
+
 impl App {
     /// What the user typed, said to Chef in the open conversation (a new one first).
     pub(crate) fn say(&mut self, text: String) -> Vec<Cmd> {
+        // The answer comes in the conversation: it must be on screen.
+        self.clis_open = false;
         self.say_in(self.chat.id, text)
     }
 
@@ -211,8 +216,17 @@ impl App {
                     resume: false,
                 }]
             }
-            None => Vec::new(),
+            None => self.ask_earlier(),
         }
+    }
+
+    /// The home screen's earlier conversations, asked for quietly.
+    fn ask_earlier(&mut self) -> Vec<Cmd> {
+        self.earlier_asked = true;
+        vec![Cmd::ChatList {
+            dir: self.cwd.clone(),
+            resume: true,
+        }]
     }
 
     /// `/new`: the next message opens a new conversation.
@@ -220,11 +234,15 @@ impl App {
         let old = self.chat.id.take();
         self.chat = Chat::default();
         self.notice = Some("new conversation: say something to Chef".to_owned());
-        old.map(Cmd::ChatUnwatch).into_iter().collect()
+        let mut cmds: Vec<Cmd> = old.map(Cmd::ChatUnwatch).into_iter().collect();
+        cmds.extend(self.ask_earlier());
+        cmds
     }
 
     /// `/resume`: the folder's conversations to pick from arrive with the next answer.
     pub(crate) fn open_resume(&mut self) -> Vec<Cmd> {
+        // Asked for in words: the answer opens the box, whichever list comes first.
+        self.earlier_asked = false;
         vec![Cmd::ChatList {
             dir: self.cwd.clone(),
             resume: true,
@@ -238,6 +256,11 @@ impl App {
         list: Vec<ConversationWire>,
         resume: bool,
     ) -> Vec<Cmd> {
+        if resume && self.earlier_asked {
+            self.earlier_asked = false;
+            self.earlier = list.into_iter().take(EARLIER).collect();
+            return Vec::new();
+        }
         if resume {
             if list.is_empty() {
                 self.notice = Some("no earlier conversation in this folder".to_owned());
@@ -254,7 +277,7 @@ impl App {
     }
 
     /// Shows conversation `id`, its history arriving with the watch.
-    fn switch_to(&mut self, id: i64) -> Vec<Cmd> {
+    pub(crate) fn switch_to(&mut self, id: i64) -> Vec<Cmd> {
         let mut cmds: Vec<Cmd> = self.chat.id.map(Cmd::ChatUnwatch).into_iter().collect();
         self.chat = Chat {
             id: Some(id),
@@ -354,6 +377,15 @@ pub fn resume_lines(
     out.push(Line::raw(""));
     out.push(Line::styled("   ↑↓ choose · enter open · esc close", dim()));
     out
+}
+
+/// When a conversation was last spoken in, for a list.
+pub(crate) fn when(
+    rfc3339: &str,
+    now: Option<time::OffsetDateTime>,
+    offset: time::UtcOffset,
+) -> String {
+    ago(rfc3339, now).unwrap_or_else(|| local_minute(rfc3339, offset))
 }
 
 /// `just now`, `12m ago`, `2h ago`, `yesterday`, `4 days ago`; `None` without a clock

@@ -120,7 +120,7 @@ impl App {
         self.edited_with(|l| l.set(&text));
     }
 
-    fn submit(&mut self) -> Vec<Cmd> {
+    pub(crate) fn submit(&mut self) -> Vec<Cmd> {
         let Some(line) = self.input.submit() else {
             return Vec::new();
         };
@@ -151,7 +151,21 @@ impl App {
         id
     }
 
-    fn command(&mut self, c: Command) -> Vec<Cmd> {
+    /// `/quota`: the last reading shows at once; a fresh one replaces it when it comes.
+    pub(crate) fn show_quota(&mut self) -> Vec<Cmd> {
+        self.popup = Some(self.quota.as_ref().map_or_else(
+            || Popup {
+                title: QUOTA.to_owned(),
+                lines: vec!["reading…".to_owned()],
+                scroll: 0,
+            },
+            |q| quota_popup(q, self.now, self.local_offset),
+        ));
+        self.quota_popup = true;
+        vec![Cmd::Quota]
+    }
+
+    pub(crate) fn command(&mut self, c: Command) -> Vec<Cmd> {
         // Every message goes to Chef at once; Chef moves to the project it names
         // (D-089).
         self.start(c)
@@ -206,19 +220,7 @@ impl App {
                 self.notice = Some(set("permissions", Some(&p)));
                 self.options.permissions = Some(p);
             }
-            Command::Quota => {
-                // The last reading shows at once; a fresh one replaces it when it comes.
-                self.popup = Some(self.quota.as_ref().map_or_else(
-                    || Popup {
-                        title: QUOTA.to_owned(),
-                        lines: vec!["reading…".to_owned()],
-                        scroll: 0,
-                    },
-                    |q| quota_popup(q, self.now, self.local_offset),
-                ));
-                self.quota_popup = true;
-                return vec![Cmd::Quota];
-            }
+            Command::Quota => return self.show_quota(),
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
             Command::New => return self.new_conversation(),
@@ -226,6 +228,11 @@ impl App {
             Command::Settings => return self.open_settings(),
             Command::Sandbox => return self.open_sandbox(),
             Command::Quick => return self.open_quick(),
+            Command::QuickAt("Mode") => return self.open_menu(crate::quick::Row::Mode),
+            Command::QuickAt("Permissions") => {
+                return self.open_menu(crate::quick::Row::Permissions);
+            }
+            Command::QuickAt(label) => return self.open_quick_at(label),
             Command::Away { on, sandbox } => {
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
             }

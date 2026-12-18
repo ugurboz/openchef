@@ -2,23 +2,23 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
- ◉ OpenChef                                                                ● 1 open task · 0 agents
-                                                                │ Quota
-                                ○                               │ reading…
-       ┌ request 7 ─────────────────────────────────────┐       │
-       │ Bash command · opus · task aaaaaaaaa1          │       │ Tasks
-       │                                                │       │ ● add rate limiting
-       │ Chef allowed: cargo test — tests are routine   │       │ ✓ older but finished
+ ◉ OpenChef                           Chat    Agents •    Work                           + New chat
+                                ○                               │ Tasks
+                            ╭───┴───╮                           │ ● add rate limiting
+       ┌ request 7 ─────────────────────────────────────┐       │ ✓ older but finished
+       │ Bash command · opus · task aaaaaaaaa1          │       │
        │                                                │       │
-What sh│ ❯ 1. Let it run (1s)                           │with yo│
+       │ Chef allowed: cargo test — tests are routine   │       │
+What sh│                                                │with yo│
+       │ ❯ 1. Let it run (1s)                           │       │
        │   2. Stop                                      │       │
        └────────────────────────────────────────────────┘       │
-           › fix the flaky login test                           │
-           › /layout tabs   /quota   /help                      │
+                                                                │
+  Earlier chats ›                                               │
                                                                 │
 
-────────────────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next · esc input
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                             ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef — · Chef deciding 1

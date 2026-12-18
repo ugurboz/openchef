@@ -1,0 +1,232 @@
+//! The mouse (after the demo, 2026-12-18): what is drawn can be clicked, so nothing
+//! needs a key to be remembered. Each frame records where its targets are; a click
+//! does what the key behind it does. Every key keeps working.
+
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+
+use crate::app::{App, Cmd, Focus};
+
+/// The top bar's sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// The conversation with Chef.
+    Chat,
+    /// Every running agent at once.
+    Agents,
+    /// The tasks.
+    Work,
+}
+
+/// What a click on a drawn region does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// Opens a section.
+    Section(Section),
+    /// Starts a new conversation (`/new`).
+    NewChat,
+    /// The folder's earlier conversations (`/resume`).
+    Chats,
+    /// The next permission mode (`shift+tab`).
+    Permissions,
+    /// Isolated or team for new pipelines (`ctrl+t`).
+    Mode,
+    /// Where new tasks run (`/sandbox`).
+    Sandbox,
+    /// Away on or off (`/away`).
+    Away,
+    /// Opens the task at this index of the list.
+    Task(usize),
+    /// The CLIs screen, with each pool's quota.
+    Clis,
+    /// Checks every CLI again.
+    CheckClis,
+    /// Closes the CLIs screen.
+    CloseClis,
+    /// Opens or closes a CLI's details.
+    Cli(usize),
+    /// A running agent: selects it on the board, and a second click opens it whole.
+    Agent(usize),
+    /// A numbered choice of a box: the same as pressing its number.
+    Key(char),
+    /// From one agent back to all of them.
+    Unzoom,
+    /// Opens the home screen's earlier conversation at this index.
+    Earlier(usize),
+    /// Sends what is typed (`enter`).
+    Send,
+    /// Steps a row of the settings panel back or (`true`) forward.
+    Step(usize, bool),
+    /// The waiting requests (`/approvals`).
+    Approvals,
+    /// Asks whether to stop the shown agent's task.
+    Stop,
+    /// Stops it (`/cancel`).
+    StopNow,
+    /// Keeps it going.
+    KeepGoing,
+}
+
+/// The targets of the last frame, in drawing order: a later one lies on top.
+pub type Hits = std::cell::RefCell<Vec<(Rect, Target)>>;
+
+/// `items` on one line in `area`, each target recorded where its text lands.
+pub(crate) fn line(
+    items: Vec<(Span<'static>, Option<Target>)>,
+    area: Rect,
+    hits: &Hits,
+) -> Line<'static> {
+    let mut x = area.x;
+    let mut spans = Vec::with_capacity(items.len());
+    for (span, target) in items {
+        let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
+        let shown = width.min(area.right().saturating_sub(x));
+        if let Some(t) = target
+            && shown > 0
+        {
+            hits.borrow_mut().push((Rect::new(x, area.y, shown, 1), t));
+        }
+        x = x.saturating_add(width);
+        spans.push(span);
+    }
+    Line::from(spans)
+}
+
+impl App {
+    /// The section on screen.
+    #[must_use]
+    pub fn section(&self) -> Section {
+        if self.board {
+            Section::Agents
+        } else if self.work || self.focus == Focus::List {
+            Section::Work
+        } else {
+            Section::Chat
+        }
+    }
+
+    /// A left click at `column`, `row`: the target drawn there, the topmost first.
+    pub(crate) fn click(&mut self, column: u16, row: u16) -> Vec<Cmd> {
+        let target = self
+            .hits
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(ratatui::layout::Position::new(column, row)))
+            .map(|(_, t)| *t);
+        // A box answers only through its choices; what lies behind it waits.
+        if self.modal.is_some() {
+            return match target {
+                Some(t @ (Target::Key(_) | Target::Step(..))) => self.act_on(t),
+                Some(_) | None => Vec::new(),
+            };
+        }
+        // A popup closes on any key, and on a click.
+        if self.popup.is_some() {
+            self.popup = None;
+            return Vec::new();
+        }
+        match target {
+            Some(t) => self.act_on(t),
+            None => Vec::new(),
+        }
+    }
+
+    fn act_on(&mut self, target: Target) -> Vec<Cmd> {
+        match target {
+            Target::Section(s) => self.go(s),
+            Target::NewChat => {
+                self.go(Section::Chat);
+                return self.new_conversation();
+            }
+            Target::Chats => return self.open_resume(),
+            // `▾` promises a choice: the panel opens on the row, to choose from.
+            Target::Permissions => return self.open_menu(crate::quick::Row::Permissions),
+            Target::Mode => return self.open_menu(crate::quick::Row::Mode),
+            Target::Sandbox => return self.open_sandbox(),
+            Target::Task(i) if i < self.tasks.len() => {
+                self.selected = i;
+                return self.open();
+            }
+            Target::Task(_) => {}
+            Target::Clis | Target::CheckClis => return self.open_clis(),
+            Target::CloseClis => self.clis_open = false,
+            Target::Cli(i) => self.toggle_cli(i),
+            Target::Agent(i) => {
+                if self.board && self.cell == i {
+                    self.zoom = true;
+                }
+                self.cell = i;
+                self.board = true;
+                self.focus = Focus::Agents;
+            }
+            Target::Unzoom => {
+                self.zoom = false;
+                self.stop_asked = false;
+            }
+            Target::Earlier(i) => {
+                if let Some(id) = self.earlier.get(i).map(|c| c.id) {
+                    return self.switch_to(id);
+                }
+            }
+            Target::Send => return self.submit(),
+            Target::Step(i, forward) => {
+                if let Some(crate::app::Modal::Quick { row, .. }) = self.modal.as_mut() {
+                    *row = i;
+                }
+                let code = if forward {
+                    crossterm::event::KeyCode::Right
+                } else {
+                    crossterm::event::KeyCode::Left
+                };
+                return self.key(crossterm::event::KeyEvent::new(
+                    code,
+                    crossterm::event::KeyModifiers::NONE,
+                ));
+            }
+            Target::Stop => self.stop_asked = true,
+            Target::StopNow => {
+                self.stop_asked = false;
+                return self.command(crate::input::Command::Cancel);
+            }
+            Target::KeepGoing => self.stop_asked = false,
+            Target::Approvals => return self.command(crate::input::Command::Approvals),
+            Target::Key(c) => {
+                return self.key(crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(c),
+                    crossterm::event::KeyModifiers::NONE,
+                ));
+            }
+            Target::Away => {
+                let on = !self.away.is_some_and(|w| w.on);
+                return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox: on })];
+            }
+        }
+        Vec::new()
+    }
+
+    /// Opens `section`; Agents only while one runs.
+    pub(crate) fn go(&mut self, section: Section) {
+        self.clis_open = false;
+        self.stop_asked = false;
+        self.work = section == Section::Work;
+        match section {
+            Section::Chat => {
+                self.board = false;
+                self.focus = Focus::Input;
+            }
+            Section::Agents if self.agents().is_empty() => {
+                self.notice =
+                    Some("no agent is working; they show here when a task runs".to_owned());
+            }
+            Section::Agents => {
+                self.board = true;
+                self.focus = Focus::Agents;
+            }
+            Section::Work => {
+                self.board = false;
+                self.focus = Focus::List;
+            }
+        }
+    }
+}

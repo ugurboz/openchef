@@ -2,27 +2,27 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 140, 24)"
 ---
- ◉ OpenChef · repo                                                                                                 ● 1 open task · 3 agents
-›◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review                                                       │ Quota
-    Blocker: the migration adds a NOT NULL column.                                                      │ reading…
-                                                                                                        │
-                                                                                                        │ Tasks
-                                                                                                        │
-                                                                                                        │
-                                                                                                        │
-                                                                                                        │ Stage tree · aaaaaaaaa1
-                                                                                                        │                 ○
-                                                                                                        │         ╭───────┴───────╮
-                                                                                                        │         ●               ○
-                                                                                                        │     ╭───┴───╮       ╭───┴───╮
-                                                                                                        │     ●       ●       ○       ○
-                                                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
-                                                                                                        │   ●   ●   ●   ●   ●   ◉   ○   ○
-                                                                                                        │ ◉ delivery › implement › last ste…
-                                                                                                        │ 8/15 stages
+ ◉ OpenChef · repo                                        Chat    Agents 3    Work                                               + New chat
+ ‹ All agents   Stop this task                                                                          │
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────╮│                 ○
+│›◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › review                                                     ││         ╭───────┴───────╮
+│    Blocker: the migration adds a NOT NULL column.                                                    ││         ●               ○
+│                                                                                                      ││     ╭───┴───╮       ╭───┴───╮
+│                                                                                                      ││     ●       ●       ○       ○
+│                                                                                                      ││   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
+│                                                                                                      ││   ●   ●   ●   ●   ●   ◉   ○   ○
+│                                                                                                      ││ ◉ delivery › implement › last ste…
+│                                                                                                      ││ 8/15 stages
+│                                                                                                      ││
+│                                                                                                      ││ Active
+│                                                                                                      ││
+│                                                                                                      ││ ● add rate limiting
+│                                                                                                      ││   step 2 implement ✻ claude
+│                                                                                                      ││   step 1 review    ◆ codex
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯│   plan plan      ● agy
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   esc all agents · tab tasks
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                                                                     ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef — · grid · 3 agents

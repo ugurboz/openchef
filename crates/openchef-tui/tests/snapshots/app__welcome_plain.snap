@@ -2,13 +2,12 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · notes                                                                                   ● no task running
-                                                                                    │ Quota
-                                                                                    │ reading…
-                                          ○                                         │
-                                      ╭───┴───╮                                     │ Tasks
-                                      ○       ○                                     │ no tasks yet
-                                    ╭─┴─╮   ╭─┴─╮                                   │ tell Chef below to start one
+ ◉ OpenChef · notes                              Chat    Agents    Work                                      + New chat
+                                                                                    │ Active
+                                          ○                                         │ nothing running
+                                      ╭───┴───╮                                     │ All work ›
+                                      ○       ○                                     │
+                                    ╭─┴─╮   ╭─┴─╮                                   │
                                     ◉   ○   ○   ○                                   │
                                                                                     │
                  home folder — name a project to work in it, or /cd                 │
@@ -17,12 +16,13 @@ expression: "screen(&app, 120, 24)"
                                                                                     │
                      › add a refund when a booking is cancelled                     │
                      › fix the flaky login test                                     │
-                     › /layout tabs   /quota   /help                                │
+                                                                                    │
+            Earlier chats ›                                                         │
                                                                                     │
                                                                                     │
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                                                 ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef —

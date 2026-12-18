@@ -2,23 +2,23 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
- ◉ OpenChef                                                                ● 1 open task · 0 agents
-                                                                │ Quota
-                                ○                               │ reading…
-            ┌ request 8 ──────────────────────────┐             │
-            │ Question · opus · task aaaaaaaaa1   │             │ Tasks  ⚠ 1 waiting · /approvals
-            │                                     │             │ ● add rate limiting
-            │   Which database?                   │             │ ✓ older but finished
+ ◉ OpenChef                           Chat    Agents •    Work                           + New chat
+                                ○                               │ Tasks  ⚠ 1 waiting · /approvals
+                            ╭───┴───╮                           │ ● add rate limiting
+            ┌ request 8 ──────────────────────────┐             │ ✓ older but finished
+            │ Question · opus · task aaaaaaaaa1   │             │
             │                                     │             │
-What should │   1. sqlite                         │ work with yo│
-            │   2. postgres                       │             │
-           ›│ › m                                 │ed           │
-           ›└─────────────────────────────────────┘             │
-           › /layout tabs   /quota   /help                      │
+            │   Which database?                   │             │
+What should │                                     │ work with yo│
+            │   1. sqlite                         │             │
+           ›│   2. postgres                       │ed           │
+           ›│ › m                                 │             │
+            └─────────────────────────────────────┘             │
+  Earlier chats ›                                               │
                                                                 │
 
-────────────────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   ↑↓ select · enter open · tab next · esc input
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                             ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef — · ⚠ 1 waiting · /approvals

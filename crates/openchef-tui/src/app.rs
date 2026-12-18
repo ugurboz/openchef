@@ -22,6 +22,12 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
+    /// Each agent CLI as detected on this computer.
+    Clis(Box<crate::clis::Detected>),
+    /// A left click at a column and row.
+    Click(u16, u16),
+    /// The wheel turned: up when true.
+    Scroll(bool),
     /// Text was pasted (R6.6): it goes into the input and never submits.
     Paste(String),
     /// The console asks the session to end (`ctrl+break`, its window closing): leave
@@ -129,6 +135,8 @@ pub enum Msg {
 pub enum Cmd {
     /// List the tasks.
     RefreshTasks,
+    /// Detect the agent CLIs (versions, sign-in), off the input loop.
+    Clis,
     /// Read one task's detail.
     Get(String),
     /// Watch a task, replaying its past events.
@@ -256,6 +264,13 @@ pub struct Options {
 /// nothing is approved without it).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
+    /// A `▾` menu of the line under the input; `at` is the highlighted value.
+    Menu {
+        /// The setting it changes.
+        row: crate::quick::Row,
+        /// The highlighted value.
+        at: usize,
+    },
     /// The requests waiting for the user; `index` is the one shown.
     Approvals {
         /// The request shown.
@@ -392,6 +407,22 @@ impl Opened {
     reason = "independent screen switches, not a state machine"
 )]
 pub struct App {
+    /// Where the last frame drew what can be clicked.
+    pub hits: crate::click::Hits,
+    /// The agent CLIs as last detected; `None` while a check runs.
+    pub clis: Option<crate::clis::Detected>,
+    /// The CLIs screen is open.
+    pub clis_open: bool,
+    /// This folder's latest conversations, for the home screen.
+    pub earlier: Vec<openchef_api::ConversationWire>,
+    /// The next list of conversations is the home screen's, not a `/resume` box.
+    pub earlier_asked: bool,
+    /// "Stop this task" was clicked once: the agent view asks to be sure.
+    pub stop_asked: bool,
+    /// Work was chosen: every task in the centre.
+    pub work: bool,
+    /// The CLIs screen's row whose details show.
+    pub cli_row: Option<usize>,
     /// The tasks, unfinished first, newest first.
     pub tasks: Vec<TaskWire>,
     /// The selected row of the list.
@@ -535,6 +566,14 @@ pub const QUIT_HINT: &str = "press ctrl+c again to exit (tasks keep running)";
 impl Default for App {
     fn default() -> Self {
         Self {
+            hits: crate::click::Hits::default(),
+            clis: None,
+            clis_open: false,
+            earlier: Vec::new(),
+            earlier_asked: false,
+            stop_asked: false,
+            work: false,
+            cli_row: None,
             tasks: Vec::new(),
             selected: 0,
             focus: Focus::Input,
@@ -651,6 +690,10 @@ impl App {
             Cmd::Away,
             Cmd::WatchApprovals(self.cwd.clone()),
         ];
+        if self.clis.is_none() {
+            // Once a session: the bottom line says when a CLI needs a look.
+            cmds.push(Cmd::Clis);
+        }
         if let Some(o) = &self.opened {
             self.watching.insert(o.id.clone());
             cmds.push(Cmd::Watch(o.id.clone()));
@@ -710,6 +753,15 @@ impl App {
             }
             Msg::Resize(rows) => {
                 self.rows = rows;
+                Vec::new()
+            }
+            Msg::Click(column, row) => self.click(column, row),
+            Msg::Clis(list) => {
+                self.clis = Some(*list);
+                Vec::new()
+            }
+            Msg::Scroll(up) => {
+                self.scroll_chat(up);
                 Vec::new()
             }
             Msg::Tick => self.tick(),

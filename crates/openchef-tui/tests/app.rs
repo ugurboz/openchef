@@ -67,10 +67,20 @@ fn connected() -> App {
             Cmd::Quota,
             Cmd::Chef,
             Cmd::Away,
-            Cmd::WatchApprovals(String::new())
+            Cmd::WatchApprovals(String::new()),
+            Cmd::Clis,
+            Cmd::ChatList {
+                dir: String::new(),
+                resume: true
+            }
         ],
         "D-068: the TUI shows its folder's requests"
     );
+    // The home screen's list of earlier conversations: none yet.
+    app.update(Msg::Conversations {
+        list: Vec::new(),
+        resume: true,
+    });
     assert_eq!(
         app.update(Msg::Tasks(vec![
             task(B, "done", "2026-11-30T09:00:00Z", "older but finished"),
@@ -194,8 +204,13 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::Chef,
             Cmd::Away,
             Cmd::WatchApprovals(String::new()),
+            Cmd::Clis,
             Cmd::Watch(A.into()),
-            Cmd::Get(A.into())
+            Cmd::Get(A.into()),
+            Cmd::ChatList {
+                dir: String::new(),
+                resume: true
+            }
         ]
     );
 }
@@ -1214,8 +1229,8 @@ fn a_request_taller_than_the_screen_scrolls_and_keeps_its_answers() {
 fn narrow_cuts_end_in_an_ellipsis_and_answers_wrap_under_their_text() {
     let mut app = connected();
     app.options.permissions = Some("acceptEdits".into());
-    let s = screen(&app, 56, 20);
-    let mode = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
+    let s = screen(&app, 40, 20);
+    let mode = s.lines().find(|l| l.contains("accept edits ▾")).unwrap();
     assert!(mode.trim_end().ends_with('…'), "{mode:?}");
 
     app.update(Msg::Approvals(vec![request(9, "command", "ls", &[])]));
@@ -2753,7 +2768,14 @@ fn a_paste_keeps_its_lines_and_never_submits() {
     assert_eq!(app.input.text(), "a\nb\nc\n", "alt+enter: a new line");
     app.update(key(KeyCode::Backspace));
     let shown = screen(&app, 80, 24);
-    assert!(shown.contains(" › a\n   b\n   c\n"), "{shown}");
+    let rows: Vec<&str> = shown.lines().filter(|l| l.starts_with('│')).collect();
+    assert!(
+        rows.len() >= 3
+            && rows[0].starts_with("│ › a")
+            && rows[1].starts_with("│   b")
+            && rows[2].starts_with("│   c"),
+        "{shown}"
+    );
     app.focus = Focus::List;
     assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
     assert_eq!(app.input.text(), "a\nb\nc d", "from another focus too");
@@ -2851,15 +2873,11 @@ fn an_answered_plan_does_not_come_back() {
 }
 
 /// #152: on a narrow terminal nothing is cut mid-word: `/` popup descriptions end in
-/// `…`, the key hints drop whole items, and the header keeps a space before `●`.
+/// `…`, and the header keeps the project's name.
 #[test]
 fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     let mut app = connected();
     app.cwd = "/private/tmp/a-folder-with-a-rather-long-name/and-deeper".into();
-    let s = screen(&app, 80, 24);
-    let hint = s.lines().find(|l| l.contains("(shift+tab)")).unwrap();
-    assert!(hint.ends_with("enter open"), "whole items only: {hint:?}");
-
     app.update(key(KeyCode::Char('/')));
     let s = screen(&app, 80, 24);
     let long = s.lines().find(|l| l.contains("/agent")).unwrap();
@@ -2876,7 +2894,7 @@ fn narrow_lines_end_in_an_ellipsis_or_whole_items() {
     );
 
     app.update(key(KeyCode::Esc));
-    let s = screen(&app, 60, 20);
+    let s = screen(&app, 90, 20);
     let header = s.lines().next().unwrap();
     // #422: the project's name, not the folder's path.
     assert!(
@@ -3019,16 +3037,20 @@ fn away_shows_its_sandbox() {
     let mode = |app: &App| {
         screen(app, 120, 30)
             .lines()
-            .find(|l| l.contains("(shift+tab)"))
+            .find(|l| l.contains("Away "))
             .unwrap()
             .to_owned()
     };
-    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    assert!(mode(&app).contains("This Mac ▾"), "{}", mode(&app));
     app.update(Msg::Away(AwayWire {
         on: true,
         sandbox: true,
     }));
-    assert!(mode(&app).contains("▣ sandbox (away)"), "{}", mode(&app));
+    assert!(
+        mode(&app).contains("▣ Sandbox while away ▾"),
+        "{}",
+        mode(&app)
+    );
     typed(&mut app, "/quick");
     let row = quick_row(&app, "Sandbox");
     assert!(row.contains("‹ on (away) ›"), "{row}");
@@ -3039,7 +3061,7 @@ fn away_shows_its_sandbox() {
         on: true,
         sandbox: false,
     }));
-    assert!(mode(&app).contains("· normal"), "{}", mode(&app));
+    assert!(mode(&app).contains("This Mac ▾"), "{}", mode(&app));
     typed(&mut app, "/quick");
     assert!(quick_row(&app, "Sandbox").contains("‹ off ›"));
 }
@@ -3229,7 +3251,7 @@ fn the_sandbox_switch_asks_first() {
         Some("Sandbox mode on: new tasks run in the sandbox.")
     );
     let tail = screen(&app, 120, 24);
-    assert!(tail.contains("▣ sandbox"), "{tail}");
+    assert!(tail.contains("▣ Sandbox ▾"), "{tail}");
 }
 
 /// D-067: with a task running in this folder the box says it keeps its mode; where the
@@ -3490,7 +3512,17 @@ fn new_resume_and_continue() {
     app.cwd = "/work/repo".into();
     app.chat.id = Some(4);
     app.chat.messages = vec![said(1, 4, "user", "hi")];
-    assert_eq!(typed(&mut app, "/new"), [Cmd::ChatUnwatch(4)]);
+    assert_eq!(
+        typed(&mut app, "/new"),
+        [
+            Cmd::ChatUnwatch(4),
+            Cmd::ChatList {
+                dir: "/work/repo".into(),
+                resume: true
+            }
+        ],
+        "a new conversation asks for the home screen's earlier ones"
+    );
     assert!(app.chat.id.is_none() && app.chat.messages.is_empty());
 
     assert_eq!(
@@ -3571,7 +3603,7 @@ fn the_header_names_the_project_and_the_conversation() {
         message: said(10, 4, "user", "add a refund when a booking is cancelled"),
     })));
     assert!(
-        header(&app, 100).contains("◉ OpenChef · shop · add a refund when a booking"),
+        header(&app, 160).contains("◉ OpenChef · shop · add a refund when a booking"),
         "the title stands in until Chef names it: {}",
         header(&app, 100)
     );
@@ -3579,11 +3611,11 @@ fn the_header_names_the_project_and_the_conversation() {
     named.name = Some("Refunds on cancel".into());
     app.update(Msg::ChatMessage(Box::new(named)));
     assert!(
-        header(&app, 100).contains("◉ OpenChef · shop · Refunds on cancel"),
+        header(&app, 140).contains("◉ OpenChef · shop · Refunds on cancel"),
         "{}",
-        header(&app, 100)
+        header(&app, 140)
     );
-    let narrow = header(&app, 60);
+    let narrow = header(&app, 100);
     assert!(
         narrow.contains("· shop · Refu") && narrow.contains('…'),
         "{narrow}"
@@ -3635,7 +3667,7 @@ fn resume_lists_names_and_how_long_ago() {
         conversation: named,
         messages: vec![said(10, 4, "user", "add discount codes to the cart")],
     })));
-    let top = screen(&app, 100, 16).lines().next().unwrap().to_owned();
+    let top = screen(&app, 140, 16).lines().next().unwrap().to_owned();
     assert!(top.contains("· repo · Cart discount codes"), "{top}");
 }
 
@@ -3925,4 +3957,328 @@ fn a_request_says_what_it_is_for() {
     assert!(app.board);
     typed(&mut app, "evet");
     assert!(!app.board);
+}
+
+/// Where `text` is drawn on `app`'s screen: its first column and row.
+fn spot(app: &App, text: &str) -> (u16, u16) {
+    let s = screen(app, 120, 24);
+    s.lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find(text).map(|at| {
+                let column = line[..at].chars().count();
+                (u16::try_from(column).unwrap(), u16::try_from(row).unwrap())
+            })
+        })
+        .unwrap_or_else(|| panic!("{text:?} is not on screen:\n{s}"))
+}
+
+/// 2026-12-18: the top bar and the line under the input click; each does what its key
+/// or command does.
+#[test]
+fn the_top_bar_and_the_mode_line_click() {
+    let mut app = connected();
+    let click = |app: &mut App, text: &str| {
+        let (column, row) = spot(app, text);
+        app.update(Msg::Click(column + 1, row))
+    };
+    click(&mut app, "Work");
+    assert_eq!(app.focus, openchef_tui::app::Focus::List);
+    let shown = screen(&app, 120, 24);
+    let centre: String = shown
+        .lines()
+        .filter_map(|l| l.split_once('│').map(|(c, _)| c.to_owned()))
+        .collect();
+    assert!(
+        centre.contains("older but finished") && centre.contains("add rate limiting"),
+        "Work lists every task in the centre: {shown}"
+    );
+    let (column, row) = spot(&app, "older but finished");
+    app.update(Msg::Click(column, row));
+    assert_eq!(
+        app.focus,
+        openchef_tui::app::Focus::Task,
+        "a row of the list opens its task"
+    );
+    click(&mut app, "Agents");
+    assert!(!app.board, "no agent runs");
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("no agent is working"))
+    );
+    click(&mut app, "Chat");
+    assert_eq!(app.focus, openchef_tui::app::Focus::Input);
+
+    // `▾` opens a small menu of values with what each means; a click picks one.
+    click(&mut app, " ▾   isolated");
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::app::Modal::Menu {
+            row: openchef_tui::quick::Row::Permissions,
+            ..
+        })
+    ));
+    let shown = screen(&app, 140, 30);
+    assert!(
+        shown.contains("What agents may do") && shown.contains("plan"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "3. plan");
+    app.update(Msg::Click(column, row));
+    assert_eq!(app.permissions(), "plan");
+    assert!(app.modal.is_none());
+    click(&mut app, "isolated ▾");
+    let (column, row) = spot(&app, "2. team");
+    app.update(Msg::Click(column, row));
+    assert_eq!(app.mode(), "team");
+    app.update(key(KeyCode::Esc));
+    assert_eq!(
+        click(&mut app, "Away ○─"),
+        [Cmd::SetAway(openchef_api::AwayWire {
+            on: true,
+            sandbox: true
+        })]
+    );
+    assert_eq!(
+        click(&mut app, "+ New chat"),
+        [Cmd::ChatList {
+            dir: String::new(),
+            resume: true
+        }]
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("new conversation"))
+    );
+    assert_eq!(app.update(Msg::Click(0, 23)), Vec::new(), "nothing there");
+}
+
+/// 2026-12-18: the right column lists only active work (finished tasks of other
+/// conversations stay under Work), and a row opens its task.
+#[test]
+fn the_right_column_shows_active_work_and_a_row_opens_it() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    let shown = screen(&app, 120, 24);
+    let side: String = shown
+        .lines()
+        .filter_map(|l| l.split_once('│').map(|(_, r)| r.to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        side.contains("Active") && side.contains("add rate limiting"),
+        "{shown}"
+    );
+    assert!(!side.contains("older but finished"), "{shown}");
+    let (column, row) = spot(&app, "add rate limiting");
+    app.update(Msg::Click(column + 2, row));
+    assert_eq!(app.focus, Focus::Task);
+    assert_eq!(app.opened.as_ref().map(|o| o.id.as_str()), Some(A));
+}
+
+/// 2026-12-18: the CLIs screen says which CLI works and, for one that cannot, why and
+/// what to do; the bottom line asks for a look.
+#[test]
+fn the_clis_screen_says_why_a_cli_cannot_work() {
+    use openchef_config::{Login, Runtime, RuntimeStatus};
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    let cli = |runtime, found, login, problem: Option<&str>| RuntimeStatus {
+        runtime,
+        binary: runtime.binary(),
+        found,
+        path: None,
+        version: found.then(|| "1.0.0".to_owned()),
+        login,
+        login_detail: None,
+        problem: problem.map(str::to_owned),
+        confined_only: false,
+    };
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: vec![
+            cli(Runtime::Claude, true, Login::LoggedIn, None),
+            cli(Runtime::Codex, true, Login::LoggedOut, None),
+            cli(Runtime::Cursor, false, Login::Unknown, None),
+        ],
+        acp: vec![("qwen-code".to_owned(), "Qwen Code".to_owned())],
+    })));
+    assert_eq!(app.clis_needing_a_look(), 1, "not installed is no problem");
+    let (column, row) = spot(&app, "1 CLI needs a look");
+    assert_eq!(app.update(Msg::Click(column, row)), [Cmd::Clis, Cmd::Quota]);
+    assert!(app.clis_open && app.clis.is_none(), "it checks again");
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: vec![
+            cli(Runtime::Claude, true, Login::LoggedIn, None),
+            cli(Runtime::Codex, true, Login::LoggedOut, None),
+            cli(Runtime::Cursor, false, Login::Unknown, None),
+        ],
+        acp: vec![("qwen-code".to_owned(), "Qwen Code".to_owned())],
+    })));
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Claude Code") && shown.contains("Signed in"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Not signed in") && shown.contains("Not installed"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Qwen Code"),
+        "the registry's agents too: {shown}"
+    );
+    let (column, row) = spot(&app, "Not signed in");
+    app.update(Msg::Click(column, row));
+    let shown = screen(&app, 120, 30);
+    assert!(shown.contains("Run `codex` once and sign in."), "{shown}");
+    app.update(key(KeyCode::Esc));
+    assert!(!app.clis_open, "esc closes it");
+}
+
+/// 2026-12-18: a box's numbered choice clicks as its number; an agent's row under the
+/// conversation opens the board on it, a second click opens it whole.
+#[test]
+fn box_choices_and_agent_rows_click() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: true,
+    }));
+    typed(&mut app, "back");
+    assert!(app.modal.is_some());
+    let (column, row) = spot(&app, "Work");
+    assert_eq!(app.update(Msg::Click(column, row)), Vec::new());
+    assert!(app.modal.is_some(), "what lies behind a box does not click");
+    let (column, row) = spot(&app, "1. Yes");
+    assert_eq!(
+        app.update(Msg::Click(column, row)),
+        [Cmd::SetAway(AwayWire {
+            on: false,
+            sandbox: false
+        })]
+    );
+
+    let mut app = with_agents();
+    app.focus = Focus::Input;
+    app.chat.id = Some(4);
+    app.chat.messages = vec![said(10, 4, "user", "add rate limiting")];
+    let shown = screen(&app, 120, 24);
+    let row = shown
+        .lines()
+        .position(|l| l.contains("working now"))
+        .unwrap_or_else(|| panic!("{shown}"));
+    let row = u16::try_from(row + 1).unwrap();
+    app.update(Msg::Click(4, row));
+    assert!(app.board && app.focus == Focus::Agents, "{shown}");
+    let board = screen(&app, 120, 24);
+    let at = app.cell;
+    app.update(Msg::Click(10, 3));
+    assert_eq!(app.cell, 0, "{board}");
+    if at != 0 {
+        let _ = screen(&app, 120, 24);
+        app.update(Msg::Click(10, 3));
+    }
+    assert!(app.zoom, "a second click on the same agent opens it whole");
+    let _ = screen(&app, 120, 24);
+    let (column, row) = spot(&app, "Stop this task");
+    assert_eq!(
+        app.update(Msg::Click(column + 1, row)),
+        Vec::new(),
+        "asks first"
+    );
+    let (column, row) = spot(&app, "Keep going");
+    app.update(Msg::Click(column + 1, row));
+    assert!(!app.stop_asked);
+    let (column, row) = spot(&app, "Stop this task");
+    app.update(Msg::Click(column + 1, row));
+    let (column, row) = spot(&app, " Stop    Keep");
+    let stopped = app.update(Msg::Click(column + 2, row));
+    assert!(
+        matches!(stopped.as_slice(), [Cmd::Cancel(_)]),
+        "{stopped:?}"
+    );
+    let _ = screen(&app, 120, 24);
+    let (column, row) = spot(&app, "‹ All agents");
+    app.update(Msg::Click(column + 2, row));
+    assert!(!app.zoom && app.board);
+    let _ = screen(&app, 120, 24);
+    let (column, row) = spot(&app, "‹ Chat");
+    app.update(Msg::Click(column + 2, row));
+    assert!(!app.board && app.focus == Focus::Input);
+}
+
+/// 2026-12-18 (asked in the demo): `/mode` without a value opens the panel on its row
+/// to choose from, instead of an error.
+#[test]
+fn a_setting_command_without_a_value_opens_the_panel_on_its_row() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    for (command, row) in [
+        ("/mode", openchef_tui::quick::Row::Mode),
+        ("/permissions", openchef_tui::quick::Row::Permissions),
+    ] {
+        typed(&mut app, command);
+        assert!(
+            matches!(&app.modal, Some(openchef_tui::app::Modal::Menu { row: r, .. }) if *r == row),
+            "{command}: {:?}",
+            app.modal
+        );
+        app.update(key(KeyCode::Esc));
+    }
+    typed(&mut app, "/importance");
+    let row = match &app.modal {
+        Some(openchef_tui::app::Modal::Quick { row, .. }) => *row,
+        other => panic!("/importance: {other:?}"),
+    };
+    assert_eq!(openchef_tui::quick::ROWS[row].label_text(), "Importance");
+}
+
+/// 2026-12-18: the home screen offers earlier chats to click, not commands to learn.
+#[test]
+fn the_home_screen_opens_earlier_chats() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.tasks.clear();
+    let shown = screen(&app, 120, 30);
+    assert!(!shown.contains("/layout tabs"), "{shown}");
+    let (column, row) = spot(&app, "Earlier chats");
+    let cmds = app.update(Msg::Click(column + 1, row));
+    assert!(app.modal.is_some() || !cmds.is_empty(), "{shown}");
+}
+
+/// 2026-12-18 (mock-up): the home screen lists this folder's latest conversations; a
+/// row reopens one.
+#[test]
+fn the_home_screen_lists_earlier_chats_to_reopen() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.tasks.clear();
+    app.cwd = "/work/repo".into();
+    app.update(key(KeyCode::Char('x')));
+    app.update(key(KeyCode::Backspace));
+    let cmds = typed(&mut app, "/new");
+    assert!(cmds.contains(&Cmd::ChatList {
+        dir: "/work/repo".into(),
+        resume: true
+    }));
+    app.update(Msg::Conversations {
+        list: vec![
+            conversation(4, "add a dark mode"),
+            conversation(2, "rename the billing module"),
+        ],
+        resume: true,
+    });
+    assert!(app.modal.is_none(), "the home screen's list opens no box");
+    let shown = screen(&app, 120, 34);
+    assert!(
+        shown.contains("Earlier chats") && shown.contains("All chats ›"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "rename the billing module");
+    assert_eq!(app.update(Msg::Click(column, row)), [Cmd::ChatWatch(2)]);
+    assert_eq!(app.chat.id, Some(2));
 }

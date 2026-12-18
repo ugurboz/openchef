@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::json;
 
-use crate::app::{App, Focus};
+use crate::app::App;
 use crate::view::ACCENT;
 
 const DIM: Color = Color::DarkGray;
@@ -39,71 +39,68 @@ fn permission_badge(mode: &str) -> (&'static str, String, Style) {
     }
 }
 
-/// The keys of the focused region.
-fn keys(app: &App) -> &'static str {
-    match app.focus {
-        Focus::Agents if app.zoom => "esc all agents · tab tasks",
-        Focus::Agents if app.board => "←→ agent · enter full · tab tasks · esc chat",
-        Focus::Agents => "↑↓ agent · enter view · tab tasks · esc chat",
-        Focus::List => "↑↓ select · enter open · tab next · esc input",
-        Focus::Task => "↑↓ scroll · ctrl+o debate · ← tasks · esc input",
-        Focus::Input if !app.menu().is_empty() => "↑↓ choose · tab complete · enter run · esc hide",
-        Focus::Input => "/ commands · ↑ history · tab agents and tasks",
-    }
-}
-
-/// `⏵⏵ accept edits · shift+tab · isolated · ctrl+t   <keys of the focused region>`,
-/// the keys cut to whole items that fit in `width` (#152).
+/// `⏵⏵ accept edits ▾   isolated ▾   This Mac ▾   Away ○─`: each one clicks
+/// (shift+tab, ctrl+t, /sandbox and /away still work, unshown).
 #[must_use]
-pub fn mode_line(app: &App, width: u16) -> Line<'static> {
+pub fn mode_line(app: &App, area: ratatui::layout::Rect) -> Line<'static> {
+    use crate::click::Target;
     let (glyph, words, style) = permission_badge(app.permissions());
     let dim = Style::new().fg(DIM);
-    let mut spans = vec![
-        Span::styled(format!(" {glyph}{words}"), style),
-        Span::styled(" (shift+tab)", dim),
-        Span::styled(" · ", dim),
+    let away = app.away.is_some_and(|w| w.on);
+    let place = if app.sandbox {
         Span::styled(
-            app.mode().to_owned(),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" (ctrl+t)", dim),
-        Span::styled(" · ", dim),
-        if app.sandbox || app.away_sandbox() {
-            Span::styled(
-                if app.sandbox {
-                    "▣ sandbox"
-                } else {
-                    "▣ sandbox (away)"
-                },
-                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-            )
-        } else {
-            Span::styled("normal", dim)
-        },
-    ];
-    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-    let keys = fitting(keys(app), usize::from(width).saturating_sub(used + 3));
-    if !keys.is_empty() {
-        spans.push(Span::styled(format!("   {keys}"), dim));
-    }
-    Line::from(spans)
-}
-
-/// The leading ` · `-separated items of `keys` that fit in `room` characters.
-fn fitting(keys: &str, room: usize) -> String {
-    let mut out = String::new();
-    for item in keys.split(" · ") {
-        let next = if out.is_empty() {
-            item.to_owned()
-        } else {
-            format!("{out} · {item}")
-        };
-        if next.chars().count() > room {
-            break;
-        }
-        out = next;
-    }
-    out
+            "▣ Sandbox ▾",
+            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+        )
+    } else if app.away_sandbox() {
+        Span::styled(
+            "▣ Sandbox while away ▾",
+            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled("This Mac ▾", dim)
+    };
+    let gap = || (Span::raw("   "), None);
+    crate::click::line(
+        vec![
+            (
+                Span::styled(format!(" {glyph}{words} ▾"), style),
+                Some(Target::Permissions),
+            ),
+            gap(),
+            (
+                Span::styled(format!("{} ▾", app.mode()), dim),
+                Some(Target::Mode),
+            ),
+            gap(),
+            (place, Some(Target::Sandbox)),
+            gap(),
+            (
+                Span::styled(
+                    "Away ",
+                    if away {
+                        Style::new().add_modifier(Modifier::BOLD)
+                    } else {
+                        dim
+                    },
+                ),
+                Some(Target::Away),
+            ),
+            (
+                Span::styled(
+                    if away { "─●" } else { "○─" },
+                    if away {
+                        Style::new().fg(crate::view::ACCENT)
+                    } else {
+                        dim
+                    },
+                ),
+                Some(Target::Away),
+            ),
+        ],
+        area,
+        &app.hits,
+    )
 }
 
 /// ` claude-opus·medium idle`, with ` · saving quota: <step>` down the economy ladder
@@ -189,6 +186,44 @@ pub fn status_line(app: &App) -> Line<'static> {
         spans.push(Span::styled(format!("Chef deciding {deciding}"), dim));
     }
     Line::from(spans)
+}
+
+/// `◉claude 75%   chatgpt 30%  `: each pool's most used window (`◉` Chef's pool), for
+/// the bottom line;
+/// a click shows them all. Empty before the first reading.
+#[must_use]
+pub fn quota_summary(app: &App) -> String {
+    let parts: Vec<String> = app
+        .quota
+        .iter()
+        .flat_map(|q| q.pools.iter())
+        .filter_map(|p| {
+            let used = p
+                .state
+                .windows
+                .iter()
+                .map(|w| w.utilization)
+                .fold(None, |m: Option<f64>, u| Some(m.map_or(u, |m| m.max(u))))?;
+            // Chef's own pool is marked, as Chef is on the line beside it.
+            let chef =
+                app.chef.as_ref().and_then(|c| c.pool.as_deref()) == Some(p.state.pool.as_str());
+            Some(format!(
+                "{}{} {:.0}%",
+                if chef { "◉" } else { "" },
+                p.state.pool,
+                used * 100.0
+            ))
+        })
+        .collect();
+    let look = match app.clis_needing_a_look() {
+        0 => String::new(),
+        1 => "1 CLI needs a look   ".to_owned(),
+        n => format!("{n} CLIs need a look   "),
+    };
+    if parts.is_empty() && look.is_empty() {
+        return String::new();
+    }
+    format!("{look}{}  ", parts.join("   "))
 }
 
 /// ` #<id>` of the deferred request an event is about (R7.2), or nothing.

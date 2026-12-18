@@ -13,6 +13,7 @@ use openchef_config::Layout as LayoutKind;
 
 use crate::agents::Agent;
 use crate::app::{App, Focus, Link};
+use crate::click::{Section, Target};
 use crate::transcript::first_line;
 
 /// Below this width the right column hides (D-045); `ctrl+b` brings it back.
@@ -28,6 +29,9 @@ const AGENT_LIST_WIDTH: u16 = 24;
 /// The one accent (D-045): Claude orange, as a 256-colour index terminals agree on.
 pub const ACCENT: Color = Color::Indexed(173);
 const DIM: Color = Color::DarkGray;
+/// Filled surfaces instead of borders (2026-12-18): a section, and the one open.
+const SURFACE: Color = Color::Indexed(236);
+const SURFACE_ON: Color = Color::Indexed(239);
 /// The columns of ` › ` before the typed text.
 const INPUT_MARK: usize = 3;
 /// The most rows of the `/` menu; more scroll with the selection.
@@ -80,11 +84,6 @@ pub(crate) fn title(text: &str, focused: bool) -> Line<'static> {
     Line::styled(format!(" {text}"), style)
 }
 
-/// A horizontal rule.
-fn rule(width: u16) -> Line<'static> {
-    Line::styled("─".repeat(usize::from(width)), dim())
-}
-
 /// Draws `app` on `terminal` and takes the page size from the height drawn: on Windows
 /// a resize event carries the console buffer's size, thousands of rows in conhost,
 /// not the window's (R6.6).
@@ -104,10 +103,12 @@ pub fn draw<B: ratatui::backend::Backend>(
 /// Draws `app`: header, centre and right column, notice line, input between two rules,
 /// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
+    app.hits.borrow_mut().clear();
     let extra = crate::footer::extra_lines(app);
     let (typed, _) = app
         .input
-        .rows(usize::from(f.area().width).saturating_sub(INPUT_MARK));
+        // The box's two sides and its send button take six columns.
+        .rows(usize::from(f.area().width).saturating_sub(INPUT_MARK + 6));
     // A long message wraps; it leaves most of the screen to the conversation.
     let most = usize::from(f.area().height / 4).clamp(1, 8);
     let input_rows = u16::try_from(typed.len().min(most)).unwrap_or(1);
@@ -130,10 +131,12 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     } else {
         body
     };
-    if app.focus == Focus::List && !side {
-        crate::task_list::list(app, f, centre_area);
+    if app.clis_open {
+        crate::clis::screen(app, f, centre_area);
     } else if app.focus == Focus::Task && app.opened.is_some() {
         task(app, f, centre_area);
+    } else if app.work || (app.focus == Focus::List && !side) {
+        crate::task_list::list(app, f, centre_area);
     } else {
         centre(app, f, centre_area);
     }
@@ -141,15 +144,35 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     input(app, f, prompt);
     f.render_widget(
         Paragraph::new(fit(
-            crate::footer::mode_line(app, keys_area.width),
+            crate::footer::mode_line(app, keys_area),
             usize::from(keys_area.width),
         )),
         keys_area,
     );
     let width = usize::from(bottom.width);
+    let quota = crate::footer::quota_summary(app);
+    let quota_width = u16::try_from(quota.chars().count()).unwrap_or(0);
+    // One column apart, so Chef's state never runs into the quota.
+    let status_width = bottom.width.saturating_sub(quota_width + 1);
+    if quota_width > 0 && status_width >= 24 {
+        let at = Rect::new(bottom.x + status_width, bottom.y, quota_width, 1);
+        app.hits.borrow_mut().push((at, crate::click::Target::Clis));
+        f.render_widget(Paragraph::new(Line::styled(quota, dim())), at);
+    }
+    let width = if status_width >= 24 {
+        usize::from(status_width)
+    } else {
+        width
+    };
     let mut status = vec![fit(crate::footer::status_line(app), width)];
     status.extend(extra.into_iter().map(|l| fit(l, width)));
-    f.render_widget(Paragraph::new(status), bottom);
+    f.render_widget(
+        Paragraph::new(status),
+        Rect {
+            width: u16::try_from(width).unwrap_or(bottom.width),
+            ..bottom
+        },
+    );
     if let Some(p) = &app.popup {
         popup(p, f, centre_area, body);
     }
@@ -185,18 +208,33 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
         );
         return;
     }
-    let open = app.tasks.iter().filter(|t| !terminal(&t.status)).count();
-    let right = if open == 0 {
-        // The list beside it shows finished tasks: "0 tasks" read as a contradiction.
-        "no task running ".to_owned()
-    } else {
-        format!(
-            "{open} open task{} · {} agent{} ",
-            if open == 1 { "" } else { "s" },
-            app.agents().len(),
-            if app.agents().len() == 1 { "" } else { "s" }
+    let section = app.section();
+    let segment = |label: String, s: Section| {
+        let style = if section == s {
+            Style::new().bg(SURFACE_ON).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().bg(SURFACE).fg(DIM)
+        };
+        (
+            Span::styled(format!("  {label}  "), style),
+            Some(Target::Section(s)),
         )
     };
+    let running = app.agents().len();
+    let mut agents = if running == 0 {
+        "Agents".to_owned()
+    } else {
+        format!("Agents {running}")
+    };
+    if !app.approvals.is_empty() {
+        agents.push_str(" •");
+    }
+    let segments = [
+        segment("Chat".to_owned(), Section::Chat),
+        segment(agents, Section::Agents),
+        segment("Work".to_owned(), Section::Work),
+    ];
+    let seg_width: usize = segments.iter().map(|(s, _)| s.width()).sum();
     let name = " ◉ OpenChef";
     // D-079: while away, the top bar says so before anything else on its right.
     let away = if app.away.is_some_and(|w| w.on) {
@@ -204,16 +242,26 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     } else {
         ""
     };
-    let right_len = right.chars().count() + away.chars().count();
-    let room = usize::from(area.width).saturating_sub(name.chars().count() + right_len + 6);
-    let place = header_place(app, room);
-    let pad = usize::from(area.width)
-        .saturating_sub(name.chars().count() + place.chars().count() + right_len + 2);
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
+    let new_chat = "+ New chat ";
+    let width = usize::from(area.width);
+    let right = away.chars().count() + 1 + new_chat.chars().count();
+    let start = width.saturating_sub(seg_width) / 2;
+    let place = header_place(app, start.saturating_sub(name.chars().count() + 2));
+    let start = start.max(name.chars().count() + place.chars().count() + 1);
+    let pad = start.saturating_sub(name.chars().count() + place.chars().count());
+    let gap = width.saturating_sub(start + seg_width + right);
+    let mut items = vec![
+        (
             Span::styled(name, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled(place, dim()),
-            Span::raw(" ".repeat(pad)),
+            None,
+        ),
+        (Span::styled(place, dim()), Some(Target::Chats)),
+        (Span::raw(" ".repeat(pad)), None),
+    ];
+    items.extend(segments);
+    items.extend([
+        (Span::raw(" ".repeat(gap)), None),
+        (
             Span::styled(
                 away,
                 Style::new()
@@ -221,10 +269,16 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
                     .bg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(if away.is_empty() { "" } else { " " }),
-            Span::styled("● ", Style::new().fg(Color::Green)),
-            Span::styled(right, dim()),
-        ])),
+            Some(Target::Away),
+        ),
+        (Span::raw(" "), None),
+        (
+            Span::styled(new_chat, Style::new().fg(ACCENT)),
+            Some(Target::NewChat),
+        ),
+    ]);
+    f.render_widget(
+        Paragraph::new(crate::click::line(items, area, &app.hits)),
         area,
     );
 }
@@ -268,10 +322,6 @@ fn short_dir_in(cwd: &str, home: Option<&std::path::Path>) -> String {
         Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         None => cwd.to_owned(),
     }
-}
-
-fn terminal(status: &str) -> bool {
-    matches!(status, "done" | "failed" | "cancelled")
 }
 
 /// How long an attempt has run: `3m12s`, `1h04m`; empty without a clock.
@@ -385,7 +435,19 @@ fn agent_strip(app: &App, agents: &[Agent<'_>], shown: usize, f: &mut Frame<'_>,
     let mut rows = vec![Line::styled(rule, dim())];
     // The selected agent stays in view as the arrows move past the last shown row.
     let first = at.saturating_sub(shown.saturating_sub(1));
-    for (i, a) in agents.iter().enumerate().skip(first).take(shown) {
+    for (row, (i, a)) in agents
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(shown)
+        .enumerate()
+    {
+        let y = strip.y + 1 + u16::try_from(row).unwrap_or(u16::MAX);
+        if y < strip.bottom() {
+            app.hits
+                .borrow_mut()
+                .push((Rect::new(strip.x, y, strip.width, 1), Target::Agent(i)));
+        }
         let (glyph, style) = runtime_mark(&a.attempt.runtime);
         let selected = focused && i == at;
         let mark = if selected { "›" } else { " " };
@@ -441,6 +503,38 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
     }
     let focused = app.focus == Focus::Agents;
     let at = app.cell_index(agents.len());
+    // The way back, to click (esc still works).
+    let [back, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let (text, target) = if app.zoom {
+        (" ‹ All agents", Target::Unzoom)
+    } else {
+        (" ‹ Chat", Target::Section(Section::Chat))
+    };
+    let mut items = vec![(Span::styled(text, Style::new().fg(ACCENT)), Some(target))];
+    // Only on one agent: a stray click on the board stops nothing.
+    if app.zoom && app.stop_asked {
+        items.push((Span::raw("   "), None));
+        items.push((Span::raw("Stop it? Finished steps stay.  "), None));
+        items.push((
+            Span::styled(" Stop ", Style::new().fg(Color::White).bg(Color::Red)),
+            Some(Target::StopNow),
+        ));
+        items.push((Span::raw("  "), None));
+        items.push((
+            Span::styled(" Keep going ", Style::new().bg(SURFACE_ON)),
+            Some(Target::KeepGoing),
+        ));
+    } else if app.zoom {
+        items.push((Span::raw("   "), None));
+        items.push((
+            Span::styled("Stop this task", Style::new().fg(Color::Red)),
+            Some(Target::Stop),
+        ));
+    }
+    f.render_widget(
+        Paragraph::new(crate::click::line(items, back, &app.hits)),
+        back,
+    );
     if app.zoom {
         cell(app, &agents[at], true, focused, f, area);
         return;
@@ -494,7 +588,6 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
     let examples = [
         "add a refund when a booking is cancelled",
         "fix the flaky login test",
-        "/layout tabs   /quota   /help",
     ];
     let widest = examples
         .iter()
@@ -510,14 +603,70 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
             .centered(),
         );
     }
+    let (link_row, rows) = earlier_lines(app, &mut lines);
     let height = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
         .min(area.height);
     let top = area.y + area.height.saturating_sub(height) / 2;
+    // The list's rows and the link below it click.
+    let wide = u16::try_from(EARLIER_WIDTH)
+        .unwrap_or(area.width)
+        .min(area.width);
+    let x = area.x + area.width.saturating_sub(wide) / 2;
+    let mut targets: Vec<(usize, Target)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (*r, Target::Earlier(i)))
+        .collect();
+    targets.push((link_row, Target::Chats));
+    for (row, target) in targets {
+        let y = top + u16::try_from(row).unwrap_or(u16::MAX);
+        if y < top + height {
+            app.hits
+                .borrow_mut()
+                .push((Rect::new(x, y, wide, 1), target));
+        }
+    }
     f.render_widget(
         Paragraph::new(lines),
         Rect::new(area.x, top, area.width, height),
     );
+}
+
+/// The width of the home screen's list of earlier conversations.
+const EARLIER_WIDTH: usize = 60;
+
+/// The home screen's earlier conversations under a heading, then a link to all of
+/// them: the link's row and each conversation's.
+fn earlier_lines(app: &App, lines: &mut Vec<Line<'_>>) -> (usize, Vec<usize>) {
+    let mut rows = Vec::new();
+    lines.push(Line::raw(""));
+    if !app.earlier.is_empty() {
+        lines.push(Line::styled(format!("{:<EARLIER_WIDTH$}", "Earlier chats"), dim()).centered());
+        for c in &app.earlier {
+            let when = crate::chat::when(&c.updated_at, app.now, app.local_offset);
+            let room = EARLIER_WIDTH.saturating_sub(when.chars().count() + 3);
+            let label = first_line(c.name.as_deref().unwrap_or(&c.title), room);
+            rows.push(lines.len());
+            lines.push(
+                Line::from(vec![
+                    Span::styled("› ", Style::new().fg(ACCENT)),
+                    Span::raw(format!("{label:<room$}")),
+                    Span::styled(format!(" {when}"), dim()),
+                ])
+                .centered(),
+            );
+        }
+        lines.push(Line::raw(""));
+    }
+    let link = if app.earlier.is_empty() {
+        "Earlier chats ›"
+    } else {
+        "All chats ›"
+    };
+    let link_row = lines.len();
+    lines.push(Line::styled(format!("{link:<EARLIER_WIDTH$}"), Style::new().fg(ACCENT)).centered());
+    (link_row, rows)
 }
 
 /// The grid's rows: the first agent alone on top, up to three below.
@@ -539,24 +688,29 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
     let (_, below) = grid_rows(agents.len());
     if below == 0 {
         cell(app, &agents[0], at == 0, focused, f, area);
+        app.hits.borrow_mut().push((area, Target::Agent(0)));
         return;
     }
-    let [top, between, bottom] = Layout::vertical([
+    // A blank row between the top card and the ones below.
+    let [top, _gap, bottom] = Layout::vertical([
         Constraint::Ratio(1, 2),
         Constraint::Length(1),
         Constraint::Min(1),
     ])
     .areas(area);
     cell(app, &agents[0], at == 0, focused, f, top);
-    f.render_widget(Paragraph::new(rule(between.width)), between);
+    app.hits.borrow_mut().push((top, Target::Agent(0)));
     let columns = u32::try_from(below).unwrap_or(1);
     let cells = Layout::horizontal((0..below).map(|_| Constraint::Ratio(1, columns))).split(bottom);
     for (i, r) in cells.iter().enumerate() {
-        let borders = if i > 0 { Borders::LEFT } else { Borders::NONE };
-        let block = Block::new().borders(borders).border_style(dim());
-        let inner = block.inner(*r);
-        f.render_widget(block, *r);
+        // One column apart, so two cards' edges never touch.
+        let inner = if i > 0 {
+            Rect::new(r.x + 1, r.y, r.width.saturating_sub(1), r.height)
+        } else {
+            *r
+        };
         cell(app, &agents[i + 1], at == i + 1, focused, f, inner);
+        app.hits.borrow_mut().push((*r, Target::Agent(i + 1)));
     }
     let hidden = agents.len().saturating_sub(crate::agents::GRID_MAX);
     if hidden > 0 {
@@ -574,7 +728,7 @@ fn grid(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
 
 fn tabs(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    let mut spans = Vec::new();
+    let mut items = Vec::new();
     for (i, a) in agents.iter().enumerate() {
         let (glyph, style) = runtime_mark(&a.attempt.runtime);
         let selected = i == at;
@@ -583,12 +737,16 @@ fn tabs(app: &App, agents: &[Agent<'_>], at: usize, focused: bool, f: &mut Frame
         } else {
             dim()
         };
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(glyph, style));
-        spans.push(Span::styled(format!(" {} ", a.label()), text_style));
-        spans.push(Span::styled("│", dim()));
+        let tab = Some(Target::Agent(i));
+        items.push((Span::raw(" "), None));
+        items.push((Span::styled(glyph, style), tab));
+        items.push((Span::styled(format!(" {} ", a.label()), text_style), tab));
+        items.push((Span::styled("│", dim()), None));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), bar);
+    f.render_widget(
+        Paragraph::new(crate::click::line(items, bar, &app.hits)),
+        bar,
+    );
     let block = Block::new().borders(Borders::TOP).border_style(dim());
     let inner = block.inner(rest);
     f.render_widget(block, rest);
@@ -632,6 +790,38 @@ fn agent_list(
     cell(app, &agents[at], true, focused, f, inner);
 }
 
+/// The bottom line of a card whose agent waits for the user: what it wants, and a
+/// button to answer.
+fn ask_line(app: &App, r: &openchef_core::Approval, f: &mut Frame<'_>, ask: Rect) {
+    let what = r
+        .tool
+        .as_deref()
+        .map_or_else(|| r.summary.clone(), |t| format!("{t}({})", r.summary));
+    f.render_widget(
+        Paragraph::new(Line::from(vec![Span::styled(
+            format!(
+                " ⚠ wants: {}",
+                first_line(&what, usize::from(ask.width).saturating_sub(25))
+            ),
+            Style::new().fg(Color::Yellow),
+        )])),
+        ask,
+    );
+    let answer = " Answer › ";
+    let wide = u16::try_from(answer.chars().count()).unwrap_or(0);
+    if ask.width > wide + 20 {
+        let button = Rect::new(ask.right() - wide, ask.y, wide, 1);
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                answer,
+                Style::new().fg(Color::Black).bg(Color::Yellow),
+            )),
+            button,
+        );
+        app.hits.borrow_mut().push((button, Target::Approvals));
+    }
+}
+
 /// One agent: `glyph runtime · model   task › step › role`, then its latest events.
 fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'_>, area: Rect) {
     let since = &elapsed(app, &a.attempt.started_at);
@@ -642,11 +832,19 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
             .is_some_and(|t| t.as_str() == a.task.task.id)
             && r.agent == a.attempt.agent
     });
-    let area = if asks.is_some() {
-        let block = Block::new()
-            .borders(Borders::LEFT)
-            .border_set(ratatui::symbols::border::THICK)
-            .border_style(Style::new().fg(Color::Yellow));
+    // Each agent is a card (the approved mock-up); its edge says whether it needs you.
+    let edge = if asks.is_some() {
+        Style::new().fg(Color::Yellow)
+    } else if selected {
+        Style::new().fg(ACCENT)
+    } else {
+        dim()
+    };
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(edge);
+    let area = if area.height >= 4 && area.width >= 12 {
         let inner = block.inner(area);
         f.render_widget(block, area);
         inner
@@ -660,23 +858,7 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     ])
     .areas(area);
     if let Some(r) = asks {
-        let what = r
-            .tool
-            .as_deref()
-            .map_or_else(|| r.summary.clone(), |t| format!("{t}({})", r.summary));
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(
-                        " ⚠ wants: {}",
-                        first_line(&what, usize::from(ask.width).saturating_sub(25))
-                    ),
-                    Style::new().fg(Color::Yellow),
-                ),
-                Span::styled("  /approvals", dim()),
-            ])),
-            ask,
-        );
+        ask_line(app, r, f, ask);
     }
     let (glyph, style) = runtime_mark(&a.attempt.runtime);
     let marker = if selected && focused { "›" } else { " " };
@@ -962,6 +1144,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
             crate::picker::lines(settings.as_deref(), *row, *column),
         ),
         Modal::Away { choice } => ("away".to_owned(), crate::away::lines(*choice)),
+        Modal::Menu { row, at } => (
+            crate::menu::title(*row).to_owned(),
+            crate::menu::lines(app, *row, *at),
+        ),
         Modal::Quick { row, settings } => (
             "Quick settings — ←→ change · ↑↓ move · esc close".to_owned(),
             crate::quick::lines(app, *row, settings.as_deref(), inner_width(area)),
@@ -1017,25 +1203,105 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
             Line::from(spans).style(l.style)
         })
         .collect();
+    choice_hits(app, &body, r);
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(body).block(block), r);
 }
 
-/// The input line between two rules, with matching slash commands above it while one
-/// is typed.
+/// A box's numbered choices (`❯ 1. Yes`, `  2. No`) click as their number.
+fn choice_hits(app: &App, body: &[Line<'_>], r: Rect) {
+    let quick = matches!(app.modal, Some(crate::app::Modal::Quick { .. }));
+    for (row, line) in body.iter().enumerate() {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        // The panel's `‹ value ›`: each arrow steps its row's value.
+        if quick {
+            let label = text.trim_start_matches([' ', '❯']).trim_start();
+            let at = crate::quick::ROWS
+                .iter()
+                .position(|q| label.starts_with(q.label_text()));
+            let y = r.y + 1 + u16::try_from(row).unwrap_or(u16::MAX);
+            for (arrow, forward) in [('‹', false), ('›', true)] {
+                let column = text.chars().position(|c| c == arrow);
+                if let (Some(i), Some(column)) = (at, column)
+                    && y + 1 < r.bottom()
+                {
+                    let x = r.x + 1 + u16::try_from(column).unwrap_or(u16::MAX);
+                    app.hits
+                        .borrow_mut()
+                        .push((Rect::new(x, y, 1, 1), Target::Step(i, forward)));
+                }
+            }
+            continue;
+        }
+        let mut chars = text.trim_start_matches(' ').chars();
+        let lead = chars.next();
+        let rest: String = chars.collect();
+        let rest = if lead == Some('❯') {
+            rest.trim_start().to_owned()
+        } else if text.starts_with("   ") {
+            text.trim_start().to_owned()
+        } else {
+            continue;
+        };
+        let mut digits = rest.chars();
+        if let (Some(d), Some('.')) = (digits.next(), digits.next())
+            && d.is_ascii_digit()
+        {
+            let y = r.y + 1 + u16::try_from(row).unwrap_or(u16::MAX);
+            if y + 1 < r.bottom() {
+                app.hits.borrow_mut().push((
+                    Rect::new(r.x + 1, y, r.width.saturating_sub(2), 1),
+                    Target::Key(d),
+                ));
+            }
+        }
+    }
+}
+
+/// `↑` at the input box's lower right: lit and clickable once something is typed.
+fn send_button(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let typed = !app.input.text().is_empty();
+    let send = Rect::new(
+        area.x,
+        area.bottom().saturating_sub(1),
+        3.min(area.width),
+        1,
+    );
+    let style = if typed {
+        Style::new()
+            .fg(Color::Black)
+            .bg(ACCENT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().bg(SURFACE).fg(Color::DarkGray)
+    };
+    f.render_widget(Paragraph::new(Span::styled(" ↑ ", style)), send);
+    if typed {
+        app.hits.borrow_mut().push((send, Target::Send));
+    }
+}
+
+/// The input box, with matching slash commands above it while one is typed.
 fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Input;
-    let [above_rule, line_area, below_rule] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    f.render_widget(Paragraph::new(rule(area.width)), above_rule);
-    f.render_widget(Paragraph::new(rule(area.width)), below_rule);
+    // A rounded box with a send button, as in the approved mock-up (2026-12-18).
+    let frame = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(if focused {
+            Style::new().fg(Color::Gray)
+        } else {
+            dim()
+        });
+    let inner = frame.inner(area);
+    f.render_widget(frame, area);
+    let send_width = 4;
+    let [line_area, send_area] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(send_width)]).areas(inner);
+    send_button(app, f, send_area);
     let (rows, (row, column)) = app
         .input
-        .rows(usize::from(area.width).saturating_sub(INPUT_MARK));
+        .rows(usize::from(line_area.width).saturating_sub(INPUT_MARK));
     let height = usize::from(line_area.height);
     // The cursor's row stays in view.
     let first = (row + 1).saturating_sub(height);

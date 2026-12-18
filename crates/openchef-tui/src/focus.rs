@@ -28,6 +28,10 @@ impl App {
         if quit_key {
             return self.quit_key();
         }
+        if self.clis_open && k.code == KeyCode::Esc {
+            self.clis_open = false;
+            return Vec::new();
+        }
         if self.popup.is_some() {
             self.popup_key(k.code);
             // A letter that closes the box is also typed, so `/quota` after `/chef` runs (#361).
@@ -163,7 +167,10 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Right => return self.open(),
             KeyCode::Tab if self.opened.is_some() => self.focus = Focus::Task,
-            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Input,
+            KeyCode::Tab | KeyCode::Esc => {
+                self.focus = Focus::Input;
+                self.work = false;
+            }
             _ => {}
         }
         Vec::new()

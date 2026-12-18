@@ -270,7 +270,8 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Quota
         | Cmd::Chef
         | Cmd::Away => true,
-        Cmd::Watch(_)
+        Cmd::Clis
+        | Cmd::Watch(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
@@ -572,6 +573,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(saved) => Msg::SandboxSet(saved),
             Err(e) => failed(&e),
         },
+        Cmd::Clis => match tokio::task::spawn_blocking(crate::clis::Detected::now).await {
+            Ok(found) => Msg::Clis(Box::new(found)),
+            Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+        },
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),
@@ -714,7 +719,7 @@ impl Input {
 /// resize with the window's rows. `None` when the terminal cannot be read.
 #[allow(
     clippy::wildcard_enum_match_arm,
-    reason = "crossterm's Event: focus and mouse events are not used"
+    reason = "crossterm's Event and mouse kinds: focus events, drags and moves are not used"
 )]
 fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
     let mut out = Vec::new();
@@ -725,6 +730,19 @@ fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
             TermEvent::Paste(text) => {
                 out.extend(keys_to_msgs(paster, std::mem::take(&mut burst)));
                 out.push(Msg::Paste(text));
+            }
+            TermEvent::Mouse(m) => {
+                use crossterm::event::{MouseButton, MouseEventKind};
+                let msg = match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) => Some(Msg::Click(m.column, m.row)),
+                    MouseEventKind::ScrollUp => Some(Msg::Scroll(true)),
+                    MouseEventKind::ScrollDown => Some(Msg::Scroll(false)),
+                    _ => None,
+                };
+                if let Some(msg) = msg {
+                    out.extend(keys_to_msgs(paster, std::mem::take(&mut burst)));
+                    out.push(msg);
+                }
             }
             // Windows reports the console buffer's size; the window is what is drawn.
             TermEvent::Resize(_, rows) => {
@@ -883,7 +901,11 @@ fn system_editor(paused: Arc<AtomicBool>) -> Editor {
         let result = crate::editor::run(text);
         let back = crossterm::terminal::enable_raw_mode()
             .and_then(|()| {
-                crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+                crossterm::execute!(
+                    std::io::stdout(),
+                    crossterm::terminal::EnterAlternateScreen,
+                    crossterm::event::EnableMouseCapture
+                )
             })
             .map_err(|e| Error::Terminal(e.to_string()))
             .and_then(|()| bracketed_paste());
@@ -928,6 +950,7 @@ fn restore() {
     drop(crossterm::terminal::disable_raw_mode());
     drop(crossterm::execute!(
         std::io::stdout(),
+        crossterm::event::DisableMouseCapture,
         crossterm::terminal::LeaveAlternateScreen,
         crossterm::cursor::Show
     ));
@@ -950,6 +973,9 @@ impl TerminalGuard {
         let guard = Self;
         crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
             .map_err(|e| Error::Terminal(format!("alternate screen: {e}")))?;
+        // Clicks reach the TUI; selecting text takes shift (option in iTerm2) meanwhile.
+        crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)
+            .map_err(|e| Error::Terminal(format!("mouse: {e}")))?;
         bracketed_paste()?;
         Ok(guard)
     }

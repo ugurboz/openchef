@@ -212,6 +212,8 @@ pub enum Command {
     Sandbox,
     /// `/quick`: the often-changed settings in one panel, as `ctrl+s` (#383).
     Quick,
+    /// `/mode`, `/permissions` or `/importance` without a value: the panel on that row.
+    QuickAt(&'static str),
     /// `/away [off|nosandbox]`: the away switch (D-079); on starts new tasks sandboxed
     /// unless `nosandbox`.
     Away {
@@ -244,7 +246,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "<name>|auto",
         "pin an agent for new tasks, or route again",
     ),
-    ("/mode", "isolated|team", "workspace mode of new pipelines"),
+    (
+        "/mode",
+        "[isolated|team]",
+        "workspace mode of new pipelines",
+    ),
     (
         "/council",
         "<what to plan>",
@@ -252,12 +258,12 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "/importance",
-        "low|normal|high|critical",
+        "[low|normal|high|critical]",
         "debate depth of new tasks",
     ),
     (
         "/permissions",
-        "manual|acceptEdits|plan|auto|dontAsk|bypassPermissions",
+        "[manual|acceptEdits|plan|auto|dontAsk|bypassPermissions]",
         "permission mode of new tasks",
     ),
     ("/quota", "", "each pool's health and resets"),
@@ -366,6 +372,10 @@ pub fn parse(line: &str) -> Result<Command, String> {
     match name {
         "agent" => need("an agent name or auto")
             .map(|()| Command::Agent((arg != "auto").then(|| arg.to_owned()))),
+        // Without a value the panel opens on its row, to choose from (2026-12-18).
+        "mode" if arg.is_empty() => Ok(Command::QuickAt("Mode")),
+        "importance" if arg.is_empty() => Ok(Command::QuickAt("Importance")),
+        "permissions" if arg.is_empty() => Ok(Command::QuickAt("Permissions")),
         "mode" => one_of(arg, &MODES, "/mode").map(Command::Mode),
         // D-101: a message Chef reads as a request for a council.
         "council" => need("what to plan").map(|()| Command::Say(format!("{COUNCIL}{arg}"))),
