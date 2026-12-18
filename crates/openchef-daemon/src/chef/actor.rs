@@ -112,6 +112,9 @@ pub(super) struct Actor {
     pub(super) told_waiting: bool,
     /// Failed turns in a row; each doubles the pause before the next (D-062).
     pub(super) failures: u32,
+    /// The messages whose conversation heard that Chef's turns keep failing, so each is
+    /// told once, until a turn answers (#598).
+    pub(super) told_failing: BTreeSet<i64>,
     /// Chef works away from its home agent (a successor or a ladder step); the
     /// conversations hear when it is back (D-063).
     pub(super) away: bool,
@@ -168,6 +171,10 @@ impl Actor {
                     Some(Command::Said(said)) => {
                         self.heard_in(said.conversation);
                         self.said.push(said);
+                        // The user may have repaired what failed: no pause for them.
+                        if self.failures > 0 && !self.told_waiting {
+                            self.wait_until = None;
+                        }
                     }
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
                     Some(Command::Settings(reply)) => {
@@ -811,6 +818,35 @@ impl Actor {
         }
     }
 
+    /// Chef's turns keep failing: each conversation that waits for an answer hears why,
+    /// once per message (#598). One failure alone is retried quietly.
+    fn tell_failing(&mut self, why: &str) {
+        if self.failures < 2 || self.stop.is_cancelled() {
+            return;
+        }
+        let waiting: BTreeSet<i64> = self
+            .said
+            .iter()
+            .filter(|m| self.told_failing.insert(m.id))
+            .map(|m| m.conversation)
+            .collect();
+        let agent = self.agent.as_ref().map_or("my agent", |a| &a.name);
+        // The CLI's own words say it best; what OpenChef was doing is for the log.
+        let why = why
+            .rsplit_once("(stderr: ")
+            .map_or(why, |(_, own)| own.trim_end_matches(')'));
+        for c in waiting {
+            self.kitchen.announce(
+                c,
+                format!(
+                    "I cannot answer now: {agent} failed ({}). Your message is kept and I \
+                     keep trying; /clis shows whether its CLI is signed in.",
+                    one_line(why)
+                ),
+            );
+        }
+    }
+
     pub(super) fn finished(&mut self, done: Done) {
         self.busy = false;
         // A session that answered can take requests; one that failed opening cannot.
@@ -826,6 +862,7 @@ impl Actor {
                 self.wait_until = None;
                 self.told_waiting = false;
                 self.failures = 0;
+                self.told_failing.clear();
                 self.acted.clear();
             }
             Err(e) => {
@@ -839,6 +876,7 @@ impl Actor {
                 // rather than never.
                 self.said.splice(0..0, delivered);
                 self.untold.splice(0..0, telling);
+                self.tell_failing(&e);
             }
         }
         if let Some(s) = done.summary {

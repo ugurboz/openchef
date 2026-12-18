@@ -518,6 +518,7 @@ impl Chef {
             successor_open: None,
             wait_until: None,
             told_waiting: false,
+            told_failing: BTreeSet::new(),
             failures: 0,
             away: false,
             talked: Vec::new(),

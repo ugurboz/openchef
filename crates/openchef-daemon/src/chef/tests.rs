@@ -630,6 +630,43 @@ async fn failing_turns_back_off() {
     r.chef.stop().await;
 }
 
+/// #598: when Chef's turns keep failing, the waiting conversation hears why, once per
+/// message; a new message is tried at once and answered when the cause is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_turns_are_told_once_and_the_message_is_kept() {
+    let r = rig(settings(60, 60));
+    let said = |id, text: &str| crate::chat::Said {
+        id,
+        conversation: 7,
+        folder: "/p".into(),
+        text: text.into(),
+        choices: crate::chat::Choices::default(),
+        name: None,
+    };
+    r.chef.said(said(41, "hello")).await;
+    r.until("one quiet retry, then told", |s| s.turns >= 2)
+        .await;
+    let told = r.told.lock().unwrap().clone();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, 7);
+    assert!(
+        told[0].1.starts_with("I cannot answer now: chef failed ("),
+        "{told:?}"
+    );
+    // The pause is 4 s by now: a new message does not wait for it, and is told too.
+    let asked = std::time::Instant::now();
+    r.chef.said(said(42, "are you there?")).await;
+    r.until("tried at once", |s| s.turns >= 3).await;
+    assert!(asked.elapsed() < Duration::from_secs(3));
+    assert_eq!(r.told.lock().unwrap().len(), 2);
+    r.fake.push([Turn::completed("back")]);
+    r.chef.said(said(43, "again")).await;
+    r.until("answered", |s| s.note.as_deref() == Some("back"))
+        .await;
+    assert_eq!(r.told.lock().unwrap().len(), 2, "nothing more to tell");
+    r.chef.stop().await;
+}
+
 /// D-063: down the ladder Chef thinks one level lower, then moves to a cheaper
 /// model of its pool; when the pool recovers it is back home and says so.
 #[tokio::test(flavor = "multi_thread")]
