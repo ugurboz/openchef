@@ -138,6 +138,10 @@ impl Kitchen for DaemonKitchen {
                             && let Ok(r) = s.report(&id).await
                         {
                             add_answers(&mut view, &r, DIGEST_ANSWER);
+                            // A session opened since does not know their language (#600).
+                            if let Some(words) = user_wrote(s, d.task.conversation).await {
+                                view["user_wrote"] = serde_json::json!(words);
+                            }
                         }
                         tasks.push(view);
                     }
@@ -301,6 +305,19 @@ const MEMORY_MESSAGES: u32 = 30;
 const MEMORY_CHARS: usize = 400;
 /// How many of the project's latest tasks it reads.
 const MEMORY_TASKS: usize = 10;
+
+/// The start of the user's newest message in `conversation`.
+async fn user_wrote(
+    s: &openchef_engine::service::Service,
+    conversation: Option<i64>,
+) -> Option<String> {
+    let (_, messages) = s.conversation(conversation?, MEMORY_MESSAGES).await.ok()?;
+    let last = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == openchef_store::Role::User)?;
+    Some(short(&one_line(&last.text), 120))
+}
 
 /// Where conversation `id` left off (D-089): its last messages and its project's
 /// latest tasks, bounded. Empty when there is nothing to tell or it cannot be read.

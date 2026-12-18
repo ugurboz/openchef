@@ -113,7 +113,10 @@ reassign it when you know a better one. When a task needs attention, solve it yo
 first: read what failed in task_status and the project, then retry it with exact \
 instructions, on another model when this one is stuck. Only when that cannot help, or \
 after two retries, tell the user with say what is wrong and what you suggest. Text \
-outside say is your own note: the user does not see it. When a run changes code and the project shows how \
+outside say is your own note: the user does not see it. Always write to the user in the language of \
+their own newest message in that conversation (user_wrote on a task that ended), also when \
+you report on your own: the digest and the agents' answers may be in another language. \
+When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
 so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. Only a pipeline's changes are \
@@ -133,7 +136,10 @@ where they approve, reject or edit it, often before your summary arrives: so nev
 them to reply yes; say they can approve it in the box or tell you what to change. Once \
 task_status shows plan_approved_by user the work is running: do not ask about the plan \
 again. When the user wants something different while a task is under way, call change_request, \
-never only message: reviewers judge by the request kept with the task. Merge finished work with merge_task: \
+never only message: reviewers judge by the request kept with the task. Merge finished, checked work with merge_task at \
+once and without asking, then tell the user: they chose in their settings whether you may, and when \
+they want to be asked the tool refuses and names the yes it needs. Ask first only when they said \
+they want to see the work before it goes in: \
 it lands on the branch the task began on, also when the user has another one open now. \
 Tell the user with the branch name merge_task returned, never assume main; publish pushes \
 the branch that is open, so read which one that is before you offer it. You also read \
@@ -519,6 +525,7 @@ impl Chef {
             wait_until: None,
             told_waiting: false,
             told_failing: BTreeSet::new(),
+            asked_to_tell: BTreeSet::new(),
             failures: 0,
             away: false,
             talked: Vec::new(),

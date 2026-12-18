@@ -2837,3 +2837,17 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   with one sentence, when the user says to do it directly, for an obvious one-line fix,
   and while the user is away. Questions and lookups are answered right away.
 - **Cost:** one exchange more before work. "doğrudan yap" skips it.
+
+## D-115 — Chef's note stays private, and Chef writes the user's language
+*2026-12-19 · found in the persona tests · amends D-108*
+
+- **Context:** Chef is told that its text outside `say` is its own note. D-108 showed that
+  note to the user when Chef had said nothing, so a beginner who writes Turkish read in
+  English: "I'm not telling the user yet". After a daemon restart Chef also reported in
+  English, because its new session had not seen what language the user writes.
+- **Decision:** the note is never shown. When a task stopped or ended and Chef's turn
+  ends without a `say`, Chef is asked once to tell the user; if it is silent again,
+  OpenChef says one plain line with the report's command. A task Chef tried again in that
+  turn is not over, so nobody is told. A task that ended carries the user's newest
+  message in the digest, and Chef writes in that language.
+- **Cost:** one Chef turn more when it forgets to report.
