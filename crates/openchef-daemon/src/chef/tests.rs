@@ -3253,7 +3253,8 @@ async fn chef_answers_agents_questions() {
     assert_eq!(waiting.await.unwrap().answer.as_deref(), Some("green"));
 }
 
-/// D-104: Chef publishes only on a message of the user in that conversation.
+/// D-104: Chef publishes only on a message of the user in that conversation, and only
+/// the branch of a task of that conversation (#575).
 #[tokio::test(flavor = "multi_thread")]
 async fn publish_needs_the_user_to_have_asked() {
     use serde_json::json;
@@ -3268,22 +3269,35 @@ async fn publish_needs_the_user_to_have_asked() {
         d.s.chef_said(conv.id, "yayınlayayım mı?", Vec::new())
             .await
             .unwrap();
-    let call = |consent: i64, conversation: i64| {
+    let call = |task: String, consent: i64, conversation: i64| {
         d.hands.act(
             "publish",
-            json!({"conversation": conversation, "consent": consent, "reason": "the user asked"}),
+            json!({"conversation": conversation, "task": task, "consent": consent, "reason": "the user asked"}),
         )
     };
+    let other = d.task.id.to_string();
     for (consent, conversation) in [(chef.id, conv.id), (asked.id, conv.id + 1)] {
-        let r = call(consent, conversation).await;
+        let r = call(other.clone(), consent, conversation).await;
         assert!(r.refused && r.text.contains("not the user's in"), "{r:?}");
     }
-    // Allowed, but there is no repository yet: git's answer reaches Chef.
-    let r = call(asked.id, conv.id).await;
-    assert!(
-        r.refused && r.text.contains("not a git repository"),
-        "{r:?}"
-    );
+    let r = call(other, asked.id, conv.id).await;
+    assert!(r.refused && r.text.contains("not started in"), "{r:?}");
+    // The task of this conversation works in a folder: there is no branch of its.
+    d.fake.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let site =
+        d.s.run(openchef_engine::service::RunRequest {
+            prompt: "site".into(),
+            dir: dir.path().to_path_buf(),
+            conversation: Some(conv.id),
+            ..openchef_engine::service::RunRequest::default()
+        })
+        .await
+        .unwrap();
+    let r = call(site.id.to_string(), asked.id, conv.id).await;
+    assert!(r.refused && r.text.contains("began on no branch"), "{r:?}");
 }
 
 /// #546: Chef reads what runs, not the config name of the agent that carries it.

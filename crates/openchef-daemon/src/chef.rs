@@ -135,8 +135,8 @@ task_status shows plan_approved_by user the work is running: do not ask about th
 again. When the user wants something different while a task is under way, call change_request, \
 never only message: reviewers judge by the request kept with the task. Merge finished work with merge_task: \
 it lands on the branch the task began on, also when the user has another one open now. \
-Tell the user with the branch name merge_task returned, never assume main; publish pushes \
-the branch that is open, so read which one that is before you offer it. You also read \
+Tell the user with the branch name merge_task returned, never assume main; publish takes \
+the merged task and pushes that branch only, whichever one is open. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \

@@ -561,11 +561,13 @@ impl Hands {
         ))
     }
 
-    /// `publish` (D-104): the project's branch goes to its remote, or to a GitHub
-    /// repository made for it. `consent` is any message of the user in this conversation
-    /// that asked for it: "put it online" still stands when the work is done.
+    /// `publish` (D-104): the branch the task's work landed on (D-110) goes to its remote,
+    /// or to a GitHub repository made for it; never the branch that happens to be open.
+    /// `consent` is any message of the user in this conversation that asked for it: "put
+    /// it online" still stands when the work is done.
     pub(super) async fn publish(&self, s: &Service, a: &Args) -> Result<String, String> {
         text_of("publish", "reason", a.reason.as_deref())?;
+        let work = task_of("publish", a)?;
         let conversation = a.conversation.ok_or("publish needs a conversation")?;
         let id = a
             .consent
@@ -576,6 +578,17 @@ impl Hands {
                 "message {id} is not the user's in conversation {conversation}"
             ));
         }
+        let began = s.get(&work).await.map_err(|e| e.to_string())?.task;
+        if began.conversation != Some(conversation) {
+            return Err(format!(
+                "task {work} was not started in conversation {conversation}"
+            ));
+        }
+        let branch = began.base_branch.ok_or_else(|| {
+            format!(
+                "task {work} began on no branch, so there is none of its to push; ask the user which branch to send"
+            )
+        })?;
         let (talk, _) = s
             .conversation(conversation, 1)
             .await
@@ -585,7 +598,7 @@ impl Hands {
             public: a.public.unwrap_or(false),
         });
         let done = s
-            .publish(&talk.folder, new.as_ref())
+            .publish(&talk.folder, &branch, new.as_ref())
             .await
             .map_err(|e| e.to_string())?;
         let made = match (&new, done.created) {
