@@ -570,20 +570,6 @@ impl Store {
         .await
     }
 
-    /// Sets the model Chef chose (`runtime:model`, D-092); `None` clears it.
-    pub async fn set_model(&self, id: &TaskId, model: Option<String>) -> Result<bool, Error> {
-        let id = id.clone();
-        let now = format_time(self.now());
-        self.write(move |tx| {
-            exec_one(
-                tx,
-                "UPDATE tasks SET model_pin = ?1, updated_at = ?2 WHERE id = ?3",
-                params![model.as_deref().and_then(non_empty), now, id.as_str()],
-            )
-        })
-        .await
-    }
-
     /// Moves a task to another agent or model of Chef's choice (D-108).
     pub async fn set_chef_pick(
         &self,
