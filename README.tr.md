@@ -91,6 +91,7 @@ Sen yokken görevi sandbox'a alır ve geliştirmeye orada devam eder.
 | Alan | |
 |---|---|
 | Ajanlar | Claude Code, Codex, Antigravity (agy): canlı oturumlar, devam ettirme, kesme |
+| Diğer ajanlar | OpenCode, Cursor CLI ve ACP kayıt defterindeki ajanlar (örneğin Qwen Code) |
 | Chef | her zaman açık lider: proje başına sohbetler, işleri kayda geçen onayınla başlatır ve birleştirir, rutin istekleri karşılar, takılan ajanları yönlendirir, kendine kota ayırır ve kotası bitince devreder |
 | Akış | Chef'e söylersin; küçük bir isteği tek adımda, büyüğünü planla yürütür (planla → onayla → uygula → incele → birleştir) |
 | Modlar | **izole** (adımlar sırayla) ve **ekip** (bağımsız adımlar paralel, bir kuyrukla birleştirilir) |
