@@ -329,11 +329,17 @@ impl Harness {
 
     /// Runs a task until its first turn hangs, then stops the engine as a shutdown would.
     async fn shutdown_mid_turn(&self) -> TaskId {
+        let id = self.run_task().await;
+        self.shutdown_during(&id).await;
+        id
+    }
+
+    /// Runs `id` until its first turn is under way, then stops the engine.
+    async fn shutdown_during(&self, id: &TaskId) {
         self.claude.push([Turn {
             hang: true,
             ..Turn::default()
         }]);
-        let id = self.run_task().await;
         let shutdown = CancellationToken::new();
         let trigger = shutdown.clone();
         let claude = self.claude.clone();
@@ -342,10 +348,9 @@ impl Harness {
             trigger.cancel();
         }));
         assert!(matches!(
-            self.engine().run(&id, &shutdown).await,
+            self.engine().run(id, &shutdown).await,
             Err(Error::Shutdown)
         ));
-        id
     }
 }
 
@@ -1249,6 +1254,30 @@ async fn recovery_resumes_interrupted_turn() {
             && old[0].outcome.as_deref() == Some("daemon restart"),
         "{old:?}"
     );
+    h.no_live_sessions().await;
+}
+
+/// #599: a resumed turn that leaves the files unchanged is not taken as the finished
+/// step when no check objects: the agent is asked once more, and only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_that_changed_nothing_is_asked_once_more() {
+    let h = harness().await;
+    let id = h.task_with(None, None).await;
+    h.shutdown_during(&id).await;
+    let e = h.engine();
+    e.kill_leftovers().await.unwrap();
+    h.claude.push([
+        Turn::completed("cut off again before I changed anything"),
+        Turn::completed("nothing needs a change"),
+    ]);
+    e.run(&id, &CancellationToken::new()).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    let turns = h.claude.turns();
+    assert!(
+        turns.len() == 3 && turns[2].starts_with("No file has changed in this step"),
+        "{turns:?}"
+    );
+    assert_eq!(h.attempts(&id).await.len(), 1, "the same attempt goes on");
     h.no_live_sessions().await;
 }
 

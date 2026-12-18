@@ -138,6 +138,15 @@ pub(crate) fn resume_prompt(t: &Task, s: &Step, total: usize) -> String {
     )
 }
 
+/// After a resumed turn that left every file as it was (#599).
+pub(crate) fn unchanged_prompt(t: &Task, s: &Step, total: usize) -> String {
+    format!(
+        "No file has changed in this step, and nothing interrupts you now. If the step needs a change, \
+         make it. If it needs none, say why in one sentence.\n\n{}",
+        restate(t, s, total)
+    )
+}
+
 /// §5.3's note followed by the message the restart interrupted.
 pub(crate) fn recovery_prompt(s: &Step, interrupted: &str) -> String {
     format!(
