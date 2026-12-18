@@ -188,8 +188,28 @@ async fn reject(s: &Service, params: Value) -> Result<Value, RpcError> {
     }
 }
 
+/// Why a deferred request is the user's to run (#575): a command that runs as another
+/// user. Resumed, the agent would run it in the sandbox, where it cannot work, and it
+/// needs the user's password.
+fn run_it_yourself(a: &openchef_core::Approval) -> Option<String> {
+    a.tool.as_ref()?;
+    let cmd = openchef_permissions::risk::as_another_user(&a.summary)?;
+    Some(format!(
+        "OpenChef cannot run `{cmd}` for an agent: it runs as another user, which the \
+         sandbox forbids and which needs your password. Run it yourself in a terminal, then \
+         reject request {} to close it",
+        a.id
+    ))
+}
+
 async fn approve_deferred(s: &Service, params: Value) -> Result<Value, RpcError> {
     let p: ApproveDeferredParams = decode_required(params)?;
+    // #575: resumed, the agent would run it in the sandbox, where it cannot work.
+    if let Ok(a) = s.approval(p.id).await
+        && let Some(why) = run_it_yourself(&a)
+    {
+        return Err(rpc_error(CODE_TASK_INVALID, why));
+    }
     match s.approve_deferred(p.id).await {
         Ok(a) => encode(&a),
         Err(ServiceError::Store(e)) if e.is_not_found() => Err(rpc_error(
@@ -422,7 +442,7 @@ mod tests {
     use openchef_core::DecidedBy;
     use openchef_engine::service::OVERRULED;
 
-    use super::{Attached, decide, ignore_locally, overrule_window};
+    use super::{Attached, decide, ignore_locally, overrule_window, run_it_yourself};
 
     /// A running folder task on a fake agent that never finishes its turn.
     async fn running(dir: &std::path::Path) -> (Service, Task) {
@@ -746,5 +766,45 @@ mod tests {
         ignore_locally(repo.path());
         let text = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
         assert_eq!(text, "# git's own\n*.log\n/.openchef/settings.local.toml\n");
+    }
+
+    /// #575: a deferred `sudo` is the user's to run; other commands resume the agent.
+    #[test]
+    fn a_deferred_command_as_another_user_is_the_users_to_run() {
+        let now = time::OffsetDateTime::now_utc();
+        let request = |tool: Option<&str>, summary: &str| Approval {
+            id: 7,
+            task_id: None,
+            conversation: None,
+            agent: "opus".into(),
+            kind: ApprovalKind::Command,
+            status: ApprovalStatus::Deferred,
+            tool: tool.map(str::to_owned),
+            summary: summary.into(),
+            options: Vec::new(),
+            answer: None,
+            decided_by: None,
+            chef: false,
+            resumed: false,
+            created_at: now,
+            expires_at: now,
+            decided_at: None,
+            held_until: None,
+            about: None,
+            runs: None,
+            purpose: None,
+        };
+        let why = run_it_yourself(&request(Some("Bash"), "cd /tmp && sudo -n true")).unwrap();
+        assert!(
+            why.contains("`sudo -n true`") && why.contains("reject request 7"),
+            "{why}"
+        );
+        for (tool, summary) in [
+            (Some("Bash"), "npm install"),
+            (Some("Bash"), "echo sudo"),
+            (None, "sudo make install"),
+        ] {
+            assert_eq!(run_it_yourself(&request(tool, summary)), None, "{summary}");
+        }
     }
 }

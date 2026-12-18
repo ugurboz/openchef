@@ -260,14 +260,11 @@ impl Classifier {
     #[must_use]
     pub fn system_reach(&self, req: &Request) -> Option<String> {
         let named: Vec<String> = if req.tool == "Bash" {
-            let cmds = split(req.command.as_deref().unwrap_or("")).ok()?;
-            if let Some(s) = cmds.iter().find(|s| {
-                s.args.first().is_some_and(|p| {
-                    ["sudo", "doas", "su", "pkexec", "runas"].contains(&p.as_str())
-                })
-            }) {
-                return Some(format!("runs {} as another user", s.args.join(" ")));
+            let command = req.command.as_deref().unwrap_or("");
+            if let Some(s) = as_another_user(command) {
+                return Some(format!("runs {s} as another user"));
             }
+            let cmds = split(command).ok()?;
             cmds.iter()
                 .flat_map(|s| {
                     let n = builtin(s).unwrap_or_default();
@@ -891,6 +888,20 @@ fn sed(args: &[String]) -> Result<args::Parsed, String> {
     Ok(args::Parsed {
         reads: files,
         writes: Vec::new(),
+    })
+}
+
+/// The simple command of `command` that runs a program as another user (`sudo`,
+/// `doas`, `su`, `pkexec`, `runas`), if any. No sandbox lets an agent do that, and it
+/// asks for the user's password.
+#[must_use]
+pub fn as_another_user(command: &str) -> Option<String> {
+    split(command).ok()?.into_iter().find_map(|s| {
+        s.args
+            .first()
+            .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p))
+            .is_some_and(|p| ["sudo", "doas", "su", "pkexec", "runas"].contains(&p))
+            .then(|| s.args.join(" "))
     })
 }
 
@@ -1551,5 +1562,22 @@ mod tests {
             Classifier::new(Classes::default(), Path::new("ws"), Path::new("/h")),
             Err(Error::Workspace(_))
         ));
+    }
+
+    /// #575: found live, Codex wraps a command in `zsh -lc`; a full path counts too.
+    #[test]
+    fn as_another_user_sees_through_a_shell_and_a_path() {
+        for (command, want) in [
+            ("sudo -n true", Some("sudo -n true")),
+            ("/bin/zsh -lc 'sudo -n true'", Some("sudo -n true")),
+            (
+                "cd /tmp && /usr/bin/sudo make install",
+                Some("/usr/bin/sudo make install"),
+            ),
+            ("echo sudo", None),
+            ("npm test", None),
+        ] {
+            assert_eq!(as_another_user(command).as_deref(), want, "{command}");
+        }
     }
 }
