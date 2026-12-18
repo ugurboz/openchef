@@ -128,8 +128,9 @@ impl App {
                 return self.new_conversation();
             }
             Target::Chats => return self.open_resume(),
-            Target::Permissions => self.cycle_permissions(),
-            Target::Mode => self.toggle_mode(),
+            // `▾` promises a choice: the panel opens on the row, to choose from.
+            Target::Permissions => return self.open_quick_at("Permissions"),
+            Target::Mode => return self.open_quick_at("Mode"),
             Target::Sandbox => return self.open_sandbox(),
             Target::Task(i) if i < self.tasks.len() => {
                 self.selected = i;

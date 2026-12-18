@@ -3980,11 +3980,19 @@ fn the_top_bar_and_the_mode_line_click() {
     click(&mut app, "Chat");
     assert_eq!(app.focus, openchef_tui::app::Focus::Input);
 
-    let before = app.permissions().to_owned();
+    // `▾` opens the panel on its row, to choose from.
+    let quick_row = |app: &App| match &app.modal {
+        Some(openchef_tui::app::Modal::Quick { row, .. }) => {
+            openchef_tui::quick::ROWS[*row].label_text()
+        }
+        other => panic!("{other:?}"),
+    };
     click(&mut app, " ▾   isolated");
-    assert_ne!(app.permissions(), before, "the permission mode cycles");
+    assert_eq!(quick_row(&app), "Permissions");
+    app.update(key(KeyCode::Esc));
     click(&mut app, "isolated ▾");
-    assert_eq!(app.mode(), "team");
+    assert_eq!(quick_row(&app), "Mode");
+    app.update(key(KeyCode::Esc));
     assert_eq!(
         click(&mut app, "Away ○─"),
         [Cmd::SetAway(openchef_api::AwayWire {
