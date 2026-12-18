@@ -228,6 +228,8 @@ pub enum Cmd {
     StatusLine(String),
     /// Keep a submitted line in the history file (handled by the session).
     Remember(String),
+    /// Put this text on the terminal's clipboard with OSC 52 (handled by the session).
+    Copy(String),
     /// Find out what kind of folder this is (it runs git; handled by the session off
     /// the input loop, #105).
     FolderKind(String),

@@ -372,7 +372,7 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
         Constraint::Length(u16::try_from(strip_rows).unwrap_or(u16::MAX)),
     ])
     .areas(area);
-    let mut lines = crate::chat::lines(&app.chat, width);
+    let (mut lines, copies) = crate::chat::marked_lines(&app.chat, width);
     if lines.is_empty() {
         lines.push(Line::styled(
             " say something to Chef below; tab watches an agent",
@@ -396,16 +396,30 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
     let last = lines.len().saturating_sub(height);
     app.chat_scroll.set((last, height.saturating_sub(2).max(1)));
     let back = app.chat.back.min(last);
-    let mut lines: Vec<Line<'_>> = lines.into_iter().skip(last - back).take(height).collect();
+    let first = last - back;
+    let mut lines: Vec<Line<'_>> = lines.into_iter().skip(first).take(height).collect();
+    // The bottom row says how many more rows there are instead, when scrolled back.
+    let mut shown_rows = lines.len();
     if back > 0
         && let Some(bottom) = lines.last_mut()
     {
         *bottom = Line::styled(format!(" ↓ {back} more rows · pgdn"), dim());
+        shown_rows -= 1;
     }
     let top = talk.y
         + talk
             .height
             .saturating_sub(u16::try_from(lines.len()).unwrap_or(0));
+    for (line, col, message) in copies {
+        if let Some(row) = line
+            .checked_sub(first)
+            .filter(|r| *r < shown_rows)
+            .and_then(|r| u16::try_from(r).ok())
+        {
+            let at = Rect::new(talk.x + col, top + row, 4, 1).intersection(talk);
+            app.hits.borrow_mut().push((at, Target::Copy(message)));
+        }
+    }
     f.render_widget(
         Paragraph::new(lines),
         Rect::new(talk.x, top, talk.width, talk.bottom().saturating_sub(top)),

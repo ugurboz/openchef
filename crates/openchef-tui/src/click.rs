@@ -65,6 +65,8 @@ pub enum Target {
     Stop,
     /// Stops it (`/cancel`).
     StopNow,
+    /// Copies this Chef message of the conversation to the clipboard.
+    Copy(usize),
     /// Keeps it going.
     KeepGoing,
 }
@@ -194,6 +196,14 @@ impl App {
             Target::KeepGoing => self.stop_asked = false,
             Target::Approvals => return self.command(crate::input::Command::Approvals),
             Target::Events => self.show_happenings(),
+            Target::Copy(i) => {
+                let Some(m) = self.chat.messages.get(i) else {
+                    return Vec::new();
+                };
+                let text = m.text.clone();
+                self.notice = Some("copied Chef's message".to_owned());
+                return vec![Cmd::Copy(text)];
+            }
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(
                     crossterm::event::KeyCode::Char(c),

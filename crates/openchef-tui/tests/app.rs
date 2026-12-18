@@ -4302,3 +4302,27 @@ fn a_paste_at_the_away_box_lands_in_the_input() {
     assert!(app.modal.is_none(), "the box steps aside");
     assert_eq!(app.input.text(), "fix the login");
 }
+
+/// #575 (mock-up): each Chef message has a Copy that puts its whole text, not its
+/// wrapped rows, on the clipboard; the user's messages have none.
+#[test]
+fn a_chef_message_copies_with_a_click() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    typed(&mut app, "add a dark mode");
+    let sent = openchef_api::ChatSent {
+        conversation: conversation(4, "add a dark mode"),
+        message: said(10, 4, "user", "add a dark mode"),
+    };
+    app.update(Msg::ChatSent(Box::new(sent)));
+    let answer = "Run `npm test` first. Then the toggle goes in the settings page, next to the language picker.";
+    app.update(Msg::ChatMessage(Box::new(said(11, 4, "chef", answer))));
+    let shown = screen(&app, 120, 24);
+    assert_eq!(shown.matches("Copy").count(), 1, "{shown}");
+    let (column, row) = spot(&app, "Copy");
+    assert_eq!(
+        app.update(Msg::Click(column + 1, row)),
+        [Cmd::Copy(answer.to_owned())]
+    );
+    assert_eq!(app.notice.as_deref(), Some("copied Chef's message"));
+}

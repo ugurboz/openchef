@@ -424,10 +424,22 @@ fn local_minute(rfc3339: &str, offset: time::UtcOffset) -> String {
 /// their text; a Chef message about tasks names them.
 #[must_use]
 pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
+    marked_lines(chat, width).0
+}
+
+/// Where a Chef message's Copy sits in [`marked_lines`]: the line, its column, and the
+/// message's index.
+pub type CopyMark = (usize, u16, usize);
+
+/// [`lines`] with a ` Copy` after each Chef message's last row, and where each is.
+#[must_use]
+pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<CopyMark>) {
     const LABEL: usize = 7;
+    const COPY: &str = "Copy";
+    let mut marks = Vec::new();
     let text_width = width.saturating_sub(LABEL + 1).max(10);
     let mut out = Vec::new();
-    for m in &chat.messages {
+    for (index, m) in chat.messages.iter().enumerate() {
         let chef = m.role == "chef";
         if !out.is_empty() {
             out.push(Line::raw(""));
@@ -451,6 +463,15 @@ pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
             };
             out.push(Line::from(vec![head, Span::raw(row)]));
         }
+        if chef && let Some(last) = out.last_mut() {
+            let at = last.width() + 2;
+            if at + COPY.len() <= width {
+                last.spans.push(Span::raw("  "));
+                last.spans
+                    .push(Span::styled(COPY, dim().add_modifier(Modifier::UNDERLINED)));
+                marks.push((out.len() - 1, u16::try_from(at).unwrap_or(u16::MAX), index));
+            }
+        }
         if chef && !m.tasks.is_empty() {
             out.push(Line::styled(
                 format!("{}↳ task {}", " ".repeat(LABEL + 1), m.tasks.join(", ")),
@@ -461,7 +482,7 @@ pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
     if chat.sending {
         out.push(Line::styled(" sending…", dim()));
     }
-    out
+    (out, marks)
 }
 
 /// How wide the mark of a list item is: `- ` or `1. `; 0 for other text.

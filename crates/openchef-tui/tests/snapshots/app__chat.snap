@@ -13,7 +13,7 @@ expression: "screen(&app, 100, 20)"
  you  › add a dark mode                                         │
                                                                 │
  chef › I planned it in two steps: codex builds the toggle, opus│
-        reviews it. Shall I start?                              │
+        reviews it. Shall I start?  Copy                        │
         ↳ task aaaaaaaaa1                                       │
  sending…                                                       │
 
