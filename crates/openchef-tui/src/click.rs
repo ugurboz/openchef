@@ -51,6 +51,8 @@ pub enum Target {
     Key(char),
     /// From one agent back to all of them.
     Unzoom,
+    /// Cancels the shown agent's task (`/cancel`).
+    Stop,
 }
 
 /// The targets of the last frame, in drawing order: a later one lies on top.
@@ -146,6 +148,7 @@ impl App {
                 self.focus = Focus::Agents;
             }
             Target::Unzoom => self.zoom = false,
+            Target::Stop => return self.command(crate::input::Command::Cancel),
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(
                     crossterm::event::KeyCode::Char(c),

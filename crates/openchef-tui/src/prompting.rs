@@ -165,7 +165,7 @@ impl App {
         vec![Cmd::Quota]
     }
 
-    fn command(&mut self, c: Command) -> Vec<Cmd> {
+    pub(crate) fn command(&mut self, c: Command) -> Vec<Cmd> {
         // Every message goes to Chef at once; Chef moves to the project it names
         // (D-089).
         self.start(c)

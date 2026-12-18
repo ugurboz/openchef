@@ -514,12 +514,17 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
     } else {
         (" ‹ Chat", Target::Section(Section::Chat))
     };
+    let mut items = vec![(Span::styled(text, Style::new().fg(ACCENT)), Some(target))];
+    // Only on one agent: a stray click on the board stops nothing.
+    if app.zoom {
+        items.push((Span::raw("   "), None));
+        items.push((
+            Span::styled("Stop this task", Style::new().fg(Color::Red)),
+            Some(Target::Stop),
+        ));
+    }
     f.render_widget(
-        Paragraph::new(crate::click::line(
-            vec![(Span::styled(text, Style::new().fg(ACCENT)), Some(target))],
-            back,
-            &app.hits,
-        )),
+        Paragraph::new(crate::click::line(items, back, &app.hits)),
         back,
     );
     if app.zoom {
