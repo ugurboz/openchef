@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use openchef_runtime::{Launch, ProgramProblem, cursor, resolve_launch, resolve_program};
 
-use crate::Runtime;
+use crate::{PlanTier, Runtime};
 
 openchef_core::string_enum! {
     /// Whether a CLI reports a login.
@@ -61,6 +61,20 @@ impl RuntimeStatus {
     #[must_use]
     pub fn usable(&self) -> bool {
         self.found && self.problem.is_none() && self.login != Login::LoggedOut
+    }
+
+    /// The plan the CLI itself named, when OpenChef knows it (#575): only Cursor names
+    /// one ("Free plan"); every other plan is the user's to give.
+    #[must_use]
+    pub fn plan_tier(&self) -> Option<PlanTier> {
+        if self.runtime != Runtime::Cursor || self.login != Login::LoggedIn {
+            return None;
+        }
+        let named = self.login_detail.as_deref()?.strip_suffix(" plan")?;
+        match named.to_lowercase().as_str() {
+            "business" | "teams" => Some(PlanTier::Team),
+            other => other.parse().ok(),
+        }
     }
 }
 

@@ -157,6 +157,9 @@ In the TUI each running agent has a line under the conversation that says what i
 at this moment. Press `↓` on an empty input, or type `/view`, to watch all of them live;
 `enter` fills the screen with one, `esc` goes back.
 
+**CLIs ›** at the bottom right, or `/clis`, shows each agent CLI: whether it is signed in,
+how much of its quota is used and what is missing.
+
 ### 4. The result
 
 With the default `[chef] merge = "auto"`, Chef merges finished, verified work into your

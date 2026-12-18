@@ -188,6 +188,9 @@ pub fn status_line(app: &App) -> Line<'static> {
     Line::from(spans)
 }
 
+/// What opens the CLIs screen.
+pub(crate) const CLIS_LABEL: &str = "CLIs ›  ";
+
 /// `◉claude 75%   chatgpt 30%  `: each pool's most used window (`◉` Chef's pool), for
 /// the bottom line;
 /// a click shows them all. Empty before the first reading.
@@ -220,10 +223,8 @@ pub fn quota_summary(app: &App) -> String {
         1 => "1 CLI needs a look   ".to_owned(),
         n => format!("{n} CLIs need a look   "),
     };
-    if parts.is_empty() && look.is_empty() {
-        return String::new();
-    }
-    format!("{look}{}  ", parts.join("   "))
+    // Named, so the way to the CLIs screen is seen and not guessed (#592).
+    format!("{CLIS_LABEL}{look}{}  ", parts.join("   "))
 }
 
 /// ` #<id>` of the deferred request an event is about (R7.2), or nothing.

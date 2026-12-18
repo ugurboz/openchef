@@ -57,8 +57,8 @@ pub enum Target {
     Send,
     /// Steps a row of the settings panel back or (`true`) forward.
     Step(usize, bool),
-    /// The waiting requests (`/approvals`).
-    Approvals,
+    /// The waiting request with this id.
+    Request(i64),
     /// Every task's notable events (`ctrl+e`).
     Events,
     /// Asks whether to stop the shown agent's task.
@@ -76,12 +76,35 @@ pub enum Target {
 /// The targets of the last frame, in drawing order: a later one lies on top.
 pub type Hits = std::cell::RefCell<Vec<(Rect, Target)>>;
 
+/// A piece of a clickable line: what it shows and what a click on it does.
+pub(crate) type Item = (Span<'static>, Option<Target>);
+
+/// `items` in rows of at most `width` columns: one that does not fit starts the next row,
+/// so a button is never cut (#589).
+pub(crate) fn rows(items: Vec<Item>, width: u16) -> Vec<Vec<Item>> {
+    let width = usize::from(width);
+    let mut rows = vec![Vec::new()];
+    let mut used = 0;
+    for (span, target) in items {
+        let wide = span.width();
+        if used > 0 && used + wide > width {
+            // A gap between two items is not needed where the row ends.
+            if target.is_none() && span.content.trim().is_empty() {
+                continue;
+            }
+            rows.push(vec![(Span::raw(" "), None)]);
+            used = 1;
+        }
+        used += wide;
+        if let Some(row) = rows.last_mut() {
+            row.push((span, target));
+        }
+    }
+    rows
+}
+
 /// `items` on one line in `area`, each target recorded where its text lands.
-pub(crate) fn line(
-    items: Vec<(Span<'static>, Option<Target>)>,
-    area: Rect,
-    hits: &Hits,
-) -> Line<'static> {
+pub(crate) fn line(items: Vec<Item>, area: Rect, hits: &Hits) -> Line<'static> {
     let mut x = area.x;
     let mut spans = Vec::with_capacity(items.len());
     for (span, target) in items {
@@ -196,7 +219,7 @@ impl App {
                 return self.command(crate::input::Command::Cancel);
             }
             Target::KeepGoing => self.stop_asked = false,
-            Target::Approvals => return self.command(crate::input::Command::Approvals),
+            Target::Request(id) => self.open_request(id),
             Target::Events => self.show_happenings(),
             Target::Answer(i) => {
                 let Some(answer) = self

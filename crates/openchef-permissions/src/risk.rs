@@ -559,6 +559,7 @@ const READ_ONLY: &[&str] = &[
     "git",
     // A literal folder only (D-084); the line's later commands are checked from it.
     "cd",
+    "Set-Location",
     // PowerShell (D-072), by the canonical names the splitter gives them.
     "Get-Content",
     "Get-ChildItem",
@@ -616,12 +617,21 @@ const UNITTEST_FLAGS: &[&str] = &[
 const MAX_DIRS: usize = 8;
 
 /// The folder a `cd` changes to when it names one literal folder (D-084): no option,
-/// no `-`, nothing known only at run time.
+/// no `-`, nothing known only at run time. PowerShell's `Set-Location` too (#438), also
+/// with `-Path` or `-LiteralPath` written out; its `+` goes forward in its history.
 pub(crate) fn cd_target(s: &Simple) -> Option<&str> {
-    let [cd, dir] = s.args.as_slice() else {
-        return None;
+    let dir = match s.args.as_slice() {
+        [cd, dir] if cd == "cd" => dir,
+        [sl, dir] if sl == "Set-Location" => dir,
+        [sl, path, dir]
+            if sl == "Set-Location" && matches!(path.as_str(), "-path" | "-literalpath") =>
+        {
+            dir
+        }
+        _ => return None,
     };
-    if cd != "cd" || s.dynamic || dir.starts_with('-') {
+    let history = dir == "+" && s.args[0] == "Set-Location";
+    if s.dynamic || history || dir.starts_with('-') {
         return None;
     }
     let spelled = dir.starts_with(['/', '\\', '.', '~']) || Path::new(dir).is_absolute();
@@ -689,7 +699,7 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "echo" | "printf" | "command" | "test" | "[" | "true" | "false" | "exit" => {
             return Ok(args::Parsed::default());
         }
-        "cd" => {
+        "cd" | "Set-Location" => {
             return cd_target(s)
                 .map(|dir| args::Parsed {
                     reads: vec![dir.to_owned()],
@@ -975,6 +985,21 @@ mod tests {
             "cd src && git diff".to_owned(),
             "git -C .. diff".to_owned(),
             "cd \"$X\" && ls".to_owned(),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
+        }
+        // #438: PowerShell's Set-Location and its aliases too.
+        let ps = "pwsh -Command";
+        for cmd in [
+            format!("{ps} 'cd src; Get-ChildItem'"),
+            format!("{ps} 'Set-Location -Path src; cargo test'"),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Routine, "{cmd}");
+        }
+        for cmd in [
+            format!("{ps} 'Set-Location ..; Get-ChildItem'"),
+            format!("{ps} 'sl src; Get-Content ../../x'"),
+            format!("{ps} 'Set-Location +; Get-ChildItem'"),
         ] {
             assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
         }

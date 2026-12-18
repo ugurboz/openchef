@@ -552,7 +552,15 @@ fn a_letter_that_closes_a_box_is_typed() {
 fn a_long_popup_scrolls() {
     let mut app = connected();
     typed(&mut app, "/help");
-    let lines = app.popup.as_ref().unwrap().lines.len();
+    // The box holds 97 columns here; a longer line takes a second row.
+    let lines: usize = app
+        .popup
+        .as_ref()
+        .unwrap()
+        .lines
+        .iter()
+        .map(|l| l.chars().count().div_ceil(97).max(1))
+        .sum();
     let first = screen(&app, 100, 24);
     assert!(!first.contains("ctrl+c twice /quit"), "{first}");
     app.update(key(KeyCode::End));
@@ -742,7 +750,7 @@ fn one_row_lines_cut_with_an_ellipsis() {
         |app: &App| -> Vec<String> { screen(app, 80, 24).lines().map(str::to_owned).collect() };
     let shown = rows(&app);
     let status = shown.iter().find(|l| l.contains("◉ Chef")).unwrap();
-    assert!(status.trim_end().ends_with('…'), "{status}");
+    assert!(status.contains("… CLIs ›"), "{status}");
 
     app.update(Msg::Disconnected(
         "api: the OpenChef daemon is not running (start it with: openchef daemon start)".into(),
@@ -3966,7 +3974,12 @@ fn a_request_says_what_it_is_for() {
 
 /// Where `text` is drawn on `app`'s screen: its first column and row.
 fn spot(app: &App, text: &str) -> (u16, u16) {
-    let s = screen(app, 120, 24);
+    spot_in(app, text, 120, 24)
+}
+
+/// [`spot`] on a terminal of `w` by `h`.
+fn spot_in(app: &App, text: &str, w: u16, h: u16) -> (u16, u16) {
+    let s = screen(app, w, h);
     s.lines()
         .enumerate()
         .find_map(|(row, line)| {
@@ -4406,4 +4419,116 @@ fn the_home_screens_lists_never_open_the_resume_box() {
         "/resume's list opens the box: {:?}",
         app.modal
     );
+}
+
+/// #589: at 100 columns the right panel leaves little room; buttons that do not fit go
+/// on in the next row, whole and clickable.
+#[test]
+fn buttons_wrap_instead_of_being_cut() {
+    let mut app = connected();
+    app.chat.id = Some(4);
+    let mut ask = said(11, 4, "chef", "The test fails. What now?");
+    ask.answers = vec![
+        "Allow test_calc.py edit".into(),
+        "New test file instead".into(),
+        "Skip the test for now".into(),
+    ];
+    app.chat.messages = vec![ask];
+    app.focus = Focus::Input;
+    let (column, row) = spot_in(&app, "Skip the test for now", 100, 30);
+    let (_, first) = spot_in(&app, "Allow test_calc.py edit", 100, 30);
+    assert_eq!(row, first + 1);
+    let cmds = app.update(Msg::Click(column + 20, row));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::ChatSend { text, .. }] if text == "Skip the test for now"),
+        "{cmds:?}"
+    );
+
+    let mut app = with_agents();
+    app.board = true;
+    app.zoom = true;
+    app.stop_asked = true;
+    let (column, row) = spot_in(&app, "Keep going", 100, 30);
+    app.update(Msg::Click(column + 9, row));
+    assert!(!app.stop_asked);
+}
+
+/// #590: one click on a card's `Answer ›` opens that agent's request, also when another
+/// request waits before it.
+#[test]
+fn answer_opens_the_cards_request_at_the_first_click() {
+    let mut app = with_agents();
+    app.board = true;
+    let mut other = request(6, "command", "cargo test", &[]);
+    other.task_id = None;
+    let mut mine = request(7, "file_change", "prisma/refund.sql", &[]);
+    mine.agent = "codex".into();
+    app.update(Msg::Approvals(vec![other, mine]));
+    app.update(key(KeyCode::Esc));
+    app.modal = None;
+    app.board = true;
+    app.zoom = false;
+    let (column, row) = spot(&app, "Answer ›");
+    app.update(Msg::Click(column + 1, row));
+    assert!(
+        matches!(
+            app.modal,
+            Some(openchef_tui::app::Modal::Approvals { index: 1, .. })
+        ),
+        "{:?}",
+        app.modal
+    );
+    assert!(!app.zoom);
+}
+
+/// #591: the wheel scrolls the events box, and a long event goes on in the next row.
+#[test]
+fn the_events_box_scrolls_with_the_wheel_and_shows_long_events_whole() {
+    let mut app = connected();
+    app.happenings = (0..30)
+        .map(|i| format!("00:{i:02} {} end{i}", "a long event ".repeat(12)))
+        .collect();
+    app.update(ctrl('e'));
+    let top = screen(&app, 100, 30);
+    assert!(top.contains("end29"), "{top}");
+    app.update(Msg::Scroll(false));
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 3);
+    for _ in 0..40 {
+        app.update(Msg::Scroll(false));
+    }
+    let bottom = screen(&app, 100, 30);
+    assert!(bottom.contains("end0"), "{bottom}");
+    for _ in 0..40 {
+        app.update(Msg::Scroll(true));
+    }
+    assert_eq!(app.popup.as_ref().unwrap().scroll, 0, "and it stays open");
+    app.popup = None;
+    app.notice = None;
+    assert!(screen(&app, 100, 30).contains("All events ›"));
+}
+
+/// #588: the welcome line wraps between words when the right panel takes the room.
+#[test]
+fn the_welcome_line_wraps_on_a_narrow_screen() {
+    let mut app = App::default();
+    app.update(Msg::Connected);
+    app.update(Msg::Tasks(Vec::new()));
+    for (w, h) in [(100, 30), (60, 20)] {
+        let s = screen(&app, w, h);
+        assert!(s.contains("What should we build?"), "{s}");
+        assert!(s.contains("you."), "{s}");
+    }
+}
+
+/// #592: `/clis` and a named label in the footer lead to the CLIs screen, also before
+/// any quota is known.
+#[test]
+fn the_clis_screen_has_a_command_and_a_label() {
+    let mut app = connected();
+    assert_eq!(typed(&mut app, "/clis"), [Cmd::Clis, Cmd::Quota]);
+    assert!(app.clis_open);
+    app.clis_open = false;
+    let (column, row) = spot(&app, "CLIs ›");
+    app.update(Msg::Click(column, row));
+    assert!(app.clis_open);
 }

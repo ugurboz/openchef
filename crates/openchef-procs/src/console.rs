@@ -86,14 +86,6 @@ impl Drop for PrivateStdHandles {
     }
 }
 
-/// Decodes `bytes` from Windows code page `code_page` (857 is Turkish OEM); invalid
-/// sequences become `U+FFFD`. An unknown code page gives the lossy UTF-8 reading.
-#[cfg(windows)]
-#[must_use]
-pub fn decode_code_page(bytes: &[u8], code_page: u32) -> String {
-    windows::decode(bytes, code_page)
-}
-
 #[cfg(windows)]
 mod windows {
     use std::time::Duration;
@@ -217,6 +209,8 @@ mod windows {
         unsafe { GetOEMCP() }
     }
 
+    /// Decodes `bytes` from code page `code_page` (857 is Turkish OEM); invalid sequences
+    /// become `U+FFFD`. An unknown code page gives the lossy UTF-8 reading.
     pub(super) fn decode(bytes: &[u8], code_page: u32) -> String {
         let lossy = || String::from_utf8_lossy(bytes).into_owned();
         if bytes.is_empty() {
@@ -295,7 +289,7 @@ mod tests {
     fn oem_857_output_is_decoded() {
         // "ğşı İ" in code page 857.
         let bytes = [0xA7, 0x9F, 0x8D, b' ', 0x98];
-        assert_eq!(super::decode_code_page(&bytes, 857), "ğşı İ");
-        assert_eq!(super::decode_code_page(b"plain", 857), "plain");
+        assert_eq!(super::windows::decode(&bytes, 857), "ğşı İ");
+        assert_eq!(super::windows::decode(b"plain", 857), "plain");
     }
 }

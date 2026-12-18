@@ -11,13 +11,13 @@ expression: "screen(&app, 100, 24)"
              │                                                                        │
              │    Chef's model                               set in /model (enter)    │
              │    Chef starts work once you approve a plan   off                      │
-What should w│    Chef merges finished work                  by itself                │
+  What should│    Chef merges finished work                  by itself                │
              │    Chef's reserve                             20 %                     │
-           › │    Workers ease off Chef's CLI below          40 % left                │
+             │    Workers ease off Chef's CLI below          40 % left                │
            › │    Time to stop what Chef allows              2 s                      │
-             │    New tasks run in                           normal mode              │
-  Earlier cha│                                                                        │
-             │    ↑↓ row · ←→ change · enter save · esc close                         │
+           › │    New tasks run in                           normal mode              │
+             │                                                                        │
+  Earlier cha│    ↑↓ row · ←→ change · enter save · esc close                         │
              └────────────────────────────────────────────────────────────────────────┘
                                                                 │
 
@@ -25,4 +25,4 @@ What should w│    Chef merges finished work                  by itself        
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef —
+ ◉ Chef —                                                                                 CLIs ›
