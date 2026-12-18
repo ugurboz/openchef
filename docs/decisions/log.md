@@ -2128,7 +2128,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   not followed.
 - **Consequences:** `cd src && ls`, `git -C <worktree> diff` and `cd <worktree> && git
   status` run without asking; `cd src && git diff` still asks; `cd ..` and paths that
-  leave the workspace still ask. PowerShell's `Set-Location` is not followed yet.
+  leave the workspace still ask.
+- **Amended (2026-12-18, #438):** PowerShell's `Set-Location` is followed the same way:
+  the splitter (D-072) gives it and its aliases `cd`, `sl` and `chdir` that canonical
+  name, and one literal folder is followed, also after `-Path` or `-LiteralPath` written
+  out in full. Its `+` and `-` (history), a shortened parameter and a provider path such
+  as `env:` are not followed, so they ask.
 
 ## D-085 — While away, a risky host task moves into the sandbox; bypass never runs unbounded
 *2026-12-10 · maintainer decision*

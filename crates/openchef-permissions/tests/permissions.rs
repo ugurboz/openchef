@@ -835,6 +835,40 @@ fn powershell_scripts_that_do_more_still_ask() {
     assert_eq!(v.decision, Decision::Ask, "cmd: {}", v.reason);
 }
 
+/// #438 (D-084): PowerShell's `Set-Location` and its aliases are followed as `cd` is.
+#[test]
+fn powershell_set_location_is_followed() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    for script in [
+        "-Command 'cd src; Get-ChildItem'",
+        "-Command 'Set-Location src; Get-Content main.rs'",
+        "-Command 'sl -Path src; Get-ChildItem -Force'",
+        "-Command 'Set-Location -LiteralPath src\\lib; Get-Content a.rs'",
+        "-Command 'chdir ./src; cd lib; Get-ChildItem'",
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+    for script in [
+        // Leaving the workspace, or a failed Set-Location, still asks.
+        "-Command 'Set-Location ..; Get-Content secret'",
+        "-Command 'cd src; Get-Content ../../x'",
+        // History, options and run-time folders are not followed.
+        "-Command 'Set-Location +; Get-ChildItem'",
+        "-Command 'Set-Location -; Get-ChildItem'",
+        "-Command 'Set-Location -Pa src; Get-ChildItem'",
+        "-Command 'Set-Location $env:TEMP; Get-ChildItem'",
+        "-Command 'Set-Location env:; Get-ChildItem'",
+        // Git elsewhere reads that folder's own config (D-084).
+        "-Command 'Set-Location src; git diff'",
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {}", v.reason);
+    }
+}
+
 #[test]
 fn bare_bash_rule_allows_every_command() {
     // D-056: a bare `Bash` allow rule allows any command, run-time ones too, as in
