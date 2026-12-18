@@ -5,8 +5,8 @@ expression: "screen(&app, 90, 8)"
 daemon unreachable: connection refused; retrying
  Tasks
  start the daemon again with: openchef daemon start
-──────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-──────────────────────────────────────────────────────────────────────────────────────────
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                   ↑  │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
  manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef stopped

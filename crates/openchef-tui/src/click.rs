@@ -51,6 +51,8 @@ pub enum Target {
     Key(char),
     /// From one agent back to all of them.
     Unzoom,
+    /// Sends what is typed (`enter`).
+    Send,
     /// Steps a row of the settings panel back or (`true`) forward.
     Step(usize, bool),
     /// Cancels the shown agent's task (`/cancel`).
@@ -151,6 +153,7 @@ impl App {
                 self.focus = Focus::Agents;
             }
             Target::Unzoom => self.zoom = false,
+            Target::Send => return self.submit(),
             Target::Step(i, forward) => {
                 if let Some(crate::app::Modal::Quick { row, .. }) = self.modal.as_mut() {
                     *row = i;

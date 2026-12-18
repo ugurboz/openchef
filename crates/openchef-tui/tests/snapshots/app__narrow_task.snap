@@ -9,8 +9,8 @@ openchef/aaaaaaaaa1  steps 1/2  debate 2/8
 add rate limiting
   Done
 
-────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                     ↑  │
+╰──────────────────────────────────────────────────────────╯
  manual ▾   isolated ▾   This Mac ▾   Away ○─
  ◉ Chef —

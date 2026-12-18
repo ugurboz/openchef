@@ -2755,7 +2755,14 @@ fn a_paste_keeps_its_lines_and_never_submits() {
     assert_eq!(app.input.text(), "a\nb\nc\n", "alt+enter: a new line");
     app.update(key(KeyCode::Backspace));
     let shown = screen(&app, 80, 24);
-    assert!(shown.contains(" › a\n   b\n   c\n"), "{shown}");
+    let rows: Vec<&str> = shown.lines().filter(|l| l.starts_with('│')).collect();
+    assert!(
+        rows.len() >= 3
+            && rows[0].starts_with("│ › a")
+            && rows[1].starts_with("│   b")
+            && rows[2].starts_with("│   c"),
+        "{shown}"
+    );
     app.focus = Focus::List;
     assert_eq!(app.update(Msg::Paste("\td".into())), Vec::new());
     assert_eq!(app.input.text(), "a\nb\nc d", "from another focus too");

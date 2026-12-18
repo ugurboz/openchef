@@ -112,7 +112,8 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     let extra = crate::footer::extra_lines(app);
     let (typed, _) = app
         .input
-        .rows(usize::from(f.area().width).saturating_sub(INPUT_MARK));
+        // The box's two sides and its send button take six columns.
+        .rows(usize::from(f.area().width).saturating_sub(INPUT_MARK + 6));
     // A long message wraps; it leaves most of the screen to the conversation.
     let most = usize::from(f.area().height / 4).clamp(1, 8);
     let input_rows = u16::try_from(typed.len().min(most)).unwrap_or(1);
@@ -1176,21 +1177,50 @@ fn choice_hits(app: &App, body: &[Line<'_>], r: Rect) {
     }
 }
 
-/// The input line between two rules, with matching slash commands above it while one
-/// is typed.
+/// `↑` at the input box's lower right: lit and clickable once something is typed.
+fn send_button(app: &App, f: &mut Frame<'_>, area: Rect) {
+    let typed = !app.input.text().is_empty();
+    let send = Rect::new(
+        area.x,
+        area.bottom().saturating_sub(1),
+        3.min(area.width),
+        1,
+    );
+    let style = if typed {
+        Style::new()
+            .fg(Color::Black)
+            .bg(ACCENT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().bg(SURFACE).fg(Color::DarkGray)
+    };
+    f.render_widget(Paragraph::new(Span::styled(" ↑ ", style)), send);
+    if typed {
+        app.hits.borrow_mut().push((send, Target::Send));
+    }
+}
+
+/// The input box, with matching slash commands above it while one is typed.
 fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     let focused = app.focus == Focus::Input;
-    let [above_rule, line_area, below_rule] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    f.render_widget(Paragraph::new(rule(area.width)), above_rule);
-    f.render_widget(Paragraph::new(rule(area.width)), below_rule);
+    // A rounded box with a send button, as in the approved mock-up (2026-12-18).
+    let frame = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(if focused {
+            Style::new().fg(Color::Gray)
+        } else {
+            dim()
+        });
+    let inner = frame.inner(area);
+    f.render_widget(frame, area);
+    let send_width = 4;
+    let [line_area, send_area] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(send_width)]).areas(inner);
+    send_button(app, f, send_area);
     let (rows, (row, column)) = app
         .input
-        .rows(usize::from(area.width).saturating_sub(INPUT_MARK));
+        .rows(usize::from(line_area.width).saturating_sub(INPUT_MARK));
     let height = usize::from(line_area.height);
     // The cursor's row stays in view.
     let first = (row + 1).saturating_sub(height);

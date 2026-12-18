@@ -120,7 +120,7 @@ impl App {
         self.edited_with(|l| l.set(&text));
     }
 
-    fn submit(&mut self) -> Vec<Cmd> {
+    pub(crate) fn submit(&mut self) -> Vec<Cmd> {
         let Some(line) = self.input.submit() else {
             return Vec::new();
         };
