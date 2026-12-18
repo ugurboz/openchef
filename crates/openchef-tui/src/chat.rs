@@ -216,13 +216,17 @@ impl App {
                     resume: false,
                 }]
             }
-            None => self.ask_earlier(),
+            None => {
+                // A list asked before the connection dropped never comes.
+                self.earlier_asked = 0;
+                self.ask_earlier()
+            }
         }
     }
 
     /// The home screen's earlier conversations, asked for quietly.
     fn ask_earlier(&mut self) -> Vec<Cmd> {
-        self.earlier_asked = true;
+        self.earlier_asked = self.earlier_asked.saturating_add(1);
         vec![Cmd::ChatList {
             dir: self.cwd.clone(),
             resume: true,
@@ -239,10 +243,9 @@ impl App {
         cmds
     }
 
-    /// `/resume`: the folder's conversations to pick from arrive with the next answer.
+    /// `/resume`: the folder's conversations to pick from arrive after the home
+    /// screen's lists still on their way (found live: one of those opened the box).
     pub(crate) fn open_resume(&mut self) -> Vec<Cmd> {
-        // Asked for in words: the answer opens the box, whichever list comes first.
-        self.earlier_asked = false;
         vec![Cmd::ChatList {
             dir: self.cwd.clone(),
             resume: true,
@@ -256,8 +259,8 @@ impl App {
         list: Vec<ConversationWire>,
         resume: bool,
     ) -> Vec<Cmd> {
-        if resume && self.earlier_asked {
-            self.earlier_asked = false;
+        if resume && self.earlier_asked > 0 {
+            self.earlier_asked -= 1;
             self.earlier = list.into_iter().take(EARLIER).collect();
             return Vec::new();
         }

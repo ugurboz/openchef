@@ -120,34 +120,9 @@ where
                 let tick = matches!(m, Msg::Tick);
                 let mut calls = Vec::new();
                 for c in app.update(m) {
-                    if let Cmd::StatusLine(input) = c {
-                        // Off the daemon actor: a slow command must not hold up calls.
-                        if let Some(command) = app.statusline.clone() {
-                            let back = sender_for_observer.clone();
-                            drop(tokio::spawn(async move {
-                                let out = run_status_line(&command, input).await;
-                                drop(back.send(Msg::StatusLine(out)).await);
-                            }));
-                        }
+                    let Some(c) = run_here(&app, c, &sender_for_observer) else {
                         continue;
-                    }
-                    if let Cmd::FolderKind(dir) = c {
-                        // git runs in its own task: a key press never waits for it (#105).
-                        spawn_folder_kind(dir, sender_for_observer.clone());
-                        continue;
-                    }
-                    if let Cmd::Copy(text) = c {
-                        copy_out(&text, &sender_for_observer);
-                        continue;
-                    }
-                    if let Cmd::Remember(line) = c {
-                        if let Some(path) = &app.history_file
-                            && let Err(why) = crate::history::append(path, &line)
-                        {
-                            drop(sender_for_observer.try_send(Msg::Failed(why)));
-                        }
-                        continue;
-                    }
+                    };
                     if let Cmd::EditPlan { id, text } = c {
                         // The editor owns the terminal until it exits; redraw everything.
                         let edit = Arc::clone(&editor);
@@ -318,6 +293,78 @@ enum Step {
 
 /// Finds out what kind of folder `dir` is in a task of its own and sends the answer
 /// back as a message.
+/// Runs in the session what never goes to the daemon, off the daemon connection so a
+/// slow one holds up no call; `None` when done here. The rest goes back to be sent.
+fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
+    match c {
+        Cmd::StatusLine(input) => {
+            if let Some(command) = app.statusline.clone() {
+                let back = back.clone();
+                drop(tokio::spawn(async move {
+                    let out = run_status_line(&command, input).await;
+                    drop(back.send(Msg::StatusLine(out)).await);
+                }));
+            }
+        }
+        // Probing every CLI takes a while; on the connection, the calls behind it
+        // waited (found live: a message sat in "sending…" for a minute after start).
+        Cmd::Clis => spawn_clis(back.clone()),
+        // git runs in its own task: a key press never waits for it (#105).
+        Cmd::FolderKind(dir) => spawn_folder_kind(dir, back.clone()),
+        Cmd::Copy(text) => copy_out(&text, back),
+        Cmd::Remember(line) => {
+            if let Some(path) = &app.history_file
+                && let Err(why) = crate::history::append(path, &line)
+            {
+                drop(back.try_send(Msg::Failed(why)));
+            }
+        }
+        other @ (Cmd::RefreshTasks
+        | Cmd::Get(_)
+        | Cmd::Watch(_)
+        | Cmd::Unwatch(_)
+        | Cmd::Cancel(_)
+        | Cmd::Retry(_)
+        | Cmd::Merge(_)
+        | Cmd::Report(_)
+        | Cmd::Quota
+        | Cmd::Chef
+        | Cmd::RefreshApprovals
+        | Cmd::WatchApprovals(_)
+        | Cmd::Decide(_)
+        | Cmd::GetPlan(_)
+        | Cmd::ApprovePlan(_)
+        | Cmd::RejectPlan(_)
+        | Cmd::EditPlan { .. }
+        | Cmd::SavePlan(_)
+        | Cmd::GetSettings
+        | Cmd::SetSettings { .. }
+        | Cmd::ChatSend { .. }
+        | Cmd::ChatWatch(_)
+        | Cmd::ChatUnwatch(_)
+        | Cmd::ChatList { .. }
+        | Cmd::GetConfig
+        | Cmd::SetConfig(_)
+        | Cmd::SandboxCheck
+        | Cmd::SetSandbox(_)
+        | Cmd::Away
+        | Cmd::SetAway(_)
+        | Cmd::SetChef(_)) => return Some(other),
+    }
+    None
+}
+
+fn spawn_clis(back: mpsc::Sender<Msg>) {
+    drop(tokio::spawn(async move {
+        let msg = match tokio::task::spawn_blocking(crate::clis::Detected::now).await {
+            Ok(found) => Msg::Clis(Box::new(found)),
+            Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+        };
+        // A closed channel means the TUI is leaving; the answer is no longer needed.
+        drop(back.send(msg).await);
+    }));
+}
+
 fn spawn_folder_kind(dir: String, back: mpsc::Sender<Msg>) {
     drop(tokio::spawn(async move {
         let kind = crate::folders::kind(std::path::Path::new(&dir)).await;
