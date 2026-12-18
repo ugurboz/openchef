@@ -21,7 +21,8 @@ struct RuntimeDefaults {
     pool: &'static str,
     provider: Provider,
     billing: Billing,
-    plan_tier: PlanTier,
+    /// `None`: OpenChef does not guess it; the CLI or the user names it.
+    plan_tier: Option<PlanTier>,
     agents: &'static [GeneratedAgent],
 }
 
@@ -31,7 +32,7 @@ fn runtime_defaults(runtime: Runtime) -> Option<RuntimeDefaults> {
             pool: "claude",
             provider: Provider::Anthropic,
             billing: Billing::Subscription,
-            plan_tier: PlanTier::Pro,
+            plan_tier: Some(PlanTier::Pro),
             agents: &[
                 ("opus", Some("opus"), Tier::Frontier),
                 ("sonnet", Some("sonnet"), Tier::Standard),
@@ -42,30 +43,31 @@ fn runtime_defaults(runtime: Runtime) -> Option<RuntimeDefaults> {
             pool: "chatgpt",
             provider: Provider::OpenAi,
             billing: Billing::Subscription,
-            plan_tier: PlanTier::Plus,
+            plan_tier: Some(PlanTier::Plus),
             agents: &[("gpt", None, Tier::Frontier)],
         },
         Runtime::Agy => RuntimeDefaults {
             pool: "google",
             provider: Provider::Google,
             billing: Billing::Subscription,
-            plan_tier: PlanTier::Pro,
+            plan_tier: Some(PlanTier::Pro),
             agents: &[("gemini", None, Tier::Frontier)],
         },
-        // OpenCode's own free models need no account; the providers the user added to
-        // OpenCode become pools of their own when setup scans them (D-090).
+        // Cursor CLI names its plan itself (`about`); no guess is written (#575).
         Runtime::Cursor => RuntimeDefaults {
             pool: "cursor",
             provider: Provider::Cursor,
             billing: Billing::Subscription,
-            plan_tier: PlanTier::Pro,
+            plan_tier: None,
             agents: &[("grok", None, Tier::Frontier)],
         },
+        // OpenCode's own free models need no account; the providers the user added to
+        // OpenCode become pools of their own when setup scans them (D-090).
         Runtime::OpenCode => RuntimeDefaults {
             pool: "opencode",
             provider: Provider::OpenCode,
             billing: Billing::Free,
-            plan_tier: PlanTier::Free,
+            plan_tier: Some(PlanTier::Free),
             agents: &[("opencode", None, Tier::Standard)],
         },
         // Added per found agent by `with_acp_agents`.
@@ -100,12 +102,13 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         else {
             continue;
         };
-        let tier = plan_tiers.get(&runtime).copied().unwrap_or(default_tier);
+        let tier = plan_tiers.get(&runtime).copied().or(default_tier);
         let pool = Pool {
             provider,
             billing,
-            plan_tier: Some(tier),
-            max_concurrent: tier.suggested_sessions(),
+            plan_tier: tier,
+            // An unknown plan gets an entry plan's sessions.
+            max_concurrent: tier.unwrap_or(PlanTier::Free).suggested_sessions(),
             effort_profile: EffortProfile::Auto,
             api_key_env: None,
             daily_budget_usd: None,
@@ -263,6 +266,20 @@ mod acp_tests {
         assert_eq!(goose.capabilities, None);
         goose.with_prompt_capabilities(false, true);
         assert_eq!(goose.capabilities(), [Image]);
+    }
+
+    /// #575: Cursor's plan is never guessed; the plan its CLI names, or --plan, is kept.
+    #[test]
+    fn cursor_plan_is_not_guessed() {
+        let cfg = default_config(&[Runtime::Cursor], &BTreeMap::new());
+        let pool = &cfg.pools["cursor"];
+        assert_eq!((pool.plan_tier, pool.max_concurrent), (None, 2));
+        let text = cfg.to_toml().unwrap();
+        assert!(!text.contains("plan_tier"), "{text}");
+        assert_eq!(Config::parse(&text).unwrap().pools["cursor"], *pool);
+        let named = BTreeMap::from([(Runtime::Cursor, crate::PlanTier::Ultra)]);
+        let cfg = default_config(&[Runtime::Cursor], &named);
+        assert_eq!(cfg.pools["cursor"].plan_tier, Some(crate::PlanTier::Ultra));
     }
 
     /// D-095: a found ACP agent gets its own pool and comes last in every phase; the
