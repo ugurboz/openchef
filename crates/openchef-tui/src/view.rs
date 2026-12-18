@@ -1190,7 +1190,17 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
     let high = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
-    let r = centred(home, area, wide, high);
+    // A `▾` menu opens just above the line it belongs to, as a menu does.
+    let r = if matches!(m, crate::app::Modal::Menu { .. }) {
+        Rect::new(
+            area.x + 1,
+            area.bottom().saturating_sub(high),
+            wide.min(area.width.saturating_sub(1)),
+            high,
+        )
+    } else {
+        centred(home, area, wide, high)
+    };
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::Yellow))
