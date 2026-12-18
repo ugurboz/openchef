@@ -240,9 +240,10 @@ const KEYWORDS: &[&str] = &[
     "workflow",
 ];
 
-/// The read-only cmdlets (D-072) and the aliases Windows PowerShell and pwsh share for
-/// them. `cat`, `ls`, `echo` and `pwd` are left as they are: pwsh on unix runs the
-/// programs of those names, and both meanings only read.
+/// The read-only cmdlets (D-072), and `Set-Location`, which is followed as `cd` is
+/// (D-084, #438), with the aliases Windows PowerShell and pwsh share for them. `cat`,
+/// `ls`, `echo` and `pwd` are left as they are: pwsh on unix runs the programs of those
+/// names, and both meanings only read.
 const CMDLETS: &[(&str, &[&str])] = &[
     ("Get-Content", &["gc", "type"]),
     ("Get-ChildItem", &["gci", "dir"]),
@@ -250,6 +251,7 @@ const CMDLETS: &[(&str, &[&str])] = &[
     ("Test-Path", &[]),
     ("Resolve-Path", &["rvpa"]),
     ("Get-Location", &["gl"]),
+    ("Set-Location", &["sl", "cd", "chdir"]),
     ("Write-Output", &[]),
     ("Select-Object", &["select"]),
     ("Measure-Object", &["measure"]),
