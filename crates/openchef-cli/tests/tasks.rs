@@ -358,7 +358,7 @@ fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
         let chat = chat.clone();
         Box::pin(async move {
             let text = format!("chef heard: {}", said.text);
-            chat.chef_said(said.conversation, &text, Vec::new(), None)
+            chat.chef_said(said.conversation, &text, Vec::new(), Vec::new(), None)
                 .await
                 .unwrap();
         })

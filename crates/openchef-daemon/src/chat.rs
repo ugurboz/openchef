@@ -172,6 +172,7 @@ impl Chat {
         conversation: i64,
         text: &str,
         tasks: Vec<String>,
+        answers: Vec<String>,
         name: Option<&str>,
     ) -> Result<MessageWire, openchef_engine::service::Error> {
         // Named before the message, so a refused name records nothing.
@@ -179,7 +180,10 @@ impl Chat {
             Some(n) => Some(self.service.name_conversation(conversation, n).await?),
             None => None,
         };
-        let msg = self.service.chef_said(conversation, text, tasks).await?;
+        let msg = self
+            .service
+            .chef_asked(conversation, text, tasks, answers)
+            .await?;
         let message = MessageWire {
             name,
             ..message_wire(&msg)
@@ -488,6 +492,7 @@ fn message_wire(m: &MessageRow) -> MessageWire {
         role: m.role.to_string(),
         text: m.text.clone(),
         tasks: m.tasks.clone(),
+        answers: m.answers.clone(),
         at: rfc3339(m.at),
         name: None,
         moved_to: None,
@@ -562,6 +567,7 @@ pub(crate) mod tests {
             role: "chef".into(),
             text: format!("line {id}"),
             tasks: Vec::new(),
+            answers: Vec::new(),
             at: String::new(),
             name: None,
             moved_to: None,

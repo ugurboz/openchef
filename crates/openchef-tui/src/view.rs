@@ -410,14 +410,18 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
         + talk
             .height
             .saturating_sub(u16::try_from(lines.len()).unwrap_or(0));
-    for (line, col, message) in copies {
+    for (line, col, wide, mark) in copies {
         if let Some(row) = line
             .checked_sub(first)
             .filter(|r| *r < shown_rows)
             .and_then(|r| u16::try_from(r).ok())
         {
-            let at = Rect::new(talk.x + col, top + row, 4, 1).intersection(talk);
-            app.hits.borrow_mut().push((at, Target::Copy(message)));
+            let at = Rect::new(talk.x + col, top + row, wide, 1).intersection(talk);
+            let target = match mark {
+                crate::chat::Mark::Copy(i) => Target::Copy(i),
+                crate::chat::Mark::Answer(i) => Target::Answer(i),
+            };
+            app.hits.borrow_mut().push((at, target));
         }
     }
     f.render_widget(

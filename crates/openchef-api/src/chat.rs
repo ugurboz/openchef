@@ -146,6 +146,9 @@ pub struct MessageWire {
     /// The tasks it is about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<String>,
+    /// The short answers Chef offers to its question, shown as buttons (#575).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<String>,
     /// When (RFC 3339).
     pub at: String,
     /// The conversation's new name, on the Chef message that named or renamed it

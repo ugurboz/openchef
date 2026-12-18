@@ -2327,12 +2327,18 @@ async fn chef_names_a_conversation() {
 
     let chat = d.hands.chat.as_ref().unwrap();
     let named = chat
-        .chef_said(conv, "On it.", Vec::new(), Some("  Cart discount codes "))
+        .chef_said(
+            conv,
+            "On it.",
+            Vec::new(),
+            Vec::new(),
+            Some("  Cart discount codes "),
+        )
         .await
         .unwrap();
     assert_eq!(named.name.as_deref(), Some("Cart discount codes"));
     let plain = chat
-        .chef_said(conv, "Done.", Vec::new(), None)
+        .chef_said(conv, "Done.", Vec::new(), Vec::new(), None)
         .await
         .unwrap();
     assert_eq!(plain.name, None, "only the naming message carries it");
@@ -2372,6 +2378,49 @@ async fn chef_names_a_conversation() {
     .await;
     assert_eq!(said.name.as_deref(), Some("Cart discounts and shipping"));
     assert!(!super::user_messages(&[said]).contains("no name yet"));
+    d.close().await;
+}
+
+/// #575: `say` keeps the short answers Chef offers to its question, and refuses more
+/// than four, an empty one or one too long for a button.
+#[tokio::test(flavor = "multi_thread")]
+async fn say_keeps_the_answers_chef_offers() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let folder = d.s.get(&d.task.id).await.unwrap().task.repo_root.clone();
+    let (conv, _) =
+        d.s.user_said(&folder, None, "add a dark mode")
+            .await
+            .unwrap();
+    let said = d
+        .hands
+        .act(
+            "say",
+            json!({"conversation": conv.id, "text": "Shall I start?", "answers": ["Evet, başla", " Hayır "]}),
+        )
+        .await;
+    assert!(!said.refused, "{said:?}");
+    let (_, messages) = d.s.conversation(conv.id, 10).await.unwrap();
+    assert_eq!(messages.last().unwrap().answers, ["Evet, başla", "Hayır"]);
+    let long = "x".repeat(41);
+    for answers in [
+        json!(["a", "b", "c", "d", "e"]),
+        json!(["yes", "  "]),
+        json!([long]),
+        json!(["one\ntwo"]),
+    ] {
+        let refused = d
+            .hands
+            .act(
+                "say",
+                json!({"conversation": conv.id, "text": "Shall I?", "answers": answers}),
+            )
+            .await;
+        assert!(
+            refused.refused && refused.text.contains("answers"),
+            "{answers}: {refused:?}"
+        );
+    }
     d.close().await;
 }
 

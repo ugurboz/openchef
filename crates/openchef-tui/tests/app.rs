@@ -4326,3 +4326,52 @@ fn a_chef_message_copies_with_a_click() {
     );
     assert_eq!(app.notice.as_deref(), Some("copied Chef's message"));
 }
+
+/// #575 (mock-up): the answers Chef offers under its last question are buttons; a click
+/// sends one as the user's message. Once the user has spoken they are gone.
+#[test]
+fn chef_answers_are_buttons_under_its_last_question() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    typed(&mut app, "add a dark mode");
+    let sent = openchef_api::ChatSent {
+        conversation: conversation(4, "add a dark mode"),
+        message: said(10, 4, "user", "add a dark mode"),
+    };
+    app.update(Msg::ChatSent(Box::new(sent)));
+    let mut ask = said(
+        11,
+        4,
+        "chef",
+        "A toggle in settings, checked by the UI tests. Shall I start?",
+    );
+    ask.answers = vec!["Evet, başla".into(), "Önce testleri göster".into()];
+    app.update(Msg::ChatMessage(Box::new(ask)));
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains(" Evet, başla ") && shown.contains(" Önce testleri göster "),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "Önce testleri");
+    let cmds = app.update(Msg::Click(column + 2, row));
+    let [
+        Cmd::ChatSend {
+            text, conversation, ..
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(
+        (text.as_str(), *conversation),
+        ("Önce testleri göster", Some(4))
+    );
+    app.update(Msg::ChatMessage(Box::new(said(
+        12,
+        4,
+        "user",
+        "Önce testleri göster",
+    ))));
+    let shown = screen(&app, 120, 24);
+    assert!(!shown.contains(" Evet, başla "), "answered: {shown}");
+}
