@@ -3963,6 +3963,13 @@ fn the_top_bar_and_the_mode_line_click() {
         centre.contains("older but finished") && centre.contains("add rate limiting"),
         "Work lists every task in the centre: {shown}"
     );
+    let (column, row) = spot(&app, "older but finished");
+    app.update(Msg::Click(column, row));
+    assert_eq!(
+        app.focus,
+        openchef_tui::app::Focus::Task,
+        "a row of the list opens its task"
+    );
     click(&mut app, "Agents");
     assert!(!app.board, "no agent runs");
     assert!(
