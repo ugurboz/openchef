@@ -4166,3 +4166,16 @@ fn a_setting_command_without_a_value_opens_the_panel_on_its_row() {
         app.update(key(KeyCode::Esc));
     }
 }
+
+/// 2026-12-18: the home screen offers earlier chats to click, not commands to learn.
+#[test]
+fn the_home_screen_opens_earlier_chats() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.tasks.clear();
+    let shown = screen(&app, 120, 30);
+    assert!(!shown.contains("/layout tabs"), "{shown}");
+    let (column, row) = spot(&app, "Earlier chats");
+    let cmds = app.update(Msg::Click(column + 1, row));
+    assert!(app.modal.is_some() || !cmds.is_empty(), "{shown}");
+}

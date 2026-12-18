@@ -3,18 +3,18 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef                           Chat    Agents •    Work                           + New chat
-                                                                │ Tasks  ⚠ 1 waiting · /approvals
+                                ○                               │ Tasks  ⚠ 1 waiting · /approvals
              ┌ request 7 ────────────────────────────────────────────────────────────┐
              │ Bash command · claude · haiku · task aaaaaaaaa1                       │
              │                                                                       │
              │   npm test                                                            │
              │                                                                       │
-             │ Do you want to proceed?                                               │
-What should w│ ❯ 1. Yes                                                              │
-             │   2. Yes, and don't ask again for npm test commands in this project   │
+What should w│ Do you want to proceed?                                               │
+             │ ❯ 1. Yes                                                              │
+           › │   2. Yes, and don't ask again for npm test commands in this project   │
            › │   3. No, and tell claude · haiku what to do differently (esc)         │
-           › │   4. Yes, and never ask again (any project)                           │
-           › └───────────────────────────────────────────────────────────────────────┘
+             │   4. Yes, and never ask again (any project)                           │
+             └───────────────────────────────────────────────────────────────────────┘
                                                                 │
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────

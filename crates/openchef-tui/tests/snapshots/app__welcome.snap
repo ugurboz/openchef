@@ -5,8 +5,7 @@ expression: "screen(&app, 120, 24)"
  ◉ OpenChef · repo                               Chat    Agents    Work                                      + New chat
                                                                                     │ Active
                                                                                     │ nothing running
-                                                                                    │ All work ›
-                                          ○                                         │
+                                          ○                                         │ All work ›
                                       ╭───┴───╮                                     │
                                       ○       ○                                     │
                                     ╭─┴─╮   ╭─┴─╮                                   │
@@ -16,7 +15,8 @@ expression: "screen(&app, 120, 24)"
                                                                                     │
                      › add a refund when a booking is cancelled                     │
                      › fix the flaky login test                                     │
-                     › /layout tabs   /quota   /help                                │
+                                                                                    │
+                                   Earlier chats ›                                  │
                                                                                     │
                                                                                     │
                                                                                     │

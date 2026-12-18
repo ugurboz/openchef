@@ -8,7 +8,7 @@ expression: "screen(&app, 120, 30)"
                                                                                     │ ● add rate limiting
                                                                                     │
                                                                                     │
-                                                                                    │
+                                          ○                                         │
          ┌ Quick settings — ←→ change · ↑↓ move · esc close ─────────────────────────────────────────────────┐
          │ ❯ Away         ‹ off ›          you are here: requests come to you                                │
          │   Sandbox      ‹ off ›          new tasks run on the host, as your rules allow                    │
@@ -19,7 +19,7 @@ expression: "screen(&app, 120, 30)"
          │   Importance   ‹ auto ›         the planner picks per step; sensitive files at least high         │
          │   Profile      ‹ auto ›         starts by plan (economy on entry plans), then follows the quota   │
          └───────────────────────────────────────────────────────────────────────────────────────────────────┘
-                     › /layout tabs   /quota   /help                                │
+                                   Earlier chats ›                                  │
                                                                                     │
                                                                                     │
                                                                                     │

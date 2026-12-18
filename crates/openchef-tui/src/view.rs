@@ -580,7 +580,6 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
     let examples = [
         "add a refund when a booking is cancelled",
         "fix the flaky login test",
-        "/layout tabs   /quota   /help",
     ];
     let widest = examples
         .iter()
@@ -596,10 +595,22 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
             .centered(),
         );
     }
+    lines.push(Line::raw(""));
+    let link = "Earlier chats ›";
+    let link_row = lines.len();
+    lines.push(Line::styled(link, Style::new().fg(ACCENT)).centered());
     let height = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
         .min(area.height);
     let top = area.y + area.height.saturating_sub(height) / 2;
+    let y = top + u16::try_from(link_row).unwrap_or(u16::MAX);
+    if y < top + height {
+        let wide = u16::try_from(link.chars().count()).unwrap_or(0);
+        let x = area.x + area.width.saturating_sub(wide) / 2;
+        app.hits
+            .borrow_mut()
+            .push((Rect::new(x, y, wide.min(area.width), 1), Target::Chats));
+    }
     f.render_widget(
         Paragraph::new(lines),
         Rect::new(area.x, top, area.width, height),
