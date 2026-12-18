@@ -1190,7 +1190,17 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
     let high = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
-    let r = centred(home, area, wide, high);
+    // A `▾` menu opens just above the line it belongs to, as a menu does.
+    let r = if matches!(m, crate::app::Modal::Menu { .. }) {
+        Rect::new(
+            area.x + 1,
+            area.bottom().saturating_sub(high),
+            wide.min(area.width.saturating_sub(1)),
+            high,
+        )
+    } else {
+        centred(home, area, wide, high)
+    };
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::Yellow))
@@ -1389,15 +1399,21 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {
-        let width = usize::from(area.width).saturating_sub(18);
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(" event ", dim()),
-                Span::raw(first_line(last, width)),
-                Span::styled("  ctrl+e all", dim()),
-            ])),
+        let width = usize::from(area.width).saturating_sub(20);
+        let line = crate::click::line(
+            vec![
+                (Span::styled(" event ", dim()), None),
+                (Span::raw(first_line(last, width)), None),
+                (Span::raw("  "), None),
+                (
+                    Span::styled("All events ›", Style::new().fg(ACCENT)),
+                    Some(Target::Events),
+                ),
+            ],
             area,
+            &app.hits,
         );
+        f.render_widget(Paragraph::new(line), area);
         return;
     }
     if let Some(n) = &app.notice {

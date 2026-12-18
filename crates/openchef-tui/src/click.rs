@@ -59,6 +59,8 @@ pub enum Target {
     Step(usize, bool),
     /// The waiting requests (`/approvals`).
     Approvals,
+    /// Every task's notable events (`ctrl+e`).
+    Events,
     /// Asks whether to stop the shown agent's task.
     Stop,
     /// Stops it (`/cancel`).
@@ -191,6 +193,7 @@ impl App {
             }
             Target::KeepGoing => self.stop_asked = false,
             Target::Approvals => return self.command(crate::input::Command::Approvals),
+            Target::Events => self.show_happenings(),
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(
                     crossterm::event::KeyCode::Char(c),

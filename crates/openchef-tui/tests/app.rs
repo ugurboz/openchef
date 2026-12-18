@@ -4282,3 +4282,23 @@ fn the_home_screen_lists_earlier_chats_to_reopen() {
     assert_eq!(app.update(Msg::Click(column, row)), [Cmd::ChatWatch(2)]);
     assert_eq!(app.chat.id, Some(2));
 }
+
+/// Found in the 2026-12-17 run: a paste while the away box asks was lost. The box
+/// steps aside for a paste as it does for a typed letter, and the text lands in the
+/// input.
+#[test]
+fn a_paste_at_the_away_box_lands_in_the_input() {
+    use openchef_api::AwayWire;
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.update(Msg::Away(AwayWire {
+        on: true,
+        sandbox: true,
+    }));
+    typed(&mut app, "back");
+    assert!(matches!(app.modal, Some(openchef_tui::Modal::Away { .. })));
+    app.modal_opened = None;
+    assert_eq!(app.update(Msg::Paste("fix the login".into())), Vec::new());
+    assert!(app.modal.is_none(), "the box steps aside");
+    assert_eq!(app.input.text(), "fix the login");
+}
