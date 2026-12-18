@@ -1902,6 +1902,77 @@ async fn consent_is_spent_once_on_one_task() {
     d.close().await;
 }
 
+/// #575: open review findings refuse Chef's merge until the user says to bring the
+/// work in as it is, and that needs their yes even with merge = auto.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_with_open_findings_needs_the_users_yes_to_take_it_as_is() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    d.rig
+        .chef
+        .configure(Settings {
+            merge: openchef_config::MergePolicy::Auto,
+            ..settings(60, 60)
+        })
+        .await;
+    let id = d.task.id.clone();
+    let task = id.to_string();
+    let store = openchef_store::Store::open(&d.dir.path().join("state.db"))
+        .await
+        .unwrap();
+    store
+        .record_findings(vec![openchef_store::FindingRow {
+            id: 0,
+            task_id: id.clone(),
+            step_index: 1,
+            phase: "review".into(),
+            round: 1,
+            attempt_id: None,
+            finding: "F1".into(),
+            severity: "major".into(),
+            file: None,
+            line: None,
+            contract: None,
+            claim: "no test".into(),
+            evidence: "none".into(),
+            fix: "add one".into(),
+            status: "open".into(),
+            note: None,
+        }])
+        .await
+        .unwrap();
+    let merge = |as_is: Option<bool>, consent: Option<i64>| json!({"task": task, "consent": consent, "reason": "done", "as_is": as_is});
+    let refused = d.hands.act("merge_task", merge(None, None)).await;
+    assert!(
+        refused.refused && refused.text.contains("F1") && refused.text.contains("as_is"),
+        "{refused:?}"
+    );
+    let unasked = d.hands.act("merge_task", merge(Some(true), None)).await;
+    assert!(
+        unasked.refused && unasked.text.contains("say(about"),
+        "merge = auto does not take findings as they are: {unasked:?}"
+    );
+    let folder = d.s.get(&id).await.unwrap().task.repo_root.clone();
+    let (conv, _) = d.s.user_said(&folder, None, "hi").await.unwrap();
+    d.s.chef_said(conv.id, "F1 is open; merge as it is?", vec![task.clone()])
+        .await
+        .unwrap();
+    let (_, yes) =
+        d.s.user_said(&folder, Some(conv.id), "yes, as it is")
+            .await
+            .unwrap();
+    // The yes passes; the service then refuses because the task is not done.
+    let passed = d
+        .hands
+        .act("merge_task", merge(Some(true), Some(yes.id)))
+        .await;
+    assert!(
+        passed.refused && passed.text.contains("only done tasks"),
+        "{passed:?}"
+    );
+    d.close().await;
+}
+
 /// Found live: told only about the conflicting file, the agent left the branch's new
 /// tests out, and the merge lost them.
 #[test]

@@ -79,6 +79,8 @@ pub(super) struct Args {
     pub(super) sandbox: Option<bool>,
     /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
     pub(super) commits: Option<Vec<CommitArg>>,
+    /// `merge_task`: the user wants the work in despite open review findings (#575).
+    pub(super) as_is: Option<bool>,
     /// `set_project`: the project folder the conversation moves to (D-089).
     pub(super) path: Option<String>,
     /// `publish`: anyone may read the GitHub repository it makes (D-104).
@@ -676,21 +678,31 @@ impl Hands {
             .filter(|f| f.status == "open" && matches!(f.severity.as_str(), "blocker" | "major"))
             .map(|f| f.finding.as_str())
             .collect();
-        if !blocking.is_empty() {
+        let yes = if blocking.is_empty() {
+            let merge = self
+                .chef
+                .settings()
+                .await
+                .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
+            match merge {
+                openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
+                openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
+            }
+        } else if a.as_is == Some(true) {
+            // Bringing in what a reviewer refused is the user's call, even with
+            // merge = auto: always their yes to these findings.
+            format!(
+                "{}; as is, with open findings {}",
+                consent(s, &id, a.consent).await?,
+                blocking.join(", ")
+            )
+        } else {
             return Err(format!(
                 "{id} has open review findings: {}; tell the user what they mean for them. \
-                 They can still bring it in as it is with `openchef merge {id}`",
+                 If they want it in as it is, present that with say(about: {id}) and, after \
+                 their yes, call merge_task with as_is: true and that consent",
                 blocking.join(", ")
             ));
-        }
-        let merge = self
-            .chef
-            .settings()
-            .await
-            .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
-        let yes = match merge {
-            openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
-            openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
         };
         let parts: Vec<openchef_engine::service::MergePart> = a
             .commits
