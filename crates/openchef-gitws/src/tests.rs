@@ -93,6 +93,49 @@ fn step(n: u32, agent: &str, pool: &str) -> StepCommit {
     }
 }
 
+#[cfg(unix)]
+fn make_hook(path: &Path, executable: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    write(path, "#!/bin/sh\nexit 1\n");
+    let mode = if executable { 0o755 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn commit_hooks_lists_the_hooks_git_would_run() {
+    let f = new_repo().await;
+    let hooks = f.repo.root.join(".git/hooks");
+    // `git init` leaves `.sample` files only.
+    assert_eq!(f.repo.commit_hooks().await, Vec::<String>::new());
+    make_hook(&hooks.join("pre-commit"), true);
+    make_hook(&hooks.join("commit-msg"), false);
+    make_hook(&hooks.join("pre-push"), true);
+    assert_eq!(f.repo.commit_hooks().await, ["pre-commit"]);
+    // husky and the like move the hooks with `core.hooksPath`.
+    must(
+        &f.git,
+        &f.repo.root,
+        &["config", "core.hooksPath", ".husky/_"],
+    )
+    .await;
+    assert_eq!(f.repo.commit_hooks().await, Vec::<String>::new());
+    make_hook(&f.repo.root.join(".husky/_/commit-msg"), true);
+    assert_eq!(f.repo.commit_hooks().await, ["commit-msg"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn commit_hooks_lists_the_hooks_git_would_run() {
+    let f = new_repo().await;
+    assert_eq!(f.repo.commit_hooks().await, Vec::<String>::new());
+    write(
+        &f.repo.root.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\nexit 1\n",
+    );
+    assert_eq!(f.repo.commit_hooks().await, ["pre-commit"]);
+}
+
 #[tokio::test]
 async fn open_resolves_main_tree() {
     let mut f = new_repo().await;

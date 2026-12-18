@@ -16,7 +16,7 @@ mod inner;
 mod plans;
 mod report;
 
-use inner::{leftovers_killed, merged_into, trimmed};
+use inner::{commit_hooks, leftovers_killed, merged_into, trimmed};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ use openchef_store::{Store, TaskChange, TaskFilter};
 pub use report::{
     ANSWER, Assumptions, AwayQuestion, ChefMoveLine, DeferredItem, DeferredState, EXCERPT,
     Failover, FinalAnswer, FindingLine, Granted, Merge, QuotaWait, Report, StepAnswer, StepLine,
-    Verification, cut, deferred_state, excerpt,
+    Verification, cut, deferred_state, excerpt, hooks_note,
 };
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;

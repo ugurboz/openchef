@@ -448,6 +448,31 @@ async fn report_tells_a_merged_task() {
     stop(&s).await;
 }
 
+/// #575: the task's commits skip the project's hooks; the report and the merge say
+/// which ones, so the user runs their checks.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn report_names_the_hooks_that_did_not_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let e = env().await;
+    let s = e.service();
+    let hook = e.repo.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let report = s.report(&t.id).await.unwrap();
+    assert_eq!(report.hooks_skipped, ["pre-commit"]);
+    let text = report.lines().join("\n");
+    assert!(text.contains("git hooks did not run"), "{text}");
+    // The hook that would have refused every commit did not stop the merge.
+    s.merge(&t.id).await.unwrap();
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(s.commit_hooks(&done).await, ["pre-commit"]);
+    stop(&s).await;
+}
+
 /// Live test 2026-12-08: a task that only answered changes no file; its step commit
 /// stays internal, so the report offers no merge and `merge` brings nothing in.
 #[tokio::test(flavor = "multi_thread")]

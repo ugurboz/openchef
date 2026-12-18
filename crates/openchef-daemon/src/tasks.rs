@@ -406,12 +406,18 @@ impl Handlers {
             Some(Merged::Nothing) => ("nothing", None, Vec::new()),
             None => ("in_place", None, Vec::new()),
         };
+        let hooks_skipped = if commit.is_some() {
+            self.service.commit_hooks(&t).await
+        } else {
+            Vec::new()
+        };
         encode(&MergeResult {
             task: TaskWire::from(&t),
             outcome: outcome.to_owned(),
             into: t.base_branch,
             commit,
             conflicts,
+            hooks_skipped,
         })
     }
 

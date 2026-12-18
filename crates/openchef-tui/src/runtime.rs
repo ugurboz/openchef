@@ -642,7 +642,7 @@ fn merged(m: &MergeResult) -> String {
     let branch = m.task.branch.as_deref().unwrap_or("the task's branch");
     let into = m.into.as_deref().unwrap_or("HEAD");
     let commit = m.commit.as_deref().map_or("", |c| c.get(..12).unwrap_or(c));
-    match m.outcome.as_str() {
+    let said = match m.outcome.as_str() {
         "fast_forward" => format!("fast-forwarded {into} to {branch} ({commit})"),
         "merge" => format!("merged {branch} into {into} ({commit})"),
         "in_place" => format!("task {} worked in its folder; nothing to merge", m.task.id),
@@ -651,6 +651,12 @@ fn merged(m: &MergeResult) -> String {
             "merging {branch} into {into} conflicts in {}; nothing was changed",
             m.conflicts.join(", ")
         ),
+    };
+    if m.hooks_skipped.is_empty() {
+        said
+    } else {
+        // The status bar is one line: the report says the rest (#575).
+        format!("{said}; hooks did not run: {}", m.hooks_skipped.join(", "))
     }
 }
 
