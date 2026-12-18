@@ -7,8 +7,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 /// Orchestrate AI coding agents across your subscriptions.
 ///
 /// OpenChef plans work, hands each step to the best available coding agent (Claude
-/// Code, Codex, Antigravity), verifies the result itself, and fails over to another
-/// subscription when one runs out of quota.
+/// Code, Codex, Antigravity, OpenCode, Cursor CLI, or an ACP agent such as Qwen Code),
+/// verifies the result itself, and fails over to another subscription when one runs
+/// out of quota.
 #[derive(Debug, Parser)]
 #[command(name = "openchef", version, disable_help_subcommand = true)]
 pub(crate) struct Cli {

@@ -6,9 +6,10 @@ where each choice and its reason are written down.
 
 ## The short version
 
-- OpenChef drives the agent CLIs (Claude Code, Codex, Antigravity) on your machine, as
-  you, with your logins. Without `--sandbox`, an agent can do what you can. Your
-  permission mode and rules decide what it may do without asking.
+- OpenChef drives the agent CLIs (Claude Code, Codex, Antigravity, OpenCode, Cursor CLI,
+  ACP agents such as Qwen Code) on your machine, as you, with your logins. Without
+  `--sandbox`, an agent can do what you can. Your permission mode and rules decide
+  what it may do without asking.
 - A few protections apply always, in every mode: the built-in invariants and your deny
   rules.
 - `--sandbox` confines files, not the network. An agent in the sandbox can still send

@@ -93,6 +93,7 @@ away, it moves the task into the sandbox and keeps building there.
 | Area | |
 |---|---|
 | Agents | Claude Code, Codex, Antigravity (agy): live sessions, resume, interrupts |
+| More agents | OpenCode, Cursor CLI, and the ACP registry's agents such as Qwen Code |
 | Chef | the lead, always on: per-project conversations, starts and merges work with your recorded consent, settles routine requests, steers stuck agents, keeps a quota reserve and hands over when its quota ends |
 | Workflow | you tell Chef; it runs a small request as one step and a larger one as a plan (plan → approve → implement → review → integrate) |
 | Modes | **isolated** (steps one after another) and **team** (independent steps in parallel, merged through a queue) |
