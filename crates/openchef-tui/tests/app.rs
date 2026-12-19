@@ -4111,7 +4111,7 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
     app.update(key(KeyCode::Esc));
     let cli = |runtime, found, login, problem: Option<&str>| RuntimeStatus {
         runtime,
-        binary: runtime.binary(),
+        binary: runtime.binary().into(),
         found,
         path: None,
         version: found.then(|| "1.0.0".to_owned()),
@@ -4126,7 +4126,8 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
             cli(Runtime::Codex, true, Login::LoggedOut, None),
             cli(Runtime::Cursor, false, Login::Unknown, None),
         ],
-        acp: vec![("qwen-code".to_owned(), "Qwen Code".to_owned())],
+        acp: vec![qwen(true)],
+        unchecked: None,
     })));
     assert_eq!(app.clis_needing_a_look(), 1, "not installed is no problem");
     let (column, row) = spot(&app, "1 CLI needs a look");
@@ -4138,7 +4139,8 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
             cli(Runtime::Codex, true, Login::LoggedOut, None),
             cli(Runtime::Cursor, false, Login::Unknown, None),
         ],
-        acp: vec![("qwen-code".to_owned(), "Qwen Code".to_owned())],
+        acp: vec![qwen(true)],
+        unchecked: None,
     })));
     let shown = screen(&app, 120, 30);
     assert!(
@@ -4159,6 +4161,90 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
     assert!(shown.contains("Run `codex` once and sign in."), "{shown}");
     app.update(key(KeyCode::Esc));
     assert!(!app.clis_open, "esc closes it");
+}
+
+/// Qwen Code as the daemon's handshake found it (#575).
+fn qwen(signed_in: bool) -> openchef_config::AcpAgent {
+    openchef_config::AcpAgent {
+        id: "qwen-code".into(),
+        name: "Qwen Code".into(),
+        path: std::path::PathBuf::from("/usr/local/bin/qwen"),
+        args: vec!["--acp".into()],
+        version: Some("0.5.0".into()),
+        signed_in,
+        models: Vec::new(),
+        problem: (!signed_in).then(|| "membership required".to_owned()),
+        audio: false,
+        image: false,
+        confined_only: false,
+    }
+}
+
+/// #575 item 6: the daemon's handshake says an ACP agent is not signed in, in its own
+/// words, before a task goes to it; the bottom line asks for a look.
+#[test]
+fn the_clis_screen_says_an_acp_agent_is_not_signed_in() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    assert_eq!(typed(&mut app, "/clis"), [Cmd::Clis, Cmd::Quota]);
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: Vec::new(),
+        acp: vec![qwen(false)],
+        unchecked: None,
+    })));
+    assert_eq!(app.clis_needing_a_look(), 1);
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Qwen Code") && shown.contains("0.5.0") && shown.contains("Not signed in"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "Not signed in");
+    app.update(Msg::Click(column, row));
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("membership required") && shown.contains("Run `qwen` once and sign in"),
+        "{shown}"
+    );
+}
+
+/// #575 item 6: a daemon that is down, older or fails leaves the screen usable: the
+/// CLIs are checked here, and the screen says the ACP agents' sign-in is not known.
+#[test]
+fn the_clis_screen_works_without_the_daemons_check() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/clis");
+    let older = "The daemon is older than this OpenChef: restart it (openchef daemon stop)";
+    assert_eq!(
+        app.update(Msg::ClisUnchecked(older.into())),
+        [Cmd::ClisHere(older.into())]
+    );
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: Vec::new(),
+        acp: vec![qwen(false)],
+        unchecked: Some(older.into()),
+    })));
+    assert_eq!(
+        app.clis_needing_a_look(),
+        0,
+        "an unchecked agent is no problem"
+    );
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("The daemon is older") && shown.contains("checked when it first runs"),
+        "{shown}"
+    );
+    assert!(app.clis_open, "the screen stays open and usable");
+
+    app.update(Msg::Disconnected("gone".into()));
+    let (column, row) = spot(&app, "Check again");
+    assert_eq!(
+        app.update(Msg::Click(column, row)),
+        [
+            Cmd::ClisHere("The daemon is not running".into()),
+            Cmd::Quota
+        ]
+    );
 }
 
 /// 2026-12-18: a box's numbered choice clicks as its number; an agent's row under the

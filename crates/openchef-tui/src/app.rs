@@ -24,6 +24,8 @@ pub enum Msg {
     Resize(u16),
     /// Each agent CLI as detected on this computer.
     Clis(Box<crate::clis::Detected>),
+    /// The daemon did not check the CLIs, and why: they are detected here instead.
+    ClisUnchecked(String),
     /// A left click at a column and row.
     Click(u16, u16),
     /// The wheel turned: up when true.
@@ -148,8 +150,11 @@ pub enum Msg {
 pub enum Cmd {
     /// List the tasks.
     RefreshTasks,
-    /// Detect the agent CLIs (versions, sign-in), off the input loop.
+    /// Ask the daemon to check the agent CLIs (versions, sign-in, each ACP agent's
+    /// handshake), beside the other calls (#575).
     Clis,
+    /// Detect the agent CLIs here, off the input loop, when the daemon cannot (why).
+    ClisHere(String),
     /// Read one task's detail.
     Get(String),
     /// Watch a task, replaying its past events.
@@ -817,6 +822,7 @@ impl App {
                 self.clis = Some(*list);
                 Vec::new()
             }
+            Msg::ClisUnchecked(why) => vec![Cmd::ClisHere(why)],
             Msg::Scroll(up) => {
                 // The wheel moves what lies on top (#591).
                 if self.popup.is_some() {

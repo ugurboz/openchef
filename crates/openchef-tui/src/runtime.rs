@@ -250,6 +250,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Chef
         | Cmd::Away => true,
         Cmd::Clis
+        | Cmd::ClisHere(_)
         | Cmd::Watch(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
@@ -311,7 +312,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         }
         // Probing every CLI takes a while; on the connection, the calls behind it
         // waited (found live: a message sat in "sending…" for a minute after start).
-        Cmd::Clis => spawn_clis(back.clone()),
+        Cmd::ClisHere(why) => spawn_clis(why, back.clone()),
         // git runs in its own task: a key press never waits for it (#105).
         Cmd::FolderKind(dir) => spawn_folder_kind(dir, back.clone()),
         Cmd::Copy(text) => copy_out(&text, back),
@@ -324,6 +325,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
             }
         }
         other @ (Cmd::RefreshTasks
+        | Cmd::Clis
         | Cmd::Get(_)
         | Cmd::Watch(_)
         | Cmd::Unwatch(_)
@@ -360,11 +362,39 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
     None
 }
 
-fn spawn_clis(back: mpsc::Sender<Msg>) {
+fn spawn_clis(why: String, back: mpsc::Sender<Msg>) {
     drop(tokio::spawn(async move {
-        let msg = match tokio::task::spawn_blocking(crate::clis::Detected::now).await {
+        let found = tokio::task::spawn_blocking(move || crate::clis::Detected::here(why));
+        let msg = match found.await {
             Ok(found) => Msg::Clis(Box::new(found)),
             Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+        };
+        // A closed channel means the TUI is leaving; the answer is no longer needed.
+        drop(back.send(msg).await);
+    }));
+}
+
+/// Why the daemon did not check the CLIs, as the screen says it.
+fn unchecked(e: &openchef_api::Error) -> String {
+    let older = matches!(
+        e,
+        openchef_api::Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. })
+            if error.code == openchef_runtime::linerpc::CODE_METHOD_NOT_FOUND
+    );
+    if older {
+        "The daemon is older than this OpenChef: restart it (openchef daemon stop)".to_owned()
+    } else {
+        format!("The daemon did not check them ({e})")
+    }
+}
+
+fn spawn_check(client: &Client, back: mpsc::Sender<Msg>) {
+    let checking = client.clis_check_apart();
+    drop(tokio::spawn(async move {
+        // A daemon that is older or gone does not check: the CLIs are checked here.
+        let msg = match checking.await {
+            Ok(w) => Msg::Clis(Box::new(w.into())),
+            Err(e) => Msg::ClisUnchecked(unchecked(&e)),
         };
         // A closed channel means the TUI is leaving; the answer is no longer needed.
         drop(back.send(msg).await);
@@ -433,6 +463,12 @@ async fn connection(
                 Step::Stop => {
                     client.close();
                     return;
+                }
+                // The daemon's check of every CLI takes a while: the calls behind it
+                // go on meanwhile (#581).
+                Step::Call(Cmd::Clis) => {
+                    spawn_check(&client, msgs.clone());
+                    None
                 }
                 Step::Call(c) => Some(call(&client, c).await),
                 Step::Refresh => match refresh.pop_front() {
@@ -649,10 +685,16 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(saved) => Msg::SandboxSet(saved),
             Err(e) => failed(&e),
         },
-        Cmd::Clis => match tokio::task::spawn_blocking(crate::clis::Detected::now).await {
-            Ok(found) => Msg::Clis(Box::new(found)),
-            Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+        Cmd::Clis => match client.clis_check().await {
+            Ok(w) => Msg::Clis(Box::new(w.into())),
+            Err(e) => Msg::ClisUnchecked(unchecked(&e)),
         },
+        Cmd::ClisHere(why) => {
+            match tokio::task::spawn_blocking(move || crate::clis::Detected::here(why)).await {
+                Ok(found) => Msg::Clis(Box::new(found)),
+                Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+            }
+        }
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),

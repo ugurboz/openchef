@@ -3,7 +3,7 @@
 //! not support), with how to fix it and a check again. Opened from the quota on the
 //! bottom line; the bottom line says when one needs a look.
 
-use openchef_config::{Login, Runtime, RuntimeStatus};
+use openchef_config::{AcpAgent, Login, Runtime, RuntimeStatus};
 use openchef_quota::Health;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -16,31 +16,50 @@ use crate::click::Target;
 use crate::view::{ACCENT, dim};
 
 /// What a check found: the CLIs OpenChef drives itself, then the registry's agents
-/// installed here (id, name), whose sign-in is checked when they first run.
+/// installed here. The daemon checks them where its agents start (#575), and shakes
+/// hands with each ACP agent; without it they are only found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Detected {
     /// Claude Code, Codex, Antigravity, OpenCode, Cursor CLI.
     pub native: Vec<RuntimeStatus>,
     /// ACP agents of the registry (D-095), such as Qwen Code.
-    pub acp: Vec<(String, String)>,
+    pub acp: Vec<AcpAgent>,
+    /// Why the daemon did not check: the ACP agents' sign-in is not known then.
+    pub unchecked: Option<String>,
 }
 
 impl Detected {
-    /// Detects every CLI on this computer: runs each one's version and sign-in check.
+    /// Detects every CLI on this computer, without the daemon (`why` it did not check):
+    /// runs each one's version and sign-in check, and only finds the ACP agents.
     #[must_use]
-    pub fn now() -> Self {
+    pub fn here(why: String) -> Self {
         let detector = openchef_config::Detector::system();
+        // An embedded registry that does not parse lists no ACP agent.
         let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
         Self {
             native: detector.detect(),
             acp: detector
                 .acp_agents(&registry)
                 .into_iter()
-                .map(|f| (f.agent.id, f.agent.name))
+                .map(AcpAgent::found)
                 .collect(),
+            unchecked: Some(why),
         }
     }
 }
+
+impl From<openchef_api::ClisCheckWire> for Detected {
+    fn from(w: openchef_api::ClisCheckWire) -> Self {
+        Self {
+            native: w.native,
+            acp: w.acp,
+            unchecked: None,
+        }
+    }
+}
+
+/// Why the CLIs were checked here, not by the daemon.
+const NO_DAEMON: &str = "The daemon is not running";
 
 /// How one CLI stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,16 +107,56 @@ impl App {
             .find(|p| p.state.pool == name)
     }
 
-    /// An ACP agent: installed; its pool says whether it can work.
-    fn acp_standing(&self, id: &str) -> Standing {
-        match self.pool_quota(id) {
-            Some(q) if q.health == Health::Exhausted => self.out_of_quota(q),
-            _ => Standing {
+    /// An ACP agent: its handshake says whether it is signed in (#575), its pool
+    /// whether it has quota. Unchecked when the daemon could not shake hands with it.
+    fn acp_standing(&self, a: &AcpAgent, checked: bool) -> Standing {
+        let bad = |summary: &str, fix: String| Standing {
+            mark: "!",
+            style: Style::new().fg(Color::Yellow),
+            summary: summary.to_owned(),
+            fix: Some(fix),
+        };
+        if let Some(q) = self
+            .pool_quota(&a.id)
+            .filter(|q| q.health == Health::Exhausted)
+        {
+            return self.out_of_quota(q);
+        }
+        if !checked {
+            return Standing {
                 mark: "●",
                 style: Style::new().fg(Color::Green),
                 summary: "Installed · its sign-in is checked when it first runs".to_owned(),
                 fix: None,
-            },
+            };
+        }
+        let said = a.problem.clone().unwrap_or_default();
+        if a.version.is_none() && !a.signed_in {
+            return bad("Installed, but OpenChef cannot use it", said);
+        }
+        if !a.signed_in {
+            let command = a
+                .path
+                .file_stem()
+                .map_or_else(|| a.id.clone(), |s| s.to_string_lossy().into_owned());
+            let words = if said.is_empty() {
+                String::new()
+            } else {
+                format!("It says: {said}. ")
+            };
+            return bad(
+                "Not signed in",
+                format!("{words}Run `{command}` once and sign in, then Check again."),
+            );
+        }
+        if a.confined_only {
+            return confined();
+        }
+        Standing {
+            mark: "●",
+            style: Style::new().fg(Color::Green),
+            summary: "Signed in".to_owned(),
+            fix: None,
         }
     }
 
@@ -157,15 +216,7 @@ impl App {
             return self.out_of_quota(q);
         }
         if s.confined_only {
-            return Standing {
-                mark: "◐",
-                style: Style::new().fg(Color::Yellow),
-                summary: "Works only in its own copy".to_owned(),
-                fix: Some(
-                    "It decides its own edits, so OpenChef runs it only in a separate copy and never as Chef."
-                        .to_owned(),
-                ),
-            };
+            return confined();
         }
         let signed = match s.login {
             Login::LoggedIn => "Signed in",
@@ -188,10 +239,11 @@ impl App {
                 .iter()
                 .filter(|s| s.found && self.standing(s).mark == "!")
                 .count();
+            let checked = d.unchecked.is_none();
             let acp = d
                 .acp
                 .iter()
-                .filter(|(id, _)| self.acp_standing(id).mark == "!")
+                .filter(|a| self.acp_standing(a, checked).mark == "!")
                 .count();
             native + acp
         })
@@ -202,6 +254,10 @@ impl App {
         self.clis_open = true;
         self.clis = None;
         self.cli_row = None;
+        if self.link != crate::app::Link::Up {
+            // Without the daemon the screen still works: the CLIs are checked here.
+            return vec![Cmd::ClisHere(NO_DAEMON.to_owned()), Cmd::Quota];
+        }
         vec![Cmd::Clis, Cmd::Quota]
     }
 
@@ -212,6 +268,19 @@ impl App {
         } else {
             Some(row)
         };
+    }
+}
+
+/// A CLI that decides its own edits (D-102, D-107).
+fn confined() -> Standing {
+    Standing {
+        mark: "◐",
+        style: Style::new().fg(Color::Yellow),
+        summary: "Works only in its own copy".to_owned(),
+        fix: Some(
+            "It decides its own edits, so OpenChef runs it only in a separate copy and never as Chef."
+                .to_owned(),
+        ),
     }
 }
 
@@ -247,6 +316,17 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         );
         return;
     };
+    if let Some(why) = &found.unchecked {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                format!(" {why} · the ACP agents' sign-in is checked when they first run"),
+                Style::new().fg(Color::Yellow),
+            )),
+            Rect::new(x, y, width, 1),
+        );
+        y += 2;
+    }
+    let checked = found.unchecked.is_none();
     let rows = found
         .native
         .iter()
@@ -258,12 +338,14 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
                 app.standing(s),
             )
         })
-        .chain(
-            found
-                .acp
-                .iter()
-                .map(|(id, n)| (n.clone(), None, Some(id.clone()), app.acp_standing(id))),
-        );
+        .chain(found.acp.iter().map(|a| {
+            (
+                a.name.clone(),
+                a.version.clone(),
+                Some(a.id.clone()),
+                app.acp_standing(a, checked),
+            )
+        }));
     for (i, (title, version, pool_name, st)) in rows.enumerate() {
         let open = app.cli_row == Some(i) && st.fix.is_some();
         let mut lines = vec![Line::from(vec![
