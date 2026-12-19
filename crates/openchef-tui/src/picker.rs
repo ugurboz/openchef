@@ -118,6 +118,7 @@ impl App {
             Some(
                 Modal::Approvals { .. }
                 | Modal::Resume { .. }
+                | Modal::Projects { .. }
                 | Modal::Settings { .. }
                 | Modal::Sandbox { .. }
                 | Modal::Away { .. }

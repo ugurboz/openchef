@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: s
 ---
- ◉ OpenChef · repo                     Chat    Agents    Work                            + New chat
+ ◉ OpenChef · repo ▾                   Chat    Agents    Work                            + New chat
        ┌ /resume — conversations of this folder ───────────────────────────────────────────┐
   What │                                                                                   │
        │  › Cart discount codes                                 2h ago                     │

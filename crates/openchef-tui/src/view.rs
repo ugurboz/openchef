@@ -250,16 +250,22 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     let width = usize::from(area.width);
     let right = away.chars().count() + 1 + new_chat.chars().count();
     let start = width.saturating_sub(seg_width) / 2;
-    let place = header_place(app, start.saturating_sub(name.chars().count() + 2));
-    let start = start.max(name.chars().count() + place.chars().count() + 1);
-    let pad = start.saturating_sub(name.chars().count() + place.chars().count());
+    let [project, branch, talk] = header_place(app, start.saturating_sub(name.chars().count() + 2));
+    let place: usize = [name, &project, &branch, &talk]
+        .iter()
+        .map(|s| s.chars().count())
+        .sum();
+    let start = start.max(place + 1);
+    let pad = start.saturating_sub(place);
     let gap = width.saturating_sub(start + seg_width + right);
     let mut items = vec![
         (
             Span::styled(name, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
             None,
         ),
-        (Span::styled(place, dim()), Some(Target::Chats)),
+        (Span::styled(project, dim()), Some(Target::Projects)),
+        (Span::styled(branch, dim()), None),
+        (Span::styled(talk, dim()), Some(Target::Chats)),
         (Span::raw(" ".repeat(pad)), None),
     ];
     items.extend(segments);
@@ -287,29 +293,45 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     );
 }
 
-/// The working directory with the home directory as `~`.
-/// ` · <project> · <conversation>` in `room` characters (#422): the conversation's
-/// name is cut first, then the project's.
-fn header_place(app: &App, room: usize) -> String {
+/// ` · <project> ▾`, ` on <branch>` and ` · <conversation>` in `room` characters (#422):
+/// the branch goes first, then the conversation's name is cut, then the project's.
+fn header_place(app: &App, room: usize) -> [String; 3] {
+    let cwd = std::path::Path::new(&app.cwd);
     let project = if app.chat.project.is_empty() {
-        std::path::Path::new(&app.cwd)
-            .file_name()
+        cwd.file_name()
             .map_or_else(|| app.cwd.clone(), |n| n.to_string_lossy().into_owned())
     } else {
         app.chat.project.clone()
     };
     if project.is_empty() {
-        return String::new();
+        return Default::default();
     }
-    let project = first_line(&project, room.saturating_sub(3));
-    let left = room.saturating_sub(project.chars().count() + 6);
+    // The branch is the folder's: a conversation of another project does not show it.
+    let same = cwd.iter().any(|part| part == project.as_str());
+    let project = format!(" · {} ▾", first_line(&project, room.saturating_sub(5)));
     let label = app.chat.label();
-    if label.is_empty() || left < 4 {
-        return format!(" · {project}");
-    }
-    format!(" · {project} · {}", first_line(label, left))
+    let branch = app
+        .cwd_branch
+        .as_ref()
+        .filter(|_| same)
+        .map_or_else(String::new, |b| format!(" on {b}"));
+    let left = room.saturating_sub(project.chars().count());
+    let needed = if label.is_empty() { 0 } else { 13 };
+    let branch = if branch.chars().count() + needed <= left {
+        branch
+    } else {
+        String::new()
+    };
+    let left = left.saturating_sub(branch.chars().count() + 3);
+    let label = if label.is_empty() || left < 4 {
+        String::new()
+    } else {
+        format!(" · {}", first_line(label, left))
+    };
+    [project, branch, label]
 }
 
+/// The working directory with the home directory as `~`.
 pub(crate) fn short_dir(cwd: &str) -> String {
     // `home_dir`, as `folders.rs`: Windows usually sets no `HOME`.
     short_dir_in(cwd, std::env::home_dir().as_deref())
@@ -1256,6 +1278,10 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
             "/sandbox — normal or sandbox mode".to_owned(),
             crate::sandbox::lines(app, check.as_ref(), *choice),
         ),
+        Modal::Projects { list, at } => (
+            "Project".to_owned(),
+            crate::projects::lines(list, *at, &app.cwd),
+        ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
             crate::chat::resume_lines(list, *at, app.now, app.local_offset, &app.cwd),
@@ -1290,17 +1316,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
     let high = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
-    // A `▾` menu opens just above the line it belongs to, as a menu does.
-    let r = if matches!(m, crate::app::Modal::Menu { .. }) {
-        Rect::new(
-            area.x + 1,
-            area.bottom().saturating_sub(high),
-            wide.min(area.width.saturating_sub(1)),
-            high,
-        )
-    } else {
-        centred(home, area, wide, high)
-    };
+    let r = modal_place(m, home, area, (wide, high));
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::Yellow))
@@ -1316,6 +1332,25 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
     choice_hits(app, &body, r);
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(body).block(block), r);
+}
+
+/// Where a box opens: a `▾` menu at what it belongs to, the line under the input or the
+/// project's name on top; any other in the middle.
+fn modal_place(m: &crate::app::Modal, home: Rect, area: Rect, size: (u16, u16)) -> Rect {
+    let (wide, high) = size;
+    let y = match m {
+        crate::app::Modal::Menu { .. } => area.bottom().saturating_sub(high),
+        crate::app::Modal::Projects { .. } => area.y,
+        crate::app::Modal::Approvals { .. }
+        | crate::app::Modal::Model { .. }
+        | crate::app::Modal::Resume { .. }
+        | crate::app::Modal::Settings { .. }
+        | crate::app::Modal::Sandbox { .. }
+        | crate::app::Modal::Away { .. }
+        | crate::app::Modal::Quick { .. }
+        | crate::app::Modal::Plan { .. } => return centred(home, area, wide, high),
+    };
+    Rect::new(area.x + 1, y, wide.min(area.width.saturating_sub(1)), high)
 }
 
 /// A box's numbered choices (`❯ 1. Yes`, `  2. No`) click as their number.

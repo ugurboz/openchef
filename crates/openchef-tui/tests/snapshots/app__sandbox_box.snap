@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · r                                  Chat    Agents    Work                                      + New chat
+ ◉ OpenChef · r ▾                                Chat    Agents    Work                                      + New chat
                                                                                     │ Active
   ┌ /sandbox — normal or sandbox mode ───────────────────────────────────────────┐  │
   │ Now: normal mode · applies to new tasks only                                 │  │ ● add rate limiting

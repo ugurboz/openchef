@@ -213,6 +213,7 @@ impl App {
             }
             Some(
                 Modal::Menu { .. }
+                | Modal::Projects { .. }
                 | Modal::Model { .. }
                 | Modal::Resume { .. }
                 | Modal::Settings { .. }
@@ -304,6 +305,7 @@ impl App {
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
             Some(Modal::Away { choice }) => self.away_key(k.code, choice),
+            Some(Modal::Projects { list, at }) => self.projects_key(k.code, list, at),
             Some(Modal::Menu { row, at }) => self.menu_key(k.code, row, at),
             Some(Modal::Quick { row, settings }) => self.quick_key(k.code, row, settings),
             None => Vec::new(),
@@ -379,7 +381,12 @@ impl App {
             }
             // With "No, tell Chef" highlighted, letters are the note.
             Some(Modal::Plan { choice, .. }) => *choice != PLAN_TELL,
-            Some(Modal::Sandbox { .. } | Modal::Away { .. } | Modal::Menu { .. }) => true,
+            Some(
+                Modal::Sandbox { .. }
+                | Modal::Away { .. }
+                | Modal::Menu { .. }
+                | Modal::Projects { .. },
+            ) => true,
             // The panel's space changes a value.
             Some(
                 Modal::Model { .. }

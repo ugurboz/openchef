@@ -2691,11 +2691,14 @@ fn cd_asks_for_the_folder_kind() {
     app.update(Msg::FolderKind {
         dir: here.path().to_string_lossy().into_owned(),
         kind: "git repository".into(),
+        branch: Some("main".into()),
     });
+    assert_eq!(app.cwd_branch, None, "nor its branch");
     assert_eq!(app.cwd_kind, None, "a stale answer is dropped");
     app.update(Msg::FolderKind {
         dir: dir.clone(),
         kind: "folder — changes tracked by OpenChef".into(),
+        branch: None,
     });
     assert_eq!(
         app.cwd_kind.as_deref(),
@@ -3616,7 +3619,7 @@ fn the_header_names_the_project_and_the_conversation() {
         message: said(10, 4, "user", "add a refund when a booking is cancelled"),
     })));
     assert!(
-        header(&app, 160).contains("◉ OpenChef · shop · add a refund when a booking"),
+        header(&app, 160).contains("◉ OpenChef · shop ▾ · add a refund when a booking"),
         "the title stands in until Chef names it: {}",
         header(&app, 100)
     );
@@ -3624,13 +3627,13 @@ fn the_header_names_the_project_and_the_conversation() {
     named.name = Some("Refunds on cancel".into());
     app.update(Msg::ChatMessage(Box::new(named)));
     assert!(
-        header(&app, 140).contains("◉ OpenChef · shop · Refunds on cancel"),
+        header(&app, 140).contains("◉ OpenChef · shop ▾ · Refunds on cancel"),
         "{}",
         header(&app, 140)
     );
     let narrow = header(&app, 100);
     assert!(
-        narrow.contains("· shop · Refu") && narrow.contains('…'),
+        narrow.contains("· shop ▾ · Refu") && narrow.contains('…'),
         "{narrow}"
     );
 }
@@ -3681,7 +3684,7 @@ fn resume_lists_names_and_how_long_ago() {
         messages: vec![said(10, 4, "user", "add discount codes to the cart")],
     })));
     let top = screen(&app, 140, 16).lines().next().unwrap().to_owned();
-    assert!(top.contains("· repo · Cart discount codes"), "{top}");
+    assert!(top.contains("· repo ▾ · Cart discount codes"), "{top}");
 }
 
 /// `--continue` and `/resume` bring back the choices kept with the conversation
@@ -4328,6 +4331,56 @@ fn a_finished_page_opens_with_a_click() {
     let (column, row) = spot(&app, "Open the page");
     let cmds = app.update(Msg::Click(column + 2, row));
     assert_eq!(cmds, [Cmd::OpenPage(page)]);
+}
+
+/// The approved mock-up (2026-12-18): the top bar shows the branch, and the project's
+/// name opens the projects worked in, to go to one or to type another folder.
+#[test]
+fn the_project_menu_goes_to_another_project() {
+    let here = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let project = |dir: &std::path::Path, name: &str| openchef_api::ProjectWire {
+        path: dir.to_string_lossy().into_owned(),
+        name: name.into(),
+        ..Default::default()
+    };
+    let list = vec![
+        project(there.path(), "website"),
+        project(here.path(), "api"),
+    ];
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.cwd = here.path().to_string_lossy().into_owned();
+    app.update(Msg::FolderKind {
+        dir: app.cwd.clone(),
+        kind: "git repository".into(),
+        branch: Some("main".into()),
+    });
+    let top = |app: &App, w: u16| screen(app, w, 30).lines().next().unwrap().to_owned();
+    assert!(top(&app, 160).contains(" ▾ on main"), "{}", top(&app, 160));
+    assert!(!top(&app, 80).contains("on main"), "{}", top(&app, 80));
+
+    screen(&app, 160, 30);
+    let (column, row) = spot(&app, "▾ on main");
+    let ask = [Cmd::Projects(app.cwd.clone())];
+    assert_eq!(app.update(Msg::Click(column, row)), ask);
+    app.update(Msg::Projects(list.clone()));
+    let shown = screen(&app, 160, 30);
+    assert!(
+        shown.contains("❯ 2. api     ✓") && shown.contains("3. Open a folder…"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "1. website");
+    let cmds = app.update(Msg::Click(column, row));
+    assert!(app.modal.is_none());
+    assert_eq!(app.cwd, there.path().to_string_lossy());
+    assert_eq!(app.cwd_branch, None, "the old folder's branch is gone");
+    assert!(cmds.contains(&Cmd::FolderKind(app.cwd.clone())), "{cmds:?}");
+    assert_eq!(app.chat.id, None, "the old project's conversation is left");
+
+    app.update(Msg::Projects(list));
+    app.update(key(KeyCode::Char('3')));
+    assert_eq!(app.input.text(), "/cd ");
 }
 
 /// #604: who comes back sees what ended in this folder lately and opens it with a click;

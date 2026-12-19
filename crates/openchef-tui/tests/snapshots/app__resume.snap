@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 16)"
 ---
- ◉ OpenChef · repo                     Chat    Agents    Work                            + New chat
+ ◉ OpenChef · repo ▾                   Chat    Agents    Work                            + New chat
   What should we build? Tell Chef below; it plans the work with │ Active
            ┌ /resume — conversations of this folder ───────────────────────────────────┐
            │                                                                           │

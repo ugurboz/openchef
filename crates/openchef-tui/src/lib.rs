@@ -23,6 +23,7 @@ pub mod keys;
 pub mod menu;
 mod page;
 pub mod picker;
+pub mod projects;
 mod prompting;
 pub mod quick;
 pub mod report;
