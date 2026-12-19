@@ -193,6 +193,18 @@ impl App {
         vec![Cmd::FolderKind(self.cwd.clone())]
     }
 
+    /// The user goes to `dir`. The open conversation belongs to its project: outside it
+    /// a new one starts, and the old one stays under that project's earlier chats.
+    pub(crate) fn change_folder(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
+        let mut cmds = self.move_to(dir);
+        if self.chat.id.is_some() && !dir.starts_with(&self.chat.folder) {
+            let said = self.notice.take();
+            cmds.extend(self.new_conversation());
+            self.notice = said;
+        }
+        cmds
+    }
+
     fn start(&mut self, c: Command) -> Vec<Cmd> {
         let set = |what: &str, v: Option<&str>| {
             format!("{what} for new tasks: {}", v.unwrap_or("default"))
@@ -204,7 +216,7 @@ impl App {
             }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
-                    Ok(dir) => return self.move_to(&dir),
+                    Ok(dir) => return self.change_folder(&dir),
                     Err(why) => self.notice = Some(why),
                 }
             }

@@ -109,6 +109,13 @@ pub enum Msg {
         /// Why.
         reason: String,
     },
+    /// What the user said to Chef was not taken: the text and why.
+    ChatRefused {
+        /// The message.
+        text: String,
+        /// The reason, for the user.
+        why: String,
+    },
     /// A daemon call failed; the message is for the user.
     Failed(String),
     /// A task action finished; what to tell the user.
@@ -858,6 +865,7 @@ impl App {
                 }
                 Vec::new()
             }
+            Msg::ChatRefused { text, why } => self.chat_refused(&text, why),
             Msg::Failed(why) => {
                 self.notice = Some(why);
                 Vec::new()

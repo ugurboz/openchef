@@ -575,14 +575,17 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
                 &openchef_api::ChatSendParams {
                     dir,
                     conversation,
-                    text,
+                    text: text.clone(),
                 },
                 &choices,
             )
             .await
         {
             Ok(s) => Msg::ChatSent(Box::new(s)),
-            Err(e) => failed(&e),
+            Err(e) => Msg::ChatRefused {
+                text,
+                why: said(&e),
+            },
         },
         Cmd::ChatWatch(id) => match client
             .chat_watch(&openchef_api::ChatGetParams { id, limit: None })

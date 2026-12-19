@@ -4383,6 +4383,48 @@ fn the_project_menu_goes_to_another_project() {
     assert_eq!(app.input.text(), "/cd ");
 }
 
+/// Found with the second round of user profiles: after `/cd` to another project the next
+/// message still went to the old project's conversation; the daemon refused it and the
+/// text was lost under "sending…".
+#[test]
+fn cd_to_another_project_leaves_its_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let canon = openchef_tui::folders::canonical(dir.path()).unwrap();
+    let (shop, site) = (canon.join("shop"), canon.join("site"));
+    std::fs::create_dir_all(shop.join("src")).unwrap();
+    std::fs::create_dir_all(&site).unwrap();
+    let mut app = connected();
+    app.cwd = shop.to_string_lossy().into_owned();
+    typed(&mut app, "fix the discount");
+    let mut c = conversation(4, "fix the discount");
+    c.folder = app.cwd.clone();
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: c,
+        message: said(10, 4, "user", "fix the discount"),
+    })));
+    typed(&mut app, "/cd src");
+    assert_eq!(
+        app.chat.id,
+        Some(4),
+        "a folder of the same project keeps it"
+    );
+    let cmds = typed(&mut app, &format!("/cd {}", site.display()));
+    assert!(cmds.contains(&Cmd::ChatUnwatch(4)), "{cmds:?}");
+    let cmds = typed(&mut app, "add opening hours");
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatSend { conversation: None, dir, .. }] if *dir == app.cwd),
+        "{cmds:?}"
+    );
+
+    app.update(Msg::ChatRefused {
+        text: "add opening hours".into(),
+        why: "the folder is gone".into(),
+    });
+    assert!(!app.chat.sending, "nothing is on its way");
+    assert_eq!(app.input.text(), "add opening hours", "the message is kept");
+    assert_eq!(app.notice.as_deref(), Some("the folder is gone"));
+}
+
 /// #604: who comes back sees what ended in this folder lately and opens it with a click;
 /// other folders' and older work stays out. #607: on a first visit the examples click.
 #[test]

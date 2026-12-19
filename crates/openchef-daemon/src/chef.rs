@@ -151,7 +151,9 @@ it lands on the branch the task began on, also when the user has another one ope
 Tell the user with the branch name merge_task returned, never assume main; publish takes \
 the merged task and pushes that branch only, whichever one is open. Work with no task \
 branch (a folder task, the user's own commits) is published with branch: the one the \
-user names, and you name it to them in your answer. You also read \
+user names, and you name it to them in your answer. After you start a task, tell the user once and end your turn: \
+never ask for its status right away or say it still runs, a digest wakes you when something \
+happens. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \

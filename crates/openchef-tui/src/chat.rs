@@ -26,6 +26,8 @@ pub struct Chat {
     pub restore: bool,
     /// Its project's short name, for the header (#422).
     pub project: String,
+    /// The folder of its project: only messages from there belong to it.
+    pub folder: String,
     /// The name Chef gave it; `title` stands in until then.
     pub name: Option<String>,
     /// The start of its first message.
@@ -49,6 +51,7 @@ impl Chat {
     /// What the header shows of `c`.
     fn about(&mut self, c: &ConversationWire) {
         self.project.clone_from(&c.project);
+        self.folder.clone_from(&c.folder);
         self.name.clone_from(&c.name);
         self.title.clone_from(&c.title);
     }
@@ -98,6 +101,17 @@ impl App {
                 permission_mode: self.options.permissions.clone(),
             },
         }]
+    }
+
+    /// The daemon did not take the message: it goes back into the input, unless the user
+    /// is already writing the next one.
+    pub(crate) fn chat_refused(&mut self, text: &str, why: String) -> Vec<Cmd> {
+        self.chat.sending = false;
+        if self.input.text().is_empty() {
+            self.input.set(text);
+        }
+        self.notice = Some(why);
+        Vec::new()
     }
 
     /// The daemon recorded what the user said: a new conversation is watched from now.
