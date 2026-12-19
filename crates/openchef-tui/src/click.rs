@@ -51,6 +51,8 @@ pub enum Target {
     Key(char),
     /// From one agent back to all of them.
     Unzoom,
+    /// Puts the home screen's example at this index in the input, to change or send.
+    Example(usize),
     /// Opens the home screen's earlier conversation at this index.
     Earlier(usize),
     /// Sends what is typed (`enter`).
@@ -76,6 +78,10 @@ pub enum Target {
     /// Keeps it going.
     KeepGoing,
 }
+
+/// What the first click on Away says; the second one turns it on.
+const AWAY_ASK: &str = "Away: Chef answers routine requests for you and new tasks run in the \
+                        sandbox. Click again to turn it on.";
 
 /// The targets of the last frame, in drawing order: a later one lies on top.
 pub type Hits = std::cell::RefCell<Vec<(Rect, Target)>>;
@@ -202,26 +208,19 @@ impl App {
                 self.zoom = false;
                 self.stop_asked = false;
             }
+            Target::Example(i) => {
+                if let Some(text) = crate::view::EXAMPLES.get(i) {
+                    self.input.set(text);
+                    self.focus = Focus::Input;
+                }
+            }
             Target::Earlier(i) => {
                 if let Some(id) = self.earlier.get(i).map(|c| c.id) {
                     return self.switch_to(id);
                 }
             }
             Target::Send => return self.submit(),
-            Target::Step(i, forward) => {
-                if let Some(crate::app::Modal::Quick { row, .. }) = self.modal.as_mut() {
-                    *row = i;
-                }
-                let code = if forward {
-                    crossterm::event::KeyCode::Right
-                } else {
-                    crossterm::event::KeyCode::Left
-                };
-                return self.key(crossterm::event::KeyEvent::new(
-                    code,
-                    crossterm::event::KeyModifiers::NONE,
-                ));
-            }
+            Target::Step(i, forward) => return self.step_row(i, forward),
             Target::Stop => self.stop_asked = true,
             Target::StopNow => {
                 self.stop_asked = false;
@@ -265,12 +264,36 @@ impl App {
                     crossterm::event::KeyModifiers::NONE,
                 ));
             }
-            Target::Away => {
-                let on = !self.away.is_some_and(|w| w.on);
-                return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox: on })];
-            }
+            Target::Away => return self.click_away(),
         }
         Vec::new()
+    }
+
+    /// `‹` and `›` on a row of the settings panel.
+    fn step_row(&mut self, i: usize, forward: bool) -> Vec<Cmd> {
+        if let Some(crate::app::Modal::Quick { row, .. }) = self.modal.as_mut() {
+            *row = i;
+        }
+        let code = if forward {
+            crossterm::event::KeyCode::Right
+        } else {
+            crossterm::event::KeyCode::Left
+        };
+        self.key(crossterm::event::KeyEvent::new(
+            code,
+            crossterm::event::KeyModifiers::NONE,
+        ))
+    }
+
+    /// Away on or off; on only with a second click.
+    fn click_away(&mut self) -> Vec<Cmd> {
+        let on = !self.away.is_some_and(|w| w.on);
+        // One stray click must not change who answers (#607).
+        if on && self.notice.as_deref() != Some(AWAY_ASK) {
+            self.notice = Some(AWAY_ASK.to_owned());
+            return Vec::new();
+        }
+        vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox: on })]
     }
 
     /// Opens `section`; Agents only while one runs.

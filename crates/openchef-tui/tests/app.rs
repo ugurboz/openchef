@@ -4051,6 +4051,9 @@ fn the_top_bar_and_the_mode_line_click() {
     app.update(Msg::Click(column, row));
     assert_eq!(app.mode(), "team");
     app.update(key(KeyCode::Esc));
+    // #607: the first click says what it changes, the second one does it.
+    assert_eq!(click(&mut app, "Away ○─"), []);
+    assert!(screen(&app, 140, 30).contains("Click again to turn it on"));
     assert_eq!(
         click(&mut app, "Away ○─"),
         [Cmd::SetAway(openchef_api::AwayWire {
@@ -4299,6 +4302,52 @@ fn the_home_screen_lists_earlier_chats_to_reopen() {
     let (column, row) = spot(&app, "rename the billing module");
     assert_eq!(app.update(Msg::Click(column, row)), [Cmd::ChatWatch(2)]);
     assert_eq!(app.chat.id, Some(2));
+}
+
+/// #604: who comes back sees what ended in this folder lately and opens it with a click;
+/// other folders' and older work stays out. #607: on a first visit the examples click.
+#[test]
+fn the_home_screen_shows_what_finished_lately() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    app.tasks.clear();
+    app.cwd = "/r/sub".into();
+    app.now = Some(time::macros::datetime!(2026-12-19 10:00 UTC));
+    screen(&app, 120, 34);
+    let (column, row) = spot(&app, "fix the flaky login test");
+    app.update(Msg::Click(column, row));
+    assert_eq!(app.input.text(), "fix the flaky login test");
+    app.input.set("");
+
+    let mut elsewhere = task("bcdfgh2345", "done", "2026-12-19T09:00:00Z", "other folder");
+    elsewhere.repo = "/else".into();
+    app.tasks = vec![
+        task("ccdfgh2345", "done", "2026-12-17T09:00:00Z", "two days old"),
+        elsewhere,
+        task(
+            "dcdfgh2345",
+            "needs_attention",
+            "2026-12-19T08:00:00Z",
+            "add logging",
+        ),
+        task(
+            "fcdfgh2345",
+            "done",
+            "2026-12-19T09:53:00Z",
+            "translate the readme",
+        ),
+    ];
+    let shown = screen(&app, 120, 34);
+    let newest = shown.find("✓ translate the readme").expect(&shown);
+    let stuck = shown.find("! add logging").expect(&shown);
+    assert!(
+        newest < stuck && shown.contains("needs you · 2h ago"),
+        "{shown}"
+    );
+    assert!(!shown.contains("two days old") && !shown.contains("› fix the flaky"));
+    let (column, row) = spot(&app, "translate the readme");
+    app.update(Msg::Click(column, row));
+    assert_eq!(app.opened.as_ref().unwrap().id, "fcdfgh2345");
 }
 
 /// Found in the 2026-12-17 run: a paste while the away box asks was lost. The box
