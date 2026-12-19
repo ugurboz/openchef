@@ -8,7 +8,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
 
 use openchef_runtime::{Launch, ProgramProblem, cursor, resolve_launch, resolve_program};
 
@@ -26,33 +28,34 @@ openchef_core::string_enum! {
     }
 }
 
-/// What doctor found for one agent CLI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// What doctor found for one agent CLI; also what the daemon's `clis/check` answers
+/// (#575).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeStatus {
     /// The runtime.
     pub runtime: Runtime,
     /// The executable name looked up on `PATH`.
-    pub binary: &'static str,
+    pub binary: Cow<'static, str>,
     /// Whether it was found.
     pub found: bool,
     /// The executable that will be started: on Windows the native executable behind
     /// an npm script shim, never the shim.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     /// The version it reported.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Login state.
     pub login: Login,
     /// The CLI's own words about the login, or how to log in.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_detail: Option<String>,
     /// Why it cannot be used.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     /// It decides its own edits, so it runs only confined and is never Chef (Cursor CLI,
     /// D-107).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confined_only: bool,
 }
 
@@ -191,7 +194,7 @@ impl Detector {
         let binary = runtime.binary();
         let mut st = RuntimeStatus {
             runtime,
-            binary,
+            binary: binary.into(),
             found: false,
             path: None,
             version: None,

@@ -5,6 +5,7 @@
 //! structures, every problem is collected (unknown keys with their line, unknown values,
 //! broken references), and only a fully valid file becomes a typed [`Config`].
 
+mod acp_check;
 pub mod acp_registry;
 pub mod catalog;
 mod defaults;
@@ -17,6 +18,7 @@ mod models;
 mod paths;
 mod raw;
 
+pub use acp_check::{AcpAgent, NOT_ACP};
 pub use defaults::{default_config, with_acp_agents};
 pub use doctor::{CommandOutput, Detector, Login, Runner, RuntimeStatus, SystemRunner};
 pub use edit::{with_value, with_values};
