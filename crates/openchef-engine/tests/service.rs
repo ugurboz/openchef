@@ -449,6 +449,18 @@ async fn report_tells_a_merged_task() {
     let text = after.lines().join("\n");
     assert!(text.contains("merged: branch"), "{text}");
     assert!(!text.contains("openchef merge"), "{text}");
+    // D-116: taken back, it is a task that can be merged again.
+    let (_, back) = s.take_back(&t.id).await.unwrap();
+    assert!(
+        matches!(back, openchef_engine::service::Merged::FastForward(_)),
+        "{back:?}"
+    );
+    let undone = s.report(&t.id).await.unwrap();
+    assert!(
+        matches!(&undone.merge, Some(Merge::Branch { .. })),
+        "{:?}",
+        undone.merge
+    );
     stop(&s).await;
 }
 

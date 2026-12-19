@@ -3452,6 +3452,60 @@ async fn publish_takes_the_branch_the_user_names() {
     assert!(r.refused && r.text.contains("on no remote yet"), "{r:?}");
 }
 
+/// D-116: Chef takes a finished task's change out itself, only on the user's newest message
+/// in that task's conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn take_back_undoes_a_task_the_user_named() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (conv, asked) = d.s.user_said(dir.path(), None, "not ekle").await.unwrap();
+    d.fake.push([Turn::editing("added", |dir| {
+        std::fs::write(dir.join("note.txt"), "x\n").map_err(|e| e.to_string())
+    })]);
+    let t =
+        d.s.run(openchef_engine::service::RunRequest {
+            prompt: "Add a note".into(),
+            dir: dir.path().to_path_buf(),
+            conversation: Some(conv.id),
+            ..openchef_engine::service::RunRequest::default()
+        })
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if d.s.get(&t.id).await.unwrap().task.status == openchef_core::TaskStatus::Done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let note = dir.path().join("note.txt");
+    assert!(note.exists());
+    let call = |consent: Option<i64>| {
+        let args =
+            json!({"task": t.id.to_string(), "consent": consent, "reason": "the user asked"});
+        d.hands.act("take_back", args)
+    };
+    let (_, back) =
+        d.s.user_said(dir.path(), Some(conv.id), "geri al")
+            .await
+            .unwrap();
+    let away = tempfile::tempdir().unwrap();
+    let (_, elsewhere) = d.s.user_said(away.path(), None, "selam").await.unwrap();
+    for (consent, why) in [
+        (None, "needs consent"),
+        (Some(asked.id), "newest"),
+        (Some(elsewhere.id), "is not of conversation"),
+    ] {
+        let r = call(consent).await;
+        assert!(r.refused && r.text.contains(why), "{why}: {r:?}");
+        assert!(note.exists());
+    }
+    let r = call(Some(back.id)).await;
+    assert!(!r.refused && r.text.contains("taken back"), "{r:?}");
+    assert!(!note.exists());
+    d.close().await;
+}
+
 /// #546: Chef reads what runs, not the config name of the agent that carries it.
 #[tokio::test(flavor = "multi_thread")]
 async fn task_status_names_what_runs() {

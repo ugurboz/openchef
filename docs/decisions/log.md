@@ -2861,3 +2861,21 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   turn is not over, so nobody is told. A task that ended carries the user's newest
   message in the digest, and Chef writes in that language.
 - **Cost:** one Chef turn more when it forgets to report.
+
+## D-116 — Taking a change back is git's work, not an agent's
+*2026-12-19 · found in the persona tests · extends D-049, D-078*
+
+- **Context:** "Take it back" under a finished task made Chef start a task that undoes the
+  change by hand. In two of three live tries the first agent changed nothing (its own
+  approval refused the command, or it left the file alone), and a second task was needed:
+  about a minute and an agent's quota for something git does exactly.
+- **Decision:** Chef has a tool, `take_back(task, consent, reason)`. For a merged git task
+  a commit on top of the task's own holds the files as they were before it, and is merged
+  like any other (`Repo::take_back`): later work stays, nothing is rewritten. The commit
+  carries the trailer `OpenChef-Taken-Back: <task>`, so the task counts as not merged and
+  can come in again. A folder task goes through the existing undo.
+- **Limits:** only on the user's newest message in the task's conversation. It is refused,
+  with nothing changed, when later work changed the same lines, the user has uncommitted
+  edits in those files, or other commits stand between the task's own. Then Chef starts a
+  task as before.
+- **Cost:** no check runs on the result; Chef is told so and tells the user.

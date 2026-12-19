@@ -32,7 +32,10 @@ where each choice and its reason are written down.
   that conversation (D-104). Another writes your folder itself:
   `make_repository` runs `git init` and a first commit in a folder that is not a
   repository, only on your newest message in that conversation, never while a task works
-  there. It leaves out build output, `.env` files and keys (D-103). Chef runs on the host, never in the sandbox.
+  there. It leaves out build output, `.env` files and keys (D-103).
+  `take_back` undoes a finished task's change with a new commit, or puts a plain folder
+  back, only on your newest message and never over your uncommitted edits (D-116).
+  Chef runs on the host, never in the sandbox.
 
 ## Built-in invariants
 

@@ -77,6 +77,36 @@ impl Service {
         Ok((t, Some(merged)))
     }
 
+    /// Takes a merged git task's change out of its branch again (D-116).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a task that did not work in a git repository or whose
+    /// change is not in the branch by itself; as [`Service::merge`].
+    pub async fn take_back(&self, id: &TaskId) -> Result<(Task, Merged), Error> {
+        let mut t = self.inner.store.task(id).await?;
+        let (Workspace::Git, Some(base)) = (t.workspace, t.base_commit.clone()) else {
+            return Err(Error::Invalid(format!("task {id} was never merged")));
+        };
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let repo = Repo::open(&t.repo_root).await.map_err(git)?;
+        let onto = match t.base_branch.take() {
+            Some(b) if repo.branch_head(&b).await.is_some() => Some(b),
+            Some(_) | None => repo.current_branch().await,
+        };
+        let back = repo
+            .take_back(
+                onto.as_deref(),
+                &base,
+                id.as_str(),
+                &super::title(&t.prompt),
+            )
+            .await
+            .map_err(git)?;
+        t.base_branch = onto;
+        Ok((t, back))
+    }
+
     /// Puts a folder task's folder back as it was before the task (`openchef undo`,
     /// D-049): changed files restored, added files removed, excluded files and the
     /// folder's own empty directories untouched. The folder as it was just before is
