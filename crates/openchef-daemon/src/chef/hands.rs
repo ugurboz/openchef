@@ -278,6 +278,7 @@ impl Hands {
             .ok_or("the daemon is still starting")?;
         let status = self.chef.status().await;
         let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
+        self.not_the_users_choice(&s, tool, &a).await?;
         match tool {
             "approve" | "deny" => decide(&s, &me, tool, &a).await,
             "answer" | "hand_over" => answer(&s, &me, tool, &a).await,
@@ -360,6 +361,40 @@ impl Hands {
     }
 }
 
+/// Where a message about a task is said (#487, #625): in the task's conversation `own`,
+/// unless it answers what the user wrote elsewhere: Chef names the conversation of this
+/// turn's message and the task did not just end, which its own conversation must hear.
+pub(super) fn said_in(own: Option<i64>, named: Option<i64>, answering: bool) -> Option<i64> {
+    if answering { named } else { own.or(named) }
+}
+
+impl Hands {
+    /// Refuses to settle a task another way while Chef's question about it waits for the
+    /// user (#629), also after a restart. Away, Chef decides for them; an answer given in
+    /// another conversation counts when Chef names it as consent.
+    async fn not_the_users_choice(&self, s: &Service, tool: &str, a: &Args) -> Result<(), String> {
+        if !matches!(tool, "cancel" | "retry" | "reassign" | "change_request") || self.user_away() {
+            return Ok(());
+        }
+        let id = task_of(tool, a)?;
+        let Some(q) = s.open_question(&id).await.map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        if let Some(answer) = a.consent {
+            let m = s.message(answer).await.map_err(|e| e.to_string())?;
+            if m.role == openchef_store::Role::User && m.id > q.id {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "you asked the user about {id} in conversation {} and they have not answered: the \
+             choice is theirs, so leave the task as it is and start none in its place. If they \
+             answered in another conversation, pass that message's id as consent",
+            q.conversation
+        ))
+    }
+}
+
 /// Whether the call names another agent or model.
 fn moves(a: &Args) -> bool {
     [&a.agent, &a.model]
@@ -394,12 +429,24 @@ impl Hands {
                 .filter(|n| !n.trim().is_empty())
                 .map(|agent| (agent, None)),
         };
-        let on = pick.as_ref().map_or_else(String::new, |(agent, model)| {
+        let mut on = pick.as_ref().map_or_else(String::new, |(agent, model)| {
             format!(" on {}", model.as_deref().unwrap_or(agent))
         });
-        s.rescue(&id, openchef_engine::service::Rescue { advice, pick })
-            .await
-            .map_err(|e| e.to_string())?;
+        let verify = a.verify.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        if let Some(v) = verify {
+            if !chef_started(s, &id).await? {
+                return Err(format!(
+                    "task {id} is the user's and so is its check: ask them with say before you change it"
+                ));
+            }
+            on = format!("{on}, checked with `{v}`");
+        }
+        let rescue = openchef_engine::service::Rescue {
+            advice,
+            pick,
+            verify: verify.map(str::to_owned),
+        };
+        s.rescue(&id, rescue).await.map_err(|e| e.to_string())?;
         record(
             s.chef_action(&id, me, TOOL, &format!("again{on}: {why}"))
                 .await,
@@ -482,8 +529,6 @@ impl Hands {
             .map(str::parse::<openchef_core::TaskId>)
             .transpose()
             .map_err(|e| e.to_string())?;
-        // #487: what Chef says about a task goes to the task's own conversation, not
-        // the one the user spoke in last; a task without one takes Chef's.
         let own = match &about {
             Some(id) => {
                 s.get(id)
@@ -494,7 +539,12 @@ impl Hands {
             }
             None => None,
         };
-        let conversation = own.or(a.conversation).ok_or("say needs a conversation")?;
+        let answering = match (a.conversation, &about) {
+            (Some(c), Some(id)) => self.chef.answers(c, id.clone()).await,
+            (Some(_) | None, _) => false,
+        };
+        let conversation =
+            said_in(own, a.conversation, answering).ok_or("say needs a conversation")?;
         let tasks = about.iter().map(ToString::to_string).collect();
         let msg = chat
             .chef_said(
@@ -510,7 +560,15 @@ impl Hands {
             let note = format!("said in conversation {conversation}: {}", one_line(text));
             record(s.chef_action(id, me, "say", &note).await);
         }
-        Ok(format!("said (message {})", msg.id))
+        Ok(if a.conversation.is_some_and(|c| c != conversation) {
+            format!(
+                "said in conversation {conversation}, where the task belongs (message {}); a \
+                 message of the user elsewhere still needs its own answer",
+                msg.id
+            )
+        } else {
+            format!("said (message {})", msg.id)
+        })
     }
 }
 
@@ -713,12 +771,12 @@ impl Hands {
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
         let detail = s.get(&id).await.map_err(|e| e.to_string())?;
         named_after_a_change(&detail, a)?;
-        let blocking: Vec<&str> = detail
+        let open: Vec<&openchef_store::FindingRow> = detail
             .findings
             .iter()
             .filter(|f| f.status == "open" && matches!(f.severity.as_str(), "blocker" | "major"))
-            .map(|f| f.finding.as_str())
             .collect();
+        let blocking: Vec<&str> = open.iter().map(|f| f.finding.as_str()).collect();
         let yes = if blocking.is_empty() {
             let merge = self
                 .chef
@@ -742,7 +800,10 @@ impl Hands {
                 "{id} has open review findings: {}; tell the user what they mean for them. \
                  If they want it in as it is, present that with say(about: {id}) and, after \
                  their yes, call merge_task with as_is: true and that consent",
-                blocking.join(", ")
+                open.iter()
+                    .map(|f| finding_line(f))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ));
         };
         let parts: Vec<openchef_engine::service::MergePart> = a
@@ -1186,7 +1247,7 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
     let findings: Vec<String> = d
         .findings
         .iter()
-        .map(|f| one_line(&format!("[{} {}] {}", f.severity, f.status, f.finding)))
+        .map(|f| format!("{} {}", f.status, finding_line(f)))
         .collect();
     let files: Vec<String> = s
         .changed_files(&id)
@@ -1197,6 +1258,8 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
         .collect();
     let merged = s.merged_into(&d.task).await;
     let mut view = task_view(&d, &[], merged.as_deref(), time::OffsetDateTime::now_utc());
+    let asked = s.open_question(&id).await.map_err(|e| e.to_string())?;
+    add_question(&mut view, asked.as_ref());
     let away = openchef_store::ApprovalFilter {
         task: Some(id.clone()),
         deferred: true,

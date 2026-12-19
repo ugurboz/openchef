@@ -173,6 +173,9 @@ pub struct Rescue {
     /// The agent that goes on and, with it, the model as `runtime:model`; `None` keeps
     /// the task's.
     pub pick: Option<(String, Option<String>)>,
+    /// The command that takes the place of the check the task stopped on, when that check
+    /// itself is wrong (#627).
+    pub verify: Option<String>,
 }
 
 /// Where an admitted request works, before a folder gets its shadow (D-049).
@@ -731,6 +734,14 @@ impl Service {
                     .iter()
                     .find(|s| s.status != openchef_core::StepStatus::Verified)
             });
+        if let Some(new) = &r.verify {
+            // With every step verified it stopped on the task's own check.
+            let old = stopped.map_or(t.verify.as_deref(), |s| s.verify.as_deref());
+            let old = old.ok_or_else(|| {
+                Error::Invalid(format!("task {} did not stop on a check to replace", t.id))
+            })?;
+            let _changed = self.inner.store.replace_verify(&t.id, old, new).await?;
+        }
         if let Some(s) = stopped {
             let why = t.reason.as_deref().unwrap_or("it did not finish");
             self.inner.engine.board.advise(

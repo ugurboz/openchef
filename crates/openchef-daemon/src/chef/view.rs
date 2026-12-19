@@ -26,7 +26,7 @@ pub(crate) fn task_view(
         .findings
         .iter()
         .filter(|f| f.status == "open")
-        .map(|f| one_line(&format!("[{}] {}", f.severity, f.finding)))
+        .map(finding_line)
         .collect();
     // Same rule as the report (#358): done, but no command ever checked it.
     let unchecked: Vec<u32> = d
@@ -57,6 +57,32 @@ pub(crate) fn task_view(
         "plan_approved_by": plan_approved_by(d),
         "merged_into": merged_into,
     })
+}
+
+/// An open finding as Chef reads it: its severity, id, place and what the reviewer said
+/// (#623), so Chef can tell the user what it means.
+pub(super) fn finding_line(f: &openchef_store::FindingRow) -> String {
+    let place = match (&f.file, f.line) {
+        (Some(file), Some(line)) => format!(" {file}:{line}"),
+        (Some(file), None) => format!(" {file}"),
+        (None, _) => String::new(),
+    };
+    let claim = openchef_engine::service::cut(&f.claim, DIGEST_ANSWER);
+    one_line(&format!("[{}] {}{place}: {claim}", f.severity, f.finding))
+}
+
+/// Adds Chef's own question about a task that the user has not answered (#629).
+pub(crate) fn add_question(
+    view: &mut serde_json::Value,
+    asked: Option<&openchef_store::MessageRow>,
+) {
+    if let Some(q) = asked {
+        view["asked_user"] = serde_json::json!({
+            "conversation": q.conversation,
+            "question": one_line(&openchef_engine::service::cut(&q.text, DIGEST_ANSWER)),
+            "answers": q.answers,
+        });
+    }
 }
 
 /// How much of each step's final answer a digest carries for a task that just ended;

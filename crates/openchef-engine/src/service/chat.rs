@@ -256,6 +256,15 @@ impl Service {
         Ok(self.inner.store.presented(task.as_str()).await?)
     }
 
+    /// Chef's latest question about `task` that the user has not answered (#629).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn open_question(&self, task: &TaskId) -> Result<Option<MessageRow>, Error> {
+        Ok(self.inner.store.open_question(task.as_str()).await?)
+    }
+
     /// The files a git task changed on its branch, with line counts; empty for a task
     /// outside a repository or one that committed nothing yet.
     ///

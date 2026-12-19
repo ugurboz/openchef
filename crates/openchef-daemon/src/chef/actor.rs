@@ -208,6 +208,12 @@ impl Actor {
                     Some(Command::Ran(key, reply)) => {
                         drop(reply.send(self.acted.get(&key).cloned()));
                     }
+                    Some(Command::Answers(conversation, task, reply)) => {
+                        let ended = self.telling.contains(&task) || self.untold.contains(&task);
+                        let asked = self.in_flight.iter().any(|m| m.conversation == conversation);
+                        // The caller may have gone; nothing changed.
+                        let _sent = reply.send(asked && !ended);
+                    }
                     Some(Command::Acted(key, done, reply)) => {
                         // Only a turn's calls can be repeated by its retry.
                         if self.busy {

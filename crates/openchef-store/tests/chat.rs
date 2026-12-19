@@ -103,6 +103,42 @@ async fn an_unknown_conversation_is_not_found() {
     s.close().await.unwrap();
 }
 
+/// #629: only Chef's latest question about a task is open, until the user writes in its
+/// conversation.
+#[tokio::test]
+async fn a_question_about_a_task_is_open_until_the_user_writes_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let a = s.create_conversation(Path::new("/p"), "a").await.unwrap();
+    let b = s.create_conversation(Path::new("/p"), "b").await.unwrap();
+    let ask = |c: i64, text: &'static str| {
+        s.add_message_with(
+            c,
+            Role::Chef,
+            text,
+            vec!["t-1".into()],
+            vec!["yes".into(), "no".into()],
+        )
+    };
+    let first = ask(a.id, "first?").await.unwrap();
+    s.add_message(a.id, Role::Chef, "still waiting", vec!["t-1".into()])
+        .await
+        .unwrap();
+    s.add_message(b.id, Role::User, "hello", vec![])
+        .await
+        .unwrap();
+    assert_eq!(s.open_question("t-1").await.unwrap(), Some(first));
+    assert_eq!(s.open_question("t-10").await.unwrap(), None);
+    // Asked again elsewhere and answered there: the older question is settled too.
+    let second = ask(b.id, "second?").await.unwrap();
+    assert_eq!(s.open_question("t-1").await.unwrap(), Some(second));
+    s.add_message(b.id, Role::User, "yes", vec![])
+        .await
+        .unwrap();
+    assert_eq!(s.open_question("t-1").await.unwrap(), None);
+    s.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_task_is_presented_by_chefs_latest_message_about_it() {
     let dir = tempfile::tempdir().unwrap();

@@ -151,6 +151,7 @@ impl Client {
 pub fn chef_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
     let reason = reason();
+    let answered = json!({ "type": "integer", "description": "Only when the task waits for the user's answer (asked_user) and they gave it in another conversation: that message's id." });
     let mut tools = vec![
         tool(
             "set_away",
@@ -191,7 +192,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         tool(
             "change_request",
             "The user wants something different in a task that is not finished: text is the change, complete in itself. It is kept with the task, so the steps, reviewers and the audit follow it, and agents at work are told now.",
-            json!({ "task": { "type": "string" }, "text": { "type": "string" } }),
+            json!({ "consent": answered, "task": { "type": "string" }, "text": { "type": "string" } }),
             &["task", "text"],
         ),
         tool(
@@ -209,19 +210,19 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         tool(
             "reassign",
             "As restart, but the next attempt goes to the named agent (a silent planner can be moved too), or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
-            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
+            json!({ "consent": answered, "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "reason"],
         ),
         tool(
             "retry",
-            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. At most twice per task.",
-            json!({ "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. verify: only when the check itself cannot run here or is wrong (a test tool that is not installed); it takes that check's place, never an easier one for work that fails. At most twice per task.",
+            json!({ "consent": answered, "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "verify": { "type": "string" }, "reason": reason }),
             &["task", "text", "reason"],
         ),
         tool(
             "cancel",
             "Cancel a task that cannot succeed or wastes quota.",
-            json!({ "task": { "type": "string" }, "reason": reason }),
+            json!({ "consent": answered, "task": { "type": "string" }, "reason": reason }),
             &["task", "reason"],
         ),
         tool(

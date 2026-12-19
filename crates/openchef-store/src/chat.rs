@@ -407,4 +407,31 @@ impl Store {
         })
         .await
     }
+
+    /// Chef's latest question about `task` (a message with answers to pick from), when the
+    /// user wrote nothing in its conversation since (#629).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn open_question(&self, task: &str) -> Result<Option<MessageRow>, Error> {
+        let task = task.to_owned();
+        self.read(move |c| {
+            let raw = c
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages q WHERE id = (\
+                         SELECT MAX(id) FROM messages WHERE role = 'chef' AND answers <> '[]' AND \
+                         EXISTS (SELECT 1 FROM json_each(messages.tasks) WHERE value = ?1)) \
+                         AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.role = 'user' AND \
+                         u.conversation_id = q.conversation_id AND u.id > q.id)"
+                    ),
+                    [task],
+                    message_row,
+                )
+                .optional()?;
+            raw.map(message_of).transpose()
+        })
+        .await
+    }
 }
