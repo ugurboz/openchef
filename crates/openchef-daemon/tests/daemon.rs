@@ -580,7 +580,7 @@ mod socket {
             let (found, started) = (hanging.clone(), Arc::clone(&started));
             Box::pin(async move {
                 if let Some(tx) = started.lock().unwrap().take() {
-                    drop(tx.send(()));
+                    tx.send(()).unwrap();
                 }
                 Ok(openchef_api::ClisCheckWire {
                     native: Vec::new(),

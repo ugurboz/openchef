@@ -284,6 +284,31 @@ fn confined() -> Standing {
     }
 }
 
+/// One row per CLI: its name, version, quota pool and how it stands.
+fn rows(app: &App, found: &Detected) -> Vec<(String, Option<String>, Option<String>, Standing)> {
+    let checked = found.unchecked.is_none();
+    found
+        .native
+        .iter()
+        .map(|s| {
+            (
+                name(s.runtime).to_owned(),
+                s.version.clone(),
+                pool(s.runtime).map(str::to_owned),
+                app.standing(s),
+            )
+        })
+        .chain(found.acp.iter().map(|a| {
+            (
+                a.name.clone(),
+                a.version.clone(),
+                Some(a.id.clone()),
+                app.acp_standing(a, checked),
+            )
+        }))
+        .collect()
+}
+
 /// The screen: one row per CLI, its details under it when opened.
 pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
     let width = area.width.min(92);
@@ -326,27 +351,7 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         );
         y += 2;
     }
-    let checked = found.unchecked.is_none();
-    let rows = found
-        .native
-        .iter()
-        .map(|s| {
-            (
-                name(s.runtime).to_owned(),
-                s.version.clone(),
-                pool(s.runtime).map(str::to_owned),
-                app.standing(s),
-            )
-        })
-        .chain(found.acp.iter().map(|a| {
-            (
-                a.name.clone(),
-                a.version.clone(),
-                Some(a.id.clone()),
-                app.acp_standing(a, checked),
-            )
-        }));
-    for (i, (title, version, pool_name, st)) in rows.enumerate() {
+    for (i, (title, version, pool_name, st)) in rows(app, found).into_iter().enumerate() {
         let open = app.cli_row == Some(i) && st.fix.is_some();
         let mut lines = vec![Line::from(vec![
             Span::styled(format!(" {} ", st.mark), st.style),

@@ -34,7 +34,6 @@ impl Client {
 
     /// [`Client::clis_check`], free of the client: the check takes a while, so a caller
     /// that sends its calls one by one runs it beside them (#581).
-    #[must_use]
     pub fn clis_check_apart(&self) -> BoxFuture<'static, Result<ClisCheckWire, Error>> {
         let (peer, cancel) = (self.connection.peer.clone(), self.cancel.clone());
         Box::pin(async move {
