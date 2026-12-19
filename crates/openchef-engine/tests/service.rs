@@ -2887,6 +2887,7 @@ async fn chef_has_a_stopped_task_tried_again() {
             Rescue {
                 advice: advice(),
                 pick: Some(("ghost".into(), None)),
+                verify: None,
             },
         )
         .await;
@@ -2897,6 +2898,7 @@ async fn chef_has_a_stopped_task_tried_again() {
             Rescue {
                 advice: advice(),
                 pick: Some(("opus".into(), None)),
+                verify: None,
             },
         )
         .await
@@ -2911,6 +2913,43 @@ async fn chef_has_a_stopped_task_tried_again() {
         last.contains("write done.txt first") && last.contains("stagnated"),
         "{last}"
     );
+    stop(&s).await;
+}
+
+/// #627: a check that cannot run here is replaced when Chef has the task tried again, on
+/// the step and on the task, and the finished work passes with the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_replaces_a_check_that_cannot_run() {
+    use openchef_engine::service::Rescue;
+    let e = env().await;
+    let s = e.service_deps(|d| {
+        check_done(d);
+        d.engine.router = opus_only();
+    });
+    e.claude.push([
+        Turn::editing("done", write_done),
+        Turn::completed("the check cannot run"),
+        Turn::completed("still cannot run"),
+        Turn::completed("nothing to change"),
+    ]);
+    let wrong = "openchef-no-such-test-tool";
+    let mut req = e.run("checked");
+    req.verify = Some(wrong.into());
+    let t = s.run(req).await.unwrap();
+    let stopped = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    let why = stopped.reason.unwrap_or_default();
+    assert!(why.contains("verification"), "{why}");
+    let right = env!("CARGO_BIN_EXE_verify-test-helper");
+    let rescue = Rescue {
+        advice: "the check is fixed".into(),
+        pick: None,
+        verify: Some(right.into()),
+    };
+    let _t = s.rescue(&t.id, rescue).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let d = s.get(&t.id).await.unwrap();
+    assert_eq!(d.steps[0].verify.as_deref(), Some(right));
+    assert_ne!(d.task.verify.as_deref(), Some(wrong));
     stop(&s).await;
 }
 

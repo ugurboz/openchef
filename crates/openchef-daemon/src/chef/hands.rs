@@ -429,12 +429,24 @@ impl Hands {
                 .filter(|n| !n.trim().is_empty())
                 .map(|agent| (agent, None)),
         };
-        let on = pick.as_ref().map_or_else(String::new, |(agent, model)| {
+        let mut on = pick.as_ref().map_or_else(String::new, |(agent, model)| {
             format!(" on {}", model.as_deref().unwrap_or(agent))
         });
-        s.rescue(&id, openchef_engine::service::Rescue { advice, pick })
-            .await
-            .map_err(|e| e.to_string())?;
+        let verify = a.verify.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        if let Some(v) = verify {
+            if !chef_started(s, &id).await? {
+                return Err(format!(
+                    "task {id} is the user's and so is its check: ask them with say before you change it"
+                ));
+            }
+            on = format!("{on}, checked with `{v}`");
+        }
+        let rescue = openchef_engine::service::Rescue {
+            advice,
+            pick,
+            verify: verify.map(str::to_owned),
+        };
+        s.rescue(&id, rescue).await.map_err(|e| e.to_string())?;
         record(
             s.chef_action(&id, me, TOOL, &format!("again{on}: {why}"))
                 .await,

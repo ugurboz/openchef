@@ -570,6 +570,28 @@ impl Store {
         .await
     }
 
+    /// Replaces the verification command `old` with `new` wherever the task has it, as its
+    /// own and on its steps (#627). `false` when it has it nowhere.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn replace_verify(&self, id: &TaskId, old: &str, new: &str) -> Result<bool, Error> {
+        let (id, old, new) = (id.clone(), old.to_owned(), new.to_owned());
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            let mut changed = 0;
+            for sql in [
+                "UPDATE tasks SET verify = ?1, updated_at = ?2 WHERE id = ?3 AND verify = ?4",
+                "UPDATE steps SET verify = ?1, updated_at = ?2 WHERE task_id = ?3 AND verify = ?4",
+            ] {
+                changed += tx.execute(sql, params![new, now, id.as_str(), old])?;
+            }
+            Ok(changed > 0)
+        })
+        .await
+    }
+
     /// Moves a task to another agent or model of Chef's choice (D-108).
     pub async fn set_chef_pick(
         &self,

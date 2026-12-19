@@ -128,7 +128,10 @@ their own newest message in that conversation (user_wrote on a task that ended),
 you report on your own: the digest and the agents' answers may be in another language. \
 When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
-so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
+so OpenChef checks the work instead of taking the agent's word. The check must run on this machine: \
+take the test tool from the project's own files (tests that import unittest run with python3 -m unittest; \
+pytest only when the project uses it) and look whether it is installed before you name it. When a task \
+stopped only because its check cannot run, retry it with the right verify: never cancel and start again. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. Only a pipeline's changes are \
 reviewed by another provider: a change of high or critical importance is a pipeline, \
 however small. A \

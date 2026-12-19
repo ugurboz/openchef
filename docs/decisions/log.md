@@ -2917,3 +2917,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   where the user wrote this turn; the news that a task stopped or ended still goes to the
   task's own conversation.
 - **Cost:** a question asked without answers to pick from is not recorded as open.
+
+## D-119 — Chef can replace a check that cannot run
+*2026-12-19 · maintainer · #627 · extends D-108*
+
+- **Context:** Chef gave a task `pytest` as its check in a project that uses `unittest`.
+  The work was fine, the check could not run, and the only way out was to cancel the task
+  and do the work again.
+- **Decision:** `retry` takes `verify`: it replaces the command the task stopped on, on the
+  step and on the task, and the work so far is kept. Only for a task Chef started: the
+  user's own check is theirs. It cannot be empty, it counts as one of the two retries, and
+  the report shows the new command.
+- **Cost:** Chef could name an easier check; the tool text forbids it and the decision is
+  on the task for the user to see.

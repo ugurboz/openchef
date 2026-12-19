@@ -2015,7 +2015,10 @@ async fn a_merge_with_open_findings_needs_the_users_yes_to_take_it_as_is() {
     let merge = |as_is: Option<bool>, consent: Option<i64>| json!({"task": task, "consent": consent, "reason": "done", "as_is": as_is});
     let refused = d.hands.act("merge_task", merge(None, None)).await;
     assert!(
-        refused.refused && refused.text.contains("F1") && refused.text.contains("no test") && refused.text.contains("as_is"),
+        refused.refused
+            && refused.text.contains("F1")
+            && refused.text.contains("no test")
+            && refused.text.contains("as_is"),
         "{refused:?}"
     );
     let unasked = d.hands.act("merge_task", merge(Some(true), None)).await;
