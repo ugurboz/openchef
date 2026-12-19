@@ -133,6 +133,8 @@ impl Kitchen for DaemonKitchen {
                         let calls = tools.get(id.as_str()).cloned().unwrap_or_default();
                         let merged = s.merged_into(&d.task).await;
                         let mut view = task_view(&d, &calls, merged.as_deref(), now);
+                        let asked = s.open_question(&id).await.unwrap_or_default();
+                        add_question(&mut view, asked.as_ref());
                         // Only a task that just ended: its answer is news once.
                         if ended.iter().any(|e| e == id.as_str())
                             && let Ok(r) = s.report(&id).await

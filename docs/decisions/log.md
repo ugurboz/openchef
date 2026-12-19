@@ -2900,3 +2900,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   task with the request and the reason.
 - **Cost:** a command OpenChef misreads asks the user once more instead of failing
   silently.
+
+## D-118 — A question Chef put to the user stays theirs
+*2026-12-19 · maintainer · #629, #625 · extends D-108, amends #487*
+
+- **Context:** Chef asked the user to choose how a stopped task goes on. After a daemon
+  restart its new session saw only a task that needs attention, cancelled it and started
+  another. Nothing recorded that the question was open. Separately, a question about a
+  task, asked in another conversation, was answered in the task's own one.
+- **Decision:** Chef's latest message about a task that offers answers is an open question
+  until the user writes in its conversation. The digest and `task_status` carry it as
+  `asked_user`, so a new session knows it. While it is open, `cancel`, `retry`, `reassign`
+  and `change_request` on that task are refused; a user message written since in another
+  conversation, named as `consent`, opens them, and so does Away, where Chef decides for
+  the user. What Chef says about a task goes to the conversation it names when that is
+  where the user wrote this turn; the news that a task stopped or ended still goes to the
+  task's own conversation.
+- **Cost:** a question asked without answers to pick from is not recorded as open.

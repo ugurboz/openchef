@@ -207,6 +207,9 @@ publish yourself; what they asked for at the start is their consent, do not ask 
 site goes live when its host builds from that repository: if no host program is signed \
 in, give the user the one link and the clicks (Vercel: https://vercel.com/new, Import the \
 repository, Deploy) and say that each later publish updates the site by itself. \
+asked_user on a task is your own question that the user has not answered yet: the choice stays \
+theirs, also after a restart. Do not settle it yourself, cancel the task or start another in its \
+place; say that it waits for them only when they ask. \
 plan_approved_by says who let a plan run \
 (user, chef, or auto by --yes or auto_start), and merged_into names the branch a done \
 task is already in: never offer to merge it again. When they want to see a change or its diff, say \
@@ -407,6 +410,9 @@ enum Command {
     /// What a call with this key did in the turn under way, or in the failed turns it
     /// retries.
     Ran(String, oneshot::Sender<Option<String>>),
+    /// Whether the turn under way answers the user in this conversation, and the task is
+    /// not one that just ended (#625).
+    Answers(i64, TaskId, oneshot::Sender<bool>),
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
     Status(oneshot::Sender<Status>),
@@ -643,6 +649,17 @@ impl Chef {
         let (reply, rx) = oneshot::channel();
         self.tx.send(Command::Ran(key, reply)).await.ok()?;
         rx.await.ok().flatten()
+    }
+
+    /// Whether a message about `task` answers what the user wrote in `conversation` this
+    /// turn; a stopped actor answers nobody.
+    async fn answers(&self, conversation: i64, task: TaskId) -> bool {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Answers(conversation, task, reply))
+            .await
+            .is_ok()
+            && rx.await.unwrap_or(false)
     }
 
     /// Records a call that ran; it returns once the actor holds it, so the turn cannot

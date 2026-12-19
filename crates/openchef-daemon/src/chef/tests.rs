@@ -2015,7 +2015,7 @@ async fn a_merge_with_open_findings_needs_the_users_yes_to_take_it_as_is() {
     let merge = |as_is: Option<bool>, consent: Option<i64>| json!({"task": task, "consent": consent, "reason": "done", "as_is": as_is});
     let refused = d.hands.act("merge_task", merge(None, None)).await;
     assert!(
-        refused.refused && refused.text.contains("F1") && refused.text.contains("as_is"),
+        refused.refused && refused.text.contains("F1") && refused.text.contains("no test") && refused.text.contains("as_is"),
         "{refused:?}"
     );
     let unasked = d.hands.act("merge_task", merge(Some(true), None)).await;
@@ -2248,6 +2248,126 @@ async fn chef_speaks_about_a_task_in_its_own_conversation() {
         Some("The total is fixed.")
     );
     assert!(in_latest.iter().all(|m| m.text != "The total is fixed."));
+    d.close().await;
+}
+
+/// #625: what the user asks about a task in another conversation is answered there; news
+/// that the task ended still goes to its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_answers_where_the_user_asked_about_a_task() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let folder = d.dir.path().join("here");
+    std::fs::create_dir_all(&folder).unwrap();
+    let dir = folder.display().to_string();
+    let (own, _) = send_choosing(&d, json!({"dir": dir, "text": "fix the total"})).await;
+    let started = d
+        .hands
+        .act(
+            "start_task",
+            json!({"conversation": own, "prompt": "fix the total", "kind": "run", "reason": "small"}),
+        )
+        .await;
+    assert!(!started.refused, "{started:?}");
+    let task = started_id(&started.text);
+    let (other, asked) = send_choosing(&d, json!({"dir": dir, "text": "how is it going?"})).await;
+    assert_ne!(own, other);
+    d.rig.fake.push([Turn::editing("answered", |_| {
+        std::thread::sleep(Duration::from_secs(2));
+        Ok(())
+    })]);
+    d.rig.chef.said(asked).await;
+    d.rig
+        .until("the turn runs", |s| s.state == "thinking")
+        .await;
+    let say = |text: &str| {
+        let args = json!({"conversation": other, "text": text, "about": task.to_string()});
+        d.hands.act("say", args)
+    };
+    let here = say("Half way.").await;
+    assert!(
+        !here.refused && here.text.starts_with("said (message"),
+        "{here:?}"
+    );
+    let mut ev = Event::new(
+        &task,
+        time::OffsetDateTime::now_utc(),
+        EventKind::TaskStatus,
+    );
+    ev.status = Some("done".into());
+    ChefTap(d.rig.chef.clone()).publish(ev);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let news = say("It is done.").await;
+    assert!(news.text.contains("still needs its own answer"), "{news:?}");
+    let last = |c| {
+        let s = d.s.clone();
+        async move { s.conversation(c, 1).await.unwrap().1.remove(0).text }
+    };
+    assert_eq!(last(other).await, "Half way.");
+    assert_eq!(last(own).await, "It is done.");
+    d.close().await;
+}
+
+/// #629: a choice Chef put to the user stays theirs: no tool settles the task another way
+/// until they answer, in that conversation or in another one Chef names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_to_the_user_is_not_settled_by_chef() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    d.chef_started().await;
+    let folder = d.dir.path().join("work");
+    let task = d.task.id.to_string();
+    let (conv, _) = d.s.user_said(&folder, None, "add docs").await.unwrap();
+    let ask = json!({"conversation": conv.id, "about": task, "text": "pytest is missing. What now?",
+                     "answers": ["Use unittest", "Cancel it"]});
+    let asked = d.hands.act("say", ask).await;
+    assert!(!asked.refused, "{asked:?}");
+    let (_, early) = d.s.user_said(&folder, None, "hi").await.unwrap();
+    let status = d.hands.act("task_status", json!({"task": task})).await.text;
+    assert!(
+        status.contains("asked_user") && status.contains("Use unittest"),
+        "{status}"
+    );
+    for (tool, args) in [
+        ("cancel", json!({"task": task, "reason": "wrong check"})),
+        ("retry", json!({"task": task, "text": "go", "reason": "r"})),
+        (
+            "reassign",
+            json!({"task": task, "attempt": 1, "agent": "gpt", "reason": "r"}),
+        ),
+        (
+            "change_request",
+            json!({"task": task, "text": "use unittest"}),
+        ),
+        (
+            "cancel",
+            json!({"task": task, "reason": "r", "consent": early.id - 1}),
+        ),
+    ] {
+        let r = d.hands.act(tool, args).await;
+        assert!(
+            r.refused && r.text.contains("the choice is theirs"),
+            "{tool}: {r:?}"
+        );
+    }
+    // Answered in another conversation: Chef names that message.
+    let kept = json!({"task": task, "text": "use unittest", "consent": early.id});
+    let r = d.hands.act("change_request", kept).await;
+    assert!(!r.refused, "{r:?}");
+    // Answered where it was asked.
+    d.s.user_said(&folder, Some(conv.id), "Cancel it")
+        .await
+        .unwrap();
+    let r = d
+        .hands
+        .act(
+            "cancel",
+            json!({"task": task, "reason": "the user chose it"}),
+        )
+        .await;
+    assert!(!r.refused, "{r:?}");
+    let status = d.hands.act("task_status", json!({"task": task})).await.text;
+    assert!(!status.contains("asked_user"), "{status}");
     d.close().await;
 }
 
