@@ -207,9 +207,9 @@ impl Actor {
         }
         let final_text = t.text.trim().to_owned();
         if t.tools.is_empty()
-            && let Some(problem) = self.cli.account_problem(&final_text)
+            && let Some((kind, problem)) = self.cli.account_problem(&final_text)
         {
-            let mut f = Failure::new(FailureKind::Auth, problem);
+            let mut f = Failure::new(kind, problem);
             f.usage = t.usage;
             return self.end_turn(EventBody::TurnFailed(f));
         }

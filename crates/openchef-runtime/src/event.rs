@@ -187,6 +187,9 @@ pub enum FailureKind {
     RateLimited,
     /// Not logged in, or the login expired.
     Auth,
+    /// The account's plan does not include the model, or the CLI itself (#594): signing
+    /// in again does not help; another model or plan does.
+    NotInPlan,
     /// The conversation no longer fits the context window.
     ContextOverflow,
     /// The CLI process died.
@@ -209,6 +212,7 @@ impl FailureKind {
             Self::QuotaExhausted => "quota_exhausted",
             Self::RateLimited => "rate_limited",
             Self::Auth => "auth",
+            Self::NotInPlan => "not_in_plan",
             Self::ContextOverflow => "context_overflow",
             Self::Crashed => "crashed",
             Self::Timeout => "timeout",
