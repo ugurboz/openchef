@@ -89,7 +89,7 @@ async fn services(
     };
     // Holds the machine awake while an unattended task is active (§21.1).
     let awake = KeepAwake::start(store_count(store.clone()), system_hold());
-    let (service, router, chef, chat, away) =
+    let (service, router, chef, chat, away, failures) =
         match build(&cfg, &paths, &version, &store, &quota, tokens, &awake) {
             Ok(s) => s,
             Err(e) => {
@@ -143,7 +143,7 @@ async fn services(
     ));
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::system_check_methods());
-    methods.extend(crate::clis::system_methods());
+    methods.extend(crate::clis::system_methods(failures));
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {
@@ -457,14 +457,7 @@ fn build(
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
     });
-    let tap = QuotaTap {
-        quota: quota.clone(),
-        pool_of: cfg
-            .agents
-            .iter()
-            .map(|(name, a)| (name.clone(), a.pool.clone()))
-            .collect(),
-    };
+    let failures = crate::clis::Failures::default();
     let service = Service::new(Deps {
         engine,
         event_dir: paths.sessions.clone(),
@@ -480,10 +473,11 @@ fn build(
         )),
         notify: desktop_notifier(),
         tap: Some(Arc::new(Tee(vec![
-            Arc::new(tap),
+            Arc::new(quota_tap(quota, cfg)),
             Arc::new(ChefTap(chef.clone())),
             Arc::new(crate::chef::CapacityTap(Arc::clone(&router))),
             Arc::new(awake.tap()),
+            Arc::new(crate::clis::FailureTap::new(failures.clone(), cfg)),
         ]))),
         sandbox_check: Some(Arc::new(|| {
             openchef_sandbox::check()
@@ -498,7 +492,19 @@ fn build(
     // One stream for the chat methods and Chef's own lines (D-062).
     let chat = crate::chat::Chat::new(service.clone());
     let _first_chat = chat_cell.set(chat.clone());
-    Ok((service, router, chef, chat, away))
+    Ok((service, router, chef, chat, away, failures))
+}
+
+/// Records the quota signals of every agent's turns against its pool.
+fn quota_tap(quota: &Quota, cfg: &Config) -> QuotaTap {
+    QuotaTap {
+        quota: quota.clone(),
+        pool_of: cfg
+            .agents
+            .iter()
+            .map(|(name, a)| (name.clone(), a.pool.clone()))
+            .collect(),
+    }
 }
 
 /// What [`build`] makes: the service and the parts the daemon's methods share.
@@ -508,6 +514,7 @@ type Built = (
     Chef,
     crate::chat::Chat,
     Arc<crate::away::Away>,
+    crate::clis::Failures,
 );
 
 /// What every session spec is built from.
