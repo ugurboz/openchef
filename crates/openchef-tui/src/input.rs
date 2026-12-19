@@ -190,8 +190,9 @@ pub enum Command {
     Merge,
     /// `/report`: what the opened task did (§21.4), in the task pane; again goes back.
     Report,
-    /// `/diff`: what the opened task changed (#601).
-    Diff,
+    /// `/diff [task]`: what a task changed (#601); without one, the opened task or the
+    /// last one that finished in the conversation.
+    Diff(Option<String>),
     /// `/quit`.
     Quit,
     /// `/layout grid|tabs|list`.
@@ -309,7 +310,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
-    ("/diff", "", "what the opened task changed"),
+    ("/diff", "[task]", "what a task changed"),
     (
         "/report",
         "",
@@ -433,7 +434,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "retry" => Ok(Command::Retry),
         "merge" => Ok(Command::Merge),
         "report" => Ok(Command::Report),
-        "diff" => Ok(Command::Diff),
+        "diff" => Ok(Command::Diff((!arg.is_empty()).then(|| arg.to_owned()))),
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
         "chef" if arg.is_empty() => Ok(Command::Chef),
         "chef" => Err("/chef takes no argument: Chef cannot be switched off".to_owned()),

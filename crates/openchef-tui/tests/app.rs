@@ -4591,6 +4591,12 @@ fn a_finished_task_offers_its_changes() {
     let (column, row) = spot(&app, "See the changes");
     let cmds = app.update(Msg::Click(column + 2, row));
     assert_eq!(cmds, [Cmd::Diff("bcdfgh2345".into())]);
+    // The same from the keyboard, and any task by its id.
+    assert_eq!(typed(&mut app, "/diff"), [Cmd::Diff("bcdfgh2345".into())]);
+    assert_eq!(
+        typed(&mut app, "/diff k3m9x2q7ab"),
+        [Cmd::Diff("k3m9x2q7ab".into())]
+    );
     app.update(Msg::Diff(openchef_api::TaskDiff {
         task: "bcdfgh2345".into(),
         patch: "+++ b/a.css\n-\told\n+\u{1b}[31mnew\n".into(),

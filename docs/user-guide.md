@@ -181,8 +181,8 @@ c692b4d Add shipping to the cart (cart.py): orders with a subtotal of 50 or morâ
 
 Under that message, **See the changes** shows the patch in a box and **Take it back** asks
 Chef to undo it. When the project has an `index.html` at its root, **Open the page** shows
-it in your browser. `/diff` does the same for the opened task, `openchef diff <task>` in a
-terminal.
+it in your browser. `/diff` shows the patch of the opened task or of the last one
+that finished, `/diff <task>` of any task, `openchef diff <task>` does it in a terminal.
 
 Your branch gets clean commits, never one per step: one commit named after the task, or
 for a large task the few commits Chef chose, each saying what it does. A task that only

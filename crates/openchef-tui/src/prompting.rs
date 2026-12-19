@@ -162,6 +162,23 @@ impl App {
         id
     }
 
+    /// `/diff`: the named task, else the opened one, else the one whose "See the changes"
+    /// the conversation shows last.
+    fn diff(&mut self, task: Option<String>) -> Vec<Cmd> {
+        let reported = || {
+            let done = |id: &&String| {
+                let found = self.tasks.iter().find(|t| t.id == **id);
+                found.is_some_and(|t| t.status == "done")
+            };
+            let said = self.chat.messages.iter().rev();
+            said.flat_map(|m| m.tasks.iter()).find(done).cloned()
+        };
+        let chosen = self.opened.is_some() || self.board;
+        let task = task.or_else(|| if chosen { None } else { reported() });
+        let task = task.or_else(|| self.target("diff"));
+        task.map(Cmd::Diff).into_iter().collect()
+    }
+
     /// `/quota`: the last reading shows at once; a fresh one replaces it when it comes.
     pub(crate) fn show_quota(&mut self) -> Vec<Cmd> {
         self.popup = Some(self.quota.as_ref().map_or_else(
@@ -273,7 +290,7 @@ impl App {
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
             Command::Merge => return self.target("merge").map(Cmd::Merge).into_iter().collect(),
             Command::Report => return self.toggle_report(),
-            Command::Diff => return self.target("diff").map(Cmd::Diff).into_iter().collect(),
+            Command::Diff(task) => return self.diff(task),
             Command::Decisions => return self.toggle_decisions(),
             Command::Quit => self.quit = true,
         }
