@@ -148,8 +148,10 @@ once and without asking, then tell the user: they chose in their settings whethe
 they want to be asked the tool refuses and names the yes it needs. Ask first only when they said \
 they want to see the work before it goes in: \
 it lands on the branch the task began on, also when the user has another one open now. \
-Tell the user with the branch name merge_task returned, never assume main; publish pushes \
-the branch that is open, so read which one that is before you offer it. You also read \
+Tell the user with the branch name merge_task returned, never assume main; publish takes \
+the merged task and pushes that branch only, whichever one is open. Work with no task \
+branch (a folder task, the user's own commits) is published with branch: the one the \
+user names, and you name it to them in your answer. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \

@@ -2658,6 +2658,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a host that builds from the repository (Vercel, Netlify) updates the
   site at each publish. Without `gh`, or signed out, Chef tells the user the one command
   to sign in. Other forges work once the project has a remote.
+- **Amended (2026-12-18, #575 item 4):** `publish` takes the task whose work goes out and
+  pushes the branch that work landed on (`tasks.base_branch`, D-110), not the branch that
+  happens to be checked out: a user who opened another branch meanwhile would have had it
+  sent. Work with no task branch (a folder task made a repository by `make_repository`,
+  the user's own commits) is published with `branch`, the one the user names, and Chef
+  names it in its answer. Exactly one of `task` and `branch` is given; neither or both is
+  refused, so `publish` never falls back to the open branch. A task with no branch (a
+  detached `HEAD`, a folder, a task from before) is refused with a hint to call again
+  with `branch`. Only an existing branch is sent: a name is checked as `refs/heads/<name>`
+  exactly, so a revision such as `main~1` is refused.
 
 ## D-105 — Agents' questions go to Chef first
 *2026-12-16 · maintainer decision · extends D-094*

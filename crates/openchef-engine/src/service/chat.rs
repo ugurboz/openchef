@@ -65,19 +65,20 @@ impl Service {
         }
     }
 
-    /// Pushes the branch checked out in `dir`'s repository to its remote, or to the GitHub
-    /// repository `new` made for it (D-104).
+    /// Pushes `branch` of `dir`'s repository to its remote, or to the GitHub repository
+    /// `new` made for it (D-104), whichever branch is checked out.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] outside a repository, without a remote or a name, when `gh`
-    /// or the push fails.
+    /// [`Error::Invalid`] outside a repository, for a branch that is gone, without a
+    /// remote or a name, when `gh` or the push fails.
     pub async fn publish(
         &self,
         dir: &Path,
+        branch: &str,
         new: Option<&openchef_gitws::NewRemote>,
     ) -> Result<openchef_gitws::Published, Error> {
-        openchef_gitws::publish(dir, new)
+        openchef_gitws::publish(dir, branch, new)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))
     }
