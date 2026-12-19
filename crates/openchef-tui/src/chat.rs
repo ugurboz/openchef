@@ -427,7 +427,7 @@ fn local_minute(rfc3339: &str, offset: time::UtcOffset) -> String {
 /// their text; a Chef message about tasks names them.
 #[must_use]
 pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
-    marked_lines(chat, width).0
+    marked_lines(chat, width, &|_| false).0
 }
 
 /// What a clickable spot of [`marked_lines`] does.
@@ -437,15 +437,24 @@ pub enum Mark {
     Copy(usize),
     /// Sends the answer at this index of the last message's answers (#575).
     Answer(usize),
+    /// Shows what this message's task at the second index changed (#601).
+    Changes(usize, usize),
+    /// Asks Chef to take that change back.
+    TakeBack(usize, usize),
 }
 
 /// A clickable spot of [`marked_lines`]: its line, column and width.
 pub type Spot = (usize, u16, u16, Mark);
 
 /// [`lines`] with a ` Copy` after each Chef message's last row and, under the last
-/// message when it is Chef's, its answers as buttons; and where each of them is.
+/// message when it is Chef's, its answers as buttons; and where each of them is. The last
+/// message about a task that is `done` offers its changes and to take them back.
 #[must_use]
-pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<Spot>) {
+pub fn marked_lines(
+    chat: &Chat,
+    width: usize,
+    done: &dyn Fn(&str) -> bool,
+) -> (Vec<Line<'static>>, Vec<Spot>) {
     const LABEL: usize = 7;
     const COPY: &str = "Copy";
     let mut marks = Vec::new();
@@ -494,10 +503,34 @@ pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<Spot>
                 format!("{}↳ task {}", " ".repeat(LABEL + 1), m.tasks.join(", ")),
                 dim(),
             ));
+            for (t, id) in m.tasks.iter().enumerate() {
+                let later = chat.messages[index + 1..]
+                    .iter()
+                    .any(|n| n.role == "chef" && n.tasks.contains(id));
+                if !later && done(id) {
+                    // With several tasks each row names its own.
+                    let of = if m.tasks.len() > 1 {
+                        format!(" {id}")
+                    } else {
+                        String::new()
+                    };
+                    let labels = [
+                        (format!("See the changes{of}"), Mark::Changes(index, t)),
+                        ("Take it back".to_owned(), Mark::TakeBack(index, t)),
+                    ];
+                    buttons(&labels, LABEL + 1, width, &mut out, &mut marks);
+                }
+            }
         }
     }
     if let Some(last) = chat.messages.last().filter(|m| m.role == "chef") {
-        answer_buttons(&last.answers, LABEL + 1, width, &mut out, &mut marks);
+        let answers: Vec<(String, Mark)> = last
+            .answers
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.clone(), Mark::Answer(i)))
+            .collect();
+        buttons(&answers, LABEL + 1, width, &mut out, &mut marks);
     }
     if chat.sending {
         out.push(Line::styled(" sending…", dim()));
@@ -505,21 +538,21 @@ pub fn marked_lines(chat: &Chat, width: usize) -> (Vec<Line<'static>>, Vec<Spot>
     (out, marks)
 }
 
-/// The answers Chef offers to its last question, buttons from column `at`; one that does
-/// not fit in `width` starts the next row (#589).
-fn answer_buttons(
-    answers: &[String],
+/// A row of buttons from column `at`; one that does not fit in `width` starts the next
+/// row (#589). Chef's answers stand out; what can be done with a task is quieter.
+fn buttons(
+    labels: &[(String, Mark)],
     at: usize,
     width: usize,
     out: &mut Vec<Line<'static>>,
     marks: &mut Vec<Spot>,
 ) {
-    if answers.is_empty() {
+    if labels.is_empty() {
         return;
     }
     let mut spans = vec![Span::raw(" ".repeat(at))];
     let mut col = at;
-    for (i, a) in answers.iter().enumerate() {
+    for (a, mark) in labels {
         let label = format!(
             " {} ",
             crate::transcript::first_line(a, width.saturating_sub(at + 2))
@@ -532,15 +565,18 @@ fn answer_buttons(
             )));
             col = at;
         }
-        spans.push(Span::styled(
-            label,
-            Style::new().fg(Color::Black).bg(crate::view::ACCENT),
-        ));
+        let style = match mark {
+            Mark::Answer(_) => Style::new().fg(Color::Black).bg(crate::view::ACCENT),
+            Mark::Changes(..) | Mark::TakeBack(..) | Mark::Copy(_) => {
+                Style::new().add_modifier(Modifier::REVERSED)
+            }
+        };
+        spans.push(Span::styled(label, style));
         marks.push((
             out.len(),
             u16::try_from(col).unwrap_or(u16::MAX),
             u16::try_from(wide).unwrap_or(u16::MAX),
-            Mark::Answer(i),
+            *mark,
         ));
         spans.push(Span::raw("  "));
         col += wide + 2;

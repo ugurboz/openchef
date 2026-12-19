@@ -121,6 +121,8 @@ pub enum Msg {
     Plan(Box<PlanResult>),
     /// A task's report (§21.4).
     Report(Box<Report>),
+    /// What a task changed.
+    Diff(openchef_api::TaskDiff),
     /// The plan text the user edited, or why editing failed.
     Edited {
         /// The task.
@@ -151,6 +153,8 @@ pub enum Cmd {
     Merge(String),
     /// Read a task's report (§21.4).
     Report(String),
+    /// Read what a task changed (#601).
+    Diff(String),
     /// Read the pools' quota.
     Quota,
     /// Read Chef's state.
@@ -348,8 +352,35 @@ pub struct Popup {
     pub title: String,
     /// Its lines.
     pub lines: Vec<String>,
+    /// Its lines are a patch: added, removed and place lines have their colour.
+    pub diff: bool,
     /// Lines scrolled down.
     pub scroll: usize,
+}
+
+/// What a task changed, in a box. A patch is another program's text: tabs become
+/// spaces and control characters are dropped.
+fn changes_popup(d: &openchef_api::TaskDiff) -> Popup {
+    let lines: Vec<String> = d
+        .patch
+        .lines()
+        .map(|l| {
+            l.replace('\t', "    ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect()
+        })
+        .collect();
+    Popup {
+        title: format!("changes of task {}", d.task),
+        lines: if lines.is_empty() {
+            vec!["This task changed no file.".to_owned()]
+        } else {
+            lines
+        },
+        diff: true,
+        scroll: 0,
+    }
 }
 
 /// How a connect error starts when the TUI could not start the daemon; the rest is
@@ -842,6 +873,7 @@ impl App {
                 self.got_report(r);
                 Vec::new()
             }
+            Msg::Diff(d) => self.got_changes(&d),
             Msg::Edited { id, result } => self.edited(&id, result),
         }
     }
@@ -1075,6 +1107,7 @@ impl App {
             } else {
                 self.happenings.iter().rev().cloned().collect()
             },
+            diff: false,
             scroll: 0,
         });
     }
@@ -1131,6 +1164,12 @@ impl App {
             self.notice = Some("no task here yet".to_owned());
         }
         cmds
+    }
+
+    /// What a task changed arrived (#601): shown in a box.
+    fn got_changes(&mut self, d: &openchef_api::TaskDiff) -> Vec<Cmd> {
+        self.popup = Some(changes_popup(d));
+        Vec::new()
     }
 
     /// A report arrived: shown in the task pane from its top, if its task is still open.

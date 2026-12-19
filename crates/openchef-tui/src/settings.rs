@@ -172,6 +172,7 @@ impl App {
         self.popup = Some(crate::app::Popup {
             title: "/settings — config.toml cannot be read".into(),
             lines,
+            diff: false,
             scroll: 0,
         });
         Vec::new()

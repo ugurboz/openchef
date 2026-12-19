@@ -376,7 +376,9 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
         Constraint::Length(u16::try_from(strip_rows).unwrap_or(u16::MAX)),
     ])
     .areas(area);
-    let (mut lines, copies) = crate::chat::marked_lines(&app.chat, width);
+    let (mut lines, copies) = crate::chat::marked_lines(&app.chat, width, &|id| {
+        app.tasks.iter().any(|t| t.id == id && t.status == "done")
+    });
     if lines.is_empty() {
         lines.push(Line::styled(
             " say something to Chef below; tab watches an agent",
@@ -424,6 +426,8 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
             let target = match mark {
                 crate::chat::Mark::Copy(i) => Target::Copy(i),
                 crate::chat::Mark::Answer(i) => Target::Answer(i),
+                crate::chat::Mark::Changes(m, t) => Target::Changes(m, t),
+                crate::chat::Mark::TakeBack(m, t) => Target::TakeBack(m, t),
             };
             app.hits.borrow_mut().push((at, target));
         }
@@ -1474,7 +1478,16 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) -
         .unwrap_or(0)
         .saturating_add(4);
     let wide = u16::try_from(width).unwrap_or(u16::MAX).min(area.width);
-    let rows = wrapped(&p.lines, usize::from(wide.saturating_sub(3)));
+    let rows: Vec<(String, Style)> = p
+        .lines
+        .iter()
+        .flat_map(|l| {
+            let style = if p.diff { patch_style(l) } else { Style::new() };
+            wrapped(std::slice::from_ref(l), usize::from(wide.saturating_sub(3)))
+                .into_iter()
+                .map(move |r| (r, style))
+        })
+        .collect();
     let high = u16::try_from(rows.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
@@ -1504,11 +1517,26 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) -
         .iter()
         .skip(from)
         .take(shown)
-        .map(|l| Line::raw(format!(" {l}")))
+        .map(|(l, style)| Line::styled(format!(" {l}"), *style))
         .collect();
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(lines).block(block), r);
     (last, shown)
+}
+
+/// A patch line's colour: files bold, places cyan, added green, removed red.
+fn patch_style(line: &str) -> Style {
+    if line.starts_with("diff ") || line.starts_with("+++") || line.starts_with("---") {
+        Style::new().add_modifier(Modifier::BOLD)
+    } else if line.starts_with("@@") {
+        Style::new().fg(Color::Cyan)
+    } else if line.starts_with('+') {
+        Style::new().fg(Color::Green)
+    } else if line.starts_with('-') {
+        Style::new().fg(Color::Red)
+    } else {
+        Style::new()
+    }
 }
 
 fn task(app: &App, f: &mut Frame<'_>, area: Rect) {

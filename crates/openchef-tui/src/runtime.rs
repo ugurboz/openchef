@@ -256,6 +256,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Retry(_)
         | Cmd::Merge(_)
         | Cmd::Report(_)
+        | Cmd::Diff(_)
         | Cmd::Decide(_)
         | Cmd::GetPlan(_)
         | Cmd::ApprovePlan(_)
@@ -327,6 +328,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::Retry(_)
         | Cmd::Merge(_)
         | Cmd::Report(_)
+        | Cmd::Diff(_)
         | Cmd::Quota
         | Cmd::Chef
         | Cmd::RefreshApprovals
@@ -538,6 +540,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::Report(id) => match client.report(&id).await {
             Ok(r) => Msg::Report(Box::new(r)),
+            Err(e) => failed(&e),
+        },
+        Cmd::Diff(id) => match client.diff(&id).await {
+            Ok(d) => Msg::Diff(d),
             Err(e) => failed(&e),
         },
         Cmd::GetSettings => match client.settings().await {

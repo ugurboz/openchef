@@ -125,6 +125,30 @@ impl Repo {
             .collect())
     }
 
+    /// What changed from `base` to `branch` as a patch, cut at `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Git failures, an unknown commit or branch.
+    pub async fn diff_between(
+        &self,
+        base: &str,
+        branch: &str,
+        limit: usize,
+    ) -> Result<String, Error> {
+        let range = format!("{base}..{branch}");
+        let args = [
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            &range,
+            "--",
+        ];
+        let out = self.git.run(&self.root, None, &args).await?;
+        Ok(crate::worktree::cut_text(&out, limit))
+    }
+
     /// Brings `branch` into the user's current branch (`openchef merge`): a
     /// fast-forward when possible, else a merge commit; a conflict is aborted. A
     /// branch that changes no file since it left the current branch merges nothing:

@@ -167,6 +167,7 @@ impl App {
             || Popup {
                 title: QUOTA.to_owned(),
                 lines: vec!["reading…".to_owned()],
+                diff: false,
                 scroll: 0,
             },
             |q| quota_popup(q, self.now, self.local_offset),
@@ -258,6 +259,7 @@ impl App {
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
             Command::Merge => return self.target("merge").map(Cmd::Merge).into_iter().collect(),
             Command::Report => return self.toggle_report(),
+            Command::Diff => return self.target("diff").map(Cmd::Diff).into_iter().collect(),
             Command::Decisions => return self.toggle_decisions(),
             Command::Quit => self.quit = true,
         }
@@ -313,6 +315,7 @@ fn help_popup() -> Popup {
     Popup {
         title: "help".into(),
         lines,
+        diff: false,
         scroll: 0,
     }
 }
@@ -347,6 +350,7 @@ pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     Popup {
         title: "chef".into(),
         lines,
+        diff: false,
         scroll: 0,
     }
 }
@@ -397,6 +401,7 @@ pub(crate) fn quota_popup(
     Popup {
         title: QUOTA.to_owned(),
         lines,
+        diff: false,
         scroll: 0,
     }
 }

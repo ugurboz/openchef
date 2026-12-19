@@ -4394,6 +4394,53 @@ fn chef_answers_are_buttons_under_its_last_question() {
     assert!(!shown.contains(" Evet, başla "), "answered: {shown}");
 }
 
+/// #601: the last message about a finished task offers its changes, shown in a box with
+/// the patch's colours, and to take them back through Chef.
+#[test]
+fn a_finished_task_offers_its_changes() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    typed(&mut app, "add a dark mode");
+    let sent = openchef_api::ChatSent {
+        conversation: conversation(4, "add a dark mode"),
+        message: said(10, 4, "user", "add a dark mode"),
+    };
+    app.update(Msg::ChatSent(Box::new(sent)));
+    for (id, text) in [(11, "Started."), (12, "Done and merged.")] {
+        let mut m = said(id, 4, "chef", text);
+        m.tasks = vec!["bcdfgh2345".into()];
+        app.update(Msg::ChatMessage(Box::new(m)));
+    }
+    let of = |status| task("bcdfgh2345", status, "2026-12-19T10:00:00Z", "dark mode");
+    app.update(Msg::Tasks(vec![of("running")]));
+    assert!(!screen(&app, 120, 24).contains("See the changes"));
+    app.update(Msg::Tasks(vec![of("done")]));
+    let shown = screen(&app, 120, 24);
+    assert_eq!(shown.matches("See the changes").count(), 1, "{shown}");
+
+    let (column, row) = spot(&app, "See the changes");
+    let cmds = app.update(Msg::Click(column + 2, row));
+    assert_eq!(cmds, [Cmd::Diff("bcdfgh2345".into())]);
+    app.update(Msg::Diff(openchef_api::TaskDiff {
+        task: "bcdfgh2345".into(),
+        patch: "+++ b/a.css\n-\told\n+\u{1b}[31mnew\n".into(),
+    }));
+    let shown = screen(&app, 120, 24);
+    assert!(
+        shown.contains("changes of task bcdfgh2345")
+            && shown.contains("-    old")
+            && shown.contains("+[31mnew"),
+        "{shown}"
+    );
+    app.update(Msg::Click(1, 1));
+    let (column, row) = spot(&app, "Take it back");
+    let cmds = app.update(Msg::Click(column + 2, row));
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::ChatSend { text, .. }] if text == "Take back task bcdfgh2345"),
+        "{cmds:?}"
+    );
+}
+
 /// Found live 2026-12-18: the list asked at start and the one asked by New chat both
 /// came back; the second opened the `/resume` box over the conversation. Each quiet
 /// list feeds the home screen, and `/resume` still opens its box after them.
