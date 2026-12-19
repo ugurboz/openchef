@@ -75,9 +75,7 @@ impl App {
             self.notice = Some(format!("{} is not there any more", p.path));
             return Vec::new();
         }
-        // The open conversation belongs to the project left behind: Earlier chats has it.
-        let mut cmds = self.move_to(dir);
-        cmds.extend(self.new_conversation());
+        let cmds = self.change_folder(dir);
         self.notice = Some(format!("now in {}", crate::view::short_dir(&p.path)));
         cmds
     }
