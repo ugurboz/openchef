@@ -26,6 +26,8 @@ pub enum Msg {
     Clis(Box<crate::clis::Detected>),
     /// The daemon did not check the CLIs, and why: they are detected here instead.
     ClisUnchecked(String),
+    /// Chef's message was copied, and how: only this says so (#624).
+    Copied(String),
     /// A left click at a column and row.
     Click(u16, u16),
     /// The wheel turned: up when true.
@@ -460,6 +462,15 @@ impl Opened {
     }
 }
 
+/// A notable event as the events line and its box show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Happening {
+    /// When it happened.
+    pub at: time::OffsetDateTime,
+    /// Its line, with the local time.
+    pub line: String,
+}
+
 /// The whole TUI state.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(
@@ -604,7 +615,7 @@ pub struct App {
     pub glyphs: crate::glyphs::Glyphs,
     /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
     /// newest shows above the input.
-    pub happenings: Vec<String>,
+    pub happenings: Vec<Happening>,
 }
 
 /// The most notable events kept for `ctrl+e`.
@@ -790,6 +801,7 @@ impl App {
     /// A watch began: the task's past events replace its transcript.
     fn watched(&mut self, id: &str, events: &[Event], omitted: usize) -> Vec<Cmd> {
         self.replay_streams(events);
+        self.remember(events);
         if let Some(o) = self.opened.as_mut().filter(|o| o.id == id) {
             o.transcript = Transcript::default();
             if omitted > 0 {
@@ -872,8 +884,8 @@ impl App {
                 Vec::new()
             }
             Msg::ChatRefused { text, why } => self.chat_refused(&text, why),
-            Msg::Failed(why) => {
-                self.notice = Some(why);
+            Msg::Failed(told) | Msg::Copied(told) => {
+                self.notice = Some(told);
                 Vec::new()
             }
             Msg::Acted(text) => {
@@ -1080,12 +1092,30 @@ impl App {
         }
     }
 
-    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
-        if let Some(line) = crate::footer::happening(ev, self.local_offset) {
-            self.happenings.push(line);
-            let over = self.happenings.len().saturating_sub(HAPPENINGS);
-            self.happenings.drain(..over);
+    /// Keeps the notable ones of `events`, each once and in time order: a watch replays a
+    /// task's past, also what this session saw live (#626).
+    fn remember<'a>(&mut self, events: impl IntoIterator<Item = &'a Event>) {
+        for ev in events {
+            let Some(line) = crate::footer::happening(ev, self.local_offset) else {
+                continue;
+            };
+            let new = Happening { at: ev.at, line };
+            let after = self.happenings.partition_point(|h| h.at <= new.at);
+            let seen = self.happenings[..after]
+                .iter()
+                .rev()
+                .take_while(|h| h.at == new.at)
+                .any(|h| *h == new);
+            if !seen {
+                self.happenings.insert(after, new);
+            }
         }
+        let over = self.happenings.len().saturating_sub(HAPPENINGS);
+        self.happenings.drain(..over);
+    }
+
+    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
+        self.remember([ev]);
         if let Some(attempt) = ev.attempt {
             let _added = self.streams.entry(attempt).or_default().push(ev);
         }
@@ -1134,7 +1164,11 @@ impl App {
             lines: if self.happenings.is_empty() {
                 vec!["nothing notable yet".to_owned()]
             } else {
-                self.happenings.iter().rev().cloned().collect()
+                self.happenings
+                    .iter()
+                    .rev()
+                    .map(|h| h.line.clone())
+                    .collect()
             },
             diff: false,
             scroll: 0,

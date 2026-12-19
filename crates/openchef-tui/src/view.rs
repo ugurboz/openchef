@@ -100,6 +100,9 @@ pub fn draw<B: ratatui::backend::Backend>(
     Ok(())
 }
 
+/// The most rows a notice takes over the input.
+const TOLD_ROWS: usize = 3;
+
 /// Draws `app`: header, centre and right column, notice line, input between two rules,
 /// key line, status line.
 pub fn view(app: &App, f: &mut Frame<'_>) {
@@ -112,10 +115,11 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     // A long message wraps; it leaves most of the screen to the conversation.
     let most = usize::from(f.area().height / 4).clamp(1, 8);
     let input_rows = u16::try_from(typed.len().min(most)).unwrap_or(1);
+    let told = told(app, f.area().width);
     let [top, body, notice_area, prompt, keys_area, bottom] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::try_from(told.len()).unwrap_or(1).max(1)),
         Constraint::Length(2 + input_rows),
         Constraint::Length(1),
         Constraint::Length(1 + u16::try_from(extra.len()).unwrap_or(0)),
@@ -140,7 +144,7 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
     } else {
         centre(app, f, centre_area);
     }
-    notice(app, f, notice_area);
+    notice(app, told, f, notice_area);
     input(app, f, prompt);
     f.render_widget(
         Paragraph::new(fit(
@@ -1529,8 +1533,25 @@ fn input(app: &App, f: &mut Frame<'_>, area: Rect) {
     }
 }
 
+/// The notice's rows: a sentence wraps, so its end is never cut (#628). One that needs more
+/// than [`TOLD_ROWS`] (an error with all its reasons) ends in `…`.
+fn told(app: &App, width: u16) -> Vec<String> {
+    let Some(n) = &app.notice else {
+        return Vec::new();
+    };
+    let width = usize::from(width).saturating_sub(2).max(1);
+    // An error's reasons follow on lines of their own: keep them.
+    let text = n.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    let mut rows = crate::chat::wrap(&openchef_core::text::sanitize(&text), width);
+    if rows.len() > TOLD_ROWS {
+        let rest = rows.split_off(TOLD_ROWS - 1).join(" ");
+        rows.push(first_line(&rest, width));
+    }
+    rows
+}
+
 /// The last thing to tell the user.
-fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
+fn notice(app: &App, told: Vec<String>, f: &mut Frame<'_>, area: Rect) {
     if app.notice.is_none()
         && let Some(last) = app.happenings.last()
     {
@@ -1539,7 +1560,7 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
         let line = crate::click::line(
             vec![
                 (Span::styled(" event ", dim()), None),
-                (Span::raw(first_line(last, width)), None),
+                (Span::raw(first_line(&last.line, width)), None),
                 (Span::raw("  "), None),
                 (
                     Span::styled("All events ›", Style::new().fg(ACCENT)),
@@ -1552,22 +1573,10 @@ fn notice(app: &App, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(Paragraph::new(line), area);
         return;
     }
-    if let Some(n) = &app.notice {
-        f.render_widget(
-            Paragraph::new(Line::styled(
-                format!(
-                    " {}",
-                    // An error's reasons follow on lines of their own: keep them.
-                    first_line(
-                        &n.lines().map(str::trim).collect::<Vec<_>>().join(" "),
-                        usize::from(area.width).saturating_sub(2)
-                    )
-                ),
-                Style::new().fg(Color::Yellow),
-            )),
-            area,
-        );
-    }
+    let rows = told
+        .into_iter()
+        .map(|r| Line::styled(format!(" {r}"), Style::new().fg(Color::Yellow)));
+    f.render_widget(Paragraph::new(rows.collect::<Vec<_>>()), area);
 }
 
 /// A box over the panes, centred. One with more lines than the panes have rows shows a
