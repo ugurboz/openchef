@@ -4847,6 +4847,21 @@ fn the_events_box_has_the_past_after_reopening() {
     let lines = &app.popup.as_ref().unwrap().lines;
     let starts: Vec<&str> = lines.iter().map(|l| &l[..5]).collect();
     assert_eq!(starts, ["00:05", "00:03", "00:01"], "{lines:?}");
+
+    // A task that stopped before this TUI opened is not followed: the box reads its past.
+    let mut app = connected();
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "needs_attention",
+        "2026-12-19T10:00:00Z",
+        "add a test",
+    )]));
+    app.watching.clear();
+    assert_eq!(app.update(ctrl('e')), [Cmd::Past(A.to_owned())]);
+    app.update(Msg::Past(past));
+    assert_eq!(app.popup.as_ref().unwrap().lines.len(), 3);
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.update(ctrl('e')), [], "read once");
 }
 
 /// #628: what the first click on Away says fits whole, also on a narrow screen.

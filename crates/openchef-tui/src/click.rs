@@ -233,7 +233,7 @@ impl App {
             }
             Target::KeepGoing => self.stop_asked = false,
             Target::Request(id) => self.open_request(id),
-            Target::Events => self.show_happenings(),
+            Target::Events => return self.show_happenings(),
             Target::Answer(i) => {
                 let Some(answer) = self
                     .chat

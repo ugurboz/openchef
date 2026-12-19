@@ -252,6 +252,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         Cmd::Clis
         | Cmd::ClisHere(_)
         | Cmd::Watch(_)
+        | Cmd::Past(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
@@ -331,6 +332,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::Clis
         | Cmd::Get(_)
         | Cmd::Watch(_)
+        | Cmd::Past(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
@@ -566,6 +568,20 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             },
             Err(e) => failed(&e),
         },
+        Cmd::Past(id) => {
+            let replay = WatchParams {
+                id: id.clone(),
+                replay: true,
+            };
+            match client.watch(&replay).await {
+                Ok(w) => {
+                    // The watch of an ended task may be over already.
+                    drop(client.unwatch(&id).await);
+                    Msg::Past(w.events)
+                }
+                Err(e) => failed(&e),
+            }
+        }
         Cmd::Unwatch(id) => match client.unwatch(&id).await {
             Ok(()) => Msg::Tick,
             Err(e) => failed(&e),
