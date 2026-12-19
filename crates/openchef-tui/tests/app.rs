@@ -4271,7 +4271,9 @@ fn the_clis_screen_shows_a_turns_account_failure() {
     app.update(Msg::Click(column, row));
     let shown = screen(&app, 120, 30);
     assert!(
-        shown.contains("could not be refreshed") && shown.contains("Sign in again (run `codex`)"),
+        shown.contains("could not be refreshed")
+            && shown.contains("Sign in again (run")
+            && shown.contains("`codex`), then retry the task"),
         "{shown}"
     );
 }
