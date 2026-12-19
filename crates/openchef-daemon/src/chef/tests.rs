@@ -2051,6 +2051,7 @@ fn a_conflict_task_hears_of_every_file_of_the_branch() {
     let files = |f: &[&str]| f.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let prompt = super::hands::conflict_prompt(
         &openchef_core::TaskId::generate().unwrap(),
+        "Add totals (combined with newer changes)",
         "openchef/t1",
         &files(&["a.py", "test_a.py"]),
         &files(&["a.py"]),
@@ -2058,6 +2059,10 @@ fn a_conflict_task_hears_of_every_file_of_the_branch() {
     assert!(
         prompt.contains("changes these files: a.py, test_a.py"),
         "{prompt}"
+    );
+    assert!(
+        prompt.starts_with("Add totals (combined with newer changes)\n"),
+        "the title in the user's history, said once: {prompt}"
     );
     assert!(prompt.contains("Both sides changed: a.py."), "{prompt}");
     assert!(prompt.contains("git diff HEAD...openchef/t1"), "{prompt}");

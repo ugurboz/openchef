@@ -774,6 +774,7 @@ impl Hands {
                     .run(openchef_engine::service::RunRequest {
                         prompt: conflict_prompt(
                             &id,
+                            &openchef_engine::service::title(&merged_task.prompt),
                             merged_task.branch.as_deref().unwrap_or_default(),
                             &changed,
                             &files,
@@ -807,18 +808,23 @@ impl Hands {
 
 /// What the task that resolves a merge conflict is told. An agent may not run `git merge`,
 /// so it takes the branch's change over by hand: told only about the conflicting files, it
-/// left the others out and their change was lost.
+/// left the others out and their change was lost. The first line becomes the title in the
+/// user's history, so it says what the work is, not how the branches are called.
 // shortcut: the agent carries the change over; prepare its worktree with the merge applied
 // when a branch is too big for that.
 pub(super) fn conflict_prompt(
     id: &openchef_core::TaskId,
+    title: &str,
     branch: &str,
     changed: &[String],
     conflicts: &[String],
 ) -> String {
+    const COMBINED: &str = " (combined with newer changes)";
+    // Such a task can conflict itself: the words are said once.
+    let title = title.trim_end_matches(COMBINED);
     format!(
-        "Bring the change of branch {branch} (task {id}) into the current branch\n\
-         Do not run git merge; take the change over yourself. `git diff HEAD...{branch}` \
+        "{title}{COMBINED}\n\
+         Bring the change of branch {branch} (task {id}) into the current branch. Do not run git merge; take the change over yourself. `git diff HEAD...{branch}` \
          shows it, and `git show {branch}:<file>` prints a file as the branch has it.\n\
          The branch changes these files: {}. All of it must be in your result, tests and \
          files without a conflict too.\n\
