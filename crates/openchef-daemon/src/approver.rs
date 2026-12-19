@@ -65,6 +65,10 @@ pub(crate) trait Queue: Send + Sync + 'static {
         decision: openchef_core::Decision,
     ) -> BoxFuture<'static, Result<Approval, ServiceError>>;
 
+    /// Leaves a notice on `task`: what the policy refused and why (#586), so the user
+    /// and Chef see what the agent only hears as a bare refusal.
+    fn notice(&self, task: &TaskId, message: String);
+
     /// Moves a task on the host into the OS sandbox (D-085) on Chef's behalf;
     /// `false` when nothing moved.
     fn sandbox(
@@ -92,6 +96,13 @@ impl LateQueue {
 }
 
 impl Queue for LateQueue {
+    fn notice(&self, task: &TaskId, message: String) {
+        // Before the service is set no task runs, so there is no refusal to tell.
+        if let Some(s) = self.service.get() {
+            s.notice(task, message);
+        }
+    }
+
     fn ask(
         &self,
         req: AskRequest,
@@ -336,6 +347,15 @@ impl PolicyApprover {
             Verdict::Allow => Ok(Decision::allow()),
             Verdict::Deny => {
                 let rule = v.rule.map_or_else(String::new, |r| format!(" ({r})"));
+                self.queue.notice(
+                    &self.task,
+                    format!(
+                        "OpenChef refused {}'s request: {}. Why: {}{rule}.",
+                        self.agent,
+                        summary(req),
+                        v.reason
+                    ),
+                );
                 Ok(Decision::deny(format!(
                     "OpenChef refused this: {}{rule}.",
                     v.reason
@@ -748,6 +768,7 @@ pub(crate) mod tests {
         asked: Mutex<Vec<AskRequest>>,
         recorded: Mutex<Vec<(AskRequest, openchef_core::Decision)>>,
         sandboxed: Mutex<Vec<TaskId>>,
+        noticed: Mutex<Vec<(TaskId, String)>>,
     }
 
     impl FakeQueue {
@@ -770,6 +791,13 @@ pub(crate) mod tests {
                 .clone()
         }
 
+        fn noticed(&self) -> Vec<(TaskId, String)> {
+            self.noticed
+                .lock()
+                .unwrap_or_else(|e| panic!("{e}"))
+                .clone()
+        }
+
         fn recorded(&self) -> Vec<(AskRequest, openchef_core::Decision)> {
             self.recorded
                 .lock()
@@ -779,6 +807,13 @@ pub(crate) mod tests {
     }
 
     impl Queue for FakeQueue {
+        fn notice(&self, task: &TaskId, message: String) {
+            self.noticed
+                .lock()
+                .unwrap_or_else(|e| panic!("{e}"))
+                .push((task.clone(), message));
+        }
+
         fn sandbox(
             &self,
             task: TaskId,
@@ -1023,9 +1058,8 @@ pub(crate) mod tests {
             for (what, expect) in order.iter().zip(expects) {
                 for (agent, r) in &shapes[what] {
                     let q = FakeQueue::with(ApprovalStatus::Allowed, None);
-                    let got = approver(Arc::clone(&q), &ps.eval, agent)
-                        .approve(r.clone(), CancellationToken::new())
-                        .await;
+                    let a = approver(Arc::clone(&q), &ps.eval, agent);
+                    let got = a.approve(r.clone(), CancellationToken::new()).await;
                     let (verdict, message) = match &got {
                         Err(e) => (format!("error: {e}"), String::new()),
                         Ok(_) if !q.asked().is_empty() => (ask.to_owned(), String::new()),
@@ -1033,8 +1067,22 @@ pub(crate) mod tests {
                         Ok(d) => (deny.to_owned(), d.message.clone()),
                     };
                     assert_eq!(verdict, expect, "{mode}, {what} from {agent}: {message}");
+                    let noticed = q.noticed();
                     if verdict == deny {
                         assert!(message.starts_with("OpenChef refused this: "), "{message}");
+                        // #586: the refusal is on the task too, with what was refused.
+                        let [(task, notice)] = noticed.as_slice() else {
+                            panic!("{mode}, {what} from {agent}: {noticed:?}");
+                        };
+                        assert_eq!(task, &a.task);
+                        assert!(
+                            notice.contains(&super::summary(r)) && notice.contains(agent),
+                            "{notice}"
+                        );
+                        let why = message.trim_start_matches("OpenChef refused this: ");
+                        assert!(notice.contains(why.trim_end_matches('.')), "{notice}");
+                    } else {
+                        assert!(noticed.is_empty(), "{mode}, {what}: {noticed:?}");
                     }
                 }
             }
