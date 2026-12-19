@@ -850,6 +850,13 @@ impl Service {
         Ok(told)
     }
 
+    /// Leaves a notice on `task` in its event log, for the user and Chef (#586).
+    pub fn notice(&self, task: &TaskId, message: String) {
+        let mut ev = Event::new(task, self.inner.now(), EventKind::Notice);
+        ev.message = Some(message);
+        self.inner.sink.publish(ev);
+    }
+
     /// Moves a task that runs on the host into the OS sandbox (D-085), from its running
     /// sessions on: each running implementer resumes its session confined, and every
     /// later session and check of the task is confined too. One way: nothing moves a

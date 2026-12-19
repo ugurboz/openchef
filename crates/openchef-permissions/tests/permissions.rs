@@ -835,6 +835,75 @@ fn powershell_scripts_that_do_more_still_ask() {
     assert_eq!(v.decision, Decision::Ask, "cmd: {}", v.reason);
 }
 
+/// #586: Codex's script, quoted with `\"` for the outer shell, is judged command by
+/// command: the whole script is no path, so it asks instead of being refused unchecked.
+/// OpenChef's own files named with `\` inside a script stay refused.
+#[test]
+fn powershell_scripts_are_no_path() {
+    let e = evaluator(policy(PermissionMode::AcceptEdits, &[], &[], &[]));
+    for (script, want) in [
+        (
+            r#"-Command "Add-Content -LiteralPath notes.txt -Value 'third line'; findstr /C:\"third line\" notes.txt""#,
+            Decision::Ask,
+        ),
+        (
+            r#"-Command "findstr /C:\"third line\" notes.txt""#,
+            Decision::Ask,
+        ),
+        (
+            r#"-Command "Get-Content ~\\.openchef\\token""#,
+            Decision::Deny,
+        ),
+        (
+            r#"-Command "Get-Content \"~\.openchef\token\"""#,
+            Decision::Deny,
+        ),
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+        assert!(!v.reason.contains("could not check"), "{c:?}: {}", v.reason);
+    }
+}
+
+/// #586: a path a command names that OpenChef cannot check is asked, not refused; a
+/// file tool's path is still refused, and so are OpenChef's own files and denied paths.
+#[test]
+fn unresolvable_paths_of_commands_ask() {
+    // Too long a name for any file system: in a folder that exists, resolving it fails
+    // rather than finding nothing.
+    let long = "x".repeat(300);
+    let ws = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(ws.path().join("secret")).unwrap();
+    let p = policy(
+        PermissionMode::AcceptEdits,
+        &[],
+        &[],
+        &[&format!("Read(./secret/{long})")],
+    );
+    let private = vec![home.path().join(".openchef")];
+    std::fs::create_dir(&private[0]).unwrap();
+    let e = Evaluator::new(p, ws.path(), home.path(), private).unwrap();
+    for c in [format!("cat {long}"), format!("echo hi > {long}")] {
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Ask, "{c}: {}", v.reason);
+        assert!(v.reason.contains("could not check"), "{c}: {}", v.reason);
+    }
+    for c in [
+        format!("cat ~/.openchef/{long}"),
+        format!("cat secret/{long}"),
+    ] {
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Deny, "{c}: {}", v.reason);
+    }
+    for tool in ["Read", "Write"] {
+        let v = e.evaluate(&file(tool, &long));
+        assert_eq!(v.decision, Decision::Deny, "{tool}: {}", v.reason);
+        assert!(v.reason.contains("could not check"), "{tool}: {}", v.reason);
+    }
+}
+
 /// #438 (D-084): PowerShell's `Set-Location` and its aliases are followed as `cd` is.
 #[test]
 fn powershell_set_location_is_followed() {

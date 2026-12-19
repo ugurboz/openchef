@@ -131,6 +131,15 @@ fn is_wrapper(name: &str) -> bool {
 fn is_shell(name: &str) -> bool {
     matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh")
 }
+/// The commands of `powershell -Command '<script>'` when the script is plain commands
+/// known before run time (D-072).
+fn powershell_commands(s: &Simple) -> Option<Vec<Simple>> {
+    let shell = powershell::windows_shell(s.args.first()?)?;
+    if shell != WinShell::PowerShell || s.dynamic {
+        return None;
+    }
+    powershell::command_script(&s.args[1..]).and_then(|t| powershell::split(&t))
+}
 /// Builtins that mvdan/sh parses as declaration clauses; Go reports them as one
 /// dynamic `declare` command.
 fn is_declaration(name: &str) -> bool {
@@ -368,6 +377,7 @@ impl Walker {
                 // FOO=x cmd: variables like PATH or LD_PRELOAD change what cmd does.
                 s.dynamic = true;
             }
+            let mut readings = Vec::new();
             for w in &words {
                 match w {
                     WordOrProc::Word(text) => {
@@ -384,7 +394,7 @@ impl Walker {
                             .reading(text, false)
                             .filter(|r| cfg!(windows) && !s.args.is_empty() && *r != lit)
                         {
-                            s.reads.push(raw);
+                            readings.push(raw);
                         }
                         s.args.push(lit);
                     }
@@ -393,6 +403,12 @@ impl Walker {
                         break;
                     }
                 }
+            }
+            // A PowerShell script that splits is judged command by command in its own
+            // syntax, where `\` is a separator: the script read as one word, with the
+            // outer shell's `\"` kept, is no path (#586).
+            if powershell_commands(&s).is_none() {
+                s.reads.extend(readings);
             }
             if s.args.first().is_some_and(|n| is_declaration(n)) {
                 self.out.push(Simple {
@@ -429,8 +445,8 @@ impl Walker {
     }
 
     fn unwrap(&self, mut s: Simple) -> Result<Vec<Simple>, Error> {
-        if let Some(shell) = powershell::windows_shell(&s.args[0]) {
-            return self.windows_shell(shell, s);
+        if powershell::windows_shell(&s.args[0]).is_some() {
+            return self.windows_shell(s);
         }
         let name = s.args[0].rsplit('/').next().unwrap_or("").to_owned();
         if is_opaque(&name) {
@@ -514,14 +530,8 @@ impl Walker {
     /// `powershell -Command '<script>'` is split like `sh -c` when the script is plain
     /// commands (D-072); any other use of a Windows shell is only known at run time, so
     /// no "don't ask again" rule names the interpreter.
-    fn windows_shell(&self, shell: WinShell, mut s: Simple) -> Result<Vec<Simple>, Error> {
-        let inner = match shell {
-            WinShell::PowerShell if !s.dynamic => {
-                powershell::command_script(&s.args[1..]).and_then(|t| powershell::split(&t))
-            }
-            WinShell::PowerShell | WinShell::Cmd => None,
-        };
-        let Some(inner) = inner else {
+    fn windows_shell(&self, mut s: Simple) -> Result<Vec<Simple>, Error> {
+        let Some(inner) = powershell_commands(&s) else {
             s.dynamic = true;
             return Ok(vec![s]);
         };

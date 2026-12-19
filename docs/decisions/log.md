@@ -2879,3 +2879,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   edits in those files, or other commits stand between the task's own. Then Chef starts a
   task as before.
 - **Cost:** no check runs on the result; Chef is told so and tells the user.
+
+## D-117 — A path in a command that cannot be checked is asked, not refused
+*2026-12-19 · maintainer decision on #586 · extends D-072, D-084*
+
+- **Context:** OpenChef refused a command at once when a path it read from the command
+  could not be resolved (Windows: `os error 123`). On Windows each word was also read
+  with `\` as a separator, and for Codex's `powershell -Command "…"` that reading was the
+  whole script with the outer shell's `\"` kept. Codex's `Add-Content …; findstr /C:\"…\"`
+  was refused three times in a millisecond: no approval, no event, and Codex only heard
+  "rejected by user".
+- **Decision:** a path a command names that OpenChef cannot check makes the command an
+  ask, with the rule `invariant: workspace`, so it is always the user's: no mode or Chef
+  allows it, dontAsk refuses it, and while away it is deferred or refused as any other
+  critical request. It stays refused when the path, as written, is OpenChef's own or
+  matches a deny rule. A path that resolves and lies outside the workspace keeps its
+  verdict, and a file tool's path that cannot be checked is still refused. A PowerShell
+  script that splits (D-072) is judged command by command in its own syntax, so its
+  words are not read again as paths. Every policy refusal also leaves a notice on the
+  task with the request and the reason.
+- **Cost:** a command OpenChef misreads asks the user once more instead of failing
+  silently.
