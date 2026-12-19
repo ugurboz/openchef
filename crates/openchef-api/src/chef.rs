@@ -383,7 +383,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "merge_task",
-            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
             json!({
                 "task": { "type": "string" },
                 "consent": { "type": "integer" },

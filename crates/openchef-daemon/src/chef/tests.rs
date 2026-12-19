@@ -3506,6 +3506,38 @@ async fn take_back_undoes_a_task_the_user_named() {
     d.close().await;
 }
 
+/// A task the user changed on the way is not merged under its first title: Chef writes
+/// what was built in the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_task_is_merged_with_a_message_of_its_own() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let id = d.task.id.clone();
+    let merge = |commits: Option<serde_json::Value>| {
+        let args = json!({"task": id.to_string(), "reason": "done", "commits": commits});
+        d.hands.act("merge_task", args)
+    };
+    let before = merge(None).await;
+    assert!(
+        before.refused && !before.text.contains("through_step"),
+        "{before:?}"
+    );
+    d.s.chef_action(&id, "opus", "change_request", "name it b.py")
+        .await
+        .unwrap();
+    let named = merge(None).await;
+    assert!(
+        named.refused && named.text.contains("through_step 1"),
+        "{named:?}"
+    );
+    let own = merge(Some(json!([{"through_step": 1, "message": "Add b.py"}]))).await;
+    assert!(
+        own.refused && !own.text.contains("through_step"),
+        "it goes on to the next check: {own:?}"
+    );
+    d.close().await;
+}
+
 /// #546: Chef reads what runs, not the config name of the agent that carries it.
 #[tokio::test(flavor = "multi_thread")]
 async fn task_status_names_what_runs() {

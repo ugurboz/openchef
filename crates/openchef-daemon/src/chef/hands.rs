@@ -712,6 +712,7 @@ impl Hands {
         let id = task_of(TOOL, a)?;
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
         let detail = s.get(&id).await.map_err(|e| e.to_string())?;
+        named_after_a_change(&detail, a)?;
         let blocking: Vec<&str> = detail
             .findings
             .iter()
@@ -805,6 +806,23 @@ impl Hands {
         );
         Ok(outcome)
     }
+}
+
+/// The default commit is named after the first request. Once the user changed that on the
+/// way it no longer says what was built, and their history would name a file that does not
+/// exist, so Chef writes the message.
+fn named_after_a_change(detail: &openchef_engine::service::Detail, a: &Args) -> Result<(), String> {
+    let changed = detail.chef.iter().any(|c| c.tool == "change_request");
+    if !changed || a.commits.as_ref().is_some_and(|c| !c.is_empty()) {
+        return Ok(());
+    }
+    Err(format!(
+        "the user changed {} on the way, so its title no longer says what was built; call \
+         merge_task again with commits: one with through_step {} and a message that says what \
+         is in it now",
+        detail.task.id,
+        detail.steps.len().max(1)
+    ))
 }
 
 /// `take_back` (D-116): the user wants a finished task's change out again. Git does it, or
