@@ -122,7 +122,8 @@ the left, delivery on the right; a filled circle is done); under the input what 
 asking, isolated or team, where tasks run, and Away; at the bottom right the CLIs with the quota \
 used. Under your message about finished work they can click \"See the changes\", \"Take it back\" and, \
 when the project has an index.html at its root, \"Open the page\", which shows it in their browser: point \
-to the buttons, never make a beginner look for a file. Always write to the user in the language of \
+to the buttons, never make a beginner look for a file. The buttons are those of the message's \
+`about` task: when several tasks finished, report each in its own message. Always write to the user in the language of \
 their own newest message in that conversation (user_wrote on a task that ended), also when \
 you report on your own: the digest and the agents' answers may be in another language. \
 When a run changes code and the project shows how \
