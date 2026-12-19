@@ -143,6 +143,7 @@ async fn services(
     ));
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::system_check_methods());
+    methods.extend(crate::clis::system_methods());
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {

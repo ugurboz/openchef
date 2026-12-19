@@ -1,6 +1,8 @@
 //! A real daemon for `start_detached` tests: serves the home given as the first
 //! argument until stopped. `--fail <text>` instead reports `text` the way `openchef`
 //! reports an error and exits, as a daemon with an invalid configuration does.
+//! `--hang` stands for an agent CLI that never answers (#575): it says nothing for a
+//! minute, then exits.
 
 use std::collections::HashMap;
 use std::process::ExitCode;
@@ -14,6 +16,10 @@ async fn main() -> ExitCode {
     let Some(home) = std::env::args_os().nth(1) else {
         return ExitCode::from(2);
     };
+    if home == "--hang" {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        return ExitCode::SUCCESS;
+    }
     if home == "--fail" {
         use std::io::Write as _;
         let text = std::env::args().nth(2).unwrap_or_default();

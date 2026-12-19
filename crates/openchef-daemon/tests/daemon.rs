@@ -558,6 +558,67 @@ mod socket {
         c.close();
     }
 
+    /// #575: `clis/check` shakes hands with each ACP agent. One that hangs is reported
+    /// once its wait is over, and the connection's other calls are answered meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clis_check_holds_up_no_call_while_a_cli_hangs() {
+        use openchef_config::acp_registry::{Agent as Registered, Found};
+        let (paths, _dir) = short_home();
+        let hanging = Found {
+            agent: Registered {
+                id: "hangs".into(),
+                name: "Hangs".into(),
+                version: "1".into(),
+                commands: vec!["hangs".into()],
+                args: vec!["--hang".into()],
+            },
+            path: env!("CARGO_BIN_EXE_daemon-test-helper").into(),
+        };
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let started = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+        let check: openchef_daemon::ClisCheck = Arc::new(move || {
+            let (found, started) = (hanging.clone(), Arc::clone(&started));
+            Box::pin(async move {
+                if let Some(tx) = started.lock().unwrap().take() {
+                    drop(tx.send(()));
+                }
+                Ok(openchef_api::ClisCheckWire {
+                    native: Vec::new(),
+                    acp: openchef_daemon::check_acp(vec![found], Duration::from_secs(2)).await,
+                })
+            })
+        });
+        let r = start(
+            openchef_daemon::clis_check_methods(check),
+            None,
+            Some(paths),
+        )
+        .await;
+        let c = Client::dial(&r.paths.socket, "test").await.unwrap();
+        let mut checking = tokio::spawn(c.clis_check_apart());
+        started_rx.await.unwrap();
+        // The check is under way: another call on the same connection is answered first.
+        tokio::select! {
+            biased;
+            s = c.status() => assert_eq!(s.unwrap().connections, 1),
+            done = &mut checking => panic!("the check ended first: {done:?}"),
+        }
+        let got = checking.await.unwrap().unwrap();
+        let [agent] = got.acp.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(agent.id, "hangs");
+        assert!(!agent.signed_in, "{agent:?}");
+        assert!(
+            agent
+                .problem
+                .as_deref()
+                .is_some_and(|p| p.starts_with(openchef_config::NOT_ACP)),
+            "{agent:?}"
+        );
+        c.close();
+    }
+
     /// R7.O1: `chat/send` records the message, hands it to Chef and shows it to the
     /// conversation's watchers only; `chat/watch` returns what was said before it.
     #[tokio::test(flavor = "multi_thread")]
