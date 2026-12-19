@@ -73,6 +73,8 @@ pub enum Target {
     Answer(usize),
     /// Shows what a task changed: this message's task at the second index (#601).
     Changes(usize, usize),
+    /// Opens the page of that task's project in the browser (#603).
+    OpenPage(usize, usize),
     /// Asks Chef to take that task's change back.
     TakeBack(usize, usize),
     /// Keeps it going.
@@ -243,6 +245,13 @@ impl App {
             }
             Target::Changes(m, t) => {
                 return self.task_of(m, t).map(Cmd::Diff).into_iter().collect();
+            }
+            Target::OpenPage(m, t) => {
+                let page = self
+                    .task_of(m, t)
+                    .and_then(|id| self.tasks.iter().find(|t| t.id == id))
+                    .and_then(|t| crate::page::of(&t.repo));
+                return page.map(Cmd::OpenPage).into_iter().collect();
             }
             Target::TakeBack(m, t) => {
                 let Some(id) = self.task_of(m, t) else {
