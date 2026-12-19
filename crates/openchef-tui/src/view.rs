@@ -404,8 +404,14 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
     let back = app.chat.back.min(last);
     let first = last - back;
     let mut lines: Vec<Line<'_>> = lines.into_iter().skip(first).take(height).collect();
-    // The bottom row says how many more rows there are instead, when scrolled back.
+    // The top and bottom rows say how many more rows there are instead (#607).
     let mut shown_rows = lines.len();
+    let hidden = usize::from(first > 0);
+    if hidden > 0
+        && let Some(row) = lines.first_mut()
+    {
+        *row = Line::styled(format!(" ↑ {} more rows · wheel or pgup", first + 1), dim());
+    }
     if back > 0
         && let Some(bottom) = lines.last_mut()
     {
@@ -419,7 +425,7 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
     for (line, col, wide, mark) in copies {
         if let Some(row) = line
             .checked_sub(first)
-            .filter(|r| *r < shown_rows)
+            .filter(|r| (hidden..shown_rows).contains(r))
             .and_then(|r| u16::try_from(r).ok())
         {
             let at = Rect::new(talk.x + col, top + row, wide, 1).intersection(talk);
@@ -588,22 +594,17 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
     }
 }
 
-/// No tasks yet: the icon, one line of welcome and three example requests, centred.
+/// The requests the home screen suggests; a click puts one in the input.
+pub(crate) const EXAMPLES: [&str; 2] = [
+    "add a refund when a booking is cancelled",
+    "fix the flaky login test",
+];
+
+/// The home screen: the icon, one line of welcome, then what ended lately in this folder
+/// (or, for a first visit, two example requests) and the earlier chats, centred.
 fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
-    let lit = if app.link == Link::Up {
-        usize::try_from(app.ticks % 8).unwrap_or(0)
-    } else {
-        0
-    };
-    let mut lines: Vec<Line<'_>> = crate::icon::lines(lit)
-        .into_iter()
-        .map(|l| Line::styled(format!("{l:<13}"), Style::new().fg(ACCENT)).centered())
-        .collect();
-    lines.push(Line::raw(""));
-    if let Some(kind) = &app.cwd_kind {
-        lines.push(Line::styled(kind.clone(), Style::new().fg(Color::DarkGray)).centered());
-        lines.push(Line::raw(""));
-    }
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    let mut targets: Vec<(usize, Target)> = Vec::new();
     lines.extend(
         crate::chat::wrap(
             "What should we build? Tell Chef below; it plans the work with you.",
@@ -613,42 +614,44 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
         .map(|l| Line::raw(l).centered()),
     );
     lines.push(Line::raw(""));
-    let examples = [
-        "add a refund when a booking is cancelled",
-        "fix the flaky login test",
-    ];
-    let widest = examples
-        .iter()
-        .map(|e| e.chars().count())
-        .max()
-        .unwrap_or(0);
-    for example in examples {
-        lines.push(
-            Line::from(vec![
-                Span::styled("› ", Style::new().fg(ACCENT)),
-                Span::styled(format!("{example:<widest$}"), dim()),
-            ])
-            .centered(),
-        );
+    if !lately_lines(app, &mut lines, &mut targets) {
+        for (i, example) in EXAMPLES.iter().enumerate() {
+            targets.push((lines.len(), Target::Example(i)));
+            lines.push(
+                Line::from(vec![
+                    Span::styled("› ", Style::new().fg(ACCENT)),
+                    Span::styled(format!("{example:<40}"), dim()),
+                ])
+                .centered(),
+            );
+        }
     }
     let (link_row, rows) = earlier_lines(app, &mut lines);
+    targets.extend(
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, r)| (r, Target::Earlier(i))),
+    );
+    targets.push((link_row, Target::Chats));
+    let icon = welcome_icon(app);
+    // On a low terminal the lists matter more than the icon.
+    let above = if icon.len() + lines.len() <= usize::from(area.height) {
+        icon.len()
+    } else {
+        0
+    };
+    lines.splice(0..0, icon.into_iter().take(above));
     let height = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
         .min(area.height);
     let top = area.y + area.height.saturating_sub(height) / 2;
-    // The list's rows and the link below it click.
+    // The lists' rows and the link below them click.
     let wide = u16::try_from(EARLIER_WIDTH)
         .unwrap_or(area.width)
         .min(area.width);
     let x = area.x + area.width.saturating_sub(wide) / 2;
-    let mut targets: Vec<(usize, Target)> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| (*r, Target::Earlier(i)))
-        .collect();
-    targets.push((link_row, Target::Chats));
     for (row, target) in targets {
-        let y = top + u16::try_from(row).unwrap_or(u16::MAX);
+        let y = top.saturating_add(u16::try_from(row + above).unwrap_or(u16::MAX));
         if y < top + height {
             app.hits
                 .borrow_mut()
@@ -659,6 +662,72 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
         Paragraph::new(lines),
         Rect::new(area.x, top, area.width, height),
     );
+}
+
+/// The icon, lit while connected, and what the folder is.
+fn welcome_icon(app: &App) -> Vec<Line<'static>> {
+    let lit = if app.link == Link::Up {
+        usize::try_from(app.ticks % 8).unwrap_or(0)
+    } else {
+        0
+    };
+    let mut lines: Vec<Line<'static>> = crate::icon::lines(lit)
+        .into_iter()
+        .map(|l| Line::styled(format!("{l:<13}"), Style::new().fg(ACCENT)).centered())
+        .collect();
+    lines.push(Line::raw(""));
+    if let Some(kind) = &app.cwd_kind {
+        lines.push(Line::styled(kind.clone(), dim()).centered());
+        lines.push(Line::raw(""));
+    }
+    lines
+}
+
+/// The folder's work that ended in the last day, newest first, at most three: a user who
+/// comes back sees what became of it (#604). `false` when there is none.
+fn lately_lines(app: &App, lines: &mut Vec<Line<'_>>, targets: &mut Vec<(usize, Target)>) -> bool {
+    const SHOWN: usize = 3;
+    let Some(now) = app.now else {
+        return false;
+    };
+    let here = std::path::Path::new(&app.cwd);
+    let rfc = &time::format_description::well_known::Rfc3339;
+    let mut ended: Vec<(time::OffsetDateTime, usize)> = app
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.repo.is_empty() && here.starts_with(&t.repo))
+        .filter(|(_, t)| matches!(t.status.as_str(), "done" | "failed" | "needs_attention"))
+        .filter_map(|(i, t)| Some((time::OffsetDateTime::parse(&t.updated_at, rfc).ok()?, i)))
+        .filter(|(at, _)| now - *at < time::Duration::days(1))
+        .collect();
+    ended.sort_by(|a, b| b.cmp(a));
+    if ended.is_empty() {
+        return false;
+    }
+    lines.push(Line::styled(format!("{:<EARLIER_WIDTH$}", "Finished lately"), dim()).centered());
+    for (_, i) in ended.into_iter().take(SHOWN) {
+        let t = &app.tasks[i];
+        let when = crate::chat::when(&t.updated_at, app.now, app.local_offset);
+        let (mark, colour, state) = match t.status.as_str() {
+            "done" => ("✓ ", Color::Green, ""),
+            "failed" => ("✗ ", Color::Red, "failed · "),
+            _ => ("! ", Color::Yellow, "needs you · "),
+        };
+        let tail = format!(" {state}{when}");
+        let room = EARLIER_WIDTH.saturating_sub(tail.chars().count() + 2);
+        let label = first_line(&t.prompt, room);
+        targets.push((lines.len(), Target::Task(i)));
+        lines.push(
+            Line::from(vec![
+                Span::styled(mark, Style::new().fg(colour)),
+                Span::raw(format!("{label:<room$}")),
+                Span::styled(tail, dim()),
+            ])
+            .centered(),
+        );
+    }
+    true
 }
 
 /// The width of the home screen's list of earlier conversations.

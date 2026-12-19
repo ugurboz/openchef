@@ -484,9 +484,16 @@ pub fn marked_lines(
             };
             out.push(Line::from(vec![head, Span::raw(row)]));
         }
-        if chef && let Some(last) = out.last_mut() {
-            let at = last.width() + 2;
-            if at + COPY.len() <= width {
+        if chef {
+            // A full last row leaves no room: it goes on the next one (#607).
+            if out
+                .last()
+                .is_none_or(|l| l.width() + 2 + COPY.len() > width)
+            {
+                out.push(Line::raw(" ".repeat(LABEL - 1)));
+            }
+            if let Some(last) = out.last_mut() {
+                let at = last.width() + 2;
                 last.spans.push(Span::raw("  "));
                 last.spans
                     .push(Span::styled(COPY, dim().add_modifier(Modifier::UNDERLINED)));

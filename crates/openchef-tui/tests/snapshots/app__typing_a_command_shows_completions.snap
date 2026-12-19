@@ -3,11 +3,11 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 90, 14)"
 ---
  ◉ OpenChef                       Chat    Agents    Work                       + New chat
-                                             ○
-                                         ╭───┴───╮
-                                         ○       ○
-                                       ╭─┴─╮   ╭─┴─╮
-                                       ◉   ○   ○   ○
+            What should we build? Tell Chef below; it plans the work with you.
+
+                        › add a refund when a booking is cancelled
+                        › fix the flaky login test
+
 ›/mode        [isolated|team]                   workspace mode of new pipelines
  /model                                         model and effort per profile and CLI
  /merge                                         bring the opened task into your branch
