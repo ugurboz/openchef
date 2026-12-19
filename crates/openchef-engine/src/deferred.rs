@@ -383,6 +383,7 @@ impl Run<'_> {
                     | FailureKind::Interrupted
                     | FailureKind::Timeout
                     | FailureKind::Auth
+                    | FailureKind::NotInPlan
                     | FailureKind::ContextOverflow
                     | FailureKind::Unknown => format!(
                         "agent {} failed ({}): {}",

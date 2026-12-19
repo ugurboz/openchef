@@ -897,6 +897,27 @@ async fn auth_failure_needs_attention() {
     );
 }
 
+/// #594: a model the plan lacks is its own failure: signing in again does not help.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_missing_from_the_plan_is_not_a_login() {
+    let h = harness().await;
+    h.claude.push([Turn::failing(
+        FailureKind::NotInPlan,
+        "Cursor: the account's plan does not include this model",
+    )]);
+    let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    let t = h.task(&id).await;
+    let reason = t.reason.clone().unwrap_or_default();
+    assert!(
+        t.status == TaskStatus::NeedsAttention
+            && reason.contains("plan does not include")
+            && !reason.contains("not logged in")
+            && reason.contains(&format!("openchef retry {id}")),
+        "{t:?}"
+    );
+}
+
 /// #320: a routed step whose agent cannot start tries the next agent instead of
 /// stopping; the failed start stays on record.
 #[tokio::test(flavor = "multi_thread")]

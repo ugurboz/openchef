@@ -2930,3 +2930,23 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the report shows the new command.
 - **Cost:** Chef could name an easier check; the tool text forbids it and the decision is
   on the task for the user to see.
+
+## D-120 — A turn's account failure stands on the CLIs screen until a turn works
+*2026-12-19 · maintainer decision on #238 · #593, #594 · extends D-095*
+
+- **Context:** a Codex task failed with "Your access token could not be refreshed", yet the
+  CLIs screen said "Signed in": `codex login status` reads only the stored login. Qwen Code
+  passed its ACP handshake while every prompt failed with "404 This model is unavailable
+  for free", which OpenChef read as a rate limit. Cursor's "Upgrade your plan to continue"
+  was reported as "not logged in", though signing in again cannot help.
+- **Decision:** a new failure kind, `not_in_plan`: the account's plan does not include
+  the model (Cursor's answer; ACP errors that say "unavailable for free", "membership
+  required" or "upgrade your plan"). The task needs attention with "the account's plan
+  does not include the model …; choose another model …", not "not logged in". The daemon
+  keeps each CLI's last `auth` failure and each model's last `not_in_plan` failure, and
+  `clis/check` returns them in `failed`: the CLIs screen shows them, in the CLI's words,
+  over "Signed in". No check clears one, since the checks passed in both cases; a turn on
+  the CLI that works clears its login failure and the plan failure of the model it ran.
+- **Cost:** the record lives in the daemon's memory: a restart forgets it until the next
+  failed turn. A task model chosen over the agent's own (D-092) is recorded under the
+  agent's model. Chef's own turns do not feed it.
