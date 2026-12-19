@@ -16,9 +16,9 @@ use crate::{
 /// One connection to the daemon.
 #[derive(Debug)]
 pub struct Client {
-    connection: Connection,
+    pub(crate) connection: Connection,
     /// Ends every call in flight when it fires (see [`Client::cancel_calls_with`]).
-    cancel: CancellationToken,
+    pub(crate) cancel: CancellationToken,
     /// The daemon, from the handshake.
     pub daemon: InitializeResult,
 }

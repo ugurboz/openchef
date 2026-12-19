@@ -111,16 +111,18 @@ fn detect_all_installed_and_logged_in() {
         ],
     );
     let got = by_runtime(d.detect());
-    let status = |runtime, binary, path: &str, version: &str, login, detail: &str| RuntimeStatus {
-        runtime,
-        binary,
-        found: true,
-        path: Some(path.into()),
-        version: Some(version.to_owned()),
-        login,
-        login_detail: Some(detail.to_owned()),
-        problem: None,
-        confined_only: false,
+    let status = |runtime, binary: &'static str, path: &str, version: &str, login, detail: &str| {
+        RuntimeStatus {
+            runtime,
+            binary: std::borrow::Cow::Borrowed(binary),
+            found: true,
+            path: Some(path.into()),
+            version: Some(version.to_owned()),
+            login,
+            login_detail: Some(detail.to_owned()),
+            problem: None,
+            confined_only: false,
+        }
     };
     assert_eq!(
         got[&Runtime::Claude],
