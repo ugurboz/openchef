@@ -2930,3 +2930,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the report shows the new command.
 - **Cost:** Chef could name an easier check; the tool text forbids it and the decision is
   on the task for the user to see.
+
+## D-121 — `/model` offers each CLI's own models; an agent with no model runs its CLI's pin
+*2026-12-19 · maintainer decision on #563 · extends D-045, D-092, D-097*
+
+- **Context:** `/model` offered only the models the configured agents name. `init` writes
+  Codex's agent without a model, so its row had nothing to pin but `auto`, though
+  `codex debug models` lists the current ones. A pin also bound only to an agent naming
+  that model, so a listed one would have shown `⊘`.
+- **Decision:** `settings/get` adds `listed`, row by row: what each row's CLI lists, from
+  the catalog Chef's `list_models` reads (D-092). It never waits for a CLI: a list not
+  read yet says `reading the list…` while one read runs in the background, and a failed
+  read is kept as long as a listing (an hour), so it is not read again on every call.
+  Chef's row lists nothing, and the ACP row says each ACP agent lists its own models.
+  A runtime's agent with no `model` runs any model its row pins, as it runs Chef's pick;
+  an agent that names another model stays out. `settings/set` accepts a listed model
+  when such an agent exists, and `config.toml` accepts a pin for a runtime that has one.
+- **Cost:** a pin in `config.toml` for a model-less agent is not checked against the CLI's
+  list when the file loads (that would run the CLI); a model the CLI does not have fails
+  at the first turn.
