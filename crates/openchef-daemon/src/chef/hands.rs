@@ -345,6 +345,7 @@ impl Hands {
             }
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
+            "take_back" => take_back(&s, &me, &a).await,
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
@@ -804,6 +805,60 @@ impl Hands {
         );
         Ok(outcome)
     }
+}
+
+/// `take_back` (D-116): the user wants a finished task's change out again. Git does it, or
+/// the folder's own history; only what they cannot do is left to a task.
+async fn take_back(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    const TOOL: &str = "take_back";
+    const BY_TASK: &str = "nothing changed; start a task that undoes the change, with a verify that fails while it is still there";
+    let id = task_of(TOOL, a)?;
+    let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+    let asked = a
+        .consent
+        .ok_or("take_back needs consent: the id of the user's message that asked for it")?;
+    let said = newest_user_message(s, TOOL, asked).await?;
+    let task = s.get(&id).await.map_err(|e| e.to_string())?.task;
+    if task.conversation != Some(said.conversation) {
+        return Err(format!(
+            "task {id} is not of conversation {}",
+            said.conversation
+        ));
+    }
+    let outcome = if task.workspace == openchef_core::Workspace::Folder {
+        let undone = s.undo(&id).await.map_err(|e| format!("{e}; {BY_TASK}"))?;
+        format!(
+            "taken back: the folder is as it was before the task; `{}` brings the change in again",
+            undone.recover
+        )
+    } else {
+        let (t, back) = s
+            .take_back(&id)
+            .await
+            .map_err(|e| format!("{e}; unless the user can clear that, {BY_TASK}"))?;
+        let branch = t.base_branch.as_deref().unwrap_or("HEAD");
+        match back {
+            openchef_engine::service::Merged::FastForward(commit)
+            | openchef_engine::service::Merged::Merge(commit) => format!(
+                "taken back on {branch} at {}; no check ran on the result; merge_task brings the change in again",
+                commit.chars().take(12).collect::<String>()
+            ),
+            openchef_engine::service::Merged::Nothing => {
+                "nothing to take back: the task changed no file".to_owned()
+            }
+            openchef_engine::service::Merged::Conflict(files) => {
+                return Err(format!(
+                    "{branch} changed the same lines since, in {}; {BY_TASK}",
+                    files.join(", ")
+                ));
+            }
+        }
+    };
+    record(
+        s.chef_action(&id, me, TOOL, &format!("{why}; {outcome}"))
+            .await,
+    );
+    Ok(outcome)
 }
 
 /// What the task that resolves a merge conflict is told. An agent may not run `git merge`,

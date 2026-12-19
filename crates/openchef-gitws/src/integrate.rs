@@ -1,7 +1,7 @@
 //! Integration (§8.1 `team`, D-041): rebasing a step branch onto the integration branch,
 //! fast-forwarding the integration branch, and `openchef merge` into the user's branch.
 
-use crate::commit::{FALLBACK_IDENTITY, TRAILER_STEP, TRAILER_TASK};
+use crate::commit::{FALLBACK_IDENTITY, TRAILER_STEP, TRAILER_TAKEN_BACK, TRAILER_TASK};
 use crate::git::Repo;
 use crate::{Error, Worktree};
 
@@ -417,18 +417,91 @@ impl Repo {
 
     /// Whether `at` (a branch, or `HEAD`) holds a squashed commit of `task` made since `base`
     /// (its [`TRAILER_TASK`] trailer): the task was merged although its branch is not.
+    /// `false` again once it was taken back.
     ///
     /// # Errors
     ///
     /// Git failures, an unknown `base`.
     pub async fn holds_task(&self, at: &str, base: &str, task: &str) -> Result<bool, Error> {
-        let grep = format!("--grep=^{TRAILER_TASK}: {task}$");
+        Ok(!self.landed(at, base, task).await?.is_empty())
+    }
+
+    /// The commits of `task` that stand in `at` since `base`, newest first: those made
+    /// after the last one that took it back.
+    async fn landed(&self, at: &str, base: &str, task: &str) -> Result<Vec<String>, Error> {
+        let made = format!("--grep=^{TRAILER_TASK}: {task}$");
+        let back = format!("--grep=^{TRAILER_TAKEN_BACK}: {task}$");
+        let format =
+            format!("--format=%H %(trailers:key={TRAILER_TAKEN_BACK},valueonly,separator=%x2C)");
         let range = format!("{base}..{at}");
-        Ok(!self
+        let log = self
             .git
-            .line(&self.root, &["log", "-1", "--format=%H", &grep, &range])
-            .await?
-            .is_empty())
+            .line(
+                &self.root,
+                &["log", "--date-order", &format, &made, &back, &range],
+            )
+            .await?;
+        Ok(log
+            .lines()
+            .filter_map(|l| l.split_once(' ').or(Some((l, ""))))
+            .take_while(|(_, back)| back.trim().is_empty())
+            .map(|(commit, _)| commit.to_owned())
+            .collect())
+    }
+
+    /// Takes `task`'s merged change out of `onto` again (`None`: the open branch), as
+    /// `git revert` would (D-116): a commit on top of the task's own holds the files as
+    /// they were before it and is merged like any other, so what came later stays, and a
+    /// conflict or an uncommitted change of the user in the same files changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the branch does not hold the task's change, or other
+    /// commits stand between the task's own; as [`Repo::merge_onto`].
+    pub async fn take_back(
+        &self,
+        onto: Option<&str>,
+        base: &str,
+        task: &str,
+        title: &str,
+    ) -> Result<Merged, Error> {
+        let at = onto.map_or_else(|| "HEAD".to_owned(), |b| format!("refs/heads/{b}"));
+        let name = onto.unwrap_or("the open branch");
+        let commits = self.landed(&at, base, task).await?;
+        let (Some(last), Some(first)) = (commits.first(), commits.last()) else {
+            return Err(Error::Invalid(format!(
+                "{name} does not hold task {task}'s change"
+            )));
+        };
+        let before = format!("{first}^");
+        // With another commit between them, the files before the task lack that one too.
+        let range = format!("{before}..{last}");
+        let between = self
+            .git
+            .line(&self.root, &["rev-list", "--count", &range])
+            .await?;
+        if between != commits.len().to_string() {
+            return Err(Error::Invalid(format!(
+                "other commits stand between those of task {task} on {name}"
+            )));
+        }
+        let files = self
+            .git
+            .line(&self.root, &["rev-parse", &format!("{before}^{{tree}}")])
+            .await?;
+        let subject = format!("Take back: {title}");
+        let message = format!("{subject}\n\n{TRAILER_TAKEN_BACK}: {task}\n");
+        let mut args = self.identity().await;
+        args.extend(["commit-tree", &files, "-p", last, "-F", "-"]);
+        let made = self
+            .git
+            .run(&self.root, Some(message.as_bytes()), &args)
+            .await?;
+        let made = String::from_utf8_lossy(&made).trim().to_owned();
+        match onto {
+            Some(b) => self.merge_onto(b, &made, &subject).await,
+            None => self.merge_squashed(&made, &subject).await,
+        }
     }
 
     /// The project's hooks git would run on a commit or a merge. OpenChef runs none

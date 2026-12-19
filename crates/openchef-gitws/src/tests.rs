@@ -1105,6 +1105,71 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
     assert_eq!(same, base);
 }
 
+/// D-116: a merged task's change is taken out again with git; what came later stays, a
+/// conflict and the user's uncommitted edit change nothing, and it can come in again.
+#[tokio::test]
+async fn take_back_undoes_only_the_task() {
+    use crate::SquashCommit;
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    write(&wt.path.join("a.txt"), "by the task\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    let squash = || async {
+        let plan = [SquashCommit {
+            through: wt.branch.clone(),
+            message: "Change a\n\nOpenChef-Task: k3m9x2q7ab\n".into(),
+        }];
+        f.repo.squash(&base, &plan).await.unwrap()
+    };
+    let back = |onto: Option<&'static str>| {
+        let (repo, base) = (&f.repo, &base);
+        async move { repo.take_back(onto, base, "k3m9x2q7ab", "Change a").await }
+    };
+    let holds = || async {
+        f.repo
+            .holds_task("main", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    };
+    let early = back(None).await;
+    assert!(
+        matches!(&early, Err(Error::Invalid(m)) if m.contains("does not hold")),
+        "{early:?}"
+    );
+
+    let tip = squash().await;
+    f.repo.merge_squashed(&tip, "Merge").await.unwrap();
+    assert!(holds().await && root.join("a.txt").exists());
+    write(&root.join("later.txt"), "the user's\n");
+    must(&f.git, &root, &["add", "later.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "later"]).await;
+
+    write(&root.join("a.txt"), "the user is editing\n");
+    let dirty = back(Some("main")).await;
+    assert!(
+        matches!(&dirty, Err(Error::Invalid(m)) if m.contains("uncommitted")),
+        "{dirty:?}"
+    );
+    assert_eq!(read(&root.join("a.txt")), "the user is editing\n");
+    must(&f.git, &root, &["commit", "--quiet", "-am", "edit a"]).await;
+    let clash = back(Some("main")).await.unwrap();
+    assert_eq!(clash, Merged::Conflict(vec!["a.txt".into()]));
+    assert_eq!(read(&root.join("a.txt")), "the user is editing\n");
+    must(&f.git, &root, &["reset", "--quiet", "--hard", "HEAD~1"]).await;
+
+    // Also while the user has another branch open, whose files stay as they are.
+    must(&f.git, &root, &["switch", "--quiet", "-c", "wip"]).await;
+    let done = back(Some("main")).await.unwrap();
+    assert!(matches!(done, Merged::Merge(_)), "{done:?}");
+    assert!(root.join("a.txt").exists());
+    must(&f.git, &root, &["switch", "--quiet", "main"]).await;
+    assert!(!root.join("a.txt").exists(), "the task's file is gone");
+    assert_eq!(read(&root.join("later.txt")), "the user's\n");
+    assert!(!holds().await);
+    assert!(back(Some("main")).await.is_err(), "only once");
+}
+
 /// D-078: when the user moved on, the squashed commit comes in through a merge commit
 /// that names the task, not a bare commit id.
 #[tokio::test]
