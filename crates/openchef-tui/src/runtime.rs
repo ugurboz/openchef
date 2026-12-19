@@ -278,6 +278,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
         | Cmd::Copy(_)
+        | Cmd::OpenPage(_)
         | Cmd::FolderKind(_)
         | Cmd::WatchApprovals(_) => false,
     }
@@ -313,6 +314,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         // git runs in its own task: a key press never waits for it (#105).
         Cmd::FolderKind(dir) => spawn_folder_kind(dir, back.clone()),
         Cmd::Copy(text) => copy_out(&text, back),
+        Cmd::OpenPage(page) => crate::page::spawn_open(page, back.clone()),
         Cmd::Remember(line) => {
             if let Some(path) = &app.history_file
                 && let Err(why) = crate::history::append(path, &line)
@@ -687,7 +689,7 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
         // The session writes the history file and asks git for a folder's kind itself;
         // these never reach the actor.
-        Cmd::Remember(_) | Cmd::Copy(_) | Cmd::FolderKind(_) => Msg::Tick,
+        Cmd::Remember(_) | Cmd::Copy(_) | Cmd::OpenPage(_) | Cmd::FolderKind(_) => Msg::Tick,
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),

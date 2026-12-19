@@ -427,7 +427,7 @@ fn local_minute(rfc3339: &str, offset: time::UtcOffset) -> String {
 /// their text; a Chef message about tasks names them.
 #[must_use]
 pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
-    marked_lines(chat, width, &|_| false).0
+    marked_lines(chat, width, &|_| None).0
 }
 
 /// What a clickable spot of [`marked_lines`] does.
@@ -439,6 +439,8 @@ pub enum Mark {
     Answer(usize),
     /// Shows what this message's task at the second index changed (#601).
     Changes(usize, usize),
+    /// Opens the page of that task's project (#603).
+    Open(usize, usize),
     /// Asks Chef to take that change back.
     TakeBack(usize, usize),
 }
@@ -448,12 +450,13 @@ pub type Spot = (usize, u16, u16, Mark);
 
 /// [`lines`] with a ` Copy` after each Chef message's last row and, under the last
 /// message when it is Chef's, its answers as buttons; and where each of them is. The last
-/// message about a task that is `done` offers its changes and to take them back.
+/// message about a task that is `done` offers its changes and to take them back; with
+/// `Some(true)` its project also has a page to open.
 #[must_use]
 pub fn marked_lines(
     chat: &Chat,
     width: usize,
-    done: &dyn Fn(&str) -> bool,
+    done: &dyn Fn(&str) -> Option<bool>,
 ) -> (Vec<Line<'static>>, Vec<Spot>) {
     const LABEL: usize = 7;
     const COPY: &str = "Copy";
@@ -514,17 +517,20 @@ pub fn marked_lines(
                 let later = chat.messages[index + 1..]
                     .iter()
                     .any(|n| n.role == "chef" && n.tasks.contains(id));
-                if !later && done(id) {
+                if let Some(page) = done(id).filter(|_| !later) {
                     // With several tasks each row names its own.
                     let of = if m.tasks.len() > 1 {
                         format!(" {id}")
                     } else {
                         String::new()
                     };
-                    let labels = [
+                    let mut labels = vec![
                         (format!("See the changes{of}"), Mark::Changes(index, t)),
                         ("Take it back".to_owned(), Mark::TakeBack(index, t)),
                     ];
+                    if page {
+                        labels.insert(0, ("Open the page".to_owned(), Mark::Open(index, t)));
+                    }
                     buttons(&labels, LABEL + 1, width, &mut out, &mut marks);
                 }
             }
@@ -574,7 +580,7 @@ fn buttons(
         }
         let style = match mark {
             Mark::Answer(_) => Style::new().fg(Color::Black).bg(crate::view::ACCENT),
-            Mark::Changes(..) | Mark::TakeBack(..) | Mark::Copy(_) => {
+            Mark::Changes(..) | Mark::Open(..) | Mark::TakeBack(..) | Mark::Copy(_) => {
                 Style::new().add_modifier(Modifier::REVERSED)
             }
         };

@@ -377,7 +377,8 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
     ])
     .areas(area);
     let (mut lines, copies) = crate::chat::marked_lines(&app.chat, width, &|id| {
-        app.tasks.iter().any(|t| t.id == id && t.status == "done")
+        let t = app.tasks.iter().find(|t| t.id == id)?;
+        (t.status == "done").then(|| crate::page::of(&t.repo).is_some())
     });
     if lines.is_empty() {
         lines.push(Line::styled(
@@ -433,6 +434,7 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
                 crate::chat::Mark::Copy(i) => Target::Copy(i),
                 crate::chat::Mark::Answer(i) => Target::Answer(i),
                 crate::chat::Mark::Changes(m, t) => Target::Changes(m, t),
+                crate::chat::Mark::Open(m, t) => Target::OpenPage(m, t),
                 crate::chat::Mark::TakeBack(m, t) => Target::TakeBack(m, t),
             };
             app.hits.borrow_mut().push((at, target));

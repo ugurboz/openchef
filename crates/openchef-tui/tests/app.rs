@@ -4304,6 +4304,32 @@ fn the_home_screen_lists_earlier_chats_to_reopen() {
     assert_eq!(app.chat.id, Some(2));
 }
 
+/// #603: a finished task in a project with a web page offers to open it.
+#[test]
+fn a_finished_page_opens_with_a_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = connected();
+    app.cwd = dir.path().to_str().unwrap().into();
+    typed(&mut app, "a site for my recipes");
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "a site for my recipes"),
+        message: said(10, 4, "user", "a site for my recipes"),
+    })));
+    let mut m = said(11, 4, "chef", "The site is ready.");
+    m.tasks = vec!["bcdfgh2345".into()];
+    app.update(Msg::ChatMessage(Box::new(m)));
+    let mut t = task("bcdfgh2345", "done", "2026-12-19T10:00:00Z", "site");
+    t.repo.clone_from(&app.cwd);
+    app.update(Msg::Tasks(vec![t]));
+    assert!(!screen(&app, 120, 24).contains("Open the page"));
+    let page = dir.path().join("index.html");
+    std::fs::write(&page, "<p>hi</p>").unwrap();
+    screen(&app, 120, 24);
+    let (column, row) = spot(&app, "Open the page");
+    let cmds = app.update(Msg::Click(column + 2, row));
+    assert_eq!(cmds, [Cmd::OpenPage(page)]);
+}
+
 /// #604: who comes back sees what ended in this folder lately and opens it with a click;
 /// other folders' and older work stays out. #607: on a first visit the examples click.
 #[test]
