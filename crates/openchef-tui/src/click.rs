@@ -233,7 +233,7 @@ impl App {
             }
             Target::KeepGoing => self.stop_asked = false,
             Target::Request(id) => self.open_request(id),
-            Target::Events => self.show_happenings(),
+            Target::Events => return self.show_happenings(),
             Target::Answer(i) => {
                 let Some(answer) = self
                     .chat
@@ -266,9 +266,7 @@ impl App {
                 let Some(m) = self.chat.messages.get(i) else {
                     return Vec::new();
                 };
-                let text = m.text.clone();
-                self.notice = Some("copied Chef's message".to_owned());
-                return vec![Cmd::Copy(text)];
+                return vec![Cmd::Copy(m.text.clone())];
             }
             Target::Key(c) => {
                 return self.key(crossterm::event::KeyEvent::new(

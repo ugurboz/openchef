@@ -2282,7 +2282,10 @@ fn notable_events_show_above_the_input_and_ctrl_e_lists_them() {
     said.attempt = Some(1);
     app.update(Msg::Event(Box::new(said)));
     assert_eq!(
-        app.happenings,
+        app.happenings
+            .iter()
+            .map(|h| h.line.as_str())
+            .collect::<Vec<_>>(),
         [format!("00:00 {A} step 1 integrated (integrated)")]
     );
     app.notice = None;
@@ -4598,6 +4601,8 @@ fn a_chef_message_copies_with_a_click() {
         app.update(Msg::Click(column + 1, row)),
         [Cmd::Copy(answer.to_owned())]
     );
+    assert_eq!(app.notice, None, "nothing is copied yet (#624)");
+    app.update(Msg::Copied("copied Chef's message".into()));
     assert_eq!(app.notice.as_deref(), Some("copied Chef's message"));
 }
 
@@ -4795,7 +4800,10 @@ fn answer_opens_the_cards_request_at_the_first_click() {
 fn the_events_box_scrolls_with_the_wheel_and_shows_long_events_whole() {
     let mut app = connected();
     app.happenings = (0..30)
-        .map(|i| format!("00:{i:02} {} end{i}", "a long event ".repeat(12)))
+        .map(|i| openchef_tui::app::Happening {
+            at: time::OffsetDateTime::UNIX_EPOCH,
+            line: format!("00:{i:02} {} end{i}", "a long event ".repeat(12)),
+        })
         .collect();
     app.update(ctrl('e'));
     let top = screen(&app, 100, 30);
@@ -4814,6 +4822,67 @@ fn the_events_box_scrolls_with_the_wheel_and_shows_long_events_whole() {
     app.popup = None;
     app.notice = None;
     assert!(screen(&app, 100, 30).contains("All events ›"));
+}
+
+/// #626: a TUI opened later shows a task's past events too, in order and each once.
+#[test]
+fn the_events_box_has_the_past_after_reopening() {
+    let mut app = connected();
+    let at = |minute: i64, status: &str| {
+        let mut e = ev(A, EventKind::ChefAction);
+        e.at = time::OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(minute);
+        (e.status, e.message) = (Some(status.into()), Some("why".into()));
+        e
+    };
+    app.update(Msg::Event(Box::new(at(5, "cancel"))));
+    let past = vec![at(1, "start_task"), at(3, "say"), at(5, "cancel")];
+    for _ in 0..2 {
+        app.update(Msg::Watched {
+            id: A.to_owned(),
+            events: past.clone(),
+            omitted: 0,
+        });
+    }
+    app.update(ctrl('e'));
+    let lines = &app.popup.as_ref().unwrap().lines;
+    let starts: Vec<&str> = lines.iter().map(|l| &l[..5]).collect();
+    assert_eq!(starts, ["00:05", "00:03", "00:01"], "{lines:?}");
+
+    // A task that stopped before this TUI opened is not followed: the box reads its past.
+    let mut app = connected();
+    app.update(Msg::Tasks(vec![task(
+        A,
+        "needs_attention",
+        "2026-12-19T10:00:00Z",
+        "add a test",
+    )]));
+    app.watching.clear();
+    assert_eq!(app.update(ctrl('e')), [Cmd::Past(A.to_owned())]);
+    app.update(Msg::Past(past));
+    assert_eq!(app.popup.as_ref().unwrap().lines.len(), 3);
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.update(ctrl('e')), [], "read once");
+}
+
+/// #628: what the first click on Away says fits whole, also on a narrow screen.
+#[test]
+fn a_long_notice_wraps_to_its_end() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    for (width, height) in [(60, 20), (100, 30)] {
+        app.notice = None;
+        let (column, row) = spot_in(&app, "Away", width, height);
+        app.update(Msg::Click(column, row));
+        let shown = screen(&app, width, height);
+        let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("Click again to turn it on."), "{shown}");
+    }
+    app.notice = Some("word ".repeat(200));
+    let shown = screen(&app, 60, 20);
+    assert!(
+        shown.contains('…') && shown.contains("talk to Chef"),
+        "{shown}"
+    );
 }
 
 /// #588: the welcome line wraps between words when the right panel takes the room.

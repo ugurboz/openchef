@@ -65,8 +65,7 @@ impl App {
                 KeyCode::Char('e')
                     if self.focus != Focus::Input || self.input.text().is_empty() =>
                 {
-                    self.show_happenings();
-                    return Vec::new();
+                    return self.show_happenings();
                 }
                 KeyCode::Char('o') => {
                     return self.toggle_debate();

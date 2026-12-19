@@ -26,6 +26,10 @@ pub enum Msg {
     Clis(Box<crate::clis::Detected>),
     /// The daemon did not check the CLIs, and why: they are detected here instead.
     ClisUnchecked(String),
+    /// A task's past events, for the events box.
+    Past(Vec<Event>),
+    /// Chef's message was copied, and how: only this says so (#624).
+    Copied(String),
     /// A left click at a column and row.
     Click(u16, u16),
     /// The wheel turned: up when true.
@@ -155,6 +159,8 @@ pub enum Cmd {
     Clis,
     /// Detect the agent CLIs here, off the input loop, when the daemon cannot (why).
     ClisHere(String),
+    /// Read one task's past events without following it.
+    Past(String),
     /// Read one task's detail.
     Get(String),
     /// Watch a task, replaying its past events.
@@ -460,6 +466,15 @@ impl Opened {
     }
 }
 
+/// A notable event as the events line and its box show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Happening {
+    /// When it happened.
+    pub at: time::OffsetDateTime,
+    /// Its line, with the local time.
+    pub line: String,
+}
+
 /// The whole TUI state.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(
@@ -545,6 +560,8 @@ pub struct App {
     pub streams: BTreeMap<i64, Transcript>,
     /// Tasks this connection watches.
     pub watching: BTreeSet<String>,
+    /// The tasks whose past events were read for the events box.
+    pub past_read: BTreeSet<String>,
     /// The focused agent (index into [`App::agents`]).
     pub cell: usize,
     /// The focused agent fills the centre.
@@ -604,11 +621,16 @@ pub struct App {
     pub glyphs: crate::glyphs::Glyphs,
     /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
     /// newest shows above the input.
-    pub happenings: Vec<String>,
+    pub happenings: Vec<Happening>,
 }
 
 /// The most notable events kept for `ctrl+e`.
 pub const HAPPENINGS: usize = 50;
+
+/// How many of the newest tasks have their past read for the events box.
+const PAST_TASKS: usize = 5;
+/// The events box's title.
+const EVENTS_TITLE: &str = "events";
 
 /// Permission modes `shift+tab` cycles through, as Claude Code (§9.1); `dontAsk` and
 /// `bypassPermissions` come only from flags or settings.
@@ -672,6 +694,7 @@ impl Default for App {
             details: BTreeMap::new(),
             streams: BTreeMap::new(),
             watching: BTreeSet::new(),
+            past_read: BTreeSet::new(),
             cell: 0,
             zoom: false,
             sandbox: false,
@@ -801,7 +824,7 @@ impl App {
             }
             o.back = 0;
         }
-        Vec::new()
+        self.past(events)
     }
 
     /// Applies `msg` and returns the daemon calls it needs.
@@ -864,6 +887,7 @@ impl App {
                 omitted,
             } => self.watched(&id, &events, omitted),
             Msg::Event(ev) => self.event(&ev),
+            Msg::Past(events) => self.past(&events),
             Msg::WatchEnded { id, reason } => {
                 self.watching.remove(&id);
                 if self.opened.as_ref().is_some_and(|o| o.id == id) {
@@ -872,8 +896,8 @@ impl App {
                 Vec::new()
             }
             Msg::ChatRefused { text, why } => self.chat_refused(&text, why),
-            Msg::Failed(why) => {
-                self.notice = Some(why);
+            Msg::Failed(told) | Msg::Copied(told) => {
+                self.notice = Some(told);
                 Vec::new()
             }
             Msg::Acted(text) => {
@@ -1080,12 +1104,30 @@ impl App {
         }
     }
 
-    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
-        if let Some(line) = crate::footer::happening(ev, self.local_offset) {
-            self.happenings.push(line);
-            let over = self.happenings.len().saturating_sub(HAPPENINGS);
-            self.happenings.drain(..over);
+    /// Keeps the notable ones of `events`, each once and in time order: a watch replays a
+    /// task's past, also what this session saw live (#626).
+    fn remember<'a>(&mut self, events: impl IntoIterator<Item = &'a Event>) {
+        for ev in events {
+            let Some(line) = crate::footer::happening(ev, self.local_offset) else {
+                continue;
+            };
+            let new = Happening { at: ev.at, line };
+            let after = self.happenings.partition_point(|h| h.at <= new.at);
+            let seen = self.happenings[..after]
+                .iter()
+                .rev()
+                .take_while(|h| h.at == new.at)
+                .any(|h| *h == new);
+            if !seen {
+                self.happenings.insert(after, new);
+            }
         }
+        let over = self.happenings.len().saturating_sub(HAPPENINGS);
+        self.happenings.drain(..over);
+    }
+
+    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
+        self.remember([ev]);
         if let Some(attempt) = ev.attempt {
             let _added = self.streams.entry(attempt).or_default().push(ev);
         }
@@ -1127,18 +1169,43 @@ impl App {
         Some(self.now? - t?)
     }
 
-    /// `ctrl+e`: every notable event, newest first.
-    pub(crate) fn show_happenings(&mut self) {
-        self.popup = Some(crate::app::Popup {
-            title: "events".to_owned(),
-            lines: if self.happenings.is_empty() {
-                vec!["nothing notable yet".to_owned()]
-            } else {
-                self.happenings.iter().rev().cloned().collect()
-            },
+    /// `ctrl+e`: every notable event, newest first. The newest tasks that are not followed
+    /// have their past read once: they ended or stopped before this TUI opened (#626).
+    pub(crate) fn show_happenings(&mut self) -> Vec<Cmd> {
+        self.popup = Some(Popup {
+            title: EVENTS_TITLE.to_owned(),
+            lines: self.happening_lines(),
             diff: false,
             scroll: 0,
         });
+        let mut newest: Vec<&TaskWire> = self.tasks.iter().collect();
+        newest.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let unread: Vec<String> = newest
+            .into_iter()
+            .take(PAST_TASKS)
+            .map(|t| t.id.clone())
+            .filter(|id| !self.watching.contains(id) && !self.past_read.contains(id))
+            .collect();
+        self.past_read.extend(unread.iter().cloned());
+        unread.into_iter().map(Cmd::Past).collect()
+    }
+
+    fn happening_lines(&self) -> Vec<String> {
+        if self.happenings.is_empty() {
+            return vec!["nothing notable yet".to_owned()];
+        }
+        let newest_first = self.happenings.iter().rev();
+        newest_first.map(|h| h.line.clone()).collect()
+    }
+
+    /// A task's past events join the list, and the open box shows them.
+    fn past(&mut self, events: &[Event]) -> Vec<Cmd> {
+        self.remember(events);
+        let lines = self.happening_lines();
+        if let Some(p) = self.popup.as_mut().filter(|p| p.title == EVENTS_TITLE) {
+            p.lines = lines;
+        }
+        Vec::new()
     }
 
     /// `ctrl+o`: the opened task's debate view instead of its events, and back.

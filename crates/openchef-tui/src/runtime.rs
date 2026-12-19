@@ -252,6 +252,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         Cmd::Clis
         | Cmd::ClisHere(_)
         | Cmd::Watch(_)
+        | Cmd::Past(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
@@ -315,6 +316,9 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         Cmd::ClisHere(why) => spawn_clis(why, back.clone()),
         // git runs in its own task: a key press never waits for it (#105).
         Cmd::FolderKind(dir) => spawn_folder_kind(dir, back.clone()),
+        Cmd::Copy(text) if crate::clipboard::on_this_mac() => {
+            crate::clipboard::spawn_pbcopy(text, back.clone());
+        }
         Cmd::Copy(text) => copy_out(&text, back),
         Cmd::OpenPage(page) => crate::page::spawn_open(page, back.clone()),
         Cmd::Remember(line) => {
@@ -328,6 +332,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::Clis
         | Cmd::Get(_)
         | Cmd::Watch(_)
+        | Cmd::Past(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
@@ -563,6 +568,20 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             },
             Err(e) => failed(&e),
         },
+        Cmd::Past(id) => {
+            let replay = WatchParams {
+                id: id.clone(),
+                replay: true,
+            };
+            match client.watch(&replay).await {
+                Ok(w) => {
+                    // The watch of an ended task may be over already.
+                    drop(client.unwatch(&id).await);
+                    Msg::Past(w.events)
+                }
+                Err(e) => failed(&e),
+            }
+        }
         Cmd::Unwatch(id) => match client.unwatch(&id).await {
             Ok(()) => Msg::Tick,
             Err(e) => failed(&e),
@@ -760,12 +779,19 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
 fn copy_out(text: &str, back: &mpsc::Sender<Msg>) {
     use std::io::Write as _;
     let mut out = std::io::stdout();
-    if let Err(e) = out
+    let msg = match out
         .write_all(crate::clipboard::osc52(text).as_bytes())
         .and_then(|()| out.flush())
     {
-        drop(back.try_send(Msg::Failed(format!("could not copy: {e}"))));
-    }
+        // No terminal says whether it took the sequence, so this does not claim it (#624).
+        Ok(()) => Msg::Copied(
+            "sent Chef's message to the terminal's clipboard; if it is not there, select it with shift and the mouse"
+                .to_owned(),
+        ),
+        Err(e) => Msg::Failed(format!("could not copy: {e}")),
+    };
+    // A full queue only loses the note.
+    drop(back.try_send(msg));
 }
 
 /// What `merge` did, for the status bar.

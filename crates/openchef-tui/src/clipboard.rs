@@ -1,6 +1,54 @@
-//! Copying to the terminal's clipboard with OSC 52, which reaches the clipboard of the
-//! machine the terminal runs on, also over ssh. A terminal that does not support it
-//! ignores the sequence.
+//! Copying to the clipboard. On a Mac that is the user's own, `pbcopy` does it in every
+//! terminal: Terminal.app ignores OSC 52 (#624). Elsewhere OSC 52, which reaches the
+//! clipboard of the machine the terminal runs on, also over ssh; a terminal that does not
+//! support it ignores the sequence.
+
+use std::process::Stdio;
+
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::mpsc;
+
+use crate::app::Msg;
+
+/// Whether the TUI runs on the Mac the user sits at, not over ssh.
+pub(crate) fn on_this_mac() -> bool {
+    cfg!(target_os = "macos")
+        && ["SSH_CONNECTION", "SSH_TTY"]
+            .iter()
+            .all(|v| std::env::var_os(v).is_none())
+}
+
+/// Copies `text` with `pbcopy` in its own task; what came of it reaches the user through
+/// `back`.
+pub(crate) fn spawn_pbcopy(text: String, back: mpsc::Sender<Msg>) {
+    drop(tokio::spawn(async move {
+        let msg = match pbcopy(&text).await {
+            Ok(()) => Msg::Copied("copied Chef's message".to_owned()),
+            Err(e) => Msg::Failed(format!("could not copy: {e}")),
+        };
+        // The TUI may have closed meanwhile; then nobody reads it.
+        let _read = back.send(msg).await;
+    }));
+}
+
+async fn pbcopy(text: &str) -> std::io::Result<()> {
+    let mut child = tokio::process::Command::new("/usr/bin/pbcopy")
+        // Without a UTF-8 locale it reads the bytes as Mac Roman.
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut to) = child.stdin.take() {
+        to.write_all(text.as_bytes()).await?;
+    }
+    let status = child.wait().await?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("pbcopy ended with {status}")))
+    }
+}
 
 /// The OSC 52 sequence that puts `text` on the clipboard.
 #[must_use]

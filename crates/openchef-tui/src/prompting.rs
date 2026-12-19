@@ -281,7 +281,7 @@ impl App {
             }
             Command::Side => self.side = !self.side,
             Command::View => self.open_view(),
-            Command::Events => self.show_happenings(),
+            Command::Events => return self.show_happenings(),
             Command::Debate => return self.toggle_debate(),
             Command::Approvals => self.open_approvals(),
             Command::Plan => return self.open_plan(),
