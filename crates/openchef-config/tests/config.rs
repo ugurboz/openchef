@@ -660,8 +660,22 @@ fn models_pins_parse_validate_and_round_trip() {
             .pin(Column::Economy, Target::Runtime(Runtime::Claude)),
         m.pin(Column::Economy, Target::Runtime(Runtime::Claude))
     );
+    // #563: codex's agent names no model, so it runs any model its CLI pins; every
+    // claude agent and Chef's row need an agent that names it.
+    let listed = Config::parse(&format!(
+        "{VALID}[models.economy.codex]\nmodel = \"gpt-6-luna\"\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        listed
+            .models
+            .pin(Column::Economy, Target::Runtime(Runtime::Codex))
+            .and_then(|p| p.model.as_deref()),
+        Some("gpt-6-luna")
+    );
     let bad = Config::parse(&format!(
-        "{VALID}[models.economy.gemini]\neffort = \"low\"\n[models.economy.codex]\nmodel = \"opus\"\neffort = \"huge\"\n"
+        "{VALID}[models.economy.gemini]\neffort = \"low\"\n[models.economy.codex]\neffort = \"huge\"\n\
+         [models.economy.claude]\nmodel = \"sonnet\"\n[models.economy.chef]\nmodel = \"gpt-6-luna\"\n"
     ))
     .unwrap_err();
     let mut p = problems(bad);
@@ -669,8 +683,9 @@ fn models_pins_parse_validate_and_round_trip() {
     assert_eq!(
         p,
         [
+            "models.economy.chef.model: no agent of chef has model \"gpt-6-luna\"",
+            "models.economy.claude.model: no agent of claude has model \"sonnet\"",
             "models.economy.codex.effort: \"huge\" is not one of low, medium, high, max",
-            "models.economy.codex.model: no agent of codex has model \"opus\"",
             "models.economy.gemini: not chef or a runtime (claude, codex, agy, opencode, cursor, acp)",
         ]
     );

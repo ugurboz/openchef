@@ -61,15 +61,32 @@ pub struct SettingsWire {
     /// The models a row may pin (from the configured agents), by row, in row order.
     #[serde(default)]
     pub models: Vec<Vec<String>>,
+    /// What each row's CLI lists itself (D-092's catalog, #563), by row, in row order:
+    /// a row may also pin one of these when an agent of its CLI names no model. The
+    /// `chef` row's is empty.
+    #[serde(default)]
+    pub listed: Vec<ListingWire>,
     /// Every cell's resolution now (read only; ignored by `settings/set`).
     #[serde(default)]
     pub preview: Vec<PreviewWire>,
 }
 
+/// One row's CLI's own models, apart from the configured agents (#563).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListingWire {
+    /// The CLI's current models, as it lists them (`codex debug models`, …).
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// Why the list is missing: the CLI could not list them, or it is not read yet
+    /// (`reading the list…`: a later `settings/get` has it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
 /// `settings/set`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetSettingsParams {
-    /// The new matrix (`targets`, `models` and `preview` are ignored).
+    /// The new matrix (`targets`, `models`, `listed` and `preview` are ignored).
     pub settings: SettingsWire,
     /// Also write `config.toml` (its `[models]` tables; the rest is kept as it is).
     #[serde(default)]
