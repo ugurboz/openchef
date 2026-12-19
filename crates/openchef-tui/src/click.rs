@@ -27,6 +27,8 @@ pub enum Target {
     NewChat,
     /// The folder's earlier conversations (`/resume`).
     Chats,
+    /// The top bar's project menu.
+    Projects,
     /// The next permission mode (`shift+tab`).
     Permissions,
     /// Isolated or team for new pipelines (`ctrl+t`).
@@ -186,6 +188,7 @@ impl App {
                 return self.new_conversation();
             }
             Target::Chats => return self.open_resume(),
+            Target::Projects => return self.open_projects(),
             // `▾` promises a choice: the panel opens on the row, to choose from.
             Target::Permissions => return self.open_menu(crate::quick::Row::Permissions),
             Target::Mode => return self.open_menu(crate::quick::Row::Mode),

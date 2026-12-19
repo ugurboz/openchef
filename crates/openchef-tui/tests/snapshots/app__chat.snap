@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
- ◉ OpenChef · repo · add a dark mo…    Chat    Agents    Work                            + New chat
+ ◉ OpenChef · repo ▾ · add a dark …    Chat    Agents    Work                            + New chat
                                                                 │ Active
                                                                 │
                                                                 │ ● add rate limiting

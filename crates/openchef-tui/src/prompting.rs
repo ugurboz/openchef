@@ -88,6 +88,7 @@ impl App {
                 crate::app::Modal::Away { .. }
                     | crate::app::Modal::Sandbox { .. }
                     | crate::app::Modal::Menu { .. }
+                    | crate::app::Modal::Projects { .. }
             )
         ) {
             self.dismiss_modal();
@@ -186,6 +187,7 @@ impl App {
     /// runs git off the input loop (#105).
     pub(crate) fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
         self.cwd_kind = None;
+        self.cwd_branch = None;
         self.cwd = dir.to_string_lossy().into_owned();
         self.notice = Some(format!("new tasks run in {}", self.cwd));
         vec![Cmd::FolderKind(self.cwd.clone())]

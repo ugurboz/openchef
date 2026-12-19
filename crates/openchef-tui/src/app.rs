@@ -49,7 +49,11 @@ pub enum Msg {
         dir: String,
         /// Its kind, for the user.
         kind: String,
+        /// The branch open there, for the top bar.
+        branch: Option<String>,
     },
+    /// The projects worked in, for the top bar's menu.
+    Projects(Vec<openchef_api::ProjectWire>),
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
     /// What the user said, as the daemon recorded it, and its conversation.
@@ -212,6 +216,8 @@ pub enum Cmd {
         /// For the picker.
         resume: bool,
     },
+    /// The projects worked in, seen from this folder, for the top bar's menu.
+    Projects(String),
     /// Read the `/settings` values from `config.toml`.
     GetConfig,
     /// Write the `/settings` values into `config.toml`.
@@ -296,6 +302,13 @@ pub enum Modal {
         row: usize,
         /// The column of a matrix row.
         column: usize,
+    },
+    /// The top bar's project menu and the highlighted row.
+    Projects {
+        /// The projects, last used first.
+        list: Vec<openchef_api::ProjectWire>,
+        /// The highlighted one; past the last is "Open a folder…".
+        at: usize,
     },
     /// `/resume`: the folder's conversations and the selected one.
     Resume {
@@ -496,6 +509,8 @@ pub struct App {
     pub plan_told: Option<String>,
     /// What kind of folder requests run in (D-049), for the empty screen.
     pub cwd_kind: Option<String>,
+    /// The branch open in that folder, read again every few seconds.
+    pub cwd_branch: Option<String>,
     /// Where submitted lines are kept across sessions; `None` keeps them in memory.
     pub history_file: Option<std::path::PathBuf>,
     /// Options of new tasks.
@@ -587,6 +602,8 @@ pub const HAPPENINGS: usize = 50;
 /// `bypassPermissions` come only from flags or settings.
 pub const PERMISSION_CYCLE: [&str; 4] = ["manual", "acceptEdits", "plan", "auto"];
 
+/// Ticks between two looks at the folder's branch: the user switches it elsewhere.
+const BRANCH_EVERY: u64 = 10;
 /// Ticks between two quota refreshes.
 pub const QUOTA_EVERY: u64 = 15;
 
@@ -631,6 +648,7 @@ impl Default for App {
             dismissed_plans: BTreeSet::new(),
             plan_told: None,
             cwd_kind: None,
+            cwd_branch: None,
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
@@ -815,13 +833,8 @@ impl App {
             Msg::Away(w) => self.got_away(w),
             Msg::AwaySet(w) => self.away_saved(w),
             Msg::StatusLine(out) => self.status_line_done(out),
-            Msg::FolderKind { dir, kind } => {
-                // An answer for a folder the user has left since is stale.
-                if dir == self.cwd {
-                    self.cwd_kind = Some(kind);
-                }
-                Vec::new()
-            }
+            Msg::FolderKind { dir, kind, branch } => self.got_folder(&dir, kind, branch),
+            Msg::Projects(list) => self.got_projects(list),
             Msg::Connected => self.connected(),
             Msg::Disconnected(why) => self.disconnected(why),
             Msg::Tasks(tasks) => {
@@ -1210,6 +1223,15 @@ impl App {
 
     /// One second passed: refresh, now and then the quota, and the status line command
     /// when it is not still running.
+    /// What the folder is; an answer for a folder the user has left since is stale.
+    fn got_folder(&mut self, dir: &str, kind: String, branch: Option<String>) -> Vec<Cmd> {
+        if dir == self.cwd {
+            self.cwd_kind = Some(kind);
+            self.cwd_branch = branch;
+        }
+        Vec::new()
+    }
+
     fn tick(&mut self) -> Vec<Cmd> {
         self.ticks += 1;
         // The exit hint leaves with its window: a press after it only warns again (#151).
@@ -1238,6 +1260,9 @@ impl App {
             cmds.push(Cmd::Chef);
         }
         cmds.extend(self.prompt_waiting());
+        if !self.cwd.is_empty() && self.ticks.is_multiple_of(BRANCH_EVERY) {
+            cmds.push(Cmd::FolderKind(self.cwd.clone()));
+        }
         if self.statusline.is_some() && !self.status_busy {
             self.status_busy = true;
             cmds.push(Cmd::StatusLine(crate::footer::status_input(self)));

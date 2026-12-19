@@ -2,7 +2,7 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 120, 24)"
 ---
- ◉ OpenChef · repo                               Chat    Agents    Work                                      + New chat
+ ◉ OpenChef · repo ▾                             Chat    Agents    Work                                      + New chat
                                                                                     │ Active
                                                                                     │ nothing running
                                           ○                                         │ All work ›

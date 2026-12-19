@@ -269,6 +269,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::ChatWatch(_)
         | Cmd::ChatUnwatch(_)
         | Cmd::ChatList { .. }
+        | Cmd::Projects(_)
         | Cmd::GetConfig
         | Cmd::SetConfig(_)
         | Cmd::SandboxCheck
@@ -347,6 +348,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::ChatWatch(_)
         | Cmd::ChatUnwatch(_)
         | Cmd::ChatList { .. }
+        | Cmd::Projects(_)
         | Cmd::GetConfig
         | Cmd::SetConfig(_)
         | Cmd::SandboxCheck
@@ -371,9 +373,10 @@ fn spawn_clis(back: mpsc::Sender<Msg>) {
 
 fn spawn_folder_kind(dir: String, back: mpsc::Sender<Msg>) {
     drop(tokio::spawn(async move {
-        let kind = crate::folders::kind(std::path::Path::new(&dir)).await;
+        let at = std::path::Path::new(&dir);
+        let (kind, branch) = tokio::join!(crate::folders::kind(at), crate::folders::branch(at));
         // A closed channel means the TUI is leaving; the answer is no longer needed.
-        drop(back.send(Msg::FolderKind { dir, kind }).await);
+        drop(back.send(Msg::FolderKind { dir, kind, branch }).await);
     }));
 }
 
@@ -600,6 +603,16 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
                 list: l.conversations,
                 resume,
             },
+            Err(e) => failed(&e),
+        },
+        Cmd::Projects(cwd) => match client
+            .find_projects(&openchef_api::FindProjectParams {
+                text: String::new(),
+                cwd,
+            })
+            .await
+        {
+            Ok(p) => Msg::Projects(p.projects),
             Err(e) => failed(&e),
         },
         Cmd::GetConfig => match client.config().await {
