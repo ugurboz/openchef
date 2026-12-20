@@ -233,9 +233,7 @@ impl Kitchen for DaemonKitchen {
         };
         drop(tokio::spawn(async move {
             // The line is best effort: a conversation deleted meanwhile has no reader.
-            let _said = chat
-                .chef_said(conversation, &text, Vec::new(), Vec::new(), None)
-                .await;
+            let _said = chat.line(conversation, &text).await;
         }));
     }
 
@@ -252,7 +250,7 @@ impl Kitchen for DaemonKitchen {
                 .and_then(|d| d.task.conversation);
             for c in own.map_or(otherwise, |c| vec![c]) {
                 // Best effort, as `announce`: a deleted conversation has no reader.
-                let _said = chat.chef_said(c, &text, Vec::new(), Vec::new(), None).await;
+                let _said = chat.line(c, &text).await;
             }
         }));
     }

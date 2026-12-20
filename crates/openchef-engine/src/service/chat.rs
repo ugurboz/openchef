@@ -170,6 +170,23 @@ impl Service {
         self.chef_asked(conversation, text, tasks, Vec::new()).await
     }
 
+    /// [`Service::chef_said`] for OpenChef's own line (Chef waits for quota, a request
+    /// waits): it answers no message of the user's (D-122).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::chef_said`].
+    pub async fn chef_line(
+        &self,
+        conversation: i64,
+        text: &str,
+        tasks: Vec<String>,
+    ) -> Result<MessageRow, Error> {
+        let row = self.chef_said(conversation, text, tasks).await?;
+        self.inner.store.mark_line(row.id).await?;
+        Ok(row)
+    }
+
     /// [`Service::chef_said`] with short answers the user can pick (#575): at most
     /// [`ANSWERS`], each one line of at most [`ANSWER_LEN`] characters.
     ///

@@ -408,6 +408,19 @@ impl Store {
         .await
     }
 
+    /// Marks `message` as OpenChef's own line in Chef's name, not Chef's answer.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn mark_line(&self, message: i64) -> Result<(), Error> {
+        self.write(move |tx| {
+            let _ = tx.execute("UPDATE messages SET line = 1 WHERE id = ?1", [message])?;
+            Ok(())
+        })
+        .await
+    }
+
     /// The user's messages since `since` with nothing of Chef's after them in their
     /// conversation, oldest first: a daemon that stopped had not answered them.
     ///
@@ -422,7 +435,7 @@ impl Store {
             .read(|c| {
                 let mut q = c.prepare(&format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages u WHERE role = 'user' AND NOT EXISTS (\
-                     SELECT 1 FROM messages a WHERE a.role = 'chef' AND a.id > u.id AND \
+                     SELECT 1 FROM messages a WHERE a.role = 'chef' AND a.line = 0 AND a.id > u.id AND \
                      a.conversation_id = u.conversation_id) ORDER BY id"
                 ))?;
                 let raw = q

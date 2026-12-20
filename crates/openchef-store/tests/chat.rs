@@ -177,6 +177,12 @@ async fn messages_chef_has_not_answered() {
         .add_message(ids[0], Role::User, "and this", vec![])
         .await
         .unwrap();
+    // OpenChef's own line ("no agent has quota, I answer then") is no answer.
+    let line = s
+        .add_message(ids[0], Role::Chef, "I continue at 15:00", vec![])
+        .await
+        .unwrap();
+    s.mark_line(line.id).await.unwrap();
     let left = s
         .unanswered(time::OffsetDateTime::UNIX_EPOCH)
         .await
