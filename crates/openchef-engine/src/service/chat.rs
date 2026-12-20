@@ -256,6 +256,18 @@ impl Service {
         Ok(self.inner.store.presented(task.as_str()).await?)
     }
 
+    /// The user's messages since `since` that Chef has not answered, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn unanswered(
+        &self,
+        since: time::OffsetDateTime,
+    ) -> Result<Vec<(ConversationRow, MessageRow)>, Error> {
+        Ok(self.inner.store.unanswered(since).await?)
+    }
+
     /// Chef's latest question about `task` that the user has not answered (#629).
     ///
     /// # Errors

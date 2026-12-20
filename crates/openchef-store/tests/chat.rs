@@ -159,6 +159,39 @@ async fn a_question_about_a_task_is_open_until_the_user_writes_there() {
 }
 
 #[tokio::test]
+async fn messages_chef_has_not_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let mut ids = Vec::new();
+    for folder in ["/p/a", "/p/b"] {
+        let c = s.create_conversation(Path::new(folder), "t").await.unwrap();
+        ids.push(c.id);
+        s.add_message(c.id, Role::User, "first", vec![])
+            .await
+            .unwrap();
+    }
+    s.add_message(ids[0], Role::Chef, "done", vec![])
+        .await
+        .unwrap();
+    let late = s
+        .add_message(ids[0], Role::User, "and this", vec![])
+        .await
+        .unwrap();
+    let left = s
+        .unanswered(time::OffsetDateTime::UNIX_EPOCH)
+        .await
+        .unwrap();
+    let texts: Vec<_> = left
+        .iter()
+        .map(|(c, m)| (c.folder.to_str().unwrap(), m.text.as_str()))
+        .collect();
+    assert_eq!(texts, [("/p/b", "first"), ("/p/a", "and this")]);
+    let after = late.at + time::Duration::seconds(1);
+    assert_eq!(s.unanswered(after).await.unwrap(), []);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_task_is_presented_by_chefs_latest_message_about_it() {
     let dir = tempfile::tempdir().unwrap();
     let s = store(&dir).await;

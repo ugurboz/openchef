@@ -408,6 +408,36 @@ impl Store {
         .await
     }
 
+    /// The user's messages since `since` with nothing of Chef's after them in their
+    /// conversation, oldest first: a daemon that stopped had not answered them.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn unanswered(
+        &self,
+        since: OffsetDateTime,
+    ) -> Result<Vec<(ConversationRow, MessageRow)>, Error> {
+        let rows: Vec<MessageRow> = self
+            .read(|c| {
+                let mut q = c.prepare(&format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages u WHERE role = 'user' AND NOT EXISTS (\
+                     SELECT 1 FROM messages a WHERE a.role = 'chef' AND a.id > u.id AND \
+                     a.conversation_id = u.conversation_id) ORDER BY id"
+                ))?;
+                let raw = q
+                    .query_map([], message_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                raw.into_iter().map(message_of).collect()
+            })
+            .await?;
+        let mut out = Vec::new();
+        for m in rows.into_iter().filter(|m| m.at >= since) {
+            out.push((self.conversation(m.conversation).await?, m));
+        }
+        Ok(out)
+    }
+
     /// Chef's latest question about `task` (a message with answers to pick from, or with a
     /// `?` that ends a word: two questions in one message have no answers), when the user
     /// wrote nothing in its conversation since (#629).

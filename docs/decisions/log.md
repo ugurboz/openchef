@@ -2971,3 +2971,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Cost:** a pin in `config.toml` for a model-less agent is not checked against the CLI's
   list when the file loads (that would run the CLI); a model the CLI does not have fails
   at the first turn.
+
+## D-122 — A message the daemon stopped on is answered by the next one
+*2026-12-20 · maintainer · extends D-062*
+
+- **Context:** the user's messages waited for Chef in memory only. A daemon stopped, updated
+  or killed while Chef was thinking left the message in the conversation for good, with no
+  answer and no note.
+- **Decision:** at its start the daemon hands Chef every user message of the last day with
+  nothing of Chef's after it in its conversation, before anything new. Chef is told that
+  it may have started the work already and to look at the tasks first: the stopped turn's
+  calls are not known to the new process.
+- **Cost:** a message whose conversation already heard that Chef waits for quota or cannot
+  answer counts as answered, so a restart during that wait still drops it.

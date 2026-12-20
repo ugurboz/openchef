@@ -405,6 +405,8 @@ pub(crate) struct Status {
 enum Command {
     Event(Box<Event>),
     Said(crate::chat::Said),
+    /// What the user said that the daemon before this one did not answer (D-122).
+    Unanswered(Vec<crate::chat::Said>),
     Nominate(String, String),
     /// Chef moved a conversation's work to another project (`set_project`, D-089).
     Moved(Acting),
@@ -625,6 +627,12 @@ impl Chef {
     pub(crate) async fn said(&self, said: crate::chat::Said) {
         // A stopped actor reads no messages; the message stays in the conversation.
         let _sent = self.tx.send(Command::Said(said)).await;
+    }
+
+    /// Hands Chef what the user said that the daemon before this one did not answer.
+    pub(crate) async fn unanswered(&self, said: Vec<crate::chat::Said>) {
+        // As `said`.
+        let _sent = self.tx.send(Command::Unanswered(said)).await;
     }
 
     /// Records the agent Chef nominated as its successor.

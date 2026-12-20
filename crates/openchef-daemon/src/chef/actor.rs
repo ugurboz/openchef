@@ -178,6 +178,7 @@ impl Actor {
                             self.wait_until = None;
                         }
                     }
+                    Some(Command::Unanswered(left)) => self.left_unanswered(left),
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
                     Some(Command::Settings(reply)) => {
                         // The caller may have gone; nothing changed.
@@ -254,6 +255,25 @@ impl Actor {
                 self.begin(done_tx.clone());
             }
         }
+    }
+
+    /// Messages the daemon stopped on. That turn may have acted before it was stopped, and
+    /// what it did is not in this process: Chef looks before it acts again.
+    fn left_unanswered(&mut self, left: Vec<crate::chat::Said>) {
+        if left.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = left.iter().map(|m| m.id.to_string()).collect();
+        self.notes.push(format!(
+            "the daemon stopped before you answered message {}: you may have started the work \
+             already, so look at the tasks in this digest before you start any",
+            ids.join(", ")
+        ));
+        for m in &left {
+            self.heard_in(m.conversation);
+        }
+        // Said before anything this daemon heard.
+        self.said.splice(0..0, left);
     }
 
     pub(super) async fn close(&mut self) {
