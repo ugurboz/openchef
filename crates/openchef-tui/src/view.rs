@@ -1365,6 +1365,24 @@ fn modal_place(m: &crate::app::Modal, home: Rect, area: Rect, size: (u16, u16)) 
 
 /// A box's numbered choices (`❯ 1. Yes`, `  2. No`) click as their number.
 fn choice_hits(app: &App, body: &[Line<'_>], r: Rect) {
+    if let Some(crate::app::Modal::Model {
+        settings: Some(s),
+        row,
+        picking: Some(at),
+        ..
+    }) = &app.modal
+    {
+        for line in 0..body.len() {
+            let y = r.y + 1 + u16::try_from(line).unwrap_or(u16::MAX);
+            if let Some(i) = crate::picker::entry_at(s, *row, *at, line, body.len()) {
+                app.hits.borrow_mut().push((
+                    Rect::new(r.x + 1, y, r.width.saturating_sub(2), 1),
+                    Target::Model(i),
+                ));
+            }
+        }
+        return;
+    }
     let quick = matches!(app.modal, Some(crate::app::Modal::Quick { .. }));
     for (row, line) in body.iter().enumerate() {
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();

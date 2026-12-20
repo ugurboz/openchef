@@ -252,6 +252,14 @@ impl App {
         Vec::new()
     }
 
+    /// A click on entry `i` of the open list takes it.
+    pub(crate) fn take_model(&mut self, i: usize) -> Vec<Cmd> {
+        if let Some(Modal::Model { picking, .. }) = self.modal.as_mut() {
+            *picking = Some(i);
+        }
+        self.key(KeyEvent::from(KeyCode::Enter))
+    }
+
     /// Whether `/model` is open on a list its CLI is still being asked for.
     pub(crate) fn lists_are_read(&self) -> bool {
         matches!(&self.modal, Some(Modal::Model { settings: Some(s), .. })
@@ -299,6 +307,29 @@ fn edited(s: &mut SettingsWire, (row, column): (usize, usize)) {
         .retain(|p| !(p.column == COLUMNS[column] && p.target == *target));
 }
 
+/// The first of `len` entries shown when `room` of them fit around the highlighted one.
+fn first_shown(at: usize, len: usize, room: usize) -> usize {
+    at.saturating_sub(room / 2).min(len.saturating_sub(room))
+}
+
+/// Lines of [`list`] above and below the models.
+const LIST_HEAD: usize = 2;
+const LIST_FOOT: usize = 2;
+
+/// The entry on line `line` of a [`list`] of `lines` lines, for a click.
+#[must_use]
+pub fn entry_at(
+    s: &SettingsWire,
+    row: usize,
+    at: usize,
+    line: usize,
+    lines: usize,
+) -> Option<usize> {
+    let room = lines.checked_sub(LIST_HEAD + LIST_FOOT)?;
+    let n = line.checked_sub(LIST_HEAD).filter(|n| *n < room)?;
+    Some(first_shown(at, offered(s, row).len() + 1, room) + n)
+}
+
 /// Rows of the list's box that are not models: borders, title, note and keys.
 const LIST_FRAME: usize = 8;
 
@@ -320,7 +351,7 @@ pub fn list(
         (openchef_core::text::sanitize(&m), current)
     }));
     let room = height.saturating_sub(LIST_FRAME).clamp(1, entries.len());
-    let first = at.saturating_sub(room / 2).min(entries.len() - room);
+    let first = first_shown(at, entries.len(), room);
     let mut out = vec![
         Line::from(vec![
             Span::raw(format!("   Model for {target} · ")),
