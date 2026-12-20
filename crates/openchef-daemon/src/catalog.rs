@@ -1,7 +1,7 @@
 //! The models Chef may choose for a task (D-092): each configured CLI's current models,
 //! asked from the CLI at most once an hour, and the agents each CLI runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -79,7 +79,13 @@ pub(crate) struct Catalog {
     lister: Lister,
     /// A small leaf value: guards one map lookup or insert, never held across `.await`.
     listings: Mutex<Listings>,
+    /// The CLIs whose listing runs in the background now (#563), so a second
+    /// `settings/get` starts none. A small leaf value, as `listings`.
+    reading: Mutex<BTreeSet<Runtime>>,
 }
+
+/// What [`Catalog::listed_now`] says of a CLI whose list is not read yet.
+pub(crate) const READING: &str = "reading the list…";
 
 impl std::fmt::Debug for Catalog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -146,6 +152,7 @@ impl Catalog {
             capabilities,
             lister,
             listings: Mutex::new(BTreeMap::new()),
+            reading: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -279,15 +286,45 @@ impl Catalog {
         listing
     }
 
-    async fn models_of(self: &Arc<Self>, runtime: Runtime) -> Result<Vec<String>, String> {
-        let cached = self
-            .listings
+    /// `runtime`'s listing if it is fresh, a success or a failure alike.
+    fn cached(&self, runtime: Runtime) -> Option<Result<Vec<String>, String>> {
+        self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&runtime)
             .filter(|(at, _)| at.elapsed() < FRESH)
-            .map(|(_, l)| l.clone());
-        if let Some(listing) = cached {
+            .map(|(_, l)| l.clone())
+    }
+
+    /// `runtime`'s listing without waiting for the CLI (#563): the fresh one, else
+    /// [`READING`] while a read starts in the background, once. A failed read is kept
+    /// as long as a listing, so it is not read again on every call.
+    pub(crate) fn listed_now(self: &Arc<Self>, runtime: Runtime) -> Result<Vec<String>, String> {
+        if let Some(listing) = self.cached(runtime) {
+            return listing;
+        }
+        let first = self
+            .reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(runtime);
+        if first {
+            let catalog = Arc::clone(self);
+            // The read reports through the cache; the task needs no handle.
+            drop(tokio::spawn(async move {
+                drop(catalog.models_of(runtime).await);
+                catalog
+                    .reading
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&runtime);
+            }));
+        }
+        Err(READING.to_owned())
+    }
+
+    async fn models_of(self: &Arc<Self>, runtime: Runtime) -> Result<Vec<String>, String> {
+        if let Some(listing) = self.cached(runtime) {
             return listing;
         }
         let lister = Arc::clone(&self.lister);
@@ -541,5 +578,60 @@ mod tests {
             text.contains("agy (agents gemini): (could not list: timed out"),
             "{text}"
         );
+    }
+
+    /// #563: `settings/get` never waits for a CLI. A list not read yet says so while
+    /// one read runs in the background; a failed read is kept, not read again on every
+    /// call.
+    #[tokio::test]
+    async fn a_listing_is_read_once_in_the_background() {
+        let cfg = openchef_config::default_config(
+            &[Runtime::Claude, Runtime::Codex],
+            &std::collections::BTreeMap::new(),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let c = Arc::new(Catalog::new(
+            &cfg,
+            Arc::new(move |r| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                if r == Runtime::Codex {
+                    Err("codex is not signed in".to_owned())
+                } else {
+                    Ok(vec!["opus".to_owned()])
+                }
+            }),
+        ));
+        let settled = |r: Runtime| {
+            let c = Arc::clone(&c);
+            async move {
+                for _ in 0..1000 {
+                    match c.listed_now(r) {
+                        Err(e) if e == super::READING => {
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        }
+                        done => return done,
+                    }
+                }
+                panic!("{r} was never listed")
+            }
+        };
+        assert_eq!(
+            c.listed_now(Runtime::Claude),
+            Err(super::READING.to_owned())
+        );
+        assert_eq!(
+            c.listed_now(Runtime::Claude),
+            Err(super::READING.to_owned())
+        );
+        assert_eq!(settled(Runtime::Claude).await, Ok(vec!["opus".to_owned()]));
+        assert_eq!(
+            settled(Runtime::Codex).await,
+            Err("codex is not signed in".to_owned())
+        );
+        for _ in 0..3 {
+            assert!(c.listed_now(Runtime::Codex).is_err());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "one read per CLI");
     }
 }

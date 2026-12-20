@@ -125,6 +125,8 @@ async fn services(
         service.clone(),
         &cfg.workspace.roots,
     ));
+    // One catalog: `/model` and Chef's `list_models` share its listings (#563).
+    let catalog = crate::catalog::Catalog::shared(&cfg);
     let hands = crate::chef::Hands {
         finder: Some(Arc::clone(&finder)),
         chat: Some(chat.clone()),
@@ -132,7 +134,7 @@ async fn services(
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
         agents: cfg.agents.keys().cloned().collect(),
-        catalog: Some(crate::catalog::Catalog::shared(&cfg)),
+        catalog: Some(Arc::clone(&catalog)),
         config_file: Some(paths.config.clone()),
         away: Some(Arc::clone(&away)),
     };
@@ -158,6 +160,7 @@ async fn services(
         router,
         chef.clone(),
         cfg.clone(),
+        catalog,
         paths.config.clone(),
     ));
     let on_stop: OnStop = {

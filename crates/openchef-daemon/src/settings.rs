@@ -9,20 +9,62 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use openchef_api::{
-    CODE_INVALID_PARAMS, ConfigWire, METHOD_CONFIG_GET, METHOD_CONFIG_RELOAD, METHOD_CONFIG_SET,
-    METHOD_SETTINGS_GET, METHOD_SETTINGS_SET, PinWire, PoolLimitWire, ReloadWire,
-    SetSettingsParams, SettingsWire, rpc_error,
+    CODE_INVALID_PARAMS, ConfigWire, ListingWire, METHOD_CONFIG_GET, METHOD_CONFIG_RELOAD,
+    METHOD_CONFIG_SET, METHOD_SETTINGS_GET, METHOD_SETTINGS_SET, PinWire, PoolLimitWire,
+    ReloadWire, SetSettingsParams, SettingsWire, rpc_error,
 };
-use openchef_config::{Column, Config, EffortProfile, Models, Pin, Strategy, Target};
+use openchef_config::catalog::current;
+use openchef_config::{Column, Config, EffortProfile, Models, Pin, Runtime, Strategy, Target};
 use openchef_runtime::linerpc::RpcError;
 
 use crate::Method;
+use crate::catalog::Catalog;
 use crate::chef::Chef;
 use crate::router::QuotaRouter;
 use crate::tasks::{decode_required, encode};
 
-/// The matrix as the API sends it, with the rows and pinnable models of `cfg`.
-fn to_wire(models: &Models, cfg: &Config, router: &QuotaRouter) -> SettingsWire {
+/// Each row's CLI's current models now (#563), never waiting for a CLI: a list not
+/// read yet says so and is read in the background ([`Catalog::listed_now`]).
+fn listings(targets: &[Target], catalog: &Arc<Catalog>) -> Vec<ListingWire> {
+    targets
+        .iter()
+        .map(|t| match t {
+            Target::Chef => ListingWire::default(),
+            Target::Runtime(Runtime::Acp) => ListingWire {
+                models: Vec::new(),
+                problem: Some("each ACP agent lists its own models: ask Chef for one".to_owned()),
+            },
+            Target::Runtime(r) => match catalog.listed_now(*r) {
+                Ok(m) => ListingWire {
+                    models: current(&m),
+                    problem: None,
+                },
+                Err(why) => ListingWire {
+                    models: Vec::new(),
+                    problem: Some(why),
+                },
+            },
+        })
+        .collect()
+}
+
+/// The models `runtime`'s CLI lists now, from the cache only.
+fn listed_now(catalog: &Arc<Catalog>) -> impl Fn(Runtime) -> Vec<String> + '_ {
+    move |r| {
+        catalog
+            .listed_now(r)
+            .map_or_else(|_| Vec::new(), |m| current(&m))
+    }
+}
+
+/// The matrix as the API sends it, with the rows and pinnable models of `cfg`, and
+/// what each row's CLI lists.
+fn to_wire(
+    models: &Models,
+    cfg: &Config,
+    router: &QuotaRouter,
+    catalog: &Arc<Catalog>,
+) -> SettingsWire {
     let mut targets = vec![Target::Chef];
     for a in cfg.agents.values() {
         let t = Target::Runtime(a.runtime);
@@ -56,6 +98,7 @@ fn to_wire(models: &Models, cfg: &Config, router: &QuotaRouter) -> SettingsWire 
             })
             .collect(),
         models: targets.iter().map(|t| pinnable(*t)).collect(),
+        listed: listings(&targets, catalog),
         targets: targets.iter().map(ToString::to_string).collect(),
         preview: router.preview(models, &targets),
     }
@@ -71,8 +114,13 @@ fn parse<T: std::str::FromStr>(what: &str, value: &str) -> Result<T, RpcError> {
         .map_err(|_| invalid(format!("{what}: unknown value {value:?}")))
 }
 
-/// The matrix the API sent, checked against `cfg` like the config file is.
-fn from_wire(w: &SettingsWire, cfg: &Config) -> Result<Models, RpcError> {
+/// The matrix the API sent, checked against `cfg` like the config file is, and a
+/// model no agent names against what its CLI lists (`listed`, #563).
+fn from_wire(
+    w: &SettingsWire,
+    cfg: &Config,
+    listed: impl Fn(Runtime) -> Vec<String>,
+) -> Result<Models, RpcError> {
     let mut models = Models {
         profile: match w.profile.as_deref() {
             None | Some("auto") => None,
@@ -98,8 +146,20 @@ fn from_wire(w: &SettingsWire, cfg: &Config) -> Result<Models, RpcError> {
                 a.model.as_deref() == Some(m.as_str())
                     && (target == Target::Chef || target == Target::Runtime(a.runtime))
             });
-            if !known {
-                return Err(invalid(format!("no agent of {target} has model {m:?}")));
+            // An agent with no model runs any model its CLI pins (#563).
+            let from_cli = match target {
+                Target::Chef | Target::Runtime(Runtime::Acp) => false,
+                Target::Runtime(r) => {
+                    cfg.agents
+                        .values()
+                        .any(|a| a.runtime == r && a.model.is_none())
+                        && listed(r).contains(m)
+                }
+            };
+            if !known && !from_cli {
+                return Err(invalid(format!(
+                    "no agent of {target} has model {m:?}, and its CLI does not list it for an agent without a model"
+                )));
             }
         }
         models.pins.insert((column, target), Pin { model, effort });
@@ -336,6 +396,7 @@ pub(crate) fn settings_methods(
     router: Arc<QuotaRouter>,
     chef: Chef,
     cfg: Config,
+    catalog: Arc<Catalog>,
     config: PathBuf,
 ) -> HashMap<String, Method> {
     let mut methods: HashMap<String, Method> = HashMap::new();
@@ -373,21 +434,22 @@ pub(crate) fn settings_methods(
             Box::pin(async move { encode(&reload(&r, &chef, path).await?) })
         }),
     );
-    let (r, c) = (Arc::clone(&router), cfg.clone());
+    let (r, c, cat) = (Arc::clone(&router), cfg.clone(), Arc::clone(&catalog));
     methods.insert(
         METHOD_SETTINGS_GET.into(),
         Arc::new(move |_conn, _params, _cancel| {
-            let (r, c) = (Arc::clone(&r), c.clone());
-            Box::pin(async move { encode(&to_wire(&r.models(), &c, &r)) })
+            let (r, c, cat) = (Arc::clone(&r), c.clone(), Arc::clone(&cat));
+            Box::pin(async move { encode(&to_wire(&r.models(), &c, &r, &cat)) })
         }),
     );
     methods.insert(
         METHOD_SETTINGS_SET.into(),
         Arc::new(move |_conn, params, _cancel| {
             let (r, c, path) = (Arc::clone(&router), cfg.clone(), config.clone());
+            let cat = Arc::clone(&catalog);
             Box::pin(async move {
                 let p: SetSettingsParams = decode_required(params)?;
-                let models = from_wire(&p.settings, &c)?;
+                let models = from_wire(&p.settings, &c, listed_now(&cat))?;
                 if p.persist {
                     tokio::task::spawn_blocking({
                         let models = models.clone();
@@ -397,7 +459,7 @@ pub(crate) fn settings_methods(
                     .map_err(|e| RpcError::server(format!("write task: {e}")))??;
                 }
                 r.set_models(models.clone());
-                encode(&to_wire(&models, &c, &r))
+                encode(&to_wire(&models, &c, &r, &cat))
             })
         }),
     );
@@ -436,7 +498,7 @@ mod tests {
             ],
             ..SettingsWire::default()
         };
-        let m = from_wire(&ok, &cfg).unwrap();
+        let m = from_wire(&ok, &cfg, |_| Vec::new()).unwrap();
         assert_eq!(
             m.pin(Column::Quality, Target::Runtime(Runtime::Claude))
                 .unwrap()
@@ -460,7 +522,7 @@ mod tests {
             ),
             (
                 pin("economy", "codex", Some("opus"), None),
-                "no agent of codex has model \"opus\"",
+                "no agent of codex has model \"opus\", and its CLI does not list it for an agent without a model",
             ),
             (
                 pin("economy", "claude", None, Some("huge")),
@@ -471,7 +533,63 @@ mod tests {
                 pins: vec![bad],
                 ..SettingsWire::default()
             };
-            assert_eq!(from_wire(&w, &cfg).unwrap_err().message, why);
+            assert_eq!(
+                from_wire(&w, &cfg, |_| Vec::new()).unwrap_err().message,
+                why
+            );
+        }
+    }
+
+    /// #563: a model the CLI lists is pinnable on its row when an agent of the CLI names
+    /// no model, and the file keeps it; Chef's row and an unlisted model are refused.
+    #[test]
+    fn a_listed_model_pins_an_agent_without_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let text = format!(
+            "{CFG}[pools.c]\nprovider = \"openai\"\nbilling = \"subscription\"\n\
+             [agents.gpt]\nruntime = \"codex\"\npool = \"c\"\ntier = \"frontier\"\n"
+        );
+        std::fs::write(&path, &text).unwrap();
+        let cfg = Config::parse(&text).unwrap();
+        let listed = |r: Runtime| {
+            if r == Runtime::Codex {
+                vec!["gpt-6-luna".to_owned()]
+            } else {
+                vec!["sonnet".to_owned()]
+            }
+        };
+        let with = |p: PinWire| SettingsWire {
+            pins: vec![p],
+            ..SettingsWire::default()
+        };
+        let m = from_wire(
+            &with(pin("quality", "codex", Some("gpt-6-luna"), None)),
+            &cfg,
+            listed,
+        )
+        .unwrap();
+        persist(&path, &m).unwrap();
+        let again = Config::load(&path).unwrap();
+        assert_eq!(
+            again
+                .models
+                .pin(Column::Quality, Target::Runtime(Runtime::Codex))
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("gpt-6-luna")
+        );
+        for refused in [
+            pin("quality", "codex", Some("gpt-0"), None),
+            pin("quality", "chef", Some("gpt-6-luna"), None),
+            // Every claude agent names its model: a listed one has no agent to run it.
+            pin("quality", "claude", Some("sonnet"), None),
+        ] {
+            assert!(
+                from_wire(&with(refused.clone()), &cfg, listed).is_err(),
+                "{refused:?}"
+            );
         }
     }
 
@@ -485,7 +603,7 @@ mod tests {
             pins: vec![pin("balanced", "claude", None, Some("high"))],
             ..SettingsWire::default()
         };
-        persist(&path, &from_wire(&w, &cfg).unwrap()).unwrap();
+        persist(&path, &from_wire(&w, &cfg, |_| Vec::new()).unwrap()).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# keep this comment\n"), "{text}");
         let again = Config::load(&path).unwrap();

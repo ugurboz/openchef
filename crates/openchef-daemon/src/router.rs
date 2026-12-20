@@ -532,9 +532,11 @@ impl QuotaRouter {
                         Target::Chef => !self.confined_only(a),
                         Target::Runtime(r) => a.runtime == r.as_str(),
                     };
-                    let model_ok = pin
-                        .and_then(|p| p.model.as_deref())
-                        .is_none_or(|m| a.model.as_deref() == Some(m));
+                    // A runtime's agent with no model takes its row's pin (#563).
+                    let model_ok = pin.and_then(|p| p.model.as_deref()).is_none_or(|m| {
+                        a.model.as_deref() == Some(m)
+                            || (a.model.is_none() && *target != Target::Chef)
+                    });
                     // D-097: a model pin is the user's consent to that model on any
                     // work, whatever its agent's tier; Chef's too, as `chef_among` starts it.
                     let consented = pin.and_then(|p| p.model.as_deref()).is_some();
@@ -567,7 +569,10 @@ impl QuotaRouter {
                 out.push(openchef_api::PreviewWire {
                     column: column.to_string(),
                     target: target.to_string(),
-                    model: a.model.clone().unwrap_or_default(),
+                    model: pin
+                        .and_then(|p| p.model.clone())
+                        .or_else(|| a.model.clone())
+                        .unwrap_or_default(),
                     effort: effort.level.to_string(),
                 });
             }
@@ -583,11 +588,12 @@ impl QuotaRouter {
             .is_some_and(|p| p.billing == openchef_config::Billing::Api && !p.use_while_away)
     }
 
-    /// Whether a model pin rules agent `a` out: its cell pins another model.
+    /// Whether a model pin rules agent `a` out: its cell pins another model. An agent
+    /// with no model runs any model its CLI pins (#563), as it runs Chef's pick (D-092).
     fn pinned_away(&self, a: &Agent, models: &openchef_config::Models) -> bool {
         self.pin_of(a, models)
             .and_then(|p| p.model)
-            .is_some_and(|m| a.model.as_deref() != Some(m.as_str()))
+            .is_some_and(|m| a.model.as_deref().is_some_and(|own| own != m))
     }
 
     /// `for_chef`: Chef's own pick, which may use the reserve kept for it.
@@ -1362,6 +1368,8 @@ mod tests {
     fn the_users_model_pin_wins_over_tiers_and_chefs_agent_pin() {
         use openchef_config::{Column, Pin, Runtime, Target};
         let mut cfg = config(Strategy::Ordered);
+        // Named, so the haiku pin rules it out (#563: one with no model would run haiku).
+        cfg.agents.get_mut("opus").unwrap().model = Some("opus".into());
         cfg.agents.insert(
             "haiku".into(),
             AgentConfig {
@@ -1404,6 +1412,46 @@ mod tests {
             ("opus", Some("haiku")),
             "#500: Chef's agent pin does not get around the user's model pin"
         );
+    }
+
+    /// #563: a model the user pins from the CLI's own list runs on the CLI's agent
+    /// that names no model; an agent that names another model stays out.
+    #[test]
+    fn an_agent_without_a_model_runs_its_clis_pin() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "gpt5".into(),
+            AgentConfig {
+                model: Some("gpt-5".into()),
+                ..agent(Runtime::Codex, "chatgpt")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Codex)),
+                Pin {
+                    model: Some("gpt-6-luna".into()),
+                    effort: None,
+                },
+            );
+        }
+        r.set_models(models);
+        let (task, step) = work(Importance::Normal, None);
+        let routed = r.route_runtime(&task, &step, "codex").unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("gpt", Some("gpt-6-luna"))
+        );
+        let models = r.models();
+        let named = r.agent_named("gpt5").unwrap();
+        assert!(r.pinned_away(&named, &models), "gpt5 names gpt-5");
+        assert!(!r.pinned_away(&r.agent_named("gpt").unwrap(), &models));
     }
 
     /// D-093: a paid pool is a fallback, and while the user is away it is not used
@@ -2292,7 +2340,20 @@ mod tests {
         let p = r.preview(&models, &targets);
         let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
         assert_eq!(cell("economy", "claude").model, "haiku");
-        assert_eq!(cell("economy", "codex").effort, "none eligible");
+        // #563: codex's only agent names no model, so it runs the one its row pins.
+        assert_eq!(cell("economy", "codex").model, "gpt-0");
+        assert_ne!(cell("economy", "codex").effort, "none eligible");
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Claude)),
+            pin("sonnet"),
+        );
+        let p = r.preview(&models, &targets);
+        let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
+        assert_eq!(
+            cell("economy", "claude").effort,
+            "none eligible",
+            "every claude agent names another model"
+        );
 
         // Chef pinned to a fast model runs it too (`chef_among` has no tier rule), so
         // the preview must not call it none eligible.
