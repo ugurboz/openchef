@@ -408,8 +408,9 @@ impl Store {
         .await
     }
 
-    /// Chef's latest question about `task` (a message with answers to pick from), when the
-    /// user wrote nothing in its conversation since (#629).
+    /// Chef's latest question about `task` (a message with answers to pick from, or with a
+    /// `?` that ends a word: two questions in one message have no answers), when the user
+    /// wrote nothing in its conversation since (#629).
     ///
     /// # Errors
     ///
@@ -421,7 +422,8 @@ impl Store {
                 .query_row(
                     &format!(
                         "SELECT {MESSAGE_COLUMNS} FROM messages q WHERE id = (\
-                         SELECT MAX(id) FROM messages WHERE role = 'chef' AND answers <> '[]' AND \
+                         SELECT MAX(id) FROM messages WHERE role = 'chef' AND (answers <> '[]' OR \
+                         text GLOB '*[?？]' OR text GLOB '*[?？][^A-Za-z0-9=&`]*') AND \
                          EXISTS (SELECT 1 FROM json_each(messages.tasks) WHERE value = ?1)) \
                          AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.role = 'user' AND \
                          u.conversation_id = q.conversation_id AND u.id > q.id)"

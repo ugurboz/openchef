@@ -136,6 +136,25 @@ async fn a_question_about_a_task_is_open_until_the_user_writes_there() {
         .await
         .unwrap();
     assert_eq!(s.open_question("t-1").await.unwrap(), None);
+    // Questions without answers to pick from count; a link's or a command's `?` does not.
+    for (text, asks) in [
+        ("Which colour? And which font?\nBoth are free.", true),
+        ("Hangi testi kullanayım?", true),
+        ("See http://localhost:3000/a?b=1, all done.", false),
+        ("Done: `ls a?` shows it.", false),
+    ] {
+        s.add_message(b.id, Role::User, "go on", vec![])
+            .await
+            .unwrap();
+        s.add_message(b.id, Role::Chef, text, vec!["t-1".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            s.open_question("t-1").await.unwrap().is_some(),
+            asks,
+            "{text}"
+        );
+    }
     s.close().await.unwrap();
 }
 
