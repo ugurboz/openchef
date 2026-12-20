@@ -585,6 +585,7 @@ mod socket {
                 Ok(openchef_api::ClisCheckWire {
                     native: Vec::new(),
                     acp: openchef_daemon::check_acp(vec![found], Duration::from_secs(2)).await,
+                    failed: Vec::new(),
                 })
             })
         });

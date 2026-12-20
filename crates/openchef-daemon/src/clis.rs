@@ -1,16 +1,18 @@
 //! `clis/check` (#575): every agent CLI as the daemon finds it, in the environment its
 //! agents start in (#539), with each ACP agent's handshake, so the CLIs screen can say
-//! whether Qwen Code is signed in before a task is given to it.
+//! whether Qwen Code is signed in before a task is given to it, and which CLI's last
+//! turn failed for its account (#593, #594).
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use openchef_api::{ClisCheckWire, METHOD_CLIS_CHECK};
+use openchef_api::{CliFailureWire, ClisCheckWire, METHOD_CLIS_CHECK};
 use openchef_config::AcpAgent;
 use openchef_config::acp_registry::Found;
-use openchef_runtime::BoxFuture;
+use openchef_engine::{Event, EventKind, Sink};
 use openchef_runtime::linerpc::RpcError;
+use openchef_runtime::{BoxFuture, EventBody, FailureKind};
 
 /// What `clis/check` runs: the system's check in the daemon, a fake one in tests.
 pub type Check = Arc<dyn Fn() -> BoxFuture<'static, Result<ClisCheckWire, String>> + Send + Sync>;
@@ -18,9 +20,120 @@ pub type Check = Arc<dyn Fn() -> BoxFuture<'static, Result<ClisCheckWire, String
 /// How long each step of an ACP handshake may take, as in `doctor`.
 const ACP_WAIT: Duration = Duration::from_secs(10);
 
-/// `clis/check` against this machine's CLIs.
-pub(crate) fn system_methods() -> HashMap<String, crate::Method> {
-    check_methods(Arc::new(|| Box::pin(system_check())))
+/// `clis/check` against this machine's CLIs, with the account failures `failures`
+/// holds.
+pub(crate) fn system_methods(failures: Failures) -> HashMap<String, crate::Method> {
+    check_methods(Arc::new(move || {
+        let failures = failures.clone();
+        Box::pin(async move {
+            let mut wire = system_check().await?;
+            wire.failed = failures.list();
+            Ok(wire)
+        })
+    }))
+}
+
+/// The turns that failed for their CLI's account, the last one per CLI, model and
+/// kind. A check cannot clear one: Codex's stored login and Qwen Code's handshake
+/// pass while every prompt fails (#593). A turn on the CLI that works clears its
+/// login failure, and the plan failure of the model it ran.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Failures(Arc<Mutex<Vec<CliFailureWire>>>);
+
+impl Failures {
+    fn lock(&self) -> MutexGuard<'_, Vec<CliFailureWire>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records a turn's failure on `cli`, if the account caused it.
+    pub(crate) fn failed(&self, cli: &str, model: Option<&str>, kind: FailureKind, message: &str) {
+        let model = match kind {
+            // A login is the whole CLI's, whatever model the turn ran.
+            FailureKind::Auth => None,
+            FailureKind::NotInPlan => model.map(str::to_owned),
+            FailureKind::QuotaExhausted
+            | FailureKind::RateLimited
+            | FailureKind::ContextOverflow
+            | FailureKind::Crashed
+            | FailureKind::Timeout
+            | FailureKind::Interrupted
+            | FailureKind::Protocol
+            | FailureKind::Unknown => return,
+        };
+        let mut all = self.lock();
+        all.retain(|f| !(f.cli == cli && f.kind == kind && f.model == model));
+        all.push(CliFailureWire {
+            cli: cli.to_owned(),
+            model,
+            kind,
+            message: message.to_owned(),
+        });
+    }
+
+    /// A turn on `cli` running `model` worked.
+    pub(crate) fn worked(&self, cli: &str, model: Option<&str>) {
+        self.lock().retain(|f| {
+            f.cli != cli || (f.kind == FailureKind::NotInPlan && f.model.as_deref() != model)
+        });
+    }
+
+    /// Every failure that stands, oldest first.
+    #[must_use]
+    pub(crate) fn list(&self) -> Vec<CliFailureWire> {
+        self.lock().clone()
+    }
+}
+
+/// Feeds [`Failures`] from the engine's agent turns.
+pub(crate) struct FailureTap {
+    /// The record.
+    pub(crate) failures: Failures,
+    /// Each agent's CLI (a runtime, or an ACP agent's id) and model.
+    pub(crate) cli_of: BTreeMap<String, (String, Option<String>)>,
+}
+
+impl FailureTap {
+    /// The tap for `cfg`'s agents.
+    #[must_use]
+    pub(crate) fn new(failures: Failures, cfg: &openchef_config::Config) -> Self {
+        let cli_of = cfg
+            .agents
+            .iter()
+            .map(|(name, a)| {
+                let cli = a
+                    .acp
+                    .as_ref()
+                    .map_or_else(|| a.runtime.as_str().to_owned(), |c| c.id.clone());
+                (name.clone(), (cli, a.model.clone()))
+            })
+            .collect();
+        Self { failures, cli_of }
+    }
+}
+
+impl Sink for FailureTap {
+    fn publish(&self, ev: Event) {
+        if ev.kind != EventKind::Agent {
+            return;
+        }
+        let (Some(name), Some(r)) = (&ev.agent, &ev.runtime) else {
+            return;
+        };
+        let Some((cli, model)) = self.cli_of.get(name) else {
+            return;
+        };
+        match &r.body {
+            EventBody::TurnCompleted(_) => self.failures.worked(cli, model.as_deref()),
+            EventBody::TurnFailed(f) => {
+                self.failures
+                    .failed(cli, model.as_deref(), f.kind, &f.message);
+            }
+            EventBody::Text(_)
+            | EventBody::ToolCall(_)
+            | EventBody::ToolResult(_)
+            | EventBody::Quota(_) => {}
+        }
+    }
 }
 
 /// `clis/check` answered by `check`. Each call runs in its own task, so the
@@ -54,6 +167,7 @@ async fn system_check() -> Result<ClisCheckWire, String> {
     Ok(ClisCheckWire {
         native,
         acp: check_acp(found, ACP_WAIT).await,
+        failed: Vec::new(),
     })
 }
 
@@ -86,4 +200,94 @@ fn eprintln_note(message: &str) {
     use std::io::Write as _;
     // The log is best effort: a failed write must not take the daemon down.
     let _logged = writeln!(std::io::stderr(), "{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use openchef_engine::{Event, EventKind, Sink};
+    use openchef_runtime::{EventBody, Failure, FailureKind, TurnResult, Usage};
+
+    use super::{FailureTap, Failures};
+
+    fn turn(agent: &str, body: EventBody) -> Event {
+        let task = openchef_core::TaskId::generate().unwrap();
+        let mut ev = Event::new(&task, time::OffsetDateTime::UNIX_EPOCH, EventKind::Agent);
+        ev.agent = Some(agent.into());
+        ev.runtime = Some(openchef_runtime::Event::now(body));
+        ev
+    }
+
+    fn failed(kind: FailureKind, message: &str) -> EventBody {
+        EventBody::TurnFailed(Failure::new(kind, message))
+    }
+
+    /// #593, #594: an account failure stands until a turn on the CLI works; a plan
+    /// failure only until its own model works.
+    #[test]
+    fn an_account_failure_stands_until_a_turn_works() {
+        let failures = Failures::default();
+        let tap = FailureTap {
+            failures: failures.clone(),
+            cli_of: [
+                ("gpt".to_owned(), ("codex".to_owned(), None)),
+                (
+                    "qwen".to_owned(),
+                    ("qwen-code".to_owned(), Some("coder".into())),
+                ),
+                (
+                    "qwen-max".to_owned(),
+                    ("qwen-code".to_owned(), Some("max".into())),
+                ),
+            ]
+            .into(),
+        };
+        tap.publish(turn(
+            "gpt",
+            failed(FailureKind::Auth, "token could not be refreshed"),
+        ));
+        tap.publish(turn(
+            "qwen",
+            failed(FailureKind::NotInPlan, "404 unavailable for free"),
+        ));
+        tap.publish(turn("gpt", failed(FailureKind::RateLimited, "429")));
+        tap.publish(turn("nobody", failed(FailureKind::Auth, "unknown agent")));
+        let clis: Vec<_> = failures
+            .list()
+            .into_iter()
+            .map(|f| (f.cli, f.model, f.kind))
+            .collect();
+        assert_eq!(
+            clis,
+            [
+                ("codex".to_owned(), None, FailureKind::Auth),
+                (
+                    "qwen-code".to_owned(),
+                    Some("coder".to_owned()),
+                    FailureKind::NotInPlan
+                ),
+            ]
+        );
+        let done = || {
+            EventBody::TurnCompleted(TurnResult {
+                final_text: "done".into(),
+                structured: None,
+                usage: Usage::default(),
+                denials: 0,
+                models: Vec::new(),
+                duration: std::time::Duration::ZERO,
+                context_tokens: None,
+            })
+        };
+        tap.publish(turn("qwen-max", done()));
+        assert_eq!(
+            failures.list().len(),
+            2,
+            "another model works: coder still is not in the plan"
+        );
+        tap.publish(turn("qwen", done()));
+        tap.publish(turn("gpt", done()));
+        assert_eq!(failures.list(), Vec::new());
+    }
 }

@@ -697,6 +697,21 @@ impl Run<'_> {
                         );
                         return self.give_up(i, a, live.take(), &reason).await;
                     }
+                    // Not a login: signing in again does not help (#594).
+                    FailureKind::NotInPlan => {
+                        let reason = format!(
+                            "agent {} ({}): the account's plan does not include {}; choose another model for it in /model or change the plan, then `openchef retry {}`: {}",
+                            agent.name,
+                            agent.runtime,
+                            agent.model.as_deref().map_or_else(
+                                || "its model".to_owned(),
+                                |m| format!("the model {m}")
+                            ),
+                            self.task.id,
+                            f.message
+                        );
+                        return self.give_up(i, a, live.take(), &reason).await;
+                    }
                     FailureKind::ContextOverflow | FailureKind::Unknown => {
                         let reason = format!(
                             "agent {} failed ({}): {}",
