@@ -2998,3 +2998,15 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   first is unmerged again.
 - **Cost:** `gc` still keeps the first task's worktree: an agent carried the change over, so
   the original stays until the user removes it. Conflicts settled before this have no link.
+
+## D-124 — A rate-limited agent that did nothing yet hands over after one wait
+*2026-12-20 · maintainer · refines architecture §7.2*
+
+- **Context:** found live. Cursor answered "Rate limited" to the first message. The step
+  waited 30, 60 and 120 s in the same session before another agent got it, although one
+  was free the whole time.
+- **Decision:** the same session waits out a rate limit because its context is worth it.
+  When the attempt has changed no file and an agent on another pool can take the step now,
+  one wait is enough; then the step fails over. The pool rests for `max_backoff` (5 min)
+  when the CLI names no reset, not the hour of a spent quota.
+- **Cost:** an agent that only read files so far loses that reading.

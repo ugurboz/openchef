@@ -90,7 +90,6 @@ impl Run<'_> {
             ev.message = Some(self.steps[i].title.clone());
             self.publish(ev);
         }
-        let mut exclude: Vec<String> = Vec::new();
         // Feedback turns on this step across attempts, and the stagnation signals. The
         // retries spent are stored, so a daemon restart does not refill them (#253).
         let mut progress = Progress::default();
@@ -117,18 +116,20 @@ impl Run<'_> {
             let agent = match (&carry, named) {
                 (Some(c), _) => c.agent.clone(),
                 (None, Some(a)) => a,
-                (None, None) => match self
-                    .e
-                    .cfg
-                    .router
-                    .route(&self.task, &self.steps[i], &exclude)
-                {
-                    Ok(a) => a,
-                    Err(no) => {
-                        self.no_agent(no, earliest_reset).await?;
-                        return Ok(false);
+                (None, None) => {
+                    match self
+                        .e
+                        .cfg
+                        .router
+                        .route(&self.task, &self.steps[i], &progress.exclude)
+                    {
+                        Ok(a) => a,
+                        Err(no) => {
+                            self.no_agent(no, earliest_reset).await?;
+                            return Ok(false);
+                        }
                     }
-                },
+                }
             };
             match self
                 .attempt(i, &agent, kind, &msg, &mut progress, carry.take())
@@ -147,7 +148,7 @@ impl Run<'_> {
                     );
                 }
                 AttemptEnd::CouldNotStart { pool, from, why } => {
-                    exclude.push(pool);
+                    progress.exclude.push(pool);
                     self.notice(
                         index,
                         None,
@@ -160,7 +161,7 @@ impl Run<'_> {
                     from,
                     patch,
                 } => {
-                    exclude.push(pool.clone());
+                    progress.exclude.push(pool.clone());
                     progress.restart(); // the workspace was reset
                     if let Some(r) = resets_at {
                         earliest_reset = Some(earliest_reset.map_or(r, |e| e.min(r)));
@@ -182,7 +183,7 @@ impl Run<'_> {
         self.notice(
             self.steps[i].index,
             None,
-            format!("{from} ran out of quota on pool {pool}; failing over"),
+            format!("{from} is out of quota or rate limited on pool {pool}; failing over"),
         );
         let msg = handoff_prompt(
             &self.task,
@@ -642,7 +643,16 @@ impl Run<'_> {
                         .steered(i, a, agent, live.take(), &reason, Some((to, model)))
                         .await;
                 }
-                TurnEnd::Failed(f) => match f.kind {
+                TurnEnd::Failed(mut f) => match f.kind {
+                    FailureKind::RateLimited
+                        if rate_limits > 0
+                            && self.free_to_hand_over(i, agent, progress).await? =>
+                    {
+                        // A short limit, not a spent quota: the pool is not out for long.
+                        let soon = self.e.now() + lim.max_backoff;
+                        f.resets_at = f.resets_at.or(Some(soon));
+                        return self.exhausted(i, a, live.take(), agent, &f).await;
+                    }
                     FailureKind::RateLimited if rate_limits < lim.rate_limit_retries => {
                         rate_limits += 1;
                         self.backoff(index, a, &f, rate_limits).await?;
@@ -724,6 +734,24 @@ impl Run<'_> {
                 },
             }
         }
+    }
+
+    /// Whether a rate-limited `agent` may hand step `i` over at once (D-124): it changed no
+    /// file yet, so nothing is lost, and an agent on another pool can take the step now.
+    async fn free_to_hand_over(
+        &self,
+        i: usize,
+        agent: &Agent,
+        progress: &Progress,
+    ) -> Result<bool, Error> {
+        let mut exclude = progress.exclude.clone();
+        exclude.push(agent.pool.clone());
+        let other = self
+            .e
+            .cfg
+            .router
+            .route(&self.task, &self.steps[i], &exclude);
+        Ok(other.is_ok() && self.worktree()?.changed().await?.is_empty())
     }
 
     /// The request as it stands now: the user may have changed it since (D-111).
