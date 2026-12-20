@@ -257,6 +257,11 @@ impl App {
             return Vec::new();
         }
         if k.code == KeyCode::Esc {
+            if let Some(Modal::Model { picking, .. }) = &mut self.modal
+                && picking.take().is_some()
+            {
+                return Vec::new();
+            }
             // Esc on a permission request is "No", as in Claude Code.
             if let Some(Modal::Approvals { index, answer, .. }) = &self.modal
                 && let Some(no) = self
@@ -300,7 +305,14 @@ impl App {
                 settings,
                 row,
                 column,
+                picking: None,
             }) => self.model_key(k, settings, row, column),
+            Some(Modal::Model {
+                settings,
+                row,
+                column,
+                picking: Some(at),
+            }) => self.pick_key(k.code, settings, (row, column), at),
             Some(Modal::Resume { list, at }) => self.resume_key(k.code, list, at),
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),

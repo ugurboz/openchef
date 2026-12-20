@@ -530,7 +530,16 @@ impl QuotaRouter {
                 let chosen = self.agents.iter().find(|a| {
                     let of_row = match target {
                         Target::Chef => !self.confined_only(a),
-                        Target::Runtime(r) => a.runtime == r.as_str(),
+                        // An ACP agent runs under its registry id (`qwen-code`).
+                        Target::Runtime(r) => {
+                            a.runtime == r.as_str()
+                                || (*r == openchef_config::Runtime::Acp
+                                    && self
+                                        .config()
+                                        .agents
+                                        .get(&a.name)
+                                        .is_some_and(|c| c.runtime == *r))
+                        }
                     };
                     // A runtime's agent with no model takes its row's pin (#563).
                     let model_ok = pin.and_then(|p| p.model.as_deref()).is_none_or(|m| {
@@ -2266,6 +2275,31 @@ mod tests {
             chef.name,
             "Chef off: reserve released"
         );
+    }
+
+    /// An ACP agent runs under its registry id: its row is not "none eligible".
+    #[test]
+    fn preview_finds_an_acp_agent() {
+        use openchef_config::{Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "qwen-code".into(),
+            AgentConfig {
+                acp: Some(openchef_config::AcpCommand {
+                    id: "qwen-code".into(),
+                    command: "/bin/qwen".into(),
+                    args: vec!["--acp".into()],
+                    confined_only: false,
+                }),
+                ..agent(Runtime::Acp, "chatgpt")
+            },
+        );
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let p = r.preview(
+            &openchef_config::Models::default(),
+            &[Target::Runtime(Runtime::Acp)],
+        );
+        assert!(p.iter().all(|c| c.effort != "none eligible"), "{p:?}");
     }
 
     #[test]

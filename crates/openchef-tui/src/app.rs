@@ -62,6 +62,8 @@ pub enum Msg {
     Projects(Vec<openchef_api::ProjectWire>),
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
+    /// What each CLI lists now, for the open `/model`.
+    Listed(Vec<openchef_api::ListingWire>),
     /// What the user said, as the daemon recorded it, and its conversation.
     ChatSent(Box<openchef_api::ChatSent>),
     /// A conversation's history: a watch began.
@@ -205,6 +207,8 @@ pub enum Cmd {
     SavePlan(Box<openchef_api::EditParams>),
     /// Read the `/model` matrix.
     GetSettings,
+    /// Read what each CLI lists, keeping the edits of the open `/model`.
+    GetListed,
     /// Replace the `/model` matrix; `persist` also writes `config.toml`.
     SetSettings {
         /// The matrix.
@@ -320,6 +324,8 @@ pub enum Modal {
         row: usize,
         /// The column of a matrix row.
         column: usize,
+        /// The open list of models for the cell (`m`): the highlighted one.
+        picking: Option<usize>,
     },
     /// The top bar's project menu and the highlighted row.
     Projects {
@@ -857,6 +863,7 @@ impl App {
             }
             Msg::Tick => self.tick(),
             Msg::Settings(s) => self.got_settings(*s),
+            Msg::Listed(l) => self.got_listed(l),
             Msg::ChatSent(s) => self.chat_sent(*s),
             Msg::Chat(c) => self.chat_history(*c),
             Msg::ChatMessage(m) => self.chat_message(*m),
@@ -1323,6 +1330,9 @@ impl App {
             }
         }
         let mut cmds = self.refresh();
+        if !cmds.is_empty() && self.lists_are_read() {
+            cmds.push(Cmd::GetListed);
+        }
         let observed = self.quota.as_ref().is_some_and(|q| !q.pools.is_empty());
         let every = if observed {
             QUOTA_EVERY
