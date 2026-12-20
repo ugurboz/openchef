@@ -664,6 +664,33 @@ async fn failing_turns_back_off() {
     r.chef.stop().await;
 }
 
+/// D-122: a message the last daemon stopped on is answered by the next one, which is told
+/// to look before it acts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_left_by_the_last_daemon_is_answered() {
+    let r = rig(settings(60, 60));
+    r.fake.push([Turn::completed("answered late")]);
+    r.chef.unanswered(Vec::new()).await;
+    r.chef
+        .unanswered(vec![crate::chat::Said {
+            id: 6,
+            conversation: 7,
+            folder: "/p".into(),
+            text: "tidy up the tasks".into(),
+            choices: crate::chat::Choices::default(),
+            name: None,
+        }])
+        .await;
+    r.until("answered", |s| s.note.as_deref() == Some("answered late"))
+        .await;
+    let heard = &r.fake.turns()[0];
+    assert!(
+        heard.contains("tidy up the tasks") && heard.contains("before you answered message 6"),
+        "{heard}"
+    );
+    r.chef.stop().await;
+}
+
 /// #598: when Chef's turns keep failing, the waiting conversation hears why, once per
 /// message; a new message is tried at once and answered when the cause is gone.
 #[tokio::test(flavor = "multi_thread")]

@@ -73,6 +73,21 @@ pub fn daemon_options(
     }
 }
 
+/// Hands Chef the messages the last daemon stopped on (D-122).
+async fn answer_what_was_left(service: &Service, chef: &Chef) {
+    match crate::chat::unanswered(service).await {
+        Ok(left) => chef.unanswered(left).await,
+        // The daemon works without them.
+        Err(e) => log(&format!("read unanswered messages: {e}")),
+    }
+}
+
+fn log(line: &str) {
+    use std::io::Write as _;
+    // The daemon log is best effort.
+    let _logged = writeln!(std::io::stderr(), "{line}");
+}
+
 async fn services(
     paths: Paths,
     version: String,
@@ -99,14 +114,9 @@ async fn services(
         };
     match service.start().await {
         Ok(0) => {}
-        Ok(killed) => {
-            use std::io::Write as _;
-            // The daemon log is best effort.
-            let _logged = writeln!(
-                std::io::stderr(),
-                "killed processes left by a previous daemon: {killed}"
-            );
-        }
+        Ok(killed) => log(&format!(
+            "killed processes left by a previous daemon: {killed}"
+        )),
         Err(e) => {
             quota.stop().await;
             return Err(close_after(store, e.to_string()).await);
@@ -154,6 +164,7 @@ async fn services(
         })
     };
     methods.extend(crate::chat::chat_methods(chat, on_said));
+    answer_what_was_left(&service, &chef).await;
     methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
     methods.extend(crate::settings::settings_methods(
