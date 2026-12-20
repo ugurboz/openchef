@@ -121,6 +121,9 @@ pub fn planner_prompt(goal: &str, verify: Option<&str>) -> String {
          - `verify` is one plain command run by {VERIFY_SHELL} in the repository root that fails \
            when the step is wrong (tests, a build, a type check, e.g. `npm test`, \
            `cargo test`), not a script; `null` only when nothing can check it.\n\
+         - `verify` must be able to pass as soon as its own step is done. A test runner that \
+           finds no tests fails (`python3 -m unittest`, `pytest`), so put the tests in the step \
+           whose code they test, or check that step another way.\n\
          - Name in `verify` only programs this machine has: look each one up first \
            (Python may be `python3` or `python`; use the one found).\n\
          - `importance`: low (cheap to get wrong), normal, high (needs the strongest agents), \
