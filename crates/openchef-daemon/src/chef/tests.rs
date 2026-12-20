@@ -2074,6 +2074,31 @@ async fn a_merge_with_open_findings_needs_the_users_yes_to_take_it_as_is() {
     d.close().await;
 }
 
+/// D-125, found live: the user said "ask me when it is done", Chef promised to, and with
+/// merge = auto it merged all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_the_user_wants_to_see_first_needs_their_yes() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    d.rig
+        .chef
+        .configure(Settings {
+            merge: openchef_config::MergePolicy::Auto,
+            ..settings(60, 60)
+        })
+        .await;
+    let merge = json!({"task": d.task.id.to_string(), "reason": "done"});
+    let free = d.hands.act("merge_task", merge.clone()).await;
+    assert!(free.text.contains("only done tasks"), "{free:?}");
+    d.s.set_ask_first(&d.task.id).await.unwrap();
+    let asked = d.hands.act("merge_task", merge).await;
+    assert!(
+        asked.refused && asked.text.contains("say(about"),
+        "{asked:?}"
+    );
+    d.close().await;
+}
+
 /// Found live: told only about the conflicting file, the agent left the branch's new
 /// tests out, and the merge lost them.
 #[test]

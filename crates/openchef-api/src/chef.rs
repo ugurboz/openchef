@@ -327,7 +327,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "start_task",
-            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans.",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans. ask_first: true when the user wants to see the result or be asked before it goes in (\"ask me when it is done\"); merge_task then needs their consent, whatever merge is set to.",
             json!({
                 "conversation": { "type": "integer" },
                 "prompt": {
@@ -348,6 +348,7 @@ fn office_tools() -> Vec<serde_json::Value> {
                     },
                 },
                 "council": { "type": "boolean" },
+                "ask_first": { "type": "boolean" },
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
@@ -384,7 +385,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "merge_task",
-            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask or the task was started with ask_first. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
             json!({
                 "task": { "type": "string" },
                 "consent": { "type": "integer" },

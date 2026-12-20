@@ -3010,3 +3010,14 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   one wait is enough; then the step fails over. The pool rests for `max_backoff` (5 min)
   when the CLI names no reset, not the hour of a spent quota.
 - **Cost:** an agent that only read files so far loses that reading.
+
+## D-125 — "Ask me first" holds with merge = auto
+*2026-12-20 · maintainer · extends D-061*
+
+- **Context:** found live. The user ended a request with "ask me when it is done", Chef
+  promised to, and then merged: `merge = auto` let it, and nothing held the promise.
+- **Decision:** `start_task` takes `ask_first`, kept with the task. `merge_task` then needs
+  the user's consent as with `merge = ask`. The task that settles such a task's conflict
+  does not ask again: the user said yes to that change.
+- **Cost:** Chef has to set it, from the user's words. A wish said only after the start is
+  Chef's to remember.

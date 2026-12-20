@@ -65,6 +65,7 @@ pub(crate) fn embedded() -> Vec<Migration> {
         embed!("0024_message_answers.sql"),
         embed!("0025_message_line.sql"),
         embed!("0026_task_combines.sql"),
+        embed!("0027_task_ask_first.sql"),
     ]
 }
 

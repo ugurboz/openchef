@@ -131,10 +131,12 @@ impl Run<'_> {
                     }
                 }
             };
-            match self
+            let end = self
                 .attempt(i, &agent, kind, &msg, &mut progress, carry.take())
-                .await?
-            {
+                .await?;
+            // A change told to an agent that stopped since is the next one's to hear.
+            self.reread_request().await?;
+            match end {
                 AttemptEnd::Verified => return Ok(true),
                 AttemptEnd::Parked => return Ok(false),
                 end @ (AttemptEnd::Restart | AttemptEnd::Steered(_)) => {
