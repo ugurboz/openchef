@@ -29,106 +29,42 @@ impl Migration {
     }
 }
 
+/// One file of `migrations/`.
+macro_rules! embed {
+    ($name:literal) => {
+        Migration::new($name, include_str!(concat!("../migrations/", $name)))
+    };
+}
+
 /// The migrations compiled into this binary.
 pub(crate) fn embedded() -> Vec<Migration> {
     vec![
-        Migration::new("0001_init.sql", include_str!("../migrations/0001_init.sql")),
-        Migration::new(
-            "0002_quota.sql",
-            include_str!("../migrations/0002_quota.sql"),
-        ),
-        Migration::new(
-            "0003_attempt_roles.sql",
-            include_str!("../migrations/0003_attempt_roles.sql"),
-        ),
-        Migration::new(
-            "0004_findings.sql",
-            include_str!("../migrations/0004_findings.sql"),
-        ),
-        Migration::new(
-            "0005_parallel_critics.sql",
-            include_str!("../migrations/0005_parallel_critics.sql"),
-        ),
-        Migration::new(
-            "0006_debate_budget.sql",
-            include_str!("../migrations/0006_debate_budget.sql"),
-        ),
-        Migration::new(
-            "0007_integration_audit.sql",
-            include_str!("../migrations/0007_integration_audit.sql"),
-        ),
-        Migration::new(
-            "0008_unattended.sql",
-            include_str!("../migrations/0008_unattended.sql"),
-        ),
-        Migration::new(
-            "0009_workspace.sql",
-            include_str!("../migrations/0009_workspace.sql"),
-        ),
-        Migration::new(
-            "0010_chef_decider.sql",
-            include_str!("../migrations/0010_chef_decider.sql"),
-        ),
-        Migration::new(
-            "0011_deferred_resume.sql",
-            include_str!("../migrations/0011_deferred_resume.sql"),
-        ),
-        Migration::new(
-            "0012_conversations.sql",
-            include_str!("../migrations/0012_conversations.sql"),
-        ),
-        Migration::new(
-            "0013_chef_moves.sql",
-            include_str!("../migrations/0013_chef_moves.sql"),
-        ),
-        Migration::new(
-            "0014_task_verify.sql",
-            include_str!("../migrations/0014_task_verify.sql"),
-        ),
-        Migration::new(
-            "0015_conversation_choices.sql",
-            include_str!("../migrations/0015_conversation_choices.sql"),
-        ),
-        Migration::new(
-            "0016_conversation_name.sql",
-            include_str!("../migrations/0016_conversation_name.sql"),
-        ),
-        Migration::new(
-            "0017_task_conversation.sql",
-            include_str!("../migrations/0017_task_conversation.sql"),
-        ),
-        Migration::new(
-            "0018_conversation_approvals.sql",
-            include_str!("../migrations/0018_conversation_approvals.sql"),
-        ),
-        Migration::new(
-            "0019_task_model.sql",
-            include_str!("../migrations/0019_task_model.sql"),
-        ),
-        Migration::new(
-            "0020_task_needs.sql",
-            include_str!("../migrations/0020_task_needs.sql"),
-        ),
-        Migration::new(
-            "0021_council.sql",
-            include_str!("../migrations/0021_council.sql"),
-        ),
-        Migration::new(
-            "0022_chef_pick.sql",
-            include_str!("../migrations/0022_chef_pick.sql"),
-        ),
-        Migration::new(
-            "0023_base_branch.sql",
-            include_str!("../migrations/0023_base_branch.sql"),
-        ),
-        Migration::new(
-            "0024_message_answers.sql",
-            include_str!("../migrations/0024_message_answers.sql"),
-        ),
-        Migration::new(
-            "0025_message_line.sql",
-            include_str!("../migrations/0025_message_line.sql"),
-        ),
+        embed!("0001_init.sql"),
+        embed!("0002_quota.sql"),
+        embed!("0003_attempt_roles.sql"),
+        embed!("0004_findings.sql"),
+        embed!("0005_parallel_critics.sql"),
+        embed!("0006_debate_budget.sql"),
+        embed!("0007_integration_audit.sql"),
+        embed!("0008_unattended.sql"),
+        embed!("0009_workspace.sql"),
+        embed!("0010_chef_decider.sql"),
+        embed!("0011_deferred_resume.sql"),
+        embed!("0012_conversations.sql"),
+        embed!("0013_chef_moves.sql"),
+        embed!("0014_task_verify.sql"),
+        embed!("0015_conversation_choices.sql"),
+        embed!("0016_conversation_name.sql"),
+        embed!("0017_task_conversation.sql"),
+        embed!("0018_conversation_approvals.sql"),
+        embed!("0019_task_model.sql"),
+        embed!("0020_task_needs.sql"),
+        embed!("0021_council.sql"),
+        embed!("0022_chef_pick.sql"),
+        embed!("0023_base_branch.sql"),
+        embed!("0024_message_answers.sql"),
+        embed!("0025_message_line.sql"),
+        embed!("0026_task_combines.sql"),
     ]
 }
 

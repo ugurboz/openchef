@@ -48,11 +48,12 @@ impl Inner {
         if r.merge.is_some() && self.changed_nothing(&task).await {
             r.merge = Some(report::Merge::Nothing);
         } else if let Some(report::Merge::Branch { branch, .. }) = &r.merge
-            && let Some(into) = merged_into(&task, branch).await
+            && let Some((into, with)) = self.landed(&task).await
         {
             r.merge = Some(report::Merge::Merged {
                 branch: branch.clone(),
                 into,
+                with,
             });
         }
         if matches!(
@@ -62,6 +63,25 @@ impl Inner {
             r.hooks_skipped = commit_hooks(&task).await;
         }
         Ok(r)
+    }
+
+    /// The branch that holds `t`'s change and, when another task brought it in after a
+    /// merge conflict, that task: `t`'s own branch is never merged then.
+    pub(super) async fn landed(&self, t: &Task) -> Option<(String, Option<TaskId>)> {
+        if let Some(into) = merged_into(t, t.branch.as_deref()?).await {
+            return Some((into, None));
+        }
+        // That task's merge can conflict as well, and so on.
+        let mut left = self.store.combined_by(&t.id).await.ok()?;
+        while let Some(by) = left.pop() {
+            if let Some(branch) = by.branch.as_deref()
+                && let Some(into) = merged_into(&by, branch).await
+            {
+                return Some((into, Some(by.id)));
+            }
+            left.extend(self.store.combined_by(&by.id).await.ok()?);
+        }
+        None
     }
 
     /// What a task changed, from where it began to its last finished step.

@@ -319,6 +319,9 @@ pub enum Merge {
         branch: String,
         /// The branch it is in; `HEAD` on a detached checkout.
         into: String,
+        /// The task that brought the change in after a merge conflict, if one did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<TaskId>,
     },
     /// The task changed no file (it looked, checked or answered): nothing to merge
     /// or undo.
@@ -1057,9 +1060,10 @@ impl Report {
             Merge::Branch { branch, command } => {
                 out.push(format!("  {command}   (branch {branch})"));
             }
-            Merge::Merged { branch, into } => {
-                out.push(format!("  merged: branch {branch} is in {into}"));
-            }
+            Merge::Merged { branch, into, with } => out.push(match with {
+                Some(by) => format!("  merged: task {by} brought its change into {into}"),
+                None => format!("  merged: branch {branch} is in {into}"),
+            }),
             Merge::Nothing => out.push("  the task changed no file; nothing to merge".to_owned()),
             Merge::InPlace { folder, undo } => {
                 out.push(format!("  the work is already in {folder}"));

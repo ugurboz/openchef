@@ -16,7 +16,7 @@ mod inner;
 mod plans;
 mod report;
 
-use inner::{commit_hooks, leftovers_killed, merged_into, trimmed};
+use inner::{commit_hooks, leftovers_killed, trimmed};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

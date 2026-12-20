@@ -616,6 +616,33 @@ impl Store {
         .await
     }
 
+    /// Records that `id` brings in the change of `original`, whose merge conflicted.
+    pub async fn set_combines(&self, id: &TaskId, original: &TaskId) -> Result<bool, Error> {
+        let (id, original) = (id.clone(), original.clone());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET combines = ?1 WHERE id = ?2",
+                params![original.as_str(), id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// The done tasks that brought in the change of `original`, newest first.
+    pub async fn combined_by(&self, original: &TaskId) -> Result<Vec<Task>, Error> {
+        let original = original.clone();
+        self.read(move |c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM tasks WHERE combines = ?1 AND status = 'done' \
+                 ORDER BY created_at DESC"
+            ))?;
+            let rows = stmt.query_map([original.as_str()], |r| Ok(scan_task(r)))?;
+            rows.map(|r| r?).collect()
+        })
+        .await
+    }
+
     /// A task's steps in order.
     pub async fn steps(&self, id: &TaskId) -> Result<Vec<Step>, Error> {
         let id = id.clone();

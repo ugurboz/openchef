@@ -97,11 +97,14 @@ impl Service {
     /// Chef does not offer a merge the user made. `None` for a folder task, a task that
     /// is not done, or a branch not merged yet.
     pub async fn merged_into(&self, t: &Task) -> Option<String> {
-        let branch = t
-            .branch
-            .as_deref()
-            .filter(|_| t.status == TaskStatus::Done)?;
-        merged_into(t, branch).await
+        if t.status != TaskStatus::Done {
+            return None;
+        }
+        let (into, with) = self.inner.landed(t).await?;
+        Some(match with {
+            Some(by) => format!("{into} (task {by} brought it in)"),
+            None => into,
+        })
     }
 
     /// The project's commit and merge hooks, which the task's commits did not run

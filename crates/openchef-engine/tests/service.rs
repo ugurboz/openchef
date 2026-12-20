@@ -440,7 +440,7 @@ async fn report_tells_a_merged_task() {
     // #601: the change can still be looked at once it is merged.
     assert_eq!(s.diff(&t.id).await.unwrap(), patch);
     let after = s.report(&t.id).await.unwrap();
-    let Some(Merge::Merged { branch, into }) = &after.merge else {
+    let Some(Merge::Merged { branch, into, .. }) = &after.merge else {
         panic!("not reported as merged: {:?}", after.merge);
     };
     let done = s.get(&t.id).await.unwrap().task;
@@ -652,6 +652,54 @@ async fn a_merge_brings_the_commits_chef_chose() {
         Some(Merge::Merged { .. })
     ));
     assert!(s.merged_into(&done).await.is_some());
+    stop(&s).await;
+}
+
+/// Found live: a merge conflicted, a second task brought the change in, and the first
+/// one's report still told the user to merge it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_another_task_brought_in_is_merged() {
+    use openchef_engine::service::{Merge, Merged};
+    let e = env().await;
+    let s = e.service();
+    let edit = |text: &'static str| {
+        Turn::editing(text, move |dir: &Path| {
+            std::fs::write(dir.join("out.txt"), text).map_err(|e| e.to_string())
+        })
+    };
+    e.claude.push([edit("theirs"), edit("both")]);
+    let first = s.run(e.run("first")).await.unwrap();
+    e.wait_status(&first.id, TaskStatus::Done).await;
+    std::fs::write(e.repo.join("out.txt"), "mine").unwrap();
+    git(&e.repo, &["add", "out.txt"]);
+    git(&e.repo, &["commit", "-qm", "mine"]);
+    let conflict = s.merge(&first.id).await.unwrap().1;
+    assert!(
+        matches!(conflict, Some(Merged::Conflict(_))),
+        "{conflict:?}"
+    );
+
+    let second = s.run(e.run("second")).await.unwrap();
+    s.combines(&second.id, &first.id).await.unwrap();
+    e.wait_status(&second.id, TaskStatus::Done).await;
+    let done = s.get(&first.id).await.unwrap().task;
+    assert_eq!(
+        s.merged_into(&done).await,
+        None,
+        "the second is not merged yet"
+    );
+    s.merge(&second.id).await.unwrap();
+
+    let into = s.merged_into(&done).await.unwrap_or_default();
+    assert!(into.contains(second.id.as_str()), "{into}");
+    let report = s.report(&first.id).await.unwrap();
+    assert!(
+        matches!(&report.merge, Some(Merge::Merged { with: Some(by), .. }) if *by == second.id),
+        "{:?}",
+        report.merge
+    );
+    let again = s.merge(&first.id).await.unwrap_err().to_string();
+    assert!(again.contains("already"), "{again}");
     stop(&s).await;
 }
 

@@ -850,10 +850,7 @@ impl Hands {
                     })
                     .await
                     .map_err(|e| format!("{id} conflicts in {}; {e}", files.join(", ")))?;
-                record(
-                    s.chef_action(&fix.id, me, TOOL, &format!("resolves the conflict of {id}"))
-                        .await,
-                );
+                resolves(s, me, &fix.id, &id).await;
                 format!(
                     "conflict in {}; started {} to resolve it",
                     files.join(", "),
@@ -867,6 +864,19 @@ impl Hands {
         );
         Ok(outcome)
     }
+}
+
+/// Records that task `fix` brings in the change of `original`. It runs already: without
+/// the link only the original's report is off.
+async fn resolves(
+    s: &Service,
+    me: &str,
+    fix: &openchef_core::TaskId,
+    original: &openchef_core::TaskId,
+) {
+    record(s.combines(fix, original).await);
+    let what = format!("resolves the conflict of {original}");
+    record(s.chef_action(fix, me, "merge_task", &what).await);
 }
 
 /// The default commit is named after the first request. Once the user changed that on the

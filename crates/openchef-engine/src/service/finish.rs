@@ -49,6 +49,11 @@ impl Service {
         let Some(branch) = t.branch.clone() else {
             return Err(Error::Invalid(format!("task {id} has no branch")));
         };
+        if let Some((into, Some(by))) = self.inner.landed(&t).await {
+            return Err(Error::Invalid(format!(
+                "the change of task {id} is in {into} already: task {by} brought it in"
+            )));
+        }
         let repo = Repo::open(&t.repo_root)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -75,6 +80,17 @@ impl Service {
         .map_err(git)?;
         t.base_branch = onto;
         Ok((t, Some(merged)))
+    }
+
+    /// Records that task `id` brings in the change of `original`, whose merge conflicted:
+    /// once `id` is merged, `original` is.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn combines(&self, id: &TaskId, original: &TaskId) -> Result<(), Error> {
+        let _set = self.inner.store.set_combines(id, original).await?;
+        Ok(())
     }
 
     /// Takes a merged git task's change out of its branch again (D-116).
