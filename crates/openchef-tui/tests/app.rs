@@ -1630,6 +1630,36 @@ fn a_plan_note_goes_to_the_plans_conversation() {
     assert_eq!(note(None), Some(9), "the open one when the task names none");
 }
 
+/// Found live: a plan of another project opened over this one and did not say so.
+#[test]
+fn a_box_of_another_project_names_it() {
+    let mut app = connected();
+    app.cwd = "/r/sub".into();
+    app.tasks = vec![task(
+        A,
+        "awaiting_approval",
+        "2026-12-20T10:00:00Z",
+        "plan it",
+    )];
+    app.modal = Some(openchef_tui::app::Modal::Plan {
+        id: A.into(),
+        plan: Some(Box::new(plan_result(A))),
+        scroll: 0,
+        choice: 0,
+        note: openchef_tui::input::Line::default(),
+    });
+    assert!(!screen(&app, 100, 30).contains("another project"));
+    app.cwd = "/mine".into();
+    assert!(screen(&app, 100, 30).contains("For another project: /r"));
+    app.modal = None;
+    app.update(Msg::Approvals(vec![request(7, "command", "npm test", &[])]));
+    let asked = screen(&app, 100, 30);
+    assert!(
+        asked.contains("npm test") && asked.contains("For another project: /r"),
+        "{asked}"
+    );
+}
+
 /// #462: the box Chef's first answer reopened shows the plan Chef edits after it.
 #[test]
 fn an_open_plan_box_reads_an_edited_plan_again() {
@@ -4716,6 +4746,10 @@ fn the_home_screen_shows_what_finished_lately() {
         "{shown}"
     );
     assert!(!shown.contains("two days old") && !shown.contains("› fix the flaky"));
+    assert!(!shown.contains("not merged"), "{shown}");
+    app.tasks[3].unmerged = true;
+    let waits = screen(&app, 120, 34);
+    assert!(waits.contains("not merged · 7m ago"), "{waits}");
     let (column, row) = spot(&app, "translate the readme");
     app.update(Msg::Click(column, row));
     assert_eq!(app.opened.as_ref().unwrap().id, "fcdfgh2345");

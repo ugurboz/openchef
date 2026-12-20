@@ -738,6 +738,7 @@ fn lately_lines(app: &App, lines: &mut Vec<Line<'_>>, targets: &mut Vec<(usize, 
         let t = &app.tasks[i];
         let when = crate::chat::when(&t.updated_at, app.now, app.local_offset);
         let (mark, colour, state) = match t.status.as_str() {
+            "done" if t.unmerged => ("✓ ", Color::Yellow, "not merged · "),
             "done" => ("✓ ", Color::Green, ""),
             "failed" => ("✗ ", Color::Red, "failed · "),
             _ => ("! ", Color::Yellow, "needs you · "),
@@ -1120,6 +1121,10 @@ fn request_box(
 ) -> Option<(String, Vec<Line<'static>>)> {
     let a = app.approvals.get(index)?;
     let lines = crate::approving::request_lines(a, choice, answer, (app.now, app.chat.id));
+    let other = a
+        .task_id
+        .as_ref()
+        .and_then(|t| other_project(app, t.as_str()));
     let mut title = if app.approvals.len() > 1 {
         format!(
             "request {} of {} · tab next",
@@ -1150,7 +1155,14 @@ fn request_box(
         .position(String::is_empty)
         .map_or(lines.len(), |i| start + i);
     let (head, body, tail) = (
-        rows(&lines[..start]),
+        rows(&other.map_or_else(
+            || lines[..start].to_vec(),
+            |o| {
+                let mut head = lines[..start].to_vec();
+                head.insert(1.min(start), format!("For another project: {o}"));
+                head
+            },
+        )),
         rows(&lines[start..end]),
         rows(&lines[end..]),
     );
@@ -1179,6 +1191,16 @@ fn request_box(
     Some((title, shown))
 }
 
+/// The folder of task `id` when it is not the one the user is in: its box opens over any
+/// project, and a yes there must not be taken for work here.
+fn other_project(app: &App, id: &str) -> Option<String> {
+    let repo = &app.tasks.iter().find(|t| t.id == id)?.repo;
+    let elsewhere = !repo.is_empty()
+        && !app.cwd.is_empty()
+        && !std::path::Path::new(&app.cwd).starts_with(repo);
+    elsewhere.then(|| openchef_core::text::sanitize(repo))
+}
+
 /// The plan box (#421): the plan, then the question and its choices, which never get
 /// cut; on a short screen the plan scrolls (pgup pgdn) instead.
 fn plan_box(
@@ -1190,14 +1212,15 @@ fn plan_box(
     area: Rect,
 ) -> (String, Vec<Line<'static>>) {
     let width = inner_width(area);
-    let body: Vec<String> = plan
-        .map_or_else(
-            || vec!["loading the plan…".to_owned()],
-            crate::approving::plan_lines,
-        )
-        .iter()
-        .flat_map(|l| under_label(l, width))
-        .collect();
+    let mut text = plan.map_or_else(
+        || vec!["loading the plan…".to_owned()],
+        crate::approving::plan_lines,
+    );
+    if let Some(other) = other_project(app, id) {
+        text.insert(0, format!("For another project: {other}"));
+        text.insert(1, String::new());
+    }
+    let body: Vec<String> = text.iter().flat_map(|l| under_label(l, width)).collect();
     let tail: Vec<Line<'static>> = crate::approving::plan_choices(choice, note)
         .into_iter()
         .flat_map(|l| {
