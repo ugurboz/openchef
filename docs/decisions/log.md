@@ -2985,3 +2985,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   OpenChef's own lines in Chef's name (it waits for quota, it keeps failing) are marked
   in the store and answer nothing.
 - **Cost:** an answer given in a conversation counts for every message before it there.
+
+## D-123 — A change another task brought in after a conflict counts as merged
+*2026-12-20 · maintainer · extends D-110*
+
+- **Context:** found live. A merge conflicted, Chef's second task combined the
+  change and was merged, and the first task's report still said `openchef merge <task>`.
+  Doing so conflicted again.
+- **Decision:** the second task records whose change it brings in (`tasks.combines`). The
+  first one's report names the branch and the task that brought it in, Chef sees the same,
+  and merging it again is refused with that answer. Once the second task is taken back, the
+  first is unmerged again.
+- **Cost:** `gc` still keeps the first task's worktree: an agent carried the change over, so
+  the original stays until the user removes it. Conflicts settled before this have no link.
