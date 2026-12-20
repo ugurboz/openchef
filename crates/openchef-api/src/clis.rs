@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use openchef_config::AcpAgent;
 use openchef_config::RuntimeStatus;
-use openchef_runtime::BoxFuture;
+use openchef_runtime::{BoxFuture, FailureKind};
 
 use crate::{Client, Error};
 
@@ -20,6 +20,25 @@ pub struct ClisCheckWire {
     pub native: Vec<RuntimeStatus>,
     /// The ACP agents of the registry installed here (D-095), each after its handshake.
     pub acp: Vec<AcpAgent>,
+    /// The CLIs whose last turn failed for their account (#593, #594).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<CliFailureWire>,
+}
+
+/// A turn that failed because the CLI's account cannot run it: the login no longer
+/// works, or the plan lacks the model. Its check may still pass (the stored login, the
+/// handshake), so it stands until a turn on the CLI works again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliFailureWire {
+    /// The CLI: a runtime (`codex`) or an ACP agent's registry id (`qwen-code`).
+    pub cli: String,
+    /// The model the turn ran, `None` for the CLI's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// [`FailureKind::Auth`] or [`FailureKind::NotInPlan`].
+    pub kind: FailureKind,
+    /// The CLI's own words.
+    pub message: String,
 }
 
 impl Client {

@@ -161,7 +161,9 @@ at this moment. Press `↓` on an empty input, or type `/view`, to watch all of 
 how much of its quota is used and what is missing. The daemon checks them where its agents
 start, and asks each ACP agent, such as Qwen Code, whether it is signed in. While the
 daemon is not running, the screen checks the CLIs itself and says that the ACP agents'
-sign-in is checked when they first run.
+sign-in is checked when they first run. When a task's turn failed because the CLI's login
+no longer works, or its plan does not include the model, the screen says so in the CLI's
+own words, even if the CLI still reports itself signed in, until a turn on it works.
 
 ### 4. The result
 

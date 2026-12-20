@@ -35,10 +35,10 @@ const UNATTENDED: &str = r#"
 /// Shown before asking (§10.2: init explains the probes and asks).
 const PROBES_EXPLAINED: &str =
     "OpenChef can check how much of each plan's usage is left (usage probes), to give
-work to the tool that has room. They read the login Claude Code and Codex stored on this machine (read only; never refreshed,
-stored or sent anywhere but the provider) and call the providers' usage endpoints,
-which are undocumented: they may change or be disallowed at any time. Use at your
-own risk.";
+work to the tool that has room. They read the login Claude Code and Codex stored on
+this machine (read only; never refreshed, stored or sent anywhere but the provider)
+and call the providers' usage endpoints, which are undocumented: they may change or
+be disallowed at any time. Use at your own risk.";
 
 fn parse_plans(flags: &[String]) -> anyhow::Result<BTreeMap<Runtime, PlanTier>> {
     let mut plans = BTreeMap::new();

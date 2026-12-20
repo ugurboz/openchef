@@ -149,7 +149,16 @@ pub(crate) fn stop_failure(reason: &str, stop: Option<FailureKind>) -> Option<Fa
 pub(crate) fn classify_error(message: &str) -> FailureKind {
     let low = message.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
-    if has(&["resource_exhausted", "quota", "usage limit", "credits"]) {
+    // Before the rate limit's "unavailable": Qwen Code's "404 This model is
+    // unavailable for free" is the plan's answer, which no retry changes (#593).
+    if has(&[
+        "unavailable for free",
+        "membership required",
+        "upgrade your plan",
+        "not included in your plan",
+    ]) {
+        FailureKind::NotInPlan
+    } else if has(&["resource_exhausted", "quota", "usage limit", "credits"]) {
         FailureKind::QuotaExhausted
     } else if has(&["rate limit", "429", "overloaded", "unavailable"]) {
         FailureKind::RateLimited
@@ -605,6 +614,12 @@ mod tests {
             ("429 Too Many Requests", FailureKind::RateLimited),
             ("model is overloaded", FailureKind::RateLimited),
             ("UNAUTHENTICATED: please login", FailureKind::Auth),
+            (
+                "[API Error: 404 This model is unavailable for free. The paid version is available now]",
+                FailureKind::NotInPlan,
+            ),
+            ("membership required", FailureKind::NotInPlan),
+            ("503 Service Unavailable", FailureKind::RateLimited),
             (
                 "prompt is too long for the context window",
                 FailureKind::ContextOverflow,

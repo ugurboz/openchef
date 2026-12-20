@@ -4131,6 +4131,7 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
         ],
         acp: vec![qwen(true)],
         unchecked: None,
+        failed: Vec::new(),
     })));
     assert_eq!(app.clis_needing_a_look(), 1, "not installed is no problem");
     let (column, row) = spot(&app, "1 CLI needs a look");
@@ -4144,6 +4145,7 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
         ],
         acp: vec![qwen(true)],
         unchecked: None,
+        failed: Vec::new(),
     })));
     let shown = screen(&app, 120, 30);
     assert!(
@@ -4194,6 +4196,7 @@ fn the_clis_screen_says_an_acp_agent_is_not_signed_in() {
         native: Vec::new(),
         acp: vec![qwen(false)],
         unchecked: None,
+        failed: Vec::new(),
     })));
     assert_eq!(app.clis_needing_a_look(), 1);
     let shown = screen(&app, 120, 30);
@@ -4206,6 +4209,71 @@ fn the_clis_screen_says_an_acp_agent_is_not_signed_in() {
     let shown = screen(&app, 120, 30);
     assert!(
         shown.contains("membership required") && shown.contains("Run `qwen` once and sign in"),
+        "{shown}"
+    );
+}
+
+/// #593, #594: a CLI whose last turn failed for its account says so, in its own words,
+/// though its sign-in check passes: a lost login, or a model the plan lacks.
+#[test]
+fn the_clis_screen_shows_a_turns_account_failure() {
+    use openchef_api::CliFailureWire;
+    use openchef_config::{Login, Runtime, RuntimeStatus};
+    use openchef_runtime::FailureKind;
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/clis");
+    let codex = RuntimeStatus {
+        runtime: Runtime::Codex,
+        binary: Runtime::Codex.binary().into(),
+        found: true,
+        path: None,
+        version: Some("0.174.0".into()),
+        login: Login::LoggedIn,
+        login_detail: None,
+        problem: None,
+        confined_only: false,
+    };
+    let failure = |cli: &str, model: Option<&str>, kind, message: &str| CliFailureWire {
+        cli: cli.into(),
+        model: model.map(str::to_owned),
+        kind,
+        message: message.into(),
+    };
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: vec![codex],
+        acp: vec![qwen(true)],
+        unchecked: None,
+        failed: vec![
+            failure(
+                "codex",
+                None,
+                FailureKind::Auth,
+                "Your access token could not be refreshed",
+            ),
+            failure(
+                "qwen-code",
+                Some("coder-model"),
+                FailureKind::NotInPlan,
+                "404 This model is unavailable for free",
+            ),
+        ],
+    })));
+    assert_eq!(app.clis_needing_a_look(), 2);
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Its sign-in failed on the last turn")
+            && shown.contains("Its plan does not include the model coder-model")
+            && !shown.contains("Signed in"),
+        "{shown}"
+    );
+    let (column, row) = spot(&app, "Its sign-in failed");
+    app.update(Msg::Click(column, row));
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("could not be refreshed")
+            && shown.contains("Sign in again (run")
+            && shown.contains("`codex`), then retry the task"),
         "{shown}"
     );
 }
@@ -4226,6 +4294,7 @@ fn the_clis_screen_works_without_the_daemons_check() {
         native: Vec::new(),
         acp: vec![qwen(false)],
         unchecked: Some(older.into()),
+        failed: Vec::new(),
     })));
     assert_eq!(
         app.clis_needing_a_look(),
