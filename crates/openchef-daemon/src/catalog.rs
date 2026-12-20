@@ -85,7 +85,7 @@ pub(crate) struct Catalog {
 }
 
 /// What [`Catalog::listed_now`] says of a CLI whose list is not read yet.
-pub(crate) const READING: &str = "reading the list…";
+pub(crate) use openchef_api::LIST_READING as READING;
 
 impl std::fmt::Debug for Catalog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

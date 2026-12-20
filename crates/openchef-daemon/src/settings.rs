@@ -24,8 +24,9 @@ use crate::router::QuotaRouter;
 use crate::tasks::{decode_required, encode};
 
 /// Each row's CLI's current models now (#563), never waiting for a CLI: a list not
-/// read yet says so and is read in the background ([`Catalog::listed_now`]).
-fn listings(targets: &[Target], catalog: &Arc<Catalog>) -> Vec<ListingWire> {
+/// read yet says so and is read in the background ([`Catalog::listed_now`]). Nothing for
+/// a row whose agents all name their model: none of them would run a listed one.
+fn listings(targets: &[Target], cfg: &Config, catalog: &Arc<Catalog>) -> Vec<ListingWire> {
     targets
         .iter()
         .map(|t| match t {
@@ -34,6 +35,7 @@ fn listings(targets: &[Target], catalog: &Arc<Catalog>) -> Vec<ListingWire> {
                 models: Vec::new(),
                 problem: Some("each ACP agent lists its own models: ask Chef for one".to_owned()),
             },
+            Target::Runtime(r) if !takes_any(cfg, *r) => ListingWire::default(),
             Target::Runtime(r) => match catalog.listed_now(*r) {
                 Ok(m) => ListingWire {
                     models: current(&m),
@@ -46,6 +48,13 @@ fn listings(targets: &[Target], catalog: &Arc<Catalog>) -> Vec<ListingWire> {
             },
         })
         .collect()
+}
+
+/// Whether an agent of `runtime` names no model, so it runs any model its CLI pins (#563).
+fn takes_any(cfg: &Config, runtime: Runtime) -> bool {
+    cfg.agents
+        .values()
+        .any(|a| a.runtime == runtime && a.model.is_none())
 }
 
 /// The models `runtime`'s CLI lists now, from the cache only.
@@ -98,7 +107,7 @@ fn to_wire(
             })
             .collect(),
         models: targets.iter().map(|t| pinnable(*t)).collect(),
-        listed: listings(&targets, catalog),
+        listed: listings(&targets, cfg, catalog),
         targets: targets.iter().map(ToString::to_string).collect(),
         preview: router.preview(models, &targets),
     }
@@ -115,10 +124,12 @@ fn parse<T: std::str::FromStr>(what: &str, value: &str) -> Result<T, RpcError> {
 }
 
 /// The matrix the API sent, checked against `cfg` like the config file is, and a
-/// model no agent names against what its CLI lists (`listed`, #563).
+/// model no agent names against what its CLI lists (`listed`, #563). A row keeps a model
+/// it has in `now`: the list may be unread or gone, and the screen sends every pin back.
 fn from_wire(
     w: &SettingsWire,
     cfg: &Config,
+    now: &Models,
     listed: impl Fn(Runtime) -> Vec<String>,
 ) -> Result<Models, RpcError> {
     let mut models = Models {
@@ -150,10 +161,10 @@ fn from_wire(
             let from_cli = match target {
                 Target::Chef | Target::Runtime(Runtime::Acp) => false,
                 Target::Runtime(r) => {
-                    cfg.agents
-                        .values()
-                        .any(|a| a.runtime == r && a.model.is_none())
-                        && listed(r).contains(m)
+                    let pinned = |((_, t), p): (&(Column, Target), &Pin)| {
+                        *t == target && p.model.as_ref() == Some(m)
+                    };
+                    takes_any(cfg, r) && (now.pins.iter().any(pinned) || listed(r).contains(m))
                 }
             };
             if !known && !from_cli {
@@ -449,7 +460,7 @@ pub(crate) fn settings_methods(
             let cat = Arc::clone(&catalog);
             Box::pin(async move {
                 let p: SetSettingsParams = decode_required(params)?;
-                let models = from_wire(&p.settings, &c, listed_now(&cat))?;
+                let models = from_wire(&p.settings, &c, &r.models(), listed_now(&cat))?;
                 if p.persist {
                     tokio::task::spawn_blocking({
                         let models = models.clone();
@@ -471,7 +482,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use openchef_api::{PinWire, SettingsWire};
-    use openchef_config::{Column, Config, Runtime, Target};
+    use openchef_config::{Column, Config, Models, Runtime, Target};
 
     use super::{changed_keys, from_wire, live_config, load_config, persist, save_config};
 
@@ -498,7 +509,7 @@ mod tests {
             ],
             ..SettingsWire::default()
         };
-        let m = from_wire(&ok, &cfg, |_| Vec::new()).unwrap();
+        let m = from_wire(&ok, &cfg, &Models::default(), |_| Vec::new()).unwrap();
         assert_eq!(
             m.pin(Column::Quality, Target::Runtime(Runtime::Claude))
                 .unwrap()
@@ -534,7 +545,9 @@ mod tests {
                 ..SettingsWire::default()
             };
             assert_eq!(
-                from_wire(&w, &cfg, |_| Vec::new()).unwrap_err().message,
+                from_wire(&w, &cfg, &Models::default(), |_| Vec::new())
+                    .unwrap_err()
+                    .message,
                 why
             );
         }
@@ -566,6 +579,7 @@ mod tests {
         let m = from_wire(
             &with(pin("quality", "codex", Some("gpt-6-luna"), None)),
             &cfg,
+            &Models::default(),
             listed,
         )
         .unwrap();
@@ -580,6 +594,11 @@ mod tests {
                 .as_deref(),
             Some("gpt-6-luna")
         );
+        // The screen sends every pin back: one that stands is kept while the list is
+        // unread or the CLI cannot list.
+        let kept = with(pin("quality", "codex", Some("gpt-6-luna"), None));
+        assert!(from_wire(&kept, &cfg, &m, |_| Vec::new()).is_ok());
+        assert!(from_wire(&kept, &cfg, &Models::default(), |_| Vec::new()).is_err());
         for refused in [
             pin("quality", "codex", Some("gpt-0"), None),
             pin("quality", "chef", Some("gpt-6-luna"), None),
@@ -587,7 +606,7 @@ mod tests {
             pin("quality", "claude", Some("sonnet"), None),
         ] {
             assert!(
-                from_wire(&with(refused.clone()), &cfg, listed).is_err(),
+                from_wire(&with(refused.clone()), &cfg, &m, listed).is_err(),
                 "{refused:?}"
             );
         }
@@ -603,7 +622,11 @@ mod tests {
             pins: vec![pin("balanced", "claude", None, Some("high"))],
             ..SettingsWire::default()
         };
-        persist(&path, &from_wire(&w, &cfg, |_| Vec::new()).unwrap()).unwrap();
+        persist(
+            &path,
+            &from_wire(&w, &cfg, &Models::default(), |_| Vec::new()).unwrap(),
+        )
+        .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# keep this comment\n"), "{text}");
         let again = Config::load(&path).unwrap();

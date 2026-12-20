@@ -1265,9 +1265,15 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
             settings,
             row,
             column,
+            picking,
         } => (
             "/model — model and effort per profile and CLI".to_owned(),
-            crate::picker::lines(settings.as_deref(), *row, *column),
+            match (settings.as_deref(), picking) {
+                (Some(s), Some(at)) => {
+                    crate::picker::list(s, (*row, *column), *at, usize::from(area.height))
+                }
+                (s, _) => crate::picker::lines(s, *row, *column, usize::from(area.height)),
+            },
         ),
         Modal::Away { choice } => ("away".to_owned(), crate::away::lines(*choice)),
         Modal::Menu { row, at } => (

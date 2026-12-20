@@ -887,7 +887,8 @@ workspace mode (`ctrl+t` isolated/team; running tasks keep their modes); then a 
 line (Chef, layout, agents, waiting requests). `/model` opens the model matrix (D-045): the active effort profile, the selection
 strategy, and per profile column (`economy`, `balanced`, `quality`) and row (Chef, then
 every configured runtime) a model and an effort, each `auto` (§7.4, shown as what it
-resolves to) or pinned; `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
+resolves to) or pinned; `m` lists the models to choose from: the configured agents', and
+what the CLI lists itself when one of its agents names no model (D-121); `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
 also writes the `[models]` tables of `config.toml` (§7.4). A custom status line works as Claude
 Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
 on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at

@@ -2390,8 +2390,14 @@ fn the_model_picker_edits_and_applies_the_matrix() {
     assert_eq!(typed(&mut app, "model"), [Cmd::GetSettings]);
     app.update(Msg::Settings(Box::new(settings())));
     app.update(key(KeyCode::Down)); // chef → claude
-    app.update(key(KeyCode::Char('m'))); // economy · claude: auto → opus
-    app.update(key(KeyCode::Char('m'))); // → sonnet
+    app.update(key(KeyCode::Char('m'))); // economy · claude: the list, on auto
+    app.update(key(KeyCode::Down)); // opus
+    app.update(key(KeyCode::Down)); // sonnet
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        [],
+        "takes it, applies nothing"
+    );
     app.update(key(KeyCode::Char('e'))); // auto → low
     app.update(key(KeyCode::Up));
     app.update(key(KeyCode::Up));
@@ -2606,12 +2612,90 @@ fn the_model_picker_marks_a_pin_no_agent_can_take() {
         "the head fits 80 columns: {out}"
     );
 
-    app.update(key(KeyCode::Char('m'))); // haiku → auto
-    app.update(key(KeyCode::Char('m'))); // → opus, not applied yet
+    app.update(key(KeyCode::Char('m'))); // the list, on haiku
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Enter)); // sonnet, not applied yet
     let out = screen(&app, 80, 24);
     assert!(
         !row_has(&out, " claude ", "⊘"),
         "an edited cell drops the old preview: {out}"
+    );
+}
+
+/// #563: `m` lists the models the CLI itself offers too. A list still being read is asked
+/// for again and joins without losing an edit; a long name is cut in the matrix only.
+#[test]
+fn the_model_picker_offers_the_clis_own_models() {
+    let mut app = connected();
+    typed(&mut app, "/model");
+    let mut s = settings();
+    s.listed = serde_json::from_value(json!([
+        {}, {}, {"problem": openchef_api::LIST_READING}
+    ]))
+    .unwrap();
+    app.update(Msg::Settings(Box::new(s)));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Char('e'))); // claude · economy: an edit not applied yet
+    app.update(key(KeyCode::Down)); // codex
+    app.update(key(KeyCode::Char('m')));
+    assert!(screen(&app, 80, 24).contains("reading the list…"));
+    assert!(app.update(Msg::Tick).contains(&Cmd::GetListed));
+
+    let mut models: Vec<String> = (0..30).map(|i| format!("gpt-{i}-a-long-name")).collect();
+    models[0] = "gpt-6-luna".to_owned();
+    app.update(Msg::Listed(
+        serde_json::from_value(json!([{}, {}, {"models": models}])).unwrap(),
+    ));
+    assert!(!app.update(Msg::Tick).contains(&Cmd::GetListed), "all read");
+    for _ in 0..40 {
+        app.update(key(KeyCode::Down));
+    }
+    let out = screen(&app, 80, 24);
+    assert!(
+        out.contains("› gpt-29-a-long-name") && out.contains("of 31"),
+        "the highlighted one stays in view: {out}"
+    );
+    app.update(key(KeyCode::Enter));
+    let out = screen(&app, 80, 24);
+    assert!(
+        row_has(&out, " codex ", "gpt-29-a…") && out.contains("economy = gpt-29-a-long-name"),
+        "{out}"
+    );
+    app.update(key(KeyCode::Char('m')));
+    app.update(key(KeyCode::Esc));
+    assert!(app.modal.is_some(), "esc leaves the list, not /model");
+    let cmds = app.update(key(KeyCode::Enter));
+    let [Cmd::SetSettings { settings, .. }] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    let pin = |t: &str| {
+        let p = settings
+            .pins
+            .iter()
+            .find(|p| p.column == "economy" && p.target == t);
+        p.map(|p| (p.model.clone(), p.effort.clone())).unwrap()
+    };
+    assert_eq!(pin("codex"), (Some("gpt-29-a-long-name".to_owned()), None));
+    assert_eq!(pin("claude"), (None, Some("low".to_owned())));
+}
+
+/// With all six runtimes set up the matrix fits 80×24, its keys included.
+#[test]
+fn the_model_picker_fits_every_cli_at_24_rows() {
+    let mut app = connected();
+    typed(&mut app, "/model");
+    let mut s = settings();
+    s.targets = [
+        "chef", "agy", "codex", "cursor", "claude", "opencode", "acp",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    s.preview[0].effort = "none eligible".to_owned();
+    app.update(Msg::Settings(Box::new(s)));
+    let out = screen(&app, 80, 24);
+    assert!(
+        out.contains("m model · e effort") && out.contains("no agent here runs this model"),
+        "{out}"
     );
 }
 

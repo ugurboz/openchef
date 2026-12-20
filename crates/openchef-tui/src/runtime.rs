@@ -266,6 +266,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::EditPlan { .. }
         | Cmd::SavePlan(_)
         | Cmd::GetSettings
+        | Cmd::GetListed
         | Cmd::SetSettings { .. }
         | Cmd::ChatSend { .. }
         | Cmd::ChatWatch(_)
@@ -350,6 +351,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::EditPlan { .. }
         | Cmd::SavePlan(_)
         | Cmd::GetSettings
+        | Cmd::GetListed
         | Cmd::SetSettings { .. }
         | Cmd::ChatSend { .. }
         | Cmd::ChatWatch(_)
@@ -608,6 +610,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::GetSettings => match client.settings().await {
             Ok(s) => Msg::Settings(Box::new(s)),
+            Err(e) => failed(&e),
+        },
+        Cmd::GetListed => match client.settings().await {
+            Ok(s) => Msg::Listed(s.listed),
             Err(e) => failed(&e),
         },
         Cmd::SetSettings { settings, persist } => match client
