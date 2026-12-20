@@ -18,16 +18,18 @@ pub(crate) struct Progress {
     fixed: Vec<(String, Option<String>)>,
     /// Times Chef restarted this step, across attempts (D-046).
     pub(crate) chef_restarts: u32,
+    /// The pools this step does not go to again.
+    pub(crate) exclude: Vec<String>,
 }
 
 impl Progress {
-    /// Forgets the signals (a failover resets the worktree); the retries and Chef's
-    /// restarts stay.
+    /// Forgets the signals (a failover resets the worktree); the retries, Chef's
+    /// restarts and the pools tried stay.
     pub(crate) fn restart(&mut self) {
-        let (retries, chef_restarts) = (self.retries, self.chef_restarts);
         *self = Self {
-            retries,
-            chef_restarts,
+            retries: self.retries,
+            chef_restarts: self.chef_restarts,
+            exclude: std::mem::take(&mut self.exclude),
             ..Self::default()
         };
     }

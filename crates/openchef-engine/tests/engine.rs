@@ -626,9 +626,12 @@ async fn rate_limit_backs_off_in_same_session() {
     let mut first = Failure::new(FailureKind::RateLimited, "slow");
     first.resets_at = Some(OffsetDateTime::now_utc() + time::Duration::seconds(40));
     h.claude.push([
+        // Work begun in this session is worth the wait (D-124).
         Turn {
             fail: Some(first),
-            ..Turn::default()
+            ..Turn::editing("", |dir: &Path| {
+                std::fs::write(dir.join("begun.txt"), "half").map_err(|e| e.to_string())
+            })
         },
         Turn::failing(FailureKind::RateLimited, "slow down"),
         Turn::editing("", write_done),
@@ -652,16 +655,36 @@ async fn rate_limit_backs_off_in_same_session() {
     assert_eq!(h.attempts(&id).await.len(), 1);
 }
 
+/// Found live: a CLI that answered nothing but "Rate limited" held a step for three and
+/// a half minutes while another agent was free.
 #[tokio::test(flavor = "multi_thread")]
-async fn rate_limits_beyond_budget_fail_over() {
+async fn a_rate_limited_agent_that_did_nothing_hands_over_after_one_wait() {
     let h = harness().await;
     h.claude
-        .push((0..4).map(|_| Turn::failing(FailureKind::RateLimited, "slow down")));
+        .push((0..2).map(|_| Turn::failing(FailureKind::RateLimited, "slow down")));
     h.codex.push([Turn::editing("", write_done)]);
     let id = h.run_task().await;
     h.run(&id).await.unwrap();
     let a = h.attempts(&id).await;
     assert!(a.len() == 2 && a[1].agent == "gpt", "{a:?}");
+    assert_eq!(*h.sleeps.lock().unwrap(), [Duration::from_secs(30)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limits_beyond_budget_fail_over() {
+    let h = harness().await;
+    let begun =
+        |dir: &Path| std::fs::write(dir.join("begun.txt"), "half").map_err(|e| e.to_string());
+    h.claude.push((0..4).map(|_| Turn {
+        fail: Some(Failure::new(FailureKind::RateLimited, "slow down")),
+        ..Turn::editing("", begun)
+    }));
+    h.codex.push([Turn::editing("", write_done)]);
+    let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    let a = h.attempts(&id).await;
+    assert!(a.len() == 2 && a[1].agent == "gpt", "{a:?}");
+    assert_eq!(h.sleeps.lock().unwrap().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

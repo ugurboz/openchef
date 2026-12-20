@@ -363,7 +363,9 @@ for each step not yet verified:
             if ok:  commit step in workspace; mark verified; break
             if retries left: msg = verification failure + output; continue  // same session
             else: needs_attention
-        case rate_limited:   backoff, same message, same session (bounded)
+        case rate_limited:   backoff, same message, same session (bounded);
+                             no file changed and another pool free: one backoff,
+                             then as quota_exhausted (D-124)
         case quota_exhausted:
             capture partial work as patch; reset workspace to last verified commit
             cool down pool until its reset; route to an agent on another pool
