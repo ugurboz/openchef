@@ -670,6 +670,32 @@ async fn a_rate_limited_agent_that_did_nothing_hands_over_after_one_wait() {
     assert_eq!(*h.sleeps.lock().unwrap(), [Duration::from_secs(30)]);
 }
 
+/// Found live: the user changed the request while the agent waited out a rate limit, and
+/// the agent that took over was given the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_agent_hears_a_change_made_meanwhile() {
+    let h = harness().await;
+    let id = h.run_task().await;
+    let (store, task) = (h.store.clone(), id.clone());
+    h.claude.push([Turn {
+        fail: Some(Failure::new(FailureKind::QuotaExhausted, "out")),
+        ..Turn::editing("", move |_: &Path| {
+            let change = store.amend_request(
+                &task,
+                "\n\nChanged by the user since:",
+                "\n- title Hesap".into(),
+            );
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(change))
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+    }]);
+    h.codex.push([Turn::editing("", write_done)]);
+    h.run(&id).await.unwrap();
+    let turns = h.codex.turns();
+    assert!(turns[0].contains("- title Hesap"), "{turns:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rate_limits_beyond_budget_fail_over() {
     let h = harness().await;

@@ -70,6 +70,8 @@ pub(super) struct Args {
     pub(super) needs: Option<Vec<String>>,
     /// `start_task`: plan the pipeline by council (D-101).
     pub(super) council: Option<bool>,
+    /// `start_task`: the user wants to be asked before it is merged (D-125).
+    pub(super) ask_first: Option<bool>,
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
@@ -783,9 +785,11 @@ impl Hands {
                 .settings()
                 .await
                 .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
-            match merge {
-                openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
-                openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
+            let promised = s.ask_first(&id).await.map_err(|e| e.to_string())?;
+            if promised || merge == openchef_config::MergePolicy::Ask {
+                consent(s, &id, a.consent).await?
+            } else {
+                "merge = auto".to_owned()
             }
         } else if a.as_is == Some(true) {
             // Bringing in what a reviewer refused is the user's call, even with
@@ -1154,6 +1158,9 @@ pub(super) async fn start_task(
         s.run(req).await
     }
     .map_err(|e| e.to_string())?;
+    if a.ask_first == Some(true) {
+        record(s.set_ask_first(&task.id).await);
+    }
     let note = format!("for conversation {conversation}: {why}");
     record(s.chef_action(&task.id, me, TOOL, &note).await);
     let mut out = format!(

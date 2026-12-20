@@ -82,6 +82,25 @@ impl Service {
         Ok((t, Some(merged)))
     }
 
+    /// Records that the user wants to be asked before task `id` is merged (D-125).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn set_ask_first(&self, id: &TaskId) -> Result<(), Error> {
+        let _set = self.inner.store.set_ask_first(id).await?;
+        Ok(())
+    }
+
+    /// Whether the user wants to be asked before task `id` is merged.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn ask_first(&self, id: &TaskId) -> Result<bool, Error> {
+        Ok(self.inner.store.ask_first(id).await?)
+    }
+
     /// Records that task `id` brings in the change of `original`, whose merge conflicted:
     /// once `id` is merged, `original` is.
     ///

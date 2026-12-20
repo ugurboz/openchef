@@ -616,6 +616,32 @@ impl Store {
         .await
     }
 
+    /// Records that the user wants to be asked before `id` is merged.
+    pub async fn set_ask_first(&self, id: &TaskId) -> Result<bool, Error> {
+        let id = id.clone();
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET ask_first = 1 WHERE id = ?1",
+                params![id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// Whether the user wants to be asked before `id` is merged.
+    pub async fn ask_first(&self, id: &TaskId) -> Result<bool, Error> {
+        let id = id.clone();
+        self.read(move |c| {
+            Ok(c.query_row(
+                "SELECT ask_first FROM tasks WHERE id = ?1",
+                [id.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// Records that `id` brings in the change of `original`, whose merge conflicted.
     pub async fn set_combines(&self, id: &TaskId, original: &TaskId) -> Result<bool, Error> {
         let (id, original) = (id.clone(), original.clone());
