@@ -2982,5 +2982,6 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   nothing of Chef's after it in its conversation, before anything new. Chef is told that
   it may have started the work already and to look at the tasks first: the stopped turn's
   calls are not known to the new process.
-- **Cost:** a message whose conversation already heard that Chef waits for quota or cannot
-  answer counts as answered, so a restart during that wait still drops it.
+  OpenChef's own lines in Chef's name (it waits for quota, it keeps failing) are marked
+  in the store and answer nothing.
+- **Cost:** an answer given in a conversation counts for every message before it there.

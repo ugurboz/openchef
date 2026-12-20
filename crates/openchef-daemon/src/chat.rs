@@ -218,6 +218,20 @@ impl Chat {
         Ok(message)
     }
 
+    /// Says OpenChef's own line in `conversation`, which answers nothing (D-122).
+    pub(crate) async fn line(
+        &self,
+        conversation: i64,
+        text: &str,
+    ) -> Result<(), openchef_engine::service::Error> {
+        let msg = self
+            .service
+            .chef_line(conversation, text, Vec::new())
+            .await?;
+        self.publish(&message_wire(&msg));
+        Ok(())
+    }
+
     /// Moves the work of conversation `from` to the project of `dir` (D-089): it
     /// continues in a new conversation there (D-113); Chef is told what the project's
     /// earlier conversations did, and asks before it goes on with any of it. The user's last

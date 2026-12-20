@@ -125,6 +125,10 @@ pub(crate) fn embedded() -> Vec<Migration> {
             "0024_message_answers.sql",
             include_str!("../migrations/0024_message_answers.sql"),
         ),
+        Migration::new(
+            "0025_message_line.sql",
+            include_str!("../migrations/0025_message_line.sql"),
+        ),
     ]
 }
 
