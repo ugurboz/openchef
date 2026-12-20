@@ -246,6 +246,10 @@ pub struct TaskWire {
     /// The conversation Chef started it from (#446); older daemons send none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<i64>,
+    /// Done lately, and its change is in no branch of the user's yet. Only `task/list`
+    /// fills it, from a look at git that is a few seconds old.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmerged: bool,
 }
 
 fn git_workspace() -> String {
@@ -278,6 +282,7 @@ impl From<&Task> for TaskWire {
             sandbox: t.backend == openchef_core::Backend::Sandbox,
             workspace: t.workspace.to_string(),
             conversation: t.conversation,
+            unmerged: false,
         }
     }
 }
