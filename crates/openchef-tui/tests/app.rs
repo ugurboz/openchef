@@ -2655,6 +2655,14 @@ fn the_model_picker_offers_the_clis_own_models() {
         out.contains("› gpt-29-a-long-name") && out.contains("of 31"),
         "the highlighted one stays in view: {out}"
     );
+    let (column, row) = spot_in(&app, "gpt-28-a-long-name", 80, 24);
+    app.update(Msg::Click(column, row));
+    assert!(
+        row_has(&screen(&app, 80, 24), " codex ", "gpt-28-a…"),
+        "a click takes it"
+    );
+    app.update(key(KeyCode::Char('m')));
+    app.update(key(KeyCode::Down));
     app.update(key(KeyCode::Enter));
     let out = screen(&app, 80, 24);
     assert!(

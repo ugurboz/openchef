@@ -296,11 +296,24 @@ impl QuotaRouter {
 
     /// The pin of agent `a`'s cell, if any.
     fn pin_of(&self, a: &Agent, models: &openchef_config::Models) -> Option<openchef_config::Pin> {
-        let runtime = a.runtime.parse().ok()?;
         let column = self.column(a, models)?;
-        models
-            .pin(column, openchef_config::Target::Runtime(runtime))
-            .cloned()
+        let row = |r| {
+            models
+                .pin(column, openchef_config::Target::Runtime(r))
+                .cloned()
+        };
+        if let Ok(runtime) = a.runtime.parse() {
+            return row(runtime);
+        }
+        // An ACP agent runs under its registry id. The row is every ACP agent's, and a
+        // model is one agent's own: it binds only the agent that names it.
+        let cfg = self.config();
+        let own = cfg.agents.get(&a.name)?;
+        (own.runtime == openchef_config::Runtime::Acp).then_some(())?;
+        row(own.runtime).map(|p| openchef_config::Pin {
+            model: p.model.filter(|m| a.model.as_ref() == Some(m)),
+            ..p
+        })
     }
 
     /// Chef's agent now (D-046): the strongest admitted agent its `/model` pin allows
@@ -1420,6 +1433,42 @@ mod tests {
             (routed.name.as_str(), routed.model.as_deref()),
             ("opus", Some("haiku")),
             "#500: Chef's agent pin does not get around the user's model pin"
+        );
+    }
+
+    /// The `acp` row's effort binds an ACP agent; its model only the agent that names it.
+    #[test]
+    fn the_acp_rows_pin_binds_an_acp_agent() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "qwen-code".into(),
+            AgentConfig {
+                acp: Some(openchef_config::AcpCommand {
+                    id: "qwen-code".into(),
+                    command: "/bin/qwen".into(),
+                    args: vec!["--acp".into()],
+                    confined_only: false,
+                }),
+                ..agent(Runtime::Acp, "chatgpt")
+            },
+        );
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Acp)),
+                Pin {
+                    model: Some("another-agents".into()),
+                    effort: Some(openchef_core::Effort::Low),
+                },
+            );
+        }
+        let a = r.agent_named("qwen-code").unwrap();
+        let pin = r.pin_of(&a, &models).unwrap();
+        assert_eq!(
+            (pin.model, pin.effort),
+            (None, Some(openchef_core::Effort::Low))
         );
     }
 

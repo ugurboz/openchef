@@ -61,6 +61,8 @@ pub enum Target {
     Send,
     /// Steps a row of the settings panel back or (`true`) forward.
     Step(usize, bool),
+    /// An entry of `/model`'s open list: takes it.
+    Model(usize),
     /// The waiting request with this id.
     Request(i64),
     /// Every task's notable events (`ctrl+e`).
@@ -160,7 +162,7 @@ impl App {
         // A box answers only through its choices; what lies behind it waits.
         if self.modal.is_some() {
             return match target {
-                Some(t @ (Target::Key(_) | Target::Step(..))) => self.act_on(t),
+                Some(t @ (Target::Key(_) | Target::Step(..) | Target::Model(_))) => self.act_on(t),
                 Some(_) | None => Vec::new(),
             };
         }
@@ -226,6 +228,7 @@ impl App {
             }
             Target::Send => return self.submit(),
             Target::Step(i, forward) => return self.step_row(i, forward),
+            Target::Model(i) => return self.take_model(i),
             Target::Stop => self.stop_asked = true,
             Target::StopNow => {
                 self.stop_asked = false;
