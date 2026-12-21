@@ -4012,6 +4012,12 @@ fn chef_is_seen_working_at_once() {
     assert_eq!(app.chef_state(), "thinking", "idle from before the turn");
     let shown = screen(&app, 100, 24);
     assert!(shown.contains("thinking… 7s"), "{shown}");
+    // Elif's #239 run: with the daemon down nobody thinks; back, the wait shows again.
+    app.update(Msg::Disconnected("the daemon is not running".into()));
+    let down = screen(&app, 100, 24);
+    assert!(!down.contains("thinking…"), "{down}");
+    app.update(Msg::Connected);
+    assert!(screen(&app, 100, 24).contains("thinking… 7s"));
     app.update(Msg::ChatMessage(Box::new(said(4, 4, "chef", "done"))));
     assert_eq!(app.chef_state(), "idle");
     // A turn that ends without an answer does not leave it thinking for ever.
