@@ -409,6 +409,27 @@ fn command_failure_is_reported() {
     );
 }
 
+/// #646: a command that leaves a child holding its stdout open still answers soon
+/// after it exits, with what it printed.
+#[cfg(unix)]
+#[test]
+fn a_child_left_holding_the_pipe_does_not_hold_the_runner() {
+    let started = std::time::Instant::now();
+    let res = SystemRunner
+        .run(
+            Path::new("/bin/sh"),
+            &["-c", "echo listed; sleep 20 &"],
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "listed");
+}
+
 #[test]
 fn system_runner() {
     let exe = std::env::current_exe().unwrap();
