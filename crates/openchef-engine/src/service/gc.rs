@@ -72,7 +72,9 @@ impl Service {
                 }
             }
             if t.workspace == Workspace::Git {
-                worktrees(t, o.dry_run, &mut report).await;
+                // Merged also when another task brought its change in (D-123).
+                let landed = self.inner.landed(t).await.is_some();
+                worktrees(t, landed, o.dry_run, &mut report).await;
             }
         }
         let rows_before = before.min(now - ROWS_AT_LEAST);
@@ -96,7 +98,7 @@ fn remove(dir: &Path, dry_run: bool) -> Result<(), String> {
 /// Removes `t`'s worktree and its team steps' (`<task>.step-N`, D-041) with their
 /// branches, when its work is merged or changed nothing; a repository that is gone
 /// holds nothing to merge into, so its leftover folders go.
-async fn worktrees(t: &Task, dry_run: bool, report: &mut GcReport) {
+async fn worktrees(t: &Task, landed: bool, dry_run: bool, report: &mut GcReport) {
     let Some(main) = t.worktree.clone() else {
         return;
     };
@@ -126,7 +128,7 @@ async fn worktrees(t: &Task, dry_run: bool, report: &mut GcReport) {
         }
         return;
     };
-    if !safe_to_remove(t, &repo).await {
+    if !landed && !safe_to_remove(t, &repo).await {
         report.kept.push((
             t.id.clone(),
             format!(
@@ -151,15 +153,12 @@ async fn worktrees(t: &Task, dry_run: bool, report: &mut GcReport) {
     }
 }
 
-/// Whether `t`'s branch is merged (by any means, #288) or changes no file since its
-/// base: removing it loses nothing.
+/// Whether `t`'s branch changes no file since its base: removing it loses nothing. A
+/// merged one (by any means, #288) the caller knows already.
 async fn safe_to_remove(t: &Task, repo: &Repo) -> bool {
     let Some(branch) = t.branch.as_deref() else {
         return false;
     };
-    if super::inner::merged_into(t, branch).await.is_some() {
-        return true;
-    }
     match t.base_commit.as_deref() {
         Some(base) => repo
             .changed_files(base, branch)
