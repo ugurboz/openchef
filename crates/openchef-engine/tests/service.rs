@@ -703,6 +703,66 @@ async fn a_change_another_task_brought_in_is_merged() {
     stop(&s).await;
 }
 
+/// Found live: `gc` kept the worktree of a task whose change another task brought in
+/// after a conflict (D-123), as if its work were not merged.
+#[tokio::test(flavor = "multi_thread")]
+async fn gc_removes_a_task_another_task_brought_in() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let mut e = env().await;
+    let ahead = Arc::new(AtomicI64::new(0));
+    let clock: openchef_engine::Clock = {
+        let ahead = Arc::clone(&ahead);
+        Arc::new(move || {
+            OffsetDateTime::now_utc() + time::Duration::days(ahead.load(Ordering::SeqCst))
+        })
+    };
+    e.store = Store::open_with(
+        &e.dir.path().join("clocked.db"),
+        openchef_store::OpenOptions {
+            migrations: None,
+            clock: Some(Arc::clone(&clock)),
+        },
+    )
+    .await
+    .unwrap();
+    let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
+    let edit = |text: &'static str| {
+        Turn::editing(text, move |dir: &Path| {
+            std::fs::write(dir.join("out.txt"), text).map_err(|e| e.to_string())
+        })
+    };
+    e.claude.push([edit("theirs"), edit("both")]);
+    let first = s.run(e.run("first")).await.unwrap();
+    e.wait_status(&first.id, TaskStatus::Done).await;
+    std::fs::write(e.repo.join("out.txt"), "mine").unwrap();
+    git(&e.repo, &["add", "out.txt"]);
+    git(&e.repo, &["commit", "-qm", "mine"]);
+    assert!(
+        s.merge(&first.id).await.unwrap().1.is_some(),
+        "it conflicts"
+    );
+    let second = s.run(e.run("second")).await.unwrap();
+    s.combines(&second.id, &first.id).await.unwrap();
+    e.wait_status(&second.id, TaskStatus::Done).await;
+    s.merge(&second.id).await.unwrap();
+    let first_wt = e.store.task(&first.id).await.unwrap().worktree.unwrap();
+    assert!(first_wt.exists());
+
+    ahead.store(31, Ordering::SeqCst);
+    let done = s
+        .gc(GcOptions {
+            days: 30,
+            keep_costs: 20,
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert!(!first_wt.exists(), "{done:?}");
+    assert!(!done.kept.iter().any(|(id, _)| *id == first.id), "{done:?}");
+    stop(&s).await;
+}
+
 /// Records the status events a tap receives.
 #[derive(Default)]
 struct Statuses(std::sync::Mutex<Vec<(TaskId, String)>>);
