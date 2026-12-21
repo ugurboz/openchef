@@ -281,6 +281,10 @@ fn init_offers_never_asking() {
     let (code, out, _) = run_with(&env, &["init"]);
     assert_eq!(code, exit::OK);
     assert!(out.contains("Approvals: ask"), "{out}");
+    assert!(
+        out.contains("never ask again"),
+        "it says how to stop, not a file that is not there: {out}"
+    );
     assert!(!env.paths.settings.exists(), "ask writes no settings");
     let (code, out, _) = run_with(&env, &["init", "--force", "--approvals", "never"]);
     assert_eq!(code, exit::OK);
