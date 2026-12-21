@@ -2421,7 +2421,7 @@ fn the_model_picker_edits_and_applies_the_matrix() {
     app.update(Msg::Settings(Box::new(settings())));
     app.update(key(KeyCode::Down)); // chef → claude
     app.update(key(KeyCode::Char('m'))); // economy · claude: the list, on auto
-    app.update(key(KeyCode::Down)); // opus
+    app.update(Msg::Scroll(false)); // opus: the wheel moves the list too (#645)
     app.update(key(KeyCode::Down)); // sonnet
     assert_eq!(
         app.update(key(KeyCode::Enter)),
@@ -4288,6 +4288,62 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
     assert!(shown.contains("Run `codex` once and sign in."), "{shown}");
     app.update(key(KeyCode::Esc));
     assert!(!app.clis_open, "esc closes it");
+}
+
+/// #645: on a short terminal the CLIs screen scrolls, by wheel and by keys, so the
+/// last CLI and its reason can be read.
+#[test]
+fn the_clis_screen_scrolls_on_a_short_terminal() {
+    use openchef_config::{Login, Runtime, RuntimeStatus};
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    let cli = |runtime| RuntimeStatus {
+        runtime,
+        binary: runtime.binary().into(),
+        found: true,
+        path: None,
+        version: Some("1.0.0".to_owned()),
+        login: Login::LoggedIn,
+        login_detail: None,
+        problem: None,
+        confined_only: false,
+    };
+    app.clis_open = true;
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: vec![
+            cli(Runtime::Claude),
+            cli(Runtime::Codex),
+            cli(Runtime::Cursor),
+        ],
+        acp: vec![qwen(false)],
+        unchecked: None,
+        failed: Vec::new(),
+    })));
+    let short = screen(&app, 80, 16);
+    assert!(
+        short.contains("↓ more") && !short.contains("Qwen Code"),
+        "{short}"
+    );
+    app.update(Msg::Scroll(false));
+    app.update(key(KeyCode::Down));
+    let moved = screen(&app, 80, 16);
+    assert!(
+        moved.contains("Qwen Code") && moved.contains("↑ more"),
+        "{moved}"
+    );
+    for _ in 0..9 {
+        app.update(Msg::Scroll(false));
+    }
+    assert!(
+        screen(&app, 80, 16).contains("Qwen Code"),
+        "stops at the last CLI"
+    );
+    app.update(key(KeyCode::PageUp));
+    let top = screen(&app, 80, 16);
+    assert!(
+        top.contains("Claude Code") && !top.contains("↑ more"),
+        "{top}"
+    );
 }
 
 /// Qwen Code as the daemon's handshake found it (#575).

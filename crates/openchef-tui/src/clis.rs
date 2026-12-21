@@ -259,9 +259,20 @@ impl App {
         })
     }
 
+    /// Moves the CLIs screen by `by` CLIs (#645), never past the last one.
+    pub(crate) fn scroll_clis(&mut self, up: bool, by: usize) {
+        let last = self.clis_count.get().saturating_sub(1);
+        self.clis_scroll = if up {
+            self.clis_scroll.saturating_sub(by)
+        } else {
+            (self.clis_scroll + by).min(last)
+        };
+    }
+
     /// Opens the screen and checks every CLI again.
     pub(crate) fn open_clis(&mut self) -> Vec<Cmd> {
         self.clis_open = true;
+        self.clis_scroll = 0;
         self.clis = None;
         self.cli_row = None;
         if self.link != crate::app::Link::Up {
@@ -406,7 +417,11 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         );
         y += 2;
     }
-    for (i, (title, version, pool_name, st)) in rows(app, found).into_iter().enumerate() {
+    let all = rows(app, found);
+    app.clis_count.set(all.len());
+    let more = Paragraph::new(Line::styled(" ↑ more · wheel or ↑↓", dim()));
+    (app.clis_scroll > 0).then(|| f.render_widget(more, Rect::new(x, y - 1, width, 1)));
+    for (i, (title, version, pool_name, st)) in all.into_iter().enumerate().skip(app.clis_scroll) {
         let open = app.cli_row == Some(i) && st.fix.is_some();
         let mut lines = vec![Line::from(vec![
             Span::styled(format!(" {} ", st.mark), st.style),
@@ -424,17 +439,8 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
                 Style::new().fg(ACCENT),
             ),
         ])];
-        let quota = pool_name
-            .as_deref()
-            .and_then(|p| app.pool_quota(p))
-            .and_then(|q| {
-                q.state
-                    .windows
-                    .iter()
-                    .map(|w| w.utilization)
-                    .reduce(f64::max)
-            })
-            .map_or_else(String::new, |u| format!(" · {:.0}% used", u * 100.0));
+        let quota = used(app, pool_name.as_deref());
+
         lines.push(Line::styled(
             format!("   {}{quota}", st.summary),
             if st.mark == "!" { st.style } else { dim() },
@@ -447,7 +453,16 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         lines.push(Line::raw(""));
         let high = u16::try_from(lines.len()).unwrap_or(u16::MAX);
         let room = area.bottom().saturating_sub(y);
-        if room == 0 {
+        if high > room {
+            // Cut off: the last row of the screen says the rest is below.
+            let below = Paragraph::new(Line::styled(" ↓ more · wheel or ↑↓", dim()));
+            let last = Rect::new(x, area.bottom().saturating_sub(1), width, 1);
+            if room > 1 {
+                let at = Rect::new(x, y, width, room - 1);
+                app.hits.borrow_mut().push((at, Target::Cli(i)));
+                f.render_widget(Paragraph::new(lines), at);
+            }
+            f.render_widget(below, last);
             break;
         }
         let at = Rect::new(x, y, width, high.min(room));
@@ -455,6 +470,19 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(Paragraph::new(lines), at);
         y = y.saturating_add(high);
     }
+}
+
+/// How much of `pool`'s quota is used, as " · 40% used", or nothing when unknown.
+fn used(app: &App, pool: Option<&str>) -> String {
+    pool.and_then(|p| app.pool_quota(p))
+        .and_then(|q| {
+            q.state
+                .windows
+                .iter()
+                .map(|w| w.utilization)
+                .reduce(f64::max)
+        })
+        .map_or_else(String::new, |u| format!(" · {:.0}% used", u * 100.0))
 }
 
 /// `text` in lines of at most `width` characters, broken at spaces.

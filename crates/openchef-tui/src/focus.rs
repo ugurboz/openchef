@@ -32,6 +32,17 @@ impl App {
             self.clis_open = false;
             return Vec::new();
         }
+        if self.clis_open && self.modal.is_none() && self.popup.is_none() {
+            let by = match k.code {
+                KeyCode::Up | KeyCode::Down => Some(1),
+                KeyCode::PageUp | KeyCode::PageDown => Some(3),
+                _ => None,
+            };
+            if let Some(by) = by {
+                self.scroll_clis(matches!(k.code, KeyCode::Up | KeyCode::PageUp), by);
+                return Vec::new();
+            }
+        }
         if self.popup.is_some() {
             self.popup_key(k.code);
             // A letter that closes the box is also typed, so `/quota` after `/chef` runs (#361).

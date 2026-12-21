@@ -494,6 +494,10 @@ pub struct App {
     pub clis: Option<crate::clis::Detected>,
     /// The CLIs screen is open.
     pub clis_open: bool,
+    /// The first CLI the screen shows (#645): a short terminal scrolls it.
+    pub clis_scroll: usize,
+    /// How many CLIs the last frame had, to stop the scroll at the last one.
+    pub clis_count: std::cell::Cell<usize>,
     /// This folder's latest conversations, for the home screen.
     pub earlier: Vec<openchef_api::ConversationWire>,
     /// How many lists of conversations asked for the home screen are still to come:
@@ -665,6 +669,8 @@ impl Default for App {
             hits: crate::click::Hits::default(),
             clis: None,
             clis_open: false,
+            clis_scroll: 0,
+            clis_count: std::cell::Cell::new(0),
             earlier: Vec::new(),
             earlier_asked: 0,
             stop_asked: false,
@@ -833,6 +839,27 @@ impl App {
         self.past(events)
     }
 
+    /// The mouse wheel moves what lies on top (#591): the model list, the CLIs
+    /// screen (#645), a popup, else the chat.
+    pub(crate) fn wheel(&mut self, up: bool) -> Vec<Cmd> {
+        if matches!(self.modal, Some(Modal::Model { .. })) {
+            let key = if up {
+                crossterm::event::KeyCode::Up
+            } else {
+                crossterm::event::KeyCode::Down
+            };
+            return self.key(KeyEvent::from(key));
+        }
+        if self.clis_open && self.modal.is_none() {
+            self.scroll_clis(up, 1);
+        } else if self.popup.is_some() {
+            self.scroll_popup(up);
+        } else {
+            self.scroll_chat(up);
+        }
+        Vec::new()
+    }
+
     /// Applies `msg` and returns the daemon calls it needs.
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
@@ -852,15 +879,7 @@ impl App {
                 Vec::new()
             }
             Msg::ClisUnchecked(why) => vec![Cmd::ClisHere(why)],
-            Msg::Scroll(up) => {
-                // The wheel moves what lies on top (#591).
-                if self.popup.is_some() {
-                    self.scroll_popup(up);
-                } else {
-                    self.scroll_chat(up);
-                }
-                Vec::new()
-            }
+            Msg::Scroll(up) => self.wheel(up),
             Msg::Tick => self.tick(),
             Msg::Settings(s) => self.got_settings(*s),
             Msg::Listed(l) => self.got_listed(l),
