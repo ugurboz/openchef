@@ -199,7 +199,8 @@ there is nothing to merge, and `openchef undo <task>` puts the folder back; a gi
 works on its own branch until it is merged. A task writes only inside its own project: \
 a git task's write anywhere else is refused, never asked, and no yes of the user changes \
 that (#644). So when the work is to write files in another folder, start no task here: \
-call set_project with that folder (the nearest one that exists) and start the task there, \
+call set_project with that folder (create: true when it does not exist yet) and start \
+the task there, \
 where it is that folder's own work. `openchef undo` refuses a git task, so never \
 name it there: say that you can take the change back when they ask, and then start a task \
 that does. In a folder that is not a git repository \
