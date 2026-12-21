@@ -147,6 +147,7 @@ async fn services(
         catalog: Some(Arc::clone(&catalog)),
         config_file: Some(paths.config.clone()),
         away: Some(Arc::clone(&away)),
+        copies: Some(chef_copies(&paths.shadow)),
     };
     methods.extend(crate::chef::chef_methods(
         chef.clone(),
@@ -320,13 +321,23 @@ fn chef_tools(
     classes: &openchef_permissions::Classes,
     queue: &LateQueue,
     away: &Arc<crate::away::Away>,
+    shadow: &std::path::Path,
 ) -> crate::chef::ChefTools {
     crate::chef::ChefTools::new(
         policies.clone(),
         classes.clone(),
         Arc::new(queue.clone()),
         Arc::clone(away),
+        chef_copies(shadow),
     )
+}
+
+/// Chef's copies of the folders it changes (D-126), in OpenChef's shadow folder.
+fn chef_copies(shadow: &std::path::Path) -> Arc<crate::chef::Copies> {
+    Arc::new(crate::chef::Copies::new(
+        shadow.join("chef"),
+        std::env::home_dir(),
+    ))
 }
 
 /// Chef over the daemon's agents (D-046); the service is connected through `cell`
@@ -430,7 +441,7 @@ fn build(
         (
             exe.clone(),
             tokens.chef(),
-            chef_tools(&policies, &classes, &queue, &away),
+            chef_tools(&policies, &classes, &queue, &away, &paths.shadow),
         ),
         (&cell, &chat_cell),
     );

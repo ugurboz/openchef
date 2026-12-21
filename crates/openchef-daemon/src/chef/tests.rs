@@ -1345,6 +1345,7 @@ async fn task_status_shows_what_the_agent_said() {
         config_file: None,
         away: None,
         finder: None,
+        copies: None,
     };
     let out = hands
         .act(
@@ -1468,6 +1469,10 @@ impl Desk {
             config_file: None,
             away: None,
             finder: Some(Arc::new(crate::projects::Finder::new(s.clone(), &[]))),
+            copies: Some(Arc::new(super::Copies::new(
+                dir.path().join("shadow"),
+                None,
+            ))),
         };
         Self {
             dir,
@@ -3681,6 +3686,35 @@ async fn take_back_undoes_a_task_the_user_named() {
     d.close().await;
 }
 
+/// D-126: what Chef changed itself goes back with `undo_chef_change`, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_takes_its_own_change_back() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("a.py");
+    std::fs::write(&file, "print(1)\n").unwrap();
+    // As `ChefTools` does before Chef's first change of a turn.
+    super::Copies::new(d.dir.path().join("shadow"), None)
+        .keep(folder.path())
+        .await
+        .unwrap();
+    std::fs::write(&file, "print(2)\n").unwrap();
+    let call = || {
+        let path = folder.path().to_string_lossy().into_owned();
+        d.hands.act(
+            "undo_chef_change",
+            json!({"path": path, "reason": "the user asked"}),
+        )
+    };
+    let r = call().await;
+    assert!(!r.refused && r.text.contains("is back"), "{r:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "print(1)\n");
+    let again = call().await;
+    assert!(again.refused && again.text.contains("nothing"), "{again:?}");
+    d.close().await;
+}
+
 /// A task the user changed on the way is not merged under its first title: Chef writes
 /// what was built in the end.
 #[tokio::test(flavor = "multi_thread")]
@@ -3885,17 +3919,20 @@ async fn set_project_starts_a_new_conversation_there() {
     d.rig.chef.stop().await;
 }
 
-/// D-089, D-100 (#527): the role says Chef is a full agent that only reads the user's
-/// folders, that every change is a task, its own work light on its reserve, the box
-/// for the user, and the project tools; it no longer offers small fixes.
+/// D-126: Chef's role says it changes the project itself under the user's mode, small
+/// things itself and bigger work as tasks, read-only while the user is away, with its
+/// own change taken back by `undo_chef_change`; its work light on its reserve, the box
+/// for the user, and the project tools.
 #[test]
-fn the_role_is_a_read_only_agent_that_starts_every_change_as_a_task() {
+fn the_role_is_an_agent_that_does_small_things_itself_and_starts_big_work_as_a_task() {
     let role = super::SYSTEM;
     for want in [
-        "You are a full agent, like Claude Code, but read-only in the user's folders",
-        "Every change, however small (one line too)",
+        "You are a full agent, like Claude Code",
+        "edit files and run commands there yourself, under the mode the user chose",
+        "Do small things yourself",
         "is a task: start it with start_task",
-        "Never edit the user's checkout yourself",
+        "While the user is away you only read",
+        "call undo_chef_change",
         "Your own work spends your quota reserve, so keep it light",
         "your request waits for them in a box",
         "call find_project",
@@ -3907,7 +3944,10 @@ fn the_role_is_a_read_only_agent_that_starts_every_change_as_a_task() {
     ] {
         assert!(role.contains(want), "the role lacks {want:?}");
     }
-    for gone in ["Do small, quick work yourself", "make a small fix"] {
+    for gone in [
+        "read-only in the user's folders",
+        "Never edit the user's checkout",
+    ] {
         assert!(!role.contains(gone), "the role still says {gone:?}");
     }
 }

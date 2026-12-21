@@ -37,6 +37,9 @@ pub(crate) struct Hands {
     /// Finds the project a request names, for `find_project` (D-089); `None` where the
     /// daemon serves none.
     pub(crate) finder: Option<Arc<crate::projects::Finder>>,
+    /// Chef's copies of the folders it changed, for `undo_chef_change` (D-126); `None`
+    /// where the daemon keeps none.
+    pub(crate) copies: Option<Arc<super::Copies>>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -85,7 +88,8 @@ pub(super) struct Args {
     pub(super) answers: Option<Vec<String>>,
     /// `merge_task`: the user wants the work in despite open review findings (#575).
     pub(super) as_is: Option<bool>,
-    /// `set_project`: the project folder the conversation moves to (D-089).
+    /// `set_project`: the project folder the conversation moves to (D-089);
+    /// `undo_chef_change`: the folder to put back (D-126).
     pub(super) path: Option<String>,
     /// `set_project`: make the folder first when it does not exist yet.
     pub(super) create: Option<bool>,
@@ -351,6 +355,7 @@ impl Hands {
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
             "take_back" => take_back(&s, &me, &a).await,
+            "undo_chef_change" => self.undo_chef_change(&a).await,
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
@@ -456,6 +461,21 @@ impl Hands {
                 .await,
         );
         Ok(format!("task {id} goes on{on}"))
+    }
+
+    /// D-126: puts a folder back as it was before Chef's last turn that changed it.
+    async fn undo_chef_change(&self, a: &Args) -> Result<String, String> {
+        text_of("undo_chef_change", "reason", a.reason.as_deref())?;
+        let folder = a
+            .path
+            .as_deref()
+            .ok_or("undo_chef_change needs the path of the folder")?;
+        let copies = self.copies.as_ref().ok_or("no copies are kept here")?;
+        let recover = copies.take_back(std::path::Path::new(folder)).await?;
+        Ok(format!(
+            "{folder} is back as it was before your last change there. What it held just \
+             now is kept; to get it back: {recover}"
+        ))
     }
 
     /// `find_project`: the projects a text names, best first, as Chef sees them from

@@ -384,6 +384,12 @@ fn office_tools() -> Vec<serde_json::Value> {
             &["task", "consent", "reason"],
         ),
         tool(
+            "undo_chef_change",
+            "When the user asks to take back a change you made yourself (not a task's): path, the folder, goes back to how it was before your last turn that changed it; files you added go. Only for your last such turn, and only when nobody changed the folder since: it also takes back later edits there (they are kept aside and the result says how to get them back). Otherwise edit the files back yourself.",
+            json!({ "path": { "type": "string" }, "reason": reason }),
+            &["path", "reason"],
+        ),
+        tool(
             "merge_task",
             "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask or the task was started with ask_first. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
             json!({

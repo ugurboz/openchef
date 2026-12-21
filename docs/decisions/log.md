@@ -3021,3 +3021,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   does not ask again: the user said yes to that change.
 - **Cost:** Chef has to set it, from the user's words. A wish said only after the start is
   Chef's to remember.
+
+## D-126 — Chef changes the project itself, and its change can be taken back
+*2026-12-21 · maintainer · replaces D-100's read-only rule*
+
+- **Context:** the user wanted Chef to work as Claude Code does: a one-line fix or a quick
+  test run as a task cost a worktree, an agent and minutes.
+- **Decision:** Chef edits files and runs commands in the conversation's project under the
+  mode the user chose there, with the deny rules, OpenChef's private files and the system
+  paths as for any worker. In a git project it writes the open checkout, as Claude Code
+  does. Small things (a few lines, one or two files, a quick command) Chef does itself;
+  bigger, multi-step, parallel or reviewed work stays a task. While the user is away Chef
+  only reads and starts tasks, which run in the sandbox. Before Chef's first change in a
+  turn OpenChef keeps a copy of the folder in a shadow of its own (D-049);
+  `undo_chef_change` puts the folder back to it, keeping what it held just then. A folder
+  OpenChef cannot copy (a home or root folder, one too big) gets no direct change: Chef
+  starts a task.
+- **Cost:** Chef's own change has no worktree, check or review, and in a git project it can
+  meet a running task's merge. Only Chef's last changing turn per folder can be taken back,
+  and that takes back later edits there too (kept aside).
