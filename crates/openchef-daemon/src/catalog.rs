@@ -13,6 +13,9 @@ use openchef_config::catalog::{current, listed_models};
 const FRESH: Duration = Duration::from_hours(1);
 /// How long one CLI may take to list its models.
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
+/// The most Chef waits for one CLI's listing, whatever holds it up (#646): the CLI's
+/// own limit covers only its process, not what it leaves holding the pipe.
+const LIST_CEILING: Duration = Duration::from_secs(30);
 
 /// Lists every model of a CLI: `runtime`'s, from its executable.
 pub(crate) type Lister = Arc<dyn Fn(Runtime) -> Result<Vec<String>, String> + Send + Sync>;
@@ -82,6 +85,8 @@ pub(crate) struct Catalog {
     /// The CLIs whose listing runs in the background now (#563), so a second
     /// `settings/get` starts none. A small leaf value, as `listings`.
     reading: Mutex<BTreeSet<Runtime>>,
+    /// How long one listing may take in all: [`LIST_CEILING`], shorter in tests.
+    ceiling: Duration,
 }
 
 /// What [`Catalog::listed_now`] says of a CLI whose list is not read yet.
@@ -153,7 +158,24 @@ impl Catalog {
             lister,
             listings: Mutex::new(BTreeMap::new()),
             reading: Mutex::new(BTreeSet::new()),
+            ceiling: LIST_CEILING,
         }
+    }
+
+    /// The same catalog giving up on a listing after `ceiling` (tests).
+    #[cfg(test)]
+    pub(crate) const fn with_ceiling(mut self, ceiling: Duration) -> Self {
+        self.ceiling = ceiling;
+        self
+    }
+
+    /// Why a listing that took longer than the ceiling is left out. Not kept, so the
+    /// next call reads the CLI again.
+    fn too_slow(&self) -> String {
+        format!(
+            "it did not list its models within {}s",
+            self.ceiling.as_secs()
+        )
     }
 
     /// The same catalog listing ACP agents' models with `lister` (tests).
@@ -245,18 +267,32 @@ impl Catalog {
             .map(|(r, _)| *r)
     }
 
-    /// Each configured CLI's agents and listed models (or why it could not list them).
+    /// Each configured CLI's agents and listed models (or why it could not list them),
+    /// all read at once (#646), so the slowest CLI alone sets the wait.
     pub(crate) async fn current(self: &Arc<Self>) -> Vec<Listed> {
-        let mut out = Vec::new();
+        let mut reads = Vec::new();
         for (runtime, agents) in &self.agents {
-            out.push((*runtime, agents.clone(), self.models_of(*runtime).await));
+            let (c, r) = (Arc::clone(self), *runtime);
+            reads.push((
+                r,
+                agents.clone(),
+                tokio::spawn(async move { c.models_of(r).await }),
+            ));
         }
         for name in self.acp.keys() {
-            out.push((
+            let (c, n) = (Arc::clone(self), name.clone());
+            reads.push((
                 Runtime::Acp,
                 vec![name.clone()],
-                self.acp_models_of(name).await,
+                tokio::spawn(async move { c.acp_models_of(&n).await }),
             ));
+        }
+        let mut out = Vec::new();
+        for (runtime, agents, read) in reads {
+            let listing = read
+                .await
+                .unwrap_or_else(|e| Err(format!("listing models failed: {e}")));
+            out.push((runtime, agents, listing));
         }
         out
     }
@@ -276,7 +312,10 @@ impl Catalog {
         let Some(command) = self.acp.get(name).cloned() else {
             return Err(format!("no ACP agent named {name}"));
         };
-        let listing = (self.acp_lister)(command).await;
+        let Ok(listing) = tokio::time::timeout(self.ceiling, (self.acp_lister)(command)).await
+        else {
+            return Err(self.too_slow());
+        };
         drop(
             self.acp_listings
                 .lock()
@@ -328,9 +367,12 @@ impl Catalog {
             return listing;
         }
         let lister = Arc::clone(&self.lister);
-        let listing = tokio::task::spawn_blocking(move || lister(runtime))
-            .await
-            .unwrap_or_else(|e| Err(format!("listing models failed: {e}")));
+        let read = tokio::task::spawn_blocking(move || lister(runtime));
+        // A read past the ceiling goes on by itself on its thread; its result is lost.
+        let Ok(joined) = tokio::time::timeout(self.ceiling, read).await else {
+            return Err(self.too_slow());
+        };
+        let listing = joined.unwrap_or_else(|e| Err(format!("listing models failed: {e}")));
         self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -484,6 +526,35 @@ mod tests {
             )
         );
         assert!(c.choose("gpt-1", Some("qwen-code")).await.is_err());
+    }
+
+    /// #646: a CLI that never answers costs Chef the ceiling, not its whole turn, and
+    /// the other CLIs are read meanwhile, not after it.
+    #[tokio::test]
+    async fn a_listing_that_hangs_is_given_up_on() {
+        let cfg = openchef_config::default_config(
+            &[Runtime::Claude, Runtime::Codex],
+            &std::collections::BTreeMap::new(),
+        );
+        let c = Arc::new(
+            Catalog::new(
+                &cfg,
+                Arc::new(|r| {
+                    if r == Runtime::Codex {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                    }
+                    Ok(vec![format!("{r:?}-model")])
+                }),
+            )
+            .with_ceiling(std::time::Duration::from_millis(300)),
+        );
+        let started = std::time::Instant::now();
+        let listed = c.current().await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        let of = |r| listed.iter().find(|(x, _, _)| *x == r).unwrap().2.clone();
+        assert_eq!(of(Runtime::Claude).unwrap(), ["Claude-model"]);
+        assert!(of(Runtime::Codex).unwrap_err().contains("within 0s"));
+        assert!(c.cached(Runtime::Codex).is_none(), "read again next time");
     }
 
     /// D-096: Chef reads what each agent takes in beyond text.

@@ -5,6 +5,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -452,16 +453,25 @@ impl Runner for SystemRunner {
             .spawn()
             .map_err(|e| format!("run {}: {e}", program.display()))?;
         // Drain both pipes on their own threads so a chatty command cannot block on a
-        // full pipe while we wait for it.
+        // full pipe while we wait for it. What is read is kept as it comes, so a child
+        // the command left holding a pipe open (#646) cannot keep it from us.
         let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
+            let got = Arc::new(Mutex::new(Vec::new()));
+            let (done, ended) = std::sync::mpsc::channel::<()>();
+            let keep = Arc::clone(&got);
+            drop(thread::spawn(move || {
+                let mut chunk = [0_u8; 8192];
                 if let Some(mut pipe) = pipe {
-                    // A read error leaves what was read so far, which is all we can report.
-                    drop(pipe.read_to_end(&mut buf));
+                    // A read error ends the pipe; what was read so far is all we report.
+                    while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                        keep.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .extend_from_slice(&chunk[..n]);
+                    }
                 }
-                buf
-            })
+                done.send(()).ok();
+            }));
+            (got, ended)
         };
         let stdout = drain(
             child
@@ -489,9 +499,18 @@ impl Runner for SystemRunner {
                 Err(e) => return Err(format!("wait for {}: {e}", program.display())),
             }
         };
+        // The pipes end soon after the command; one a leftover child holds stays open,
+        // so it gets two seconds and then what it gave is taken (#646).
+        let end = Instant::now() + Duration::from_secs(2);
+        let take = |(got, ended): (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>)| {
+            ended
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .ok();
+            std::mem::take(&mut *got.lock().unwrap_or_else(PoisonError::into_inner))
+        };
         Ok(CommandOutput {
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
+            stdout: take(stdout),
+            stderr: take(stderr),
             code: status.code().unwrap_or(-1),
         })
     }
