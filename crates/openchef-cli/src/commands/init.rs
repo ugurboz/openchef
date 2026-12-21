@@ -369,15 +369,19 @@ pub(crate) fn run(
         "Probes:   {} (change with: openchef quota probes on|off)",
         if probes { "on" } else { "off" }
     )?;
-    writeln!(
-        out,
-        "Approvals: {} (change in {})",
-        match approvals {
-            Approvals::Ask => "ask",
-            Approvals::Never => "never ask",
-        },
-        paths.settings.display()
-    )?;
+    // Asking writes no file: point to where it can be turned off, not to a missing file.
+    match approvals {
+        Approvals::Ask => writeln!(
+            out,
+            "Approvals: ask (to stop: answer a request with \"never ask again\", which writes {})",
+            paths.settings.display()
+        )?,
+        Approvals::Never => writeln!(
+            out,
+            "Approvals: never ask (change in {})",
+            paths.settings.display()
+        )?,
+    }
     writeln!(
         out,
         "Chef:     {:.0} % of its CLI's quota kept for Chef ([chef] reserve)",
