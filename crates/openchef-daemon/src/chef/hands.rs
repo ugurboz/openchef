@@ -87,6 +87,8 @@ pub(super) struct Args {
     pub(super) as_is: Option<bool>,
     /// `set_project`: the project folder the conversation moves to (D-089).
     pub(super) path: Option<String>,
+    /// `set_project`: make the folder first when it does not exist yet.
+    pub(super) create: Option<bool>,
     /// `publish`: anyone may read the GitHub repository it makes (D-104).
     pub(super) public: Option<bool>,
     /// `publish`: the branch the user named, for work with no task branch (#575).
@@ -486,9 +488,16 @@ impl Hands {
         if path.is_empty() {
             return Err("set_project needs a path".to_owned());
         }
-        let dir = crate::projects::expand(path, std::env::home_dir().as_deref());
+        let home = std::env::home_dir();
+        let dir = crate::projects::expand(path, home.as_deref());
+        if a.create == Some(true) && !dir.exists() {
+            make_folder(&dir, home.as_deref())?;
+        }
         if !dir.is_dir() {
-            return Err(format!("{} is not a folder", dir.display()));
+            return Err(format!(
+                "{} is not a folder; to make it, call again with create: true",
+                dir.display()
+            ));
         }
         let (to, folder) = chat.moved(from, &dir).await.map_err(|e| e.to_string())?;
         self.chef
@@ -509,6 +518,21 @@ impl Hands {
             )
         })
     }
+}
+
+/// Makes `dir` for `set_project`, as an agent would with `mkdir -p`: never in the
+/// operating system's folders, which stay the user's (D-049).
+fn make_folder(dir: &std::path::Path, home: Option<&std::path::Path>) -> Result<(), String> {
+    if !dir.is_absolute() {
+        return Err(format!("{} is not an absolute path", dir.display()));
+    }
+    if openchef_permissions::system::is_system(dir, home.unwrap_or(std::path::Path::new("/"))) {
+        return Err(format!(
+            "{} is in the operating system's folders: ask the user to make it",
+            dir.display()
+        ));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))
 }
 
 /// The longest message Chef may say at once: a plan's explanation fits, a dump does not.

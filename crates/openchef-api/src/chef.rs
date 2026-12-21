@@ -295,8 +295,8 @@ fn project_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "set_project",
-            "Move a conversation to a project folder: the work continues in a new conversation there, the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
-            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
+            "Move a conversation to a project folder: the work continues in a new conversation there, the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say. create: true makes the folder first when it does not exist (work that writes a new folder), never in the operating system's folders.",
+            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "create": { "type": "boolean" }, "reason": reason }),
             &["conversation", "path", "reason"],
         ),
         tool(

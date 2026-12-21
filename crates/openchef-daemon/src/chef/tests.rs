@@ -3847,6 +3847,30 @@ async fn set_project_starts_a_new_conversation_there() {
         )
         .await;
     assert!(nowhere.refused, "{nowhere:?}");
+    // The user's yes (2026-12-21): a folder that does not exist yet is made on request,
+    // never in the operating system's folders.
+    let new = d.dir.path().join("new").join("place");
+    let made = d
+        .hands
+        .act(
+            "set_project",
+            serde_json::json!({ "conversation": here.id, "path": new.to_string_lossy(),
+                "create": true, "reason": "work writes there" }),
+        )
+        .await;
+    assert!(!made.refused && new.is_dir(), "{made:?}");
+    let system = d
+        .hands
+        .act(
+            "set_project",
+            serde_json::json!({ "conversation": here.id, "path": "/usr/openchef-made",
+                "create": true, "reason": "x" }),
+        )
+        .await;
+    assert!(
+        system.refused && system.text.contains("operating system"),
+        "{system:?}"
+    );
 
     let memory = super::left_off(&d.s, there_id).await;
     assert!(
