@@ -412,7 +412,13 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
             dim(),
         ));
     }
-    if let Some(wait) = app.chat.waiting {
+    // With the daemon down nobody thinks: the message waits for the next daemon (D-122)
+    // and the line comes back with it.
+    if let Some(wait) = app
+        .chat
+        .waiting
+        .filter(|_| app.link == crate::app::Link::Up)
+    {
         let secs = app
             .since(wait.since)
             .map_or(0, |d| d.whole_seconds().max(0));
