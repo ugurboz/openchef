@@ -3759,6 +3759,46 @@ async fn chef_takes_its_own_change_back() {
     d.close().await;
 }
 
+/// Work that no command checked comes in, but the tool's answer makes Chef say so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_of_unchecked_work_is_said() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    d.rig
+        .chef
+        .configure(Settings {
+            merge: openchef_config::MergePolicy::Auto,
+            ..settings(60, 60)
+        })
+        .await;
+    for (verify, unchecked) in [(None, true), (Some("exit 0"), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        d.fake.push([Turn::editing("added", |dir| {
+            std::fs::write(dir.join("note.txt"), "x\n").map_err(|e| e.to_string())
+        })]);
+        let t =
+            d.s.run(openchef_engine::service::RunRequest {
+                prompt: "Add a note".into(),
+                dir: dir.path().to_path_buf(),
+                verify: verify.map(str::to_owned),
+                ..openchef_engine::service::RunRequest::default()
+            })
+            .await
+            .unwrap();
+        for _ in 0..500 {
+            if d.s.get(&t.id).await.unwrap().task.status == openchef_core::TaskStatus::Done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let args = json!({"task": t.id.to_string(), "reason": "done"});
+        let r = d.hands.act("merge_task", args).await;
+        assert!(!r.refused, "{r:?}");
+        assert_eq!(r.text.contains("no command checked"), unchecked, "{r:?}");
+    }
+    d.close().await;
+}
+
 /// A task the user changed on the way is not merged under its first title: Chef writes
 /// what was built in the end.
 #[tokio::test(flavor = "multi_thread")]
