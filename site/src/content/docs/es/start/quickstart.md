@@ -3,12 +3,6 @@ title: Inicio rápido
 description: Configura OpenChef, ejecuta un paso verificado y luego una cadena planificada y revisada.
 ---
 
-:::note[Aún no publicado]
-La primera versión de OpenChef (v0.1) viene en camino. Mientras llega no hay paquetes: compílalo
-desde el código fuente con `cargo install --git https://github.com/ugurboz/openchef --locked openchef`
-(necesitas [Rust](https://rustup.rs) y `git`). Los comandos siguientes funcionarán a partir de ese lanzamiento.
-:::
-
 ## 1. Crea la configuración
 
 ```sh

@@ -3,10 +3,6 @@ title: 安装
 description: 使用 Homebrew、Shell 脚本或 PowerShell 安装 openchef 二进制程序。
 ---
 
-:::note[尚未正式发布]
-OpenChef 的首个正式版本（v0.1）即将发布。在正式版推出前暂不提供安装包，请使用 `cargo install --git https://github.com/ugurboz/openchef --locked openchef` 从源码构建（需先安装 [Rust](https://rustup.rs) 和 `git`）。下方的命令将在正式版发布后生效。
-:::
-
 OpenChef 是面向 macOS、Linux 和 Windows 的单个独立二进制程序，无需安装 Docker、Node 或 Python。唯一的前置条件是你日常使用的各智能体 CLI（已安装并完成登录）：
 
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`)

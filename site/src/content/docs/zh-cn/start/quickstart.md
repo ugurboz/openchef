@@ -3,10 +3,6 @@ title: 快速上手
 description: 配置 OpenChef，先运行一个经过自动验证的单步任务，再体验带规划与交叉审查的完整流水线。
 ---
 
-:::note[尚未正式发布]
-OpenChef 的首个正式版本（v0.1）即将发布。在正式版推出前暂不提供安装包，请使用 `cargo install --git https://github.com/ugurboz/openchef --locked openchef` 从源码构建（需先安装 [Rust](https://rustup.rs) 和 `git`）。下方的命令将在正式版发布后生效。
-:::
-
 ## 1. 生成配置文件
 
 ```sh

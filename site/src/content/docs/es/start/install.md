@@ -3,12 +3,6 @@ title: Instalar
 description: Instala el binario de openchef con Homebrew, un script de shell o PowerShell.
 ---
 
-:::note[Aún no publicado]
-La primera versión de OpenChef (v0.1) viene en camino. Mientras llega no hay paquetes: compílalo
-desde el código fuente con `cargo install --git https://github.com/ugurboz/openchef --locked openchef`
-(necesitas [Rust](https://rustup.rs) y `git`). Los comandos siguientes funcionarán a partir de ese lanzamiento.
-:::
-
 OpenChef es un único binario autónomo para macOS, Linux y Windows. No requiere Docker,
 Node ni Python. Los únicos requisitos previos son los CLI de los agentes que dirige, instalados
 y con sesión iniciada tal como los usas normalmente:

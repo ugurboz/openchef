@@ -3,12 +3,6 @@ title: Hızlı başlangıç
 description: OpenChef'i yapılandırın, Şef'e ne istediğinizi söyleyin, planı onaylayın ve sonucu alın.
 ---
 
-:::note[Henüz yayınlanmadı]
-OpenChef'in ilk sürümü (v0.1) yolda. Çıkana kadar paket yok; OpenChef'i kaynaktan derleyin:
-`cargo install --git https://github.com/ugurboz/openchef --locked openchef`
-([Rust](https://rustup.rs) ve `git` gerekir). Aşağıdaki komutlar sürümle birlikte çalışır.
-:::
-
 ## 1. Yapılandırmayı oluşturun
 
 ```sh

@@ -3,12 +3,6 @@ title: Kurulum
 description: openchef'i Homebrew, bir kabuk betiği ya da PowerShell ile kurun.
 ---
 
-:::note[Henüz yayınlanmadı]
-OpenChef'in ilk sürümü (v0.1) yolda. Çıkana kadar paket yok; OpenChef'i kaynaktan derleyin:
-`cargo install --git https://github.com/ugurboz/openchef --locked openchef`
-([Rust](https://rustup.rs) ve `git` gerekir). Aşağıdaki komutlar sürümle birlikte çalışır.
-:::
-
 OpenChef; macOS, Linux ve Windows için tek ve kendi başına yeten bir dosyadır. Docker,
 Node ya da Python gerekmez. Tek ön koşul, yönettiği ajan araçlarının kurulu olması ve
 her zamanki gibi giriş yapılmış olmasıdır:
