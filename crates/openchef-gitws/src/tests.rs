@@ -1125,7 +1125,7 @@ async fn commit_files_takes_only_the_named_files() {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     write(&root.join("a.txt"), "new\n");
-    write(&root.join("[a-z]*.txt"), "a name, not a pattern\n");
+    write(&root.join("[m]ine.txt"), "a name, not a pattern\n");
     std::fs::remove_file(root.join("gone.txt")).unwrap();
     write(&root.join("mine.txt"), "the user's\n");
     must(&f.git, &root, &["add", "mine.txt"]).await;
@@ -1143,13 +1143,13 @@ async fn commit_files_takes_only_the_named_files() {
             "{e:?}"
         );
     }
-    let sha = commit(&["a.txt", "gone.txt", "[a-z]*.txt"]).await.unwrap();
+    let sha = commit(&["a.txt", "gone.txt", "[m]ine.txt"]).await.unwrap();
     assert_eq!(f.repo.head().await.unwrap(), sha);
     let show = ["show", "--name-only", "--format=%s", "HEAD"];
     let held = f.git.line(&root, &show).await.unwrap();
     let mut held: Vec<&str> = held.lines().filter(|l| !l.is_empty()).collect();
     held.sort_unstable();
-    assert_eq!(held, ["Fix a", "[a-z]*.txt", "a.txt", "gone.txt"]);
+    assert_eq!(held, ["Fix a", "[m]ine.txt", "a.txt", "gone.txt"]);
     let staged = ["diff", "--cached", "--name-only"];
     assert_eq!(f.git.line(&root, &staged).await.unwrap(), "mine.txt");
     assert_eq!(read(&root.join("notes.txt")), "the user's\n");
