@@ -526,6 +526,11 @@ async fn connection(
                 continue;
             };
             let lost = matches!(msg, Msg::Disconnected(_));
+            if lost {
+                // Asked before this connection stood: it must not start a daemon that
+                // the user stopped since (#606). Nothing waiting is fine.
+                inbox.starts.try_recv().ok();
+            }
             if msgs.send(msg).await.is_err() {
                 client.close();
                 return;
@@ -1371,6 +1376,77 @@ mod tests {
         assert_eq!(asked, Some(Dial::Start), "the user asked");
         stop.cancel();
         actor.await.unwrap();
+    }
+
+    /// #606: the user asks for a start while a redial finds the daemon already running.
+    /// That start is done with: when the user stops the daemon later, it stays stopped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_asked_for_before_a_reconnect_does_not_undo_a_later_stop() {
+        use std::io::{BufRead as _, Write as _};
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (stop_daemon, stopped) = std::sync::mpsc::channel::<()>();
+        // A daemon that answers `initialize`, then closes when the user stops it.
+        let daemon = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let answer = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": asked["id"],
+                "result": { "version": openchef_api::VERSION, "daemonVersion": "t", "pid": 1 },
+            });
+            writeln!(stream, "{answer}").unwrap();
+            stopped.recv().unwrap();
+            stream.shutdown(std::net::Shutdown::Both).unwrap();
+        });
+        let (starts, start_rx) = mpsc::channel(1);
+        let (dials, mut dialled) = mpsc::unbounded_channel();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connect: Connect = Arc::new(move |dial: Dial| {
+            dials.send(dial).unwrap();
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (socket, starts) = (socket.clone(), starts.clone());
+            Box::pin(async move {
+                if n != 1 {
+                    return Err("the daemon is not running".to_owned());
+                }
+                // The user asks while this redial is under way.
+                starts.try_send(()).unwrap();
+                openchef_api::Client::dial_without_token(&socket, "test")
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+        });
+        let (_calls, calls) = mpsc::channel(1);
+        let (_refreshes, refreshes) = mpsc::channel(1);
+        let (msgs, mut shown) = mpsc::channel(16);
+        let stop = CancellationToken::new();
+        let inbox = Inbox {
+            calls,
+            refreshes,
+            starts: start_rx,
+        };
+        let actor = tokio::spawn(connection(connect, inbox, msgs, stop.clone()));
+        while !matches!(shown.recv().await, Some(Msg::Connected)) {}
+        stop_daemon.send(()).unwrap();
+        let mut seen = Vec::new();
+        while seen.len() < 4 {
+            seen.push(dialled.recv().await.unwrap());
+        }
+        assert_eq!(
+            seen,
+            [Dial::Start, Dial::Again, Dial::Again, Dial::Again],
+            "a stopped daemon was started unasked"
+        );
+        stop.cancel();
+        actor.await.unwrap();
+        daemon.join().unwrap();
     }
 
     /// #206: with a daemon too slow to keep up, a hundred ticks queue one refresh, and
