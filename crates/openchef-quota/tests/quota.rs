@@ -281,6 +281,15 @@ fn a_claude_reset_is_the_next_such_time() {
         Some(datetime!(2026-12-31 21:59 UTC)),
         "it just passed"
     );
+    assert_eq!(
+        reset("Dec 31, 10pm (UTC)", new_year),
+        Some(datetime!(2026-12-31 22:00 UTC)),
+        "as 2.1.356 prints it"
+    );
+    assert_eq!(
+        reset("Jan 1, 9:30am (UTC)", new_year),
+        Some(datetime!(2027-01-01 9:30 UTC))
+    );
     for unread in [
         "Dec 31 at 9pm (Europe/Istanbul)",
         "in 2 hours",

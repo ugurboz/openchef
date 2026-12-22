@@ -329,14 +329,11 @@ pub fn parse_claude(body: &[u8], at: OffsetDateTime) -> Result<Observation, Erro
     Ok(observed(at, windows, false))
 }
 
-/// `Dec 23 at 12:50am (UTC)` or `Dec 28 at 9pm (UTC)` as the first such time after `at`
-/// (less an hour, for a reset that just passed); `None` in another form or zone.
+/// `Dec 23 at 12:50am (UTC)` or `Dec 28, 9pm (UTC)` (2.1.356) as the first such time
+/// after `at` (less an hour, for a reset that just passed); `None` in another form or zone.
 fn claude_reset(when: &str, at: OffsetDateTime) -> Option<OffsetDateTime> {
-    let (day, clock) = when
-        .trim()
-        .strip_suffix("(UTC)")?
-        .trim()
-        .split_once(" at ")?;
+    let when = when.trim().strip_suffix("(UTC)")?.trim();
+    let (day, clock) = when.split_once(" at ").or_else(|| when.split_once(", "))?;
     let clock = if clock.contains(':') {
         clock.to_owned()
     } else {
