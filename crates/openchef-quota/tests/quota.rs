@@ -1,5 +1,5 @@
 //! Ported from `internal/quota/quota_test.go`: merging, signals, health, exhaustion,
-//! provider parsing, the probe policy (with a fake fetcher) and credential files.
+//! provider parsing, and the probe policy (with a fake fetcher).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,16 +8,13 @@
     clippy::float_cmp
 )]
 
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use openchef_quota::{
-    BoxFuture, ClaudeCredentials, Credentials, Error, Fetcher, Health, Observation, Prober, Source,
-    State, Tracker, Window, codex_credentials, from_signal, health_of, parse_chatgpt, parse_claude,
-    reset_at,
+    BoxFuture, Error, Fetcher, Health, Observation, Prober, Source, State, Tracker, Window,
+    from_signal, health_of, parse_claude, parse_codex, reset_at,
 };
 use openchef_runtime::{QuotaSignal, QuotaWindow};
 use time::OffsetDateTime;
@@ -143,11 +140,11 @@ fn a_30_day_window_is_monthly_from_both_sources() {
         }],
     };
     assert_eq!(from_signal("p", T0, &signal).windows[0].name, "monthly");
-    let body = r#"{"rate_limit": {"limit_reached": false, "primary_window": {"used_percent": 7, "limit_window_seconds": 2592000, "reset_at": 1795701600}, "secondary_window": null}}"#;
-    let o = parse_chatgpt(body.as_bytes(), T0).unwrap();
+    let body = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":7,"windowDurationMins":43200,"resetsAt":1795701600}}}}"#;
+    let o = parse_codex(body.as_bytes(), T0).unwrap();
     assert_eq!(o.windows[0].name, "monthly", "{o:?}");
-    let odd = r#"{"rate_limit": {"limit_reached": false, "primary_window": {"used_percent": 7, "limit_window_seconds": 1209600, "reset_at": 1795701600}, "secondary_window": null}}"#;
-    let o = parse_chatgpt(odd.as_bytes(), T0).unwrap();
+    let odd = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":7,"windowDurationMins":20160,"resetsAt":1795701600}}}}"#;
+    let o = parse_codex(odd.as_bytes(), T0).unwrap();
     assert_ne!(o.windows[0].name, "weekly", "14 days is not a week: {o:?}");
 }
 
@@ -226,63 +223,76 @@ fn exhaustion_ends_at_reset() {
     assert!(!s.exhausted, "still exhausted after the reset: {s:?}");
 }
 
-const CLAUDE_BODY: &str = r#"{
-  "five_hour": {"utilization": 55.0, "resets_at": "2026-11-26T14:00:00.123456+00:00", "limit_dollars": null},
-  "seven_day": {"utilization": 12.5, "resets_at": "2026-11-30T09:00:00+00:00"},
-  "seven_day_opus": null, "tangelo": null, "extra_usage": {"is_enabled": false}
-}"#;
+/// `claude -p /usage --output-format json` of 2.1.352, asked with `TZ=UTC`.
+const CLAUDE_BODY: &str = r#"{"subtype":"success","num_turns":0,"result":"You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 55% used · 4h 1m of 5h · resets Nov 26 at 12:50pm (UTC)\nCurrent week (all models): 7% used · day 2 of 7 · resets Nov 30 at 9am (UTC)\nCurrent week (Opus): 90% used · resets Nov 30 at 9am (UTC)\n\nWhat's contributing to your usage?\n  89%  Start fresh when you switch tasks"}"#;
 
-const CHATGPT_BODY: &str = r#"{
-  "plan_type": "plus",
-  "rate_limit": {
-    "allowed": true, "limit_reached": false,
-    "primary_window": {"used_percent": 42, "limit_window_seconds": 18000, "reset_after_seconds": 600, "reset_at": 1795701600},
-    "secondary_window": {"used_percent": 7, "limit_window_seconds": 604800, "reset_after_seconds": 9000, "reset_at": 1796200000}
-  },
-  "credits": {"has_credits": false}
-}"#;
+/// `account/rateLimits/read` of Codex 0.172.
+const CODEX_BODY: &str = r#"{"id":2,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex",
+  "primary":{"usedPercent":42,"windowDurationMins":300,"resetsAt":1795701600},
+  "secondary":{"usedPercent":7,"windowDurationMins":10080,"resetsAt":1796200000},
+  "planType":"plus","rateLimitReachedType":null}}}"#;
+
+fn claude_says(text: &str) -> String {
+    serde_json::json!({ "result": text }).to_string()
+}
 
 #[test]
 fn parse_claude_reads_both_windows() {
     let o = parse_claude(CLAUDE_BODY.as_bytes(), T0).unwrap();
-    assert!(
-        o.windows.len() == 2
-            && o.windows[0].name == "five_hour"
-            && o.windows[0].utilization == 0.55
-            && o.windows[0].resets_at.unwrap().hour() == 14
-            && o.windows[1].name == "weekly"
-            && o.windows[1].utilization == 0.125,
-        "{o:?}"
+    let got: Vec<_> = o
+        .windows
+        .iter()
+        .map(|w| (w.name.as_str(), w.utilization, w.resets_at))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("five_hour", 0.55, Some(datetime!(2026-11-26 12:50 UTC))),
+            ("weekly", 0.07, Some(datetime!(2026-11-30 9:00 UTC))),
+        ]
     );
-    for (name, body) in [
-        ("not json", "<html>"),
-        ("no windows", r#"{"tangelo": null}"#),
-        (
-            "no utilization",
-            r#"{"five_hour": {"resets_at": "2026-11-26T14:00:00Z"}}"#,
-        ),
-        (
-            "bad time",
-            r#"{"five_hour": {"utilization": 1, "resets_at": "tomorrow"}}"#,
-        ),
-        (
-            "utilization a str",
-            r#"{"five_hour": {"utilization": "55%"}}"#,
-        ),
+    for bad in ["<html>", r#"{"answer": 1}"#] {
+        let e = parse_claude(bad.as_bytes(), T0);
+        assert!(matches!(e, Err(Error::ShapeChanged { .. })), "{bad}: {e:?}");
+    }
+    let e = parse_claude(claude_says("Current session: a lot").as_bytes(), T0);
+    assert!(matches!(e, Err(Error::ShapeChanged { .. })), "{e:?}");
+    // Signed out, or the service is down: only this run fails.
+    let e = parse_claude(claude_says("Failed to load usage data").as_bytes(), T0);
+    assert!(
+        matches!(&e, Err(Error::Request { reason, .. }) if reason.contains("Failed to load")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_claude_reset_is_the_next_such_time() {
+    let reset = |when: &str, at| {
+        let said = claude_says(&format!("Current session: 1% used · resets {when}"));
+        parse_claude(said.as_bytes(), at).unwrap().windows[0].resets_at
+    };
+    let new_year = datetime!(2026-12-31 22:00 UTC);
+    assert_eq!(
+        reset("Jan 1 at 12am (UTC)", new_year),
+        Some(datetime!(2027-01-01 0:00 UTC))
+    );
+    assert_eq!(
+        reset("Dec 31 at 9:59pm (UTC)", new_year),
+        Some(datetime!(2026-12-31 21:59 UTC)),
+        "it just passed"
+    );
+    for unread in [
+        "Dec 31 at 9pm (Europe/Istanbul)",
+        "in 2 hours",
+        "Dec 31 at (UTC)",
     ] {
-        assert!(
-            matches!(
-                parse_claude(body.as_bytes(), T0),
-                Err(Error::ShapeChanged { .. })
-            ),
-            "{name} accepted"
-        );
+        assert_eq!(reset(unread, new_year), None, "{unread}");
     }
 }
 
 #[test]
-fn parse_chatgpt_reads_windows_by_length() {
-    let o = parse_chatgpt(CHATGPT_BODY.as_bytes(), T0).unwrap();
+fn parse_codex_reads_windows_by_length() {
+    let o = parse_codex(CODEX_BODY.as_bytes(), T0).unwrap();
     assert!(
         !o.exhausted
             && o.windows.len() == 2
@@ -292,43 +302,44 @@ fn parse_chatgpt_reads_windows_by_length() {
             && o.windows[1].duration == Some(7 * 24 * HOUR),
         "{o:?}"
     );
-    let free = r#"{"rate_limit": {"limit_reached": true, "primary_window": {"used_percent": 100, "limit_window_seconds": 18000, "reset_at": 1795701600}, "secondary_window": null}}"#;
-    let o = parse_chatgpt(free.as_bytes(), T0).unwrap();
+    let free = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":43200,"resetsAt":1795701600},"secondary":null,"rateLimitReachedType":"primary"}}}"#;
+    let o = parse_codex(free.as_bytes(), T0).unwrap();
     assert!(o.exhausted && o.windows.len() == 1, "free plan: {o:?}");
+    let e = parse_codex(br#"{"id":2,"result":{"rateLimits":{}}}"#, T0);
+    assert!(matches!(e, Err(Error::ShapeChanged { .. })), "{e:?}");
+    let e = parse_codex(br#"{"id":2,"error":{"message":"not signed in"}}"#, T0);
     assert!(
-        parse_chatgpt(br#"{"rate_limit": {"allowed": true}}"#, T0).is_err(),
-        "missing fields accepted"
+        matches!(&e, Err(Error::Request { reason, .. }) if reason.contains("not signed in")),
+        "{e:?}"
     );
 }
 
-/// A fetcher answering with a settable status code and a fixed body, the way the Go
-/// test's TLS server did.
+/// A CLI that answers with a fixed body, or fails.
 struct FakeFetcher {
-    status: Arc<AtomicU16>,
-    body: &'static str,
+    works: Arc<AtomicBool>,
+    body: String,
 }
 
 impl Fetcher for FakeFetcher {
     fn fetch(&self, _cancel: CancellationToken) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
-        let code = self.status.load(Ordering::SeqCst);
-        let body = self.body.as_bytes().to_vec();
+        let works = self.works.load(Ordering::SeqCst);
         Box::pin(async move {
-            if code == 200 {
-                Ok(body)
+            if works {
+                Ok(self.body.as_bytes().to_vec())
             } else {
-                Err(Error::Status {
-                    host: "api.example".to_owned(),
-                    code,
+                Err(Error::Request {
+                    cli: "claude".to_owned(),
+                    reason: "exit status: 1".to_owned(),
                 })
             }
         })
     }
 }
 
-fn test_prober(status: &Arc<AtomicU16>, body: &'static str) -> Prober {
+fn test_prober(works: &Arc<AtomicBool>, body: &str) -> Prober {
     let fetcher = FakeFetcher {
-        status: Arc::clone(status),
-        body,
+        works: Arc::clone(works),
+        body: body.to_owned(),
     };
     Prober::new("claude-max", "claude", Box::new(fetcher), parse_claude)
 }
@@ -337,8 +348,8 @@ fn test_prober(status: &Arc<AtomicU16>, body: &'static str) -> Prober {
 async fn prober_policy() {
     let cancel = CancellationToken::new;
     let mut now = T0;
-    let status = Arc::new(AtomicU16::new(200));
-    let mut p = test_prober(&status, CLAUDE_BODY);
+    let works = Arc::new(AtomicBool::new(true));
+    let mut p = test_prober(&works, CLAUDE_BODY);
 
     let o = p.run(now, cancel()).await.unwrap();
     assert!(
@@ -351,43 +362,21 @@ async fn prober_policy() {
         "second run within 30 s = {second:?}"
     );
 
-    // 429: back off for 5 min, then double.
-    status.store(429, Ordering::SeqCst);
-    now += MINUTE;
-    let limited = p.run(now, cancel()).await;
-    assert!(
-        matches!(limited, Err(Error::Status { code: 429, .. })),
-        "429 = {limited:?}"
-    );
-    now += 4 * MINUTE;
-    assert!(
-        matches!(p.status(now), Err(Error::Muted { .. })),
-        "4 min after 429 = {:?}",
-        p.status(now)
-    );
-    now += 2 * MINUTE;
-    assert!(
-        p.status(now).is_ok(),
-        "after the backoff = {:?}",
-        p.status(now)
-    );
-
-    // Three server errors mute it for 30 min.
-    status.store(503, Ordering::SeqCst);
-    for _ in 0..3 {
+    // Three failures in a row mute it for 30 min; a success between them starts over.
+    for works_now in [false, false, true, false, false, false] {
+        assert!(p.status(now).is_ok(), "muted too early");
+        works.store(works_now, Ordering::SeqCst);
         now += MINUTE;
-        let failed = p.run(now, cancel()).await;
-        assert!(matches!(failed, Err(Error::Status { code: 503, .. })));
+        assert_eq!(p.run(now, cancel()).await.is_ok(), works_now);
     }
-    assert!(
-        matches!(p.status(now), Err(Error::Muted { .. })),
-        "after three 5xx = {:?}",
-        p.status(now)
-    );
+    let Err(Error::Muted { until }) = p.status(now) else {
+        panic!("after three failures = {:?}", p.status(now));
+    };
+    assert_eq!(until - now, 30 * MINUTE);
     now += 31 * MINUTE;
 
     // The kill switch.
-    status.store(200, Ordering::SeqCst);
+    works.store(true, Ordering::SeqCst);
     p.set_enabled(false);
     let off = p.run(now, cancel()).await;
     assert!(matches!(off, Err(Error::Disabled)), "disabled = {off:?}");
@@ -397,40 +386,9 @@ async fn prober_policy() {
 }
 
 #[tokio::test]
-async fn prober_backoff_doubles_up_to_an_hour() {
-    let status = Arc::new(AtomicU16::new(429));
-    let mut p = test_prober(&status, CLAUDE_BODY);
-    let mut now = T0;
-    let mut waits = Vec::new();
-    for _ in 0..6 {
-        let failed = p.run(now, CancellationToken::new()).await;
-        assert!(matches!(failed, Err(Error::Status { code: 429, .. })));
-        let Err(Error::Muted { until }) = p.status(now) else {
-            panic!("not muted after 429");
-        };
-        waits.push((until - now).whole_minutes());
-        now = until;
-    }
-    assert_eq!(waits, [5, 10, 20, 40, 60, 60]);
-}
-
-#[tokio::test]
-async fn prober_mutes_on_rejected_login() {
-    for code in [401, 403] {
-        let status = Arc::new(AtomicU16::new(code));
-        let mut p = test_prober(&status, CLAUDE_BODY);
-        assert!(p.run(T0, CancellationToken::new()).await.is_err());
-        let Err(Error::Muted { until }) = p.status(T0) else {
-            panic!("{code} did not mute");
-        };
-        assert_eq!(until - T0, 30 * MINUTE, "{code}");
-    }
-}
-
-#[tokio::test]
 async fn prober_disables_on_shape_change() {
-    let status = Arc::new(AtomicU16::new(200));
-    let mut p = test_prober(&status, r#"{"five_hour": {"utilization": "a lot"}}"#);
+    let works = Arc::new(AtomicBool::new(true));
+    let mut p = test_prober(&works, &claude_says("Current session: a lot"));
     let first = p.run(T0, CancellationToken::new()).await;
     assert!(
         matches!(first, Err(Error::ShapeChanged { .. })),
@@ -445,89 +403,6 @@ async fn prober_disables_on_shape_change() {
         p.status(T0 + HOUR),
         Err(Error::ShapeChanged { .. })
     ));
-}
-
-fn write(path: &Path, body: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, body).unwrap();
-}
-
-#[tokio::test]
-async fn credentials() {
-    let home = tempfile::tempdir().unwrap();
-    let env = |_: &str| None;
-    let codex = codex_credentials(home.path(), env);
-    let missing = codex.read().await;
-    assert!(
-        matches!(missing, Err(Error::NoCredentials { .. })),
-        "missing auth.json = {missing:?}"
-    );
-    let auth = home.path().join(".codex").join("auth.json");
-    write(
-        &auth,
-        r#"{"tokens": {"access_token": "tok", "account_id": "acc"}}"#,
-    );
-    let login = codex.read().await.unwrap();
-    assert_eq!(login.token.expose(), "tok");
-    assert_eq!(login.account.as_deref(), Some("acc"));
-    write(&auth, r#"{"OPENAI_API_KEY": "sk-x", "tokens": null}"#);
-    let api_key = codex.read().await;
-    assert!(
-        matches!(api_key, Err(Error::NoCredentials { .. })),
-        "API-key login = {api_key:?}"
-    );
-
-    // Claude: the credentials file (the keychain is only consulted on macOS, so the
-    // test reads the file directly to stay independent of the machine).
-    let dir = home.path().join("claude");
-    let file = dir.join(".credentials.json");
-    let millis = |at: OffsetDateTime| (at.unix_timestamp_nanos() / 1_000_000).to_string();
-    write(
-        &file,
-        &format!(
-            r#"{{"claudeAiOauth": {{"accessToken": "c-tok", "expiresAt": {}}}}}"#,
-            millis(T0 + HOUR)
-        ),
-    );
-    let claude = ClaudeCredentials::from_dir(&dir).with_clock(|| T0);
-    let login = claude.read().await.unwrap();
-    assert_eq!(login.token.expose(), "c-tok");
-    write(
-        &file,
-        &format!(
-            r#"{{"claudeAiOauth": {{"accessToken": "c-tok", "expiresAt": {}}}}}"#,
-            millis(T0 - HOUR)
-        ),
-    );
-    let expired = claude.read().await;
-    match expired {
-        Err(e @ Error::NoCredentials { .. }) => {
-            assert!(e.to_string().contains("expired"), "expired = {e}");
-        }
-        other => panic!("expired = {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn credential_dirs_follow_the_environment() {
-    let home = tempfile::tempdir().unwrap();
-    let custom = home.path().join("elsewhere");
-    write(
-        &custom.join("auth.json"),
-        r#"{"tokens": {"access_token": "env-tok"}}"#,
-    );
-    let codex = codex_credentials(home.path(), |k: &str| {
-        (k == "CODEX_HOME").then(|| custom.to_string_lossy().into_owned())
-    });
-    let login = codex.read().await.unwrap();
-    assert_eq!(login.token.expose(), "env-tok");
-    assert_eq!(login.account, None);
-}
-
-#[test]
-fn tokens_never_print() {
-    let token = openchef_quota::Token::new("sekret-token".to_owned());
-    assert!(!format!("{token:?}").contains("sekret"));
 }
 
 #[test]
@@ -583,22 +458,6 @@ fn states_are_sorted_and_current() {
     );
     assert!(states.iter().all(|s| s.windows.is_empty()), "{states:?}");
     assert!(tr.state("missing", T0).is_none());
-}
-
-// Off macOS the keychain is never consulted, so the environment's directory is read.
-#[cfg(not(target_os = "macos"))]
-#[tokio::test]
-async fn claude_credentials_follow_the_environment() {
-    let home = tempfile::tempdir().unwrap();
-    let custom = home.path().join("claude-config");
-    write(
-        &custom.join(".credentials.json"),
-        r#"{"claudeAiOauth": {"accessToken": "env-tok"}}"#,
-    );
-    let claude = openchef_quota::claude_credentials(home.path(), |k: &str| {
-        (k == "CLAUDE_CONFIG_DIR").then(|| custom.to_string_lossy().into_owned())
-    });
-    assert_eq!(claude.read().await.unwrap().token.expose(), "env-tok");
 }
 
 /// `agy usage --json` of agy 1.6.0: what is left, per model group; agy's Claude and GPT

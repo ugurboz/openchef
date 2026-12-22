@@ -379,7 +379,7 @@ fn init_errors() {
 }
 
 #[test]
-fn init_records_probe_consent() {
+fn init_records_the_probe_switch() {
     for (args, want) in [
         (&[][..], true),
         (&["--quota-probes", "off"][..], false),

@@ -224,15 +224,12 @@ Agents run as your user, so they could connect to the daemon's socket like any c
 
 ## Usage probes
 
-To route work by how much quota is left, OpenChef can ask the providers for your
-usage (architecture §10.2):
+To route work by how much quota is left, OpenChef asks each CLI with its own command:
+`claude -p /usage`, Codex's app-server, `agy usage`. They spend no tokens.
 
-- The probes read the logins that Claude Code and Codex stored on your machine. They
-  only read them: they never refresh, store or send them anywhere but the provider.
-- They call usage endpoints that are **undocumented**, which may change or be
-  disallowed at any time. A response with an unexpected shape switches that probe off.
-- `openchef init` explains this and asks before turning them on. Turn them off at any
-  time with `openchef quota probes off`, or `quota.probes = false` in `config.toml`.
+- OpenChef never reads the login a CLI stored, and calls no provider itself (D-128).
+- Turn them off at any time with `openchef quota probes off`, or `quota.probes = false` in
+  `config.toml`.
 
 ## Reporting a vulnerability
 

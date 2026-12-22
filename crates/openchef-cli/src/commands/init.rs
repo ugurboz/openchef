@@ -32,14 +32,6 @@ const UNATTENDED: &str = r#"
 # critical = ["Bash(docker *)"]
 "#;
 
-/// Shown before asking (§10.2: init explains the probes and asks).
-const PROBES_EXPLAINED: &str =
-    "OpenChef can check how much of each plan's usage is left (usage probes), to give
-work to the tool that has room. They read the login Claude Code and Codex stored on
-this machine (read only; never refreshed, stored or sent anywhere but the provider)
-and call the providers' usage endpoints, which are undocumented: they may change or
-be disallowed at any time. Use at your own risk.";
-
 fn parse_plans(flags: &[String]) -> anyhow::Result<BTreeMap<Runtime, PlanTier>> {
     let mut plans = BTreeMap::new();
     for flag in flags {
@@ -63,25 +55,6 @@ fn parse_plans(flags: &[String]) -> anyhow::Result<BTreeMap<Runtime, PlanTier>> 
         let _previous = plans.insert(runtime, tier);
     }
     Ok(plans)
-}
-
-/// The flag, else the user's answer on a terminal (default yes), else on.
-fn probe_consent(
-    out: &mut dyn Write,
-    deps: &Deps,
-    flag: Option<OnOff>,
-    dry_run: bool,
-) -> anyhow::Result<bool> {
-    match flag {
-        Some(OnOff::On) => return Ok(true),
-        Some(OnOff::Off) => return Ok(false),
-        None => {}
-    }
-    if dry_run || !deps.interactive {
-        return Ok(true);
-    }
-    writeln!(out, "{PROBES_EXPLAINED}")?;
-    ask_until(out, &mut stdin_line, "Enable usage probes? [Y/n] ", yes_no)
 }
 
 /// Shown before asking how agents ask (D-056).
@@ -328,7 +301,8 @@ pub(crate) fn run(
             "no usable agent CLI found: install and log in to at least one of claude, codex, agy, opencode or cursor-agent, then run `openchef doctor`"
         );
     }
-    let probes = probe_consent(out, deps, args.quota_probes, args.dry_run)?;
+    // No question: each CLI is asked with its own command, which reads no login (D-128).
+    let probes = args.quota_probes != Some(OnOff::Off);
     config.quota.probes = Some(probes);
     let approvals = approvals_choice(out, deps, args.approvals, args.dry_run)?;
     capacity_choices(out, deps, &mut config, args.dry_run)?;
