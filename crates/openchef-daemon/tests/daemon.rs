@@ -467,6 +467,27 @@ mod socket {
         c.close();
     }
 
+    /// The daemon has a console for the CLIs it runs to share; without one, Windows opens
+    /// a window for each of them.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_detached_daemon_has_a_console() {
+        let (paths, _dir) = short_home();
+        let d = openchef_daemon::Detached {
+            exe: env!("CARGO_BIN_EXE_daemon-test-helper").into(),
+            args: vec!["--console".into()],
+            env: None,
+            log_path: paths.logs.join("daemon.log"),
+            socket: paths.socket.clone(),
+            timeout: Duration::from_secs(10),
+        };
+        let err = openchef_daemon::start_detached(&d)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("console true"), "{err}");
+    }
+
     /// #483: a daemon that exits during start says why in the error, not only where its
     /// log is: the TUI and `openchef daemon start` show that line.
     #[tokio::test(flavor = "multi_thread")]

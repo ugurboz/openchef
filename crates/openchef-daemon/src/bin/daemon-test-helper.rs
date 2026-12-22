@@ -2,7 +2,7 @@
 //! argument until stopped. `--fail <text>` instead reports `text` the way `openchef`
 //! reports an error and exits, as a daemon with an invalid configuration does.
 //! `--hang` stands for an agent CLI that never answers (#575): it says nothing for a
-//! minute, then exits.
+//! minute, then exits. `--console` fails like `--fail`, saying whether it has a console.
 
 use std::collections::HashMap;
 use std::process::ExitCode;
@@ -19,6 +19,14 @@ async fn main() -> ExitCode {
     if home == "--hang" {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         return ExitCode::SUCCESS;
+    }
+    if home == "--console" {
+        use std::io::Write as _;
+        // `CONOUT$` opens only in a process with a console (Windows).
+        let console = std::fs::OpenOptions::new().write(true).open("CONOUT$");
+        // Nothing else can report it; the exit code says it failed either way.
+        let _logged = writeln!(std::io::stderr(), "error: console {}", console.is_ok());
+        return ExitCode::FAILURE;
     }
     if home == "--fail" {
         use std::io::Write as _;
