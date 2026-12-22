@@ -27,8 +27,8 @@ report a vulnerability privately to **iletisim.ugurboz@gmail.com**.
 - **While you are away.** Routine requests are settled, critical ones wait for you, and a
   task on your machine never runs in `bypassPermissions`: its requests still meet the
   rules, and a risky one moves the task into the sandbox.
-- **No stored credentials.** OpenChef stores no tokens. Quota probes read a CLI's stored
-  login in memory per request and send it only to that provider's host.
+- **Your logins stay yours.** OpenChef never reads, stores or sends a CLI's login. It runs
+  the unmodified CLIs, and asks each one for its usage with the CLI's own command.
 - **Local only.** The daemon listens on a socket in `~/.openchef` that only your user can
   open. There is no network listener.
 - **No telemetry.** OpenChef sends nothing about you or your work to anyone.

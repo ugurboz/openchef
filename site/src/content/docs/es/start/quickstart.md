@@ -17,8 +17,8 @@ openchef init
 
 `init` busca los CLI de agentes en tu `PATH` (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` y otros que hablan ACP), comprueba el estado
 de su sesión, pregunta qué plan tiene cada cuenta y escribe `~/.openchef/config.toml` con un
-grupo por suscripción y unos pocos agentes por grupo. También pregunta si OpenChef puede leer
-las sesiones de tus CLI para consultar el uso del plan ([sondeos de cuota](../../concepts/quota/)).
+grupo por suscripción y unos pocos agentes por grupo. OpenChef nunca lee las
+credenciales de tus CLI: le pregunta a cada una cuánto queda ([cuota](../../concepts/quota/)).
 
 Previsualiza el archivo sin escribirlo o responde las preguntas mediante flags:
 

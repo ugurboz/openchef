@@ -17,8 +17,8 @@ openchef init
 
 `init` finds the agent CLIs on your `PATH` (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` and others that speak ACP), checks their login
 state, asks which plan each account is on and writes `~/.openchef/config.toml` with one
-pool per subscription and a few agents per pool. It also asks whether OpenChef may read
-your CLIs' logins to check plan usage ([quota probes](../../concepts/quota/)).
+pool per subscription and a few agents per pool. OpenChef never
+reads your CLIs' logins; it asks each CLI how much is left ([quota](../../concepts/quota/)).
 
 Preview the file without writing it, or answer the questions from flags:
 
