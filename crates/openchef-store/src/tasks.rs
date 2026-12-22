@@ -11,8 +11,8 @@ use rusqlite::{OptionalExtension as _, Row, Transaction, params};
 use time::OffsetDateTime;
 
 use crate::sql::{
-    cas_failed, exec_one, format_time, non_empty, opt_path_text, parse_enum, parse_opt_time,
-    parse_time, path_text, terminal_sql,
+    cas_failed, exec_one, folder_key, format_time, non_empty, opt_path_text, parse_enum,
+    parse_opt_time, parse_time, path_text, terminal_sql,
 };
 use crate::{Error, Store};
 
@@ -322,7 +322,8 @@ impl Store {
     /// When the database fails or holds a malformed time.
     pub async fn folders(&self, limit: u32) -> Result<Vec<FolderRow>, Error> {
         self.read(move |c| {
-            let mut stmt = c.prepare(
+            // One row per folder, in its newest spelling.
+            let mut stmt = c.prepare(&format!(
                 "SELECT path, SUM(n), MAX(last) FROM ( \
                    SELECT repo_root AS path, COUNT(*) AS n, MAX(created_at) AS last \
                    FROM tasks GROUP BY repo_root \
@@ -330,8 +331,9 @@ impl Store {
                    SELECT c.folder, 0, MAX(m.at) FROM conversations c \
                    JOIN messages m ON m.conversation_id = c.id AND m.role = 'user' \
                    GROUP BY c.folder \
-                 ) GROUP BY path ORDER BY MAX(last) DESC, path LIMIT ?1",
-            )?;
+                 ) GROUP BY {} ORDER BY MAX(last) DESC, path LIMIT ?1",
+                folder_key("path")
+            ))?;
             let rows = stmt.query_map([limit], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
