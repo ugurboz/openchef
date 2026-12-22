@@ -636,7 +636,9 @@ impl Actor {
                 self.switch(agent);
                 self.status.successor = None;
                 self.away = true;
-                self.tell(&line);
+                for c in &self.talked {
+                    self.kitchen.announce_takeover(*c, line.clone());
+                }
                 true
             }
             Err((reason, at)) => {

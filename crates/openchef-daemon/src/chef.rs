@@ -292,6 +292,10 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// Says who took over as Chef; the answer the user waits for still follows.
+    fn announce_takeover(&self, conversation: i64, text: String) {
+        self.announce(conversation, text);
+    }
     /// Says `text` in the conversation task `task` was started from (#465); a task
     /// without one (CLI, TUI) is announced in each of `otherwise`.
     fn announce_task(&self, _task: TaskId, otherwise: Vec<i64>, text: String) {

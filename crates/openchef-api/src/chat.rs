@@ -159,6 +159,10 @@ pub struct MessageWire {
     /// follows it to that project and conversation. Live only, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to: Option<MovedWire>,
+    /// OpenChef's own line while Chef still works on its answer (another agent took over
+    /// as Chef): whoever waits for the answer goes on waiting. Live only, never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 /// The project and conversation Chef moved the work to (D-089).

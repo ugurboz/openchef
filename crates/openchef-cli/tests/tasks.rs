@@ -358,6 +358,19 @@ fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
         let chat = chat.clone();
         Box::pin(async move {
             let text = format!("chef heard: {}", said.text);
+            if said.text.starts_with("take over") {
+                // Once the client watches, as in life: a session fails first.
+                drop(tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    chat.line(said.conversation, "gpt took over as Chef.", true)
+                        .await
+                        .unwrap();
+                    chat.chef_said(said.conversation, &text, Vec::new(), Vec::new(), None)
+                        .await
+                        .unwrap();
+                }));
+                return;
+            }
             chat.chef_said(said.conversation, &text, Vec::new(), Vec::new(), None)
                 .await
                 .unwrap();
@@ -2251,4 +2264,8 @@ fn chat_prints_chefs_answer() {
         m["conversation"], first,
         "the latest conversation continues"
     );
+    // Found on a machine where nobody was signed in: the line about another agent taking
+    // over was printed as the answer, and the real one was never seen.
+    let (code, out, _) = e.cli(&["chat", "take over"]);
+    assert_eq!((code, out.as_str()), (exit::OK, "chef heard: take over\n"));
 }
