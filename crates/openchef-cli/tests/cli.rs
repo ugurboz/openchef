@@ -368,6 +368,15 @@ fn init_errors() {
     let (code, _, err) = run_with(&none, &["init"]);
     assert_eq!(code, exit::FAILURE);
     assert!(err.contains("no usable agent CLI"), "{err}");
+    assert!(err.contains("install and log in"), "{err}");
+    // Installed but signed out: the way in, not "install one".
+    let (code, _, err) = run_with(&fake_env(&["claude"], &[]), &["init"]);
+    assert_eq!(code, exit::FAILURE);
+    assert!(
+        err.contains("claude: NOT logged in (run `claude auth login`)")
+            && !err.contains("install and"),
+        "{err}"
+    );
     let env = fake_env(&["claude"], &["claude"]);
     for bad in ["windsurf=pro", "claude=gold", "claude"] {
         assert_eq!(
