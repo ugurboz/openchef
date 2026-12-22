@@ -95,6 +95,35 @@ pub fn is_sensitive(p: &Path, home: &Path) -> bool {
                     .is_some_and(|d| d == "windowspowershell" || d == "powershell")))
 }
 
+/// Files and folders of a project that make git, an editor or an agent CLI run commands
+/// without anyone starting them.
+const RUN_BY_ITSELF: &[&str] = &[
+    ".husky",
+    ".githooks",
+    ".vscode",
+    ".idea",
+    ".devcontainer",
+    ".cursor",
+    ".codex",
+    ".gemini",
+    ".qwen",
+    ".opencode",
+    "opencode.json",
+    ".mcp.json",
+    ".envrc",
+];
+
+/// Whether `p` (absolute) lies in or is one of the project files in `project` that run
+/// commands by themselves: the next commit, opening the folder. A task's change to one is
+/// reviewed before it lands; a change made in the open checkout is live at once.
+#[must_use]
+pub fn runs_by_itself(p: &Path, project: &Path) -> bool {
+    let (path, project) = (comparable(p), comparable(project));
+    path.strip_prefix(project.trim_end_matches('/'))
+        .and_then(|r| r.strip_prefix('/'))
+        .is_some_and(|rel| rel.split('/').any(|part| RUN_BY_ITSELF.contains(&part)))
+}
+
 /// `p` as `/`-separated text without a verbatim prefix, lowercase where file systems
 /// usually ignore case (macOS, Windows).
 fn comparable(p: &Path) -> String {
@@ -114,6 +143,18 @@ mod tests {
     #[cfg(unix)]
     use super::is_system;
     use super::windows;
+
+    #[test]
+    fn project_files_that_run_by_themselves() {
+        let root = Path::new("/w/.vscode/shop");
+        for p in [".husky/pre-commit", "web/.vscode/tasks.json", ".mcp.json"] {
+            assert!(super::runs_by_itself(&root.join(p), root), "{p}");
+        }
+        for p in ["src/a.py", "husky/a", "docs/.mcp.json.md"] {
+            assert!(!super::runs_by_itself(&root.join(p), root), "{p}");
+        }
+        assert!(!super::runs_by_itself(Path::new("/w/.vscode/x"), root));
+    }
 
     #[cfg(unix)]
     #[test]

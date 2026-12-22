@@ -132,6 +132,23 @@ impl ChefTools {
             })
     }
 
+    /// Whether an edit no rule allowed touches a project file that runs commands by itself
+    /// (`.husky`, `.vscode` …). Chef's edit is live at once, unlike a task's, which is
+    /// reviewed first: the user decides, as in Claude Code. A path that cannot be
+    /// resolved counts as one.
+    fn edits_autorun(at: &Acting, mode: PermissionMode, req: &ApprovalRequest) -> bool {
+        let resolve = |p: &Path| openchef_permissions::pathguard::resolve(Some(&at.folder), p);
+        req.kind == RequestKind::FileChange
+            && mode != PermissionMode::BypassPermissions
+            && resolve(&at.folder).map_or(true, |root| {
+                req.paths.iter().any(|p| {
+                    resolve(Path::new(p)).map_or(true, |p| {
+                        openchef_permissions::system::runs_by_itself(&p, &root)
+                    })
+                })
+            })
+    }
+
     /// The folder a copy must be kept of first: Chef's request changes something there,
     /// which plan mode alone would refuse (D-126).
     fn changes_folder(&self, req: &ApprovalRequest) -> Option<PathBuf> {
@@ -184,6 +201,9 @@ impl ChefTools {
         let request = permission_request(req);
         let v = eval.evaluate(&request);
         match v.decision {
+            Verdict::Allow if v.rule.is_none() && Self::edits_autorun(at, eval.mode(), req) => {
+                return Ok(Outcome::AskUser(at.conversation));
+            }
             Verdict::Allow => return Ok(Outcome::Run),
             Verdict::Deny if v.rule.is_none() && v.reason == PLAN_READ_ONLY => {
                 return Err(START_TASK.to_owned());
@@ -419,6 +439,28 @@ mod tests {
         let edit = req("Write", RequestKind::FileChange, None, Some(&file));
         assert!(decide(&t, edit).await.allow, "the user said yes");
         assert_eq!(q.asked().len(), 1, "manual asks the user");
+    }
+
+    /// Chef's edit of a file that runs commands by itself waits for the user, unless
+    /// they allowed edits by a rule or chose bypass.
+    #[tokio::test]
+    async fn chef_asks_before_it_edits_a_file_that_runs_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let rule = "[permissions]\nallow = [\"Edit\"]\n";
+        for (mode, settings, asks) in [
+            (None, "", 1),
+            (Some(PermissionMode::Auto), "", 1),
+            (Some(PermissionMode::BypassPermissions), "", 0),
+            (None, rule, 0),
+        ] {
+            let (t, q, ws) = tools(dir.path(), settings, mode, false, ApprovalStatus::Allowed);
+            for file in [".husky/pre-commit", "src/cart.py"] {
+                let file = format!("{ws}/{file}");
+                let edit = req("Write", RequestKind::FileChange, None, Some(&file));
+                assert!(decide(&t, edit).await.allow, "{mode:?} {file}");
+            }
+            assert_eq!(q.asked().len(), asks, "{mode:?} {settings}");
+        }
     }
 
     /// D-089: deny rules, OpenChef's private files and edits outside the project are
