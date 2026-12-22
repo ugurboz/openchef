@@ -283,6 +283,17 @@ fn signed_in_acp(deps: &Deps, config: &mut Config) -> Vec<(String, String)> {
     skipped
 }
 
+/// The CLIs `init` set up, ACP agents (D-095) by their names.
+fn set_up(runtimes: &[Runtime], config: &Config) -> String {
+    let acp = config.agents.iter().filter(|(_, a)| a.acp.is_some());
+    let names: Vec<&str> = runtimes
+        .iter()
+        .map(|r| r.as_str())
+        .chain(acp.map(|(name, _)| name.as_str()))
+        .collect();
+    names.join(", ")
+}
+
 pub(crate) fn run(
     out: &mut dyn Write,
     deps: &Deps,
@@ -338,9 +349,8 @@ pub(crate) fn run(
         openchef_permissions::remember::allow(&paths.settings, &rules)?;
     }
 
-    let names: Vec<&str> = runtimes.iter().map(|r| r.as_str()).collect();
     writeln!(out, "Wrote {}", paths.config.display())?;
-    writeln!(out, "Runtimes: {}", names.join(", "))?;
+    writeln!(out, "Runtimes: {}", set_up(&runtimes, &config))?;
     for s in &skipped {
         writeln!(out, "Skipped:  {} ({})", s.runtime, state(s))?;
     }
