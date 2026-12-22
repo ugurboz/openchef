@@ -19,6 +19,9 @@ pub(crate) struct Copies {
     user_home: Option<PathBuf>,
     /// The folders already kept this turn.
     kept: Mutex<HashSet<PathBuf>>,
+    /// One copy at a time: Chef's CLI asks for several edits at once, and the second
+    /// must find the first one's copy, not keep its own after an edit.
+    keeping: tokio::sync::Mutex<()>,
 }
 
 impl Copies {
@@ -27,6 +30,7 @@ impl Copies {
             root,
             user_home,
             kept: Mutex::new(HashSet::new()),
+            keeping: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -44,6 +48,7 @@ impl Copies {
     ///
     /// Why no copy can be kept: a whole home or root folder, one too big, git failing.
     pub(crate) async fn keep(&self, folder: &Path) -> Result<(), String> {
+        let _one = self.keeping.lock().await;
         let git_dir = self.git_dir(folder);
         // Taken back since (the tool keeps its own `Copies`): the next change keeps anew.
         if last(&git_dir).exists()
@@ -193,6 +198,29 @@ mod tests {
         assert!(!folder.join("b.txt").exists(), "what Chef added goes");
         assert!(recover.contains("checkout"), "{recover}");
         assert!(copies.take_back(&folder).await.is_err(), "taken back once");
+    }
+
+    /// Chef's CLI asks for several edits at once: one copy is kept, from before them all,
+    /// and none of the edits is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edits_asked_for_at_once_share_one_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        std::fs::create_dir(&folder).unwrap();
+        let copies = std::sync::Arc::new(Copies::new(dir.path().join("shadow"), None));
+        let mut edits = tokio::task::JoinSet::new();
+        for i in 0..4 {
+            let (copies, folder) = (std::sync::Arc::clone(&copies), folder.clone());
+            edits.spawn(async move {
+                copies.keep(&folder).await?;
+                std::fs::write(folder.join(format!("{i}.txt")), "new\n").map_err(|e| e.to_string())
+            });
+        }
+        while let Some(edit) = edits.join_next().await {
+            edit.unwrap().unwrap();
+        }
+        copies.take_back(&folder).await.unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     /// A merge between Chef's change and the take back: the copy knows nothing of it, so
