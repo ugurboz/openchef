@@ -87,8 +87,14 @@ async fn exchange(c: &mut Client, dir: &str, text: String) -> anyhow::Result<Opt
             continue; // notifications of later API versions
         }
         let m: MessageWire = serde_json::from_value(n.params).context("decode message")?;
-        if m.conversation == conversation && answer(&m) {
-            return Ok(Some(m));
+        if m.conversation != conversation || !answer(&m) {
+            continue;
         }
+        if m.more {
+            // Not the answer: on stderr, so a script's output stays the answer alone.
+            writeln!(std::io::stderr(), "{}", m.text)?;
+            continue;
+        }
+        return Ok(Some(m));
     }
 }
