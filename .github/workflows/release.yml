@@ -293,12 +293,14 @@ jobs:
           name: artifacts-dist-manifest
           path: dist-manifest.json
       # Create a GitHub Release while uploading all files to it
-      - name: "Download GitHub Artifacts"
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: artifacts-*
-          path: artifacts
-          merge-multiple: true
+      # Hand fix: dist downloads every artifact again here. The manifest was uploaded
+      # one step before and can be listed before it can be downloaded: the release then
+      # fails (seen on v0.1.0-rc.1). "Fetch artifacts" already put the same files in target/distrib.
+      - name: "Collect the artifacts"
+        run: |
+          mkdir artifacts
+          find target/distrib -maxdepth 1 -type f -exec cp {} artifacts/ \;
+          cp dist-manifest.json artifacts/
       - name: Cleanup
         run: |
           # Remove the granular manifests
