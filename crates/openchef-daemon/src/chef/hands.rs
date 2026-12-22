@@ -97,6 +97,8 @@ pub(super) struct Args {
     pub(super) public: Option<bool>,
     /// `publish`: the branch the user named, for work with no task branch (#575).
     pub(super) branch: Option<String>,
+    /// `commit_changes`: the files it commits, from the project's root (D-127).
+    pub(super) files: Option<Vec<String>>,
 }
 
 /// The branch `publish`'s task began on (D-110): its merged work is there.
@@ -339,6 +341,7 @@ impl Hands {
             "set_project" => self.set_project(&a).await,
             "set_away" => self.set_away(&s, &a).await,
             "make_repository" => self.make_repository(&s, &a).await,
+            "commit_changes" => commit_changes(&s, &a).await,
             "publish" => self.publish(&s, &a).await,
             "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
             "start_task" => self.start(&s, &me, &a).await,
@@ -1025,6 +1028,45 @@ pub(super) fn conflict_prompt(
         changed.join(", "),
         conflicts.join(", ")
     )
+}
+
+/// `commit_changes` (D-127): the named files of the conversation's project go into one
+/// commit on the open branch, only on the user's newest message in that conversation.
+async fn commit_changes(s: &Service, a: &Args) -> Result<String, String> {
+    const TOOL: &str = "commit_changes";
+    text_of(TOOL, "reason", a.reason.as_deref())?;
+    let message = text_of(TOOL, "text", a.text.as_deref())?;
+    let conversation = a
+        .conversation
+        .ok_or("commit_changes needs a conversation")?;
+    let id = a
+        .consent
+        .ok_or("commit_changes needs consent: the id of the user's message that agreed")?;
+    let m = newest_user_message(s, TOOL, id).await?;
+    if m.conversation != conversation {
+        return Err(format!(
+            "message {id} was not said in conversation {conversation}"
+        ));
+    }
+    let (c, _) = s
+        .conversation(conversation, 1)
+        .await
+        .map_err(|e| e.to_string())?;
+    let files = a.files.as_deref().unwrap_or_default();
+    let (commit, hooks) = s
+        .commit_files(&c.folder, files, &message)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut said = format!(
+        "committed {} as {}",
+        files.join(", "),
+        commit.chars().take(12).collect::<String>()
+    );
+    if !hooks.is_empty() {
+        said.push_str("; tell the user: ");
+        said.push_str(&openchef_engine::service::hooks_note(&hooks));
+    }
+    Ok(said)
 }
 
 /// Message `id`, when it is the user's and the newest they said in its conversation:

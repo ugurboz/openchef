@@ -1105,6 +1105,63 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
     assert_eq!(same, base);
 }
 
+/// D-127: only the named files are committed, new and deleted ones too; what the user
+/// staged or edited elsewhere stays theirs, and no hook runs.
+#[tokio::test]
+async fn commit_files_takes_only_the_named_files() {
+    let f = new_repo().await;
+    let root = f.repo.root.clone();
+    for name in ["a.txt", "gone.txt", "mine.txt"] {
+        write(&root.join(name), "old\n");
+    }
+    must(&f.git, &root, &["add", "--all"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "start"]).await;
+    let hook = root.join(".git").join("hooks").join("pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    write(&hook, "#!/bin/sh\nexit 1\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    write(&root.join("a.txt"), "new\n");
+    write(&root.join("[a-z]*.txt"), "a name, not a pattern\n");
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    write(&root.join("mine.txt"), "the user's\n");
+    must(&f.git, &root, &["add", "mine.txt"]).await;
+    write(&root.join("notes.txt"), "the user's\n");
+
+    let commit = |files: &[&str]| {
+        let files: Vec<String> = files.iter().map(|s| (*s).to_owned()).collect();
+        let repo = &f.repo;
+        async move { repo.commit_files(&files, "Fix a\n").await }
+    };
+    for (files, why) in [(&[][..], "name the files"), (&["none.txt"], "no change")] {
+        let e = commit(files).await;
+        assert!(
+            matches!(&e, Err(Error::Invalid(m)) if m.contains(why)),
+            "{e:?}"
+        );
+    }
+    let sha = commit(&["a.txt", "gone.txt", "[a-z]*.txt"]).await.unwrap();
+    assert_eq!(f.repo.head().await.unwrap(), sha);
+    let show = ["show", "--name-only", "--format=%s", "HEAD"];
+    let held = f.git.line(&root, &show).await.unwrap();
+    let mut held: Vec<&str> = held.lines().filter(|l| !l.is_empty()).collect();
+    held.sort_unstable();
+    assert_eq!(held, ["Fix a", "[a-z]*.txt", "a.txt", "gone.txt"]);
+    let staged = ["diff", "--cached", "--name-only"];
+    assert_eq!(f.git.line(&root, &staged).await.unwrap(), "mine.txt");
+    assert_eq!(read(&root.join("notes.txt")), "the user's\n");
+
+    must(&f.git, &root, &["switch", "--quiet", "--detach"]).await;
+    let e = commit(&["notes.txt"]).await;
+    assert!(
+        matches!(&e, Err(Error::Invalid(m)) if m.contains("detached")),
+        "{e:?}"
+    );
+}
+
 /// D-116: a merged task's change is taken out again with git; what came later stays, a
 /// conflict and the user's uncommitted edit change nothing, and it can come in again.
 #[tokio::test]

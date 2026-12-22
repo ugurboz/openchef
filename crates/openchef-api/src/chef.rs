@@ -306,6 +306,12 @@ fn project_tools() -> Vec<serde_json::Value> {
             &["conversation", "consent", "reason"],
         ),
         tool(
+            "commit_changes",
+            "Commit files of the conversation's git project as they are now, on the branch the user has open: your own direct change, or edits of the user that a merge waits for. files: exactly the paths to commit, from the project's root; look at git status and git diff first, and tell the user when a file also holds edits that are not yours. Everything else stays uncommitted. text: the commit message (subject line, optional body). consent: the id of the user's newest message, which agreed or asked for it.",
+            json!({ "conversation": { "type": "integer" }, "files": { "type": "array", "items": { "type": "string" }, "minItems": 1 }, "text": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["conversation", "files", "text", "consent", "reason"],
+        ),
+        tool(
             "publish",
             "Send one branch to GitHub: a push to its remote, never forced, whichever branch the user has open. Give exactly one of task or branch. task: a merged task that began on a branch; its work goes out. branch: for work with no task branch (a folder task, the user's own commits), the branch the user named; name it to the user in your answer. A project without a remote needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished task first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
             json!({ "conversation": { "type": "integer" }, "task": { "type": "string" }, "branch": { "type": "string" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
@@ -385,7 +391,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "undo_chef_change",
-            "When the user asks to take back a change you made yourself (not a task's): path, the folder, goes back to how it was before your last turn that changed it; files you added go. Only for your last such turn, and only when nobody changed the folder since: it also takes back later edits there (they are kept aside and the result says how to get them back). Otherwise edit the files back yourself.",
+            "When the user asks to take back a change you made yourself (not a task's): path, the folder, goes back to how it was before your last turn that changed it; files you added go. Only for your last such turn, and only when nobody changed the folder since (refused when the project got commits since): it also takes back later edits there (they are kept aside and the result says how to get them back). Otherwise edit the files back yourself.",
             json!({ "path": { "type": "string" }, "reason": reason }),
             &["path", "reason"],
         ),

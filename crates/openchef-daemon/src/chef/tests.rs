@@ -3463,6 +3463,50 @@ async fn make_repository_needs_the_users_yes() {
         .unwrap();
 }
 
+/// D-127: Chef commits the files it names, only on the user's newest message; the user's
+/// other edits stay uncommitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_changes_needs_the_users_yes_and_takes_only_its_files() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.py"), "helo\n").unwrap();
+    std::fs::write(dir.path().join("b.py"), "b\n").unwrap();
+    openchef_gitws::create_repository(dir.path()).await.unwrap();
+    std::fs::write(dir.path().join("a.py"), "hello\n").unwrap();
+    std::fs::write(dir.path().join("b.py"), "the user's\n").unwrap();
+    let (conv, asked) =
+        d.s.user_said(dir.path(), None, "yazımı düzelt")
+            .await
+            .unwrap();
+    let (_, yes) =
+        d.s.user_said(dir.path(), Some(conv.id), "commit et")
+            .await
+            .unwrap();
+    let call = |consent: Option<i64>, files: serde_json::Value| {
+        d.hands.act(
+            "commit_changes",
+            json!({"conversation": conv.id, "consent": consent, "files": files,
+                "text": "Fix the greeting", "reason": "the user asked"}),
+        )
+    };
+    for (consent, files, why) in [
+        (None, json!(["a.py"]), "needs consent"),
+        (Some(asked.id), json!(["a.py"]), "newest"),
+        (Some(yes.id), json!([]), "name the files"),
+        (Some(yes.id), json!(["../x"]), "outside"),
+    ] {
+        let r = call(consent, files).await;
+        assert!(r.refused && r.text.contains(why), "{why}: {r:?}");
+    }
+    let r = call(Some(yes.id), json!(["a.py"])).await;
+    assert!(!r.refused && r.text.contains("committed a.py"), "{r:?}");
+    let repo = openchef_gitws::Repo::open(dir.path()).await.unwrap();
+    assert!(repo.commit_files(&["a.py".into()], "x").await.is_err());
+    assert!(repo.commit_files(&["b.py".into()], "x").await.is_ok());
+    d.close().await;
+}
+
 /// D-105: an agent's question marked Chef's is answered by Chef or handed to the user,
 /// and then it is theirs.
 #[tokio::test(flavor = "multi_thread")]

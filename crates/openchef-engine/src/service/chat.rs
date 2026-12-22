@@ -65,6 +65,24 @@ impl Service {
         }
     }
 
+    /// Commits `files` of `dir`'s repository on the open branch (D-127); returns the
+    /// commit and the project's hooks that did not run on it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] outside a repository or when git cannot commit them.
+    pub async fn commit_files(
+        &self,
+        dir: &Path,
+        files: &[String],
+        message: &str,
+    ) -> Result<(String, Vec<String>), Error> {
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let repo = Repo::open(dir).await.map_err(git)?;
+        let commit = repo.commit_files(files, message).await.map_err(git)?;
+        Ok((commit, repo.commit_hooks().await))
+    }
+
     /// Pushes `branch` of `dir`'s repository to its remote, or to the GitHub repository
     /// `new` made for it (D-104), whichever branch is checked out.
     ///

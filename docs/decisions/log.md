@@ -3040,3 +3040,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Cost:** Chef's own change has no worktree, check or review, and in a git project it can
   meet a running task's merge. Only Chef's last changing turn per folder can be taken back,
   and that takes back later edits there too (kept aside).
+
+## D-127 — Chef commits its own change with the user's yes
+*2026-12-22 · lead · extends D-126*
+
+- **Context:** found live. Chef fixed a typo in the open checkout while a task changed the
+  same file. The merge then refused, rightly, because of the uncommitted edit. Chef's
+  `git commit` is refused (OpenChef owns git history), so it told the user to commit by
+  hand: a user who does not know git was stuck on Chef's own edit.
+- **Options:** (a) let Chef run `git commit`; (b) commit Chef's edits before every merge;
+  (c) one narrow tool.
+- **Decision:** (c), `commit_changes(conversation, files, text, consent)`. It commits
+  exactly the named files on the open branch, on the user's newest message in that
+  conversation, as `make_repository`. (a) opens every form of `commit` (`--amend`, `-a`);
+  (b) commits edits of the user nobody asked about.
+- **Also:** `undo_chef_change` refuses when the project got commits since the copy was
+  kept: putting it back would take a merged task's files out of the checkout. Chef then
+  edits its change back.
+- **Cost:** a file with both Chef's and the user's edits is committed whole; Chef has to
+  say so first.
