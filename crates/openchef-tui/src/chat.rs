@@ -705,6 +705,7 @@ mod tests {
             at: String::new(),
             name: None,
             moved_to: None,
+            more: false,
         }
     }
 

@@ -218,17 +218,26 @@ impl Chat {
         Ok(message)
     }
 
-    /// Says OpenChef's own line in `conversation`, which answers nothing (D-122).
-    pub(crate) async fn line(
+    /// Says OpenChef's own line in `conversation`, which answers nothing (D-122); `more`
+    /// when Chef's answer still follows ([`MessageWire::more`]).
+    ///
+    /// # Errors
+    ///
+    /// An unknown conversation, store failures.
+    pub async fn line(
         &self,
         conversation: i64,
         text: &str,
+        more: bool,
     ) -> Result<(), openchef_engine::service::Error> {
         let msg = self
             .service
             .chef_line(conversation, text, Vec::new())
             .await?;
-        self.publish(&message_wire(&msg));
+        self.publish(&MessageWire {
+            more,
+            ..message_wire(&msg)
+        });
         Ok(())
     }
 
@@ -536,6 +545,7 @@ fn message_wire(m: &MessageRow) -> MessageWire {
         at: rfc3339(m.at),
         name: None,
         moved_to: None,
+        more: false,
     }
 }
 
@@ -611,6 +621,7 @@ pub(crate) mod tests {
             at: String::new(),
             name: None,
             moved_to: None,
+            more: false,
         }
     }
 
