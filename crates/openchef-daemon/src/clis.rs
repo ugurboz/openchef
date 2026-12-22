@@ -88,8 +88,8 @@ impl Failures {
 pub(crate) struct FailureTap {
     /// The record.
     pub(crate) failures: Failures,
-    /// Each agent's CLI (a runtime, or an ACP agent's id) and model.
-    pub(crate) cli_of: BTreeMap<String, (String, Option<String>)>,
+    /// Each agent's CLI: a runtime, or an ACP agent's id.
+    pub(crate) cli_of: BTreeMap<String, String>,
 }
 
 impl FailureTap {
@@ -104,7 +104,7 @@ impl FailureTap {
                     .acp
                     .as_ref()
                     .map_or_else(|| a.runtime.as_str().to_owned(), |c| c.id.clone());
-                (name.clone(), (cli, a.model.clone()))
+                (name.clone(), cli)
             })
             .collect();
         Self { failures, cli_of }
@@ -119,15 +119,14 @@ impl Sink for FailureTap {
         let (Some(name), Some(r)) = (&ev.agent, &ev.runtime) else {
             return;
         };
-        let Some((cli, model)) = self.cli_of.get(name) else {
+        let Some(cli) = self.cli_of.get(name) else {
             return;
         };
+        // The model the attempt ran: a pin may run another than the agent's own (#632).
+        let model = ev.model.as_deref();
         match &r.body {
-            EventBody::TurnCompleted(_) => self.failures.worked(cli, model.as_deref()),
-            EventBody::TurnFailed(f) => {
-                self.failures
-                    .failed(cli, model.as_deref(), f.kind, &f.message);
-            }
+            EventBody::TurnCompleted(_) => self.failures.worked(cli, model),
+            EventBody::TurnFailed(f) => self.failures.failed(cli, model, f.kind, &f.message),
             EventBody::Text(_)
             | EventBody::ToolCall(_)
             | EventBody::ToolResult(_)
@@ -211,10 +210,12 @@ mod tests {
 
     use super::{FailureTap, Failures};
 
-    fn turn(agent: &str, body: EventBody) -> Event {
+    /// A turn of `agent`, whose attempt runs `model`.
+    fn turn(agent: &str, model: Option<&str>, body: EventBody) -> Event {
         let task = openchef_core::TaskId::generate().unwrap();
         let mut ev = Event::new(&task, time::OffsetDateTime::UNIX_EPOCH, EventKind::Agent);
         ev.agent = Some(agent.into());
+        ev.model = model.map(str::to_owned);
         ev.runtime = Some(openchef_runtime::Event::now(body));
         ev
     }
@@ -224,35 +225,35 @@ mod tests {
     }
 
     /// #593, #594: an account failure stands until a turn on the CLI works; a plan
-    /// failure only until its own model works.
+    /// failure only until its own model works. The model is the one the attempt ran,
+    /// a pin's for an agent with none of its own (#632).
     #[test]
     fn an_account_failure_stands_until_a_turn_works() {
         let failures = Failures::default();
         let tap = FailureTap {
             failures: failures.clone(),
             cli_of: [
-                ("gpt".to_owned(), ("codex".to_owned(), None)),
-                (
-                    "qwen".to_owned(),
-                    ("qwen-code".to_owned(), Some("coder".into())),
-                ),
-                (
-                    "qwen-max".to_owned(),
-                    ("qwen-code".to_owned(), Some("max".into())),
-                ),
+                ("gpt".to_owned(), "codex".to_owned()),
+                ("qwen".to_owned(), "qwen-code".to_owned()),
             ]
             .into(),
         };
         tap.publish(turn(
             "gpt",
+            None,
             failed(FailureKind::Auth, "token could not be refreshed"),
         ));
         tap.publish(turn(
             "qwen",
+            Some("coder"),
             failed(FailureKind::NotInPlan, "404 unavailable for free"),
         ));
-        tap.publish(turn("gpt", failed(FailureKind::RateLimited, "429")));
-        tap.publish(turn("nobody", failed(FailureKind::Auth, "unknown agent")));
+        tap.publish(turn("gpt", None, failed(FailureKind::RateLimited, "429")));
+        tap.publish(turn(
+            "nobody",
+            None,
+            failed(FailureKind::Auth, "unknown agent"),
+        ));
         let clis: Vec<_> = failures
             .list()
             .into_iter()
@@ -280,14 +281,14 @@ mod tests {
                 context_tokens: None,
             })
         };
-        tap.publish(turn("qwen-max", done()));
+        tap.publish(turn("qwen", Some("max"), done()));
         assert_eq!(
             failures.list().len(),
             2,
             "another model works: coder still is not in the plan"
         );
-        tap.publish(turn("qwen", done()));
-        tap.publish(turn("gpt", done()));
+        tap.publish(turn("qwen", Some("coder"), done()));
+        tap.publish(turn("gpt", None, done()));
         assert_eq!(failures.list(), Vec::new());
     }
 }

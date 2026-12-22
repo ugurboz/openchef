@@ -4492,6 +4492,16 @@ fn the_clis_screen_shows_a_turns_account_failure() {
             && shown.contains("`codex`), then retry the task"),
         "{shown}"
     );
+    // #632: `/model` lists no models for an ACP agent; its own config does.
+    let (column, row) = spot(&app, "Its plan does not include");
+    app.update(Msg::Click(column, row));
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Set `model` on its agent in")
+            && shown.contains("config.toml, or ask Chef for another model")
+            && !shown.contains("in /model"),
+        "{shown}"
+    );
 }
 
 /// #575 item 6: a daemon that is down, older or fails leaves the screen usable: the

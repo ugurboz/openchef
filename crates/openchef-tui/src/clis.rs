@@ -153,7 +153,7 @@ impl App {
                 format!("{words}Run `{command}` once and sign in, then Check again."),
             );
         }
-        if let Some(st) = account_failure(failed, &a.id, &command_of(a)) {
+        if let Some(st) = account_failure(failed, &a.id, &command_of(a), true) {
             return st;
         }
         if a.confined_only {
@@ -218,7 +218,7 @@ impl App {
                 Some(format!("{how} Then Check again.")),
             );
         }
-        if let Some(st) = account_failure(failed, s.runtime.as_str(), &s.binary) {
+        if let Some(st) = account_failure(failed, s.runtime.as_str(), &s.binary, false) {
             return st;
         }
         let quota = pool(s.runtime).and_then(|p| self.pool_quota(p));
@@ -301,8 +301,13 @@ fn command_of(a: &AcpAgent) -> String {
 
 /// A turn on `cli` failed for its account (#593, #594). Its own check may still pass
 /// (a stored login, a handshake), so this wins over "Signed in"; a lost login over a
-/// model the plan lacks.
-fn account_failure(failed: &[CliFailureWire], cli: &str, command: &str) -> Option<Standing> {
+/// model the plan lacks. `/model` lists no models for an ACP agent (#632).
+fn account_failure(
+    failed: &[CliFailureWire],
+    cli: &str,
+    command: &str,
+    acp: bool,
+) -> Option<Standing> {
     let mine = || failed.iter().filter(|f| f.cli == cli);
     let f = mine()
         .find(|f| f.kind == FailureKind::Auth)
@@ -313,10 +318,15 @@ fn account_failure(failed: &[CliFailureWire], cli: &str, command: &str) -> Optio
             || "its default model".to_owned(),
             |m| format!("the model {m}"),
         );
+        let other = if acp {
+            "Set `model` on its agent in config.toml, or ask Chef for another model"
+        } else {
+            "Choose another model for its agent in /model"
+        };
         (
             format!("Its plan does not include {model}"),
             format!(
-                "It said: {}. Choose another model for its agent in /model, or change the plan. {until}",
+                "It said: {}. {other}, or change the plan. {until}",
                 f.message
             ),
         )
