@@ -8,7 +8,7 @@ use std::str::FromStr;
 use rusqlite::{OptionalExtension as _, Row, params};
 use time::OffsetDateTime;
 
-use crate::sql::{format_time, parse_time};
+use crate::sql::{folder_key, format_time, parse_time};
 use crate::{Error, Store};
 
 /// Who said a message.
@@ -225,9 +225,11 @@ impl Store {
         let folder = path_text(folder)?;
         self.read(move |c| {
             let mut stmt = c.prepare(&format!(
-                "SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE folder = ?1 \
+                "SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE {} = {} \
                  ORDER BY (SELECT MAX(m.id) FROM messages m WHERE m.conversation_id = c.id) DESC, \
-                 id DESC LIMIT ?2"
+                 id DESC LIMIT ?2",
+                folder_key("folder"),
+                folder_key("?1")
             ))?;
             let rows = stmt.query_map(params![folder, limit], conversation_row)?;
             rows.map(|r| conversation_of(r?)).collect()
