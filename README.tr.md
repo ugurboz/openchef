@@ -233,9 +233,8 @@ OpenChef açık geliştiriliyor ve **yardımına çok seviniriz**; Rust bilsen d
   yapabileceklerine izin modu ve senin kuralların karar verir.
 - Sandbox modu dosyaları sınırlar, ağı değil: bir ajan yine de dışarı veri gönderebilir.
   v0.2'deki Docker desteği ve sonraki ağ izin listeleri bunu çözecek.
-- Kota yoklamaları, ne kadar hakkın kaldığını göstermek için CLI'ların kayıtlı girişlerini
-  okur ve belgelenmemiş kullanım uç noktalarını çağırır. Varsayılan olarak açıktır,
-  `openchef quota probes off` ile kapatılabilir.
+- OpenChef hesap girişlerine hiç dokunmaz. Bir planda ne kadar hak kaldığını her CLI'a
+  onun kendi komutuyla sorar; `openchef quota probes off` bunu durdurur.
 - OpenChef'in neyi koruduğu ve neyi korumadığı (gece çalıştırmadan önce oku, İngilizce):
   [`docs/security.md`](docs/security.md).
 

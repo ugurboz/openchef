@@ -215,8 +215,6 @@ fn first_run_yes_reads_the_init_answers() {
     let mut t = Term::spawn_on_path(home.path(), cwd.path(), Some(bin.path()));
     t.wait_for("Create it now? [Y/n]");
     t.send("y\r");
-    t.wait_for("Enable usage probes? [Y/n]");
-    t.send("n\r");
     t.wait_for("Choose [1]:");
     t.send("\r");
     t.wait_for("Use these limits? [Y/n]");
@@ -225,7 +223,7 @@ fn first_run_yes_reads_the_init_answers() {
     t.send("\r");
     t.wait_for("Chef's reserve in %");
     t.send("\r");
-    wait_for_file(&home.path().join("config.toml"), "probes = false");
+    wait_for_file(&home.path().join("config.toml"), "probes = true");
 }
 
 /// Waits until the file at `path` holds `needle`.

@@ -13,50 +13,28 @@ mod probe;
 mod providers;
 mod state;
 
-use std::path::PathBuf;
-
 use time::OffsetDateTime;
 
 pub use admission::{Admission, MARGIN, SMALL_STEP, admit, estimate, headroom, spent};
 pub use health::{EXHAUSTED_AT, Health, RED_AT, STALE_AFTER, YELLOW_AT, health_of, reset_at};
 pub use openchef_runtime::BoxFuture;
-pub use probe::{Fetcher, HttpsFetcher, MIN_INTERVAL, Parser, Prober};
-pub use providers::{
-    CHATGPT_USAGE_URL, CLAUDE_USAGE_URL, ClaudeCredentials, CodexCredentials, Credentials, Login,
-    Token, agy_probe, chatgpt_probe, claude_credentials, claude_probe, codex_credentials,
-    parse_agy, parse_chatgpt, parse_claude,
-};
+pub use probe::{Fetcher, MIN_INTERVAL, Parser, Prober};
+pub use providers::{agy_probe, claude_probe, codex_probe, parse_agy, parse_claude, parse_codex};
 pub use state::{Observation, Source, State, Tracker, Window, from_signal};
 
-/// Why a probe, a credential read or a probe response could not be used. Messages never
-/// contain tokens or request headers.
+/// Why a probe could not be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// A probe response lacks the fields OpenChef relies on. The probe disables itself
+    /// A CLI's answer lacks the fields OpenChef relies on. The probe disables itself
     /// (§10.2: fail closed) until the daemon restarts.
-    #[error("quota: {probe} probe response changed shape ({reason}); probe disabled")]
+    #[error("quota: {probe} usage answer changed shape ({reason}); probe disabled")]
     ShapeChanged {
-        /// The probe ("claude", "chatgpt").
+        /// The probe ("claude", "codex").
         probe: String,
         /// Which field was missing or malformed.
         reason: String,
     },
-    /// The CLI's stored login was not found, has no usable token, or has expired.
-    #[error("quota: no usable CLI login for the probe: {reason}")]
-    NoCredentials {
-        /// What was missing.
-        reason: String,
-    },
-    /// A credential file exists but could not be read.
-    #[error("quota: read {}: {reason}", path.display())]
-    ReadCredentials {
-        /// The file.
-        path: PathBuf,
-        /// The I/O error.
-        reason: String,
-    },
-    /// The probe is backing off (rate limiting, server errors, a rejected login, or
-    /// its minimum interval).
+    /// The probe is backing off (repeated failures, or its minimum interval).
     #[error("quota: probe is backing off until {until}")]
     Muted {
         /// When the probe may run again.
@@ -65,34 +43,18 @@ pub enum Error {
     /// The probe was turned off with the kill switch.
     #[error("quota: probe is disabled")]
     Disabled,
-    /// The provider answered with a status other than 200.
-    #[error("quota: {host} answered HTTP {code}")]
-    Status {
-        /// The provider's host.
-        host: String,
-        /// The HTTP status code.
-        code: u16,
-    },
-    /// The request failed before a status arrived (connection, TLS, timeout, body).
-    #[error("quota: request to {host}: {reason}")]
+    /// The CLI did not start, failed, took too long or showed no limits.
+    #[error("quota: {cli} did not tell its usage: {reason}")]
     Request {
-        /// The provider's host.
-        host: String,
+        /// The CLI asked.
+        cli: String,
         /// What failed.
         reason: String,
     },
-    /// A probe URL is not an absolute `https` URL with a host.
-    #[error("quota: probe URL {url:?} must be an https URL: {reason}")]
-    InvalidUrl {
-        /// The URL as given.
-        url: String,
-        /// What is wrong with it.
-        reason: String,
-    },
     /// The probe was cancelled.
-    #[error("quota: probe of {host} cancelled")]
+    #[error("quota: asking {cli} for its usage was cancelled")]
     Cancelled {
-        /// The provider's host.
-        host: String,
+        /// The CLI asked.
+        cli: String,
     },
 }

@@ -236,9 +236,8 @@ not.
   asking.
 - Sandbox mode confines files, not the network: an agent can still send data out. The v0.2
   Docker backend and later network allowlists address this.
-- Quota probes read the CLIs' stored logins and call undocumented usage endpoints to show
-  how much is left. They are on by default and can be turned off with
-  `openchef quota probes off`.
+- OpenChef never touches your logins. To see how much of a plan is left it asks each CLI
+  with the CLI's own command; `openchef quota probes off` stops that.
 - What OpenChef protects and what it does not, before you run it overnight:
   [`docs/security.md`](docs/security.md).
 

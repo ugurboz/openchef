@@ -227,10 +227,9 @@ async fn close_after(store: Store, error: String) -> String {
 /// Starts quota tracking: the probes the configuration allows, the API pools'
 /// budgets, and the local day and month for them.
 async fn start_quota(cfg: &Config, store: &Store, offset: UtcOffset) -> Result<Quota, String> {
-    let home = std::env::home_dir().ok_or("cannot locate the user's home directory")?;
     Quota::start(QuotaSettings {
         store: store.clone(),
-        probes: probes_for(cfg, &home),
+        probes: probes_for(cfg),
         interval: DEFAULT_PROBE_INTERVAL,
         clock: Arc::new(OffsetDateTime::now_utc),
         budgets: budgets_for(cfg),
