@@ -307,7 +307,7 @@ fn project_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "commit_changes",
-            "Commit files of the conversation's git project as they are now, on the branch the user has open: your own direct change, or edits of the user that a merge waits for. files: exactly the paths to commit, from the project's root; look at git status and git diff first, and tell the user when a file also holds edits that are not yours. Everything else stays uncommitted. text: the commit message (subject line, optional body). consent: the id of the user's newest message, which agreed or asked for it.",
+            "Commit files of the conversation's git project as they are now, on the branch the user has open: your own direct change, or edits of the user that a merge waits for. files: exactly the paths to commit, from the project's root; look at git status and git diff first, and tell the user when a file also holds edits that are not yours. Everything else stays uncommitted. text: the commit message (subject line, optional body), in the style of the project's log, without a Co-Authored-By or other credit for you or a model unless the user or the project asks for one. consent: the id of the user's newest message, which agreed or asked for it.",
             json!({ "conversation": { "type": "integer" }, "files": { "type": "array", "items": { "type": "string" }, "minItems": 1 }, "text": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
             &["conversation", "files", "text", "consent", "reason"],
         ),
@@ -397,7 +397,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "merge_task",
-            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask or the task was started with ask_first. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask or the task was started with ask_first. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does. No Co-Authored-By or other credit for a model unless the user or the project asks for one.",
             json!({
                 "task": { "type": "string" },
                 "consent": { "type": "integer" },
