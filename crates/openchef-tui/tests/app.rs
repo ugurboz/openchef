@@ -773,12 +773,47 @@ fn a_daemon_that_did_not_start_says_why() {
         notice.starts_with("config.toml is invalid: pools.api: needs a budget"),
         "{notice}"
     );
-    assert!(notice.contains("openchef daemon start"), "{notice}");
+    assert!(notice.ends_with(openchef_tui::app::START_IT), "{notice}");
     let shown = screen(&app, 80, 24);
     assert!(
         shown.contains("config.toml is invalid: pools.api: needs a budget"),
         "{shown}"
     );
+}
+
+/// #606: a daemon that went away is offered to start, by a click on the notice's
+/// `Start it` (on the row it wrapped to) or by `/start`. The TUI never starts it
+/// unasked, and a second ask while it starts does nothing.
+#[test]
+fn a_stopped_daemon_starts_when_the_user_asks() {
+    let mut app = connected();
+    let cmds = app.update(Msg::Disconnected("the daemon is not running".into()));
+    assert!(!cmds.contains(&Cmd::StartDaemon), "never unasked: {cmds:?}");
+    let (column, row) = spot_in(&app, "Start it", 120, 24);
+    assert_eq!(app.update(Msg::Click(column + 1, row)), [Cmd::StartDaemon]);
+    assert_eq!(app.notice.as_deref(), Some("starting the daemon…"));
+    assert!(!screen(&app, 120, 24).contains("Start it"), "asked once");
+    assert_eq!(typed(&mut app, "/start"), [], "already starting");
+
+    // A start that failed says why and offers again; at 60 columns the offer wraps to
+    // the notice's second row, and the click follows it.
+    app.update(Msg::Disconnected(format!(
+        "{}config.toml is invalid: pools.api: needs a budget",
+        openchef_tui::NOT_STARTED
+    )));
+    let (_, first) = spot_in(&app, "config.toml is invalid", 60, 24);
+    let (column, row) = spot_in(&app, "Start it", 60, 24);
+    assert_eq!(row, first + 1, "{}", screen(&app, 60, 24));
+    assert_eq!(app.update(Msg::Click(column + 1, row)), [Cmd::StartDaemon]);
+    app.update(Msg::Connected);
+    assert_eq!(app.notice, None);
+    assert!(!app.starting);
+
+    // `/start` does the same, and says so when the daemon already runs.
+    assert_eq!(typed(&mut app, "/start"), []);
+    assert_eq!(app.notice.as_deref(), Some("the daemon is running"));
+    app.update(Msg::Disconnected("the daemon is not running".into()));
+    assert_eq!(typed(&mut app, "/start"), [Cmd::StartDaemon]);
 }
 
 /// #483: `/settings` over a `config.toml` the daemon cannot read does not wait for
@@ -853,12 +888,9 @@ fn a_lost_daemon_takes_its_live_state_with_it() {
         shown.contains("◉ Chef stopped") && !shown.contains("agents ·"),
         "{shown}"
     );
-    assert!(
-        app.notice
-            .as_deref()
-            .is_some_and(|n| n.contains("openchef daemon start")),
-        "{:?}",
-        app.notice
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("The daemon is not running · Start it")
     );
     let cmds = app.update(Msg::Connected);
     assert!(cmds.contains(&Cmd::Chef) && cmds.contains(&Cmd::RefreshApprovals));
@@ -4458,6 +4490,16 @@ fn the_clis_screen_shows_a_turns_account_failure() {
         shown.contains("could not be refreshed")
             && shown.contains("Sign in again (run")
             && shown.contains("`codex`), then retry the task"),
+        "{shown}"
+    );
+    // #632: `/model` lists no models for an ACP agent; its own config does.
+    let (column, row) = spot(&app, "Its plan does not include");
+    app.update(Msg::Click(column, row));
+    let shown = screen(&app, 120, 30);
+    assert!(
+        shown.contains("Set `model` on its agent in")
+            && shown.contains("config.toml, or ask Chef for another model")
+            && !shown.contains("in /model"),
         "{shown}"
     );
 }

@@ -133,6 +133,10 @@ pub struct Event {
     /// A normalized runtime event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<openchef_runtime::Event>,
+    /// On an agent event, the model its attempt runs; `None` for the runtime's default.
+    /// A task may run another model than its agent's own (D-097, #633).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// A verification outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<Outcome>,
@@ -157,6 +161,7 @@ impl Event {
             runtime: None,
             verify: None,
             approval: None,
+            model: None,
         }
     }
 }

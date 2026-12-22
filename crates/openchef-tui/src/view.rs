@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use openchef_config::Layout as LayoutKind;
 
 use crate::agents::Agent;
-use crate::app::{App, Focus, Link};
+use crate::app::{App, Focus, Link, START_IT};
 use crate::click::{Section, Target};
 use crate::transcript::first_line;
 
@@ -1593,12 +1593,32 @@ fn told(app: &App, width: u16) -> Vec<String> {
         return Vec::new();
     };
     let width = usize::from(width).saturating_sub(2).max(1);
+    // The offer to start the daemon stays whole, at the end, to click (#606).
+    let (n, offer) = match n.strip_suffix(START_IT) {
+        Some(text) if app.offers_start() => (text.trim_end(), true),
+        _ => (n.as_str(), false),
+    };
     // An error's reasons follow on lines of their own: keep them.
     let text = n.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     let mut rows = crate::chat::wrap(&openchef_core::text::sanitize(&text), width);
     if rows.len() > TOLD_ROWS {
         let rest = rows.split_off(TOLD_ROWS - 1).join(" ");
         rows.push(first_line(&rest, width));
+    }
+    if offer {
+        let room = width.saturating_sub(START_IT.len() + 1);
+        let row = match rows.pop() {
+            Some(last) if last.chars().count() <= room => format!("{last} {START_IT}"),
+            Some(last) if rows.len() + 1 >= TOLD_ROWS => {
+                format!("{} {START_IT}", first_line(&last, room))
+            }
+            Some(last) => {
+                rows.push(last);
+                START_IT.to_owned()
+            }
+            None => START_IT.to_owned(),
+        };
+        rows.push(row);
     }
     rows
 }
@@ -1626,10 +1646,36 @@ fn notice(app: &App, told: Vec<String>, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(Paragraph::new(line), area);
         return;
     }
-    let rows = told
-        .into_iter()
-        .map(|r| Line::styled(format!(" {r}"), Style::new().fg(Color::Yellow)));
-    f.render_widget(Paragraph::new(rows.collect::<Vec<_>>()), area);
+    let told_style = Style::new().fg(Color::Yellow);
+    let last = told.len().saturating_sub(1);
+    let offer = app.offers_start();
+    let mut rows = Vec::with_capacity(told.len());
+    for (i, r) in told.into_iter().enumerate() {
+        let text = format!(" {r}");
+        match text.strip_suffix(START_IT).filter(|_| offer && i == last) {
+            // The click lands on the row the offer wrapped to (#606).
+            Some(head) => {
+                let y = area.y.saturating_add(u16::try_from(i).unwrap_or(u16::MAX));
+                rows.push(crate::click::line(
+                    vec![
+                        (Span::styled(head.to_owned(), told_style), None),
+                        (
+                            Span::styled(START_IT, Style::new().fg(ACCENT)),
+                            Some(Target::StartDaemon),
+                        ),
+                    ],
+                    Rect {
+                        y,
+                        height: 1,
+                        ..area
+                    },
+                    &app.hits,
+                ));
+            }
+            None => rows.push(Line::styled(text, told_style)),
+        }
+    }
+    f.render_widget(Paragraph::new(rows), area);
 }
 
 /// A box over the panes, centred. One with more lines than the panes have rows shows a

@@ -23,9 +23,18 @@ use crate::Error;
 use crate::app::{App, Cmd, LIST_LIMIT, Msg};
 use crate::keys::{Normaliser, Paster, Platform};
 
-/// Dials the daemon (starting it when needed, as the CLI does); the error is for the
-/// user.
-pub type Connect = Arc<dyn Fn() -> BoxFuture<'static, Result<Client, String>> + Send + Sync>;
+/// What a dial does when the daemon is not running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dial {
+    /// Starts it, as the CLI does: when the TUI opens, and when the user asks (`/start`,
+    /// #606).
+    Start,
+    /// Only dials: a daemon the user stopped stays stopped.
+    Again,
+}
+
+/// Dials the daemon, starting it on [`Dial::Start`]; the error is for the user.
+pub type Connect = Arc<dyn Fn(Dial) -> BoxFuture<'static, Result<Client, String>> + Send + Sync>;
 
 /// Lets the user edit text in their editor (`$VISUAL`, `$EDITOR`) and returns the
 /// result; the terminal belongs to the editor meanwhile.
@@ -76,6 +85,8 @@ where
     let (calls, call_rx) = mpsc::channel(CMD_QUEUE);
     // One refresh waits at most: a slow daemon skips ticks instead of piling them up.
     let (refreshes, refresh_rx) = mpsc::channel(1);
+    // The user's start of a stopped daemon; one waits at most.
+    let (starts, start_rx) = mpsc::channel(1);
     let mut outbox = Outbox::new(calls, refreshes);
     let sender_for_observer = sender.clone();
     let actor = tokio::spawn(connection(
@@ -83,6 +94,7 @@ where
         Inbox {
             calls: call_rx,
             refreshes: refresh_rx,
+            starts: start_rx,
         },
         sender,
         stop.clone(),
@@ -123,6 +135,12 @@ where
                     let Some(c) = run_here(&app, c, &sender_for_observer) else {
                         continue;
                     };
+                    if matches!(c, Cmd::StartDaemon) {
+                        // The connection reads no calls while the daemon is gone. A
+                        // full channel already holds a start, so this one is not needed.
+                        starts.try_send(()).ok();
+                        continue;
+                    }
                     if let Cmd::EditPlan { id, text } = c {
                         // The editor owns the terminal until it exits; redraw everything.
                         let edit = Arc::clone(&editor);
@@ -238,6 +256,7 @@ impl Outbox {
 struct Inbox {
     calls: mpsc::Receiver<Cmd>,
     refreshes: mpsc::Receiver<Vec<Cmd>>,
+    starts: mpsc::Receiver<()>,
 }
 
 /// A read that every tick makes again, so a skipped one loses nothing.
@@ -284,6 +303,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Copy(_)
         | Cmd::OpenPage(_)
         | Cmd::FolderKind(_)
+        | Cmd::StartDaemon
         | Cmd::WatchApprovals(_) => false,
     }
 }
@@ -364,7 +384,8 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::SetSandbox(_)
         | Cmd::Away
         | Cmd::SetAway(_)
-        | Cmd::SetChef(_)) => return Some(other),
+        | Cmd::SetChef(_)
+        | Cmd::StartDaemon) => return Some(other),
     }
     None
 }
@@ -427,19 +448,29 @@ async fn connection(
     stop: CancellationToken,
 ) {
     let mut backoff = Duration::from_millis(250);
+    // Started when the TUI opens; later only when the user asks, so `openchef daemon
+    // stop` is not undone by an open TUI (#606).
+    let mut dial = Dial::Start;
     loop {
         let dialled = tokio::select! {
-            c = connect() => c,
+            c = connect(dial) => c,
             () = stop.cancelled() => return,
         };
+        dial = Dial::Again;
         let mut client = match dialled {
             Ok(c) => c,
             Err(why) => {
+                // Asked during a redial: the start's answer is the next one shown.
+                if inbox.starts.try_recv().is_ok() {
+                    dial = Dial::Start;
+                    continue;
+                }
                 if msgs.send(Msg::Disconnected(why)).await.is_err() {
                     return;
                 }
                 tokio::select! {
                     () = tokio::time::sleep(backoff) => {}
+                    Some(()) = inbox.starts.recv() => dial = Dial::Start,
                     () = stop.cancelled() => return,
                 }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -770,9 +801,13 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         // The session runs the editor itself; this never reaches the actor.
         // The session runs the status line command itself; this never reaches the actor.
         Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
-        // The session writes the history file and asks git for a folder's kind itself;
-        // these never reach the actor.
-        Cmd::Remember(_) | Cmd::Copy(_) | Cmd::OpenPage(_) | Cmd::FolderKind(_) => Msg::Tick,
+        // The session writes the history file, asks git for a folder's kind and hands a
+        // start to the dial itself; these never reach the actor.
+        Cmd::Remember(_)
+        | Cmd::Copy(_)
+        | Cmd::OpenPage(_)
+        | Cmd::FolderKind(_)
+        | Cmd::StartDaemon => Msg::Tick,
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),
@@ -1291,10 +1326,52 @@ fn said(e: &openchef_api::Error) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use tokio::sync::mpsc;
+    use std::sync::Arc;
 
-    use super::{CMD_QUEUE, Outbox, run_status_line};
-    use crate::app::Cmd;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{CMD_QUEUE, Connect, Dial, Inbox, Outbox, connection, run_status_line};
+    use crate::app::{Cmd, Msg};
+
+    /// #606: the connection starts the daemon on its first dial and when the user asks,
+    /// never on a plain redial, so a daemon the user stopped stays stopped.
+    #[tokio::test]
+    async fn the_connection_starts_the_daemon_only_when_asked() {
+        let (dials, mut dialled) = mpsc::unbounded_channel();
+        let connect: Connect = Arc::new(move |dial: Dial| {
+            dials.send(dial).unwrap();
+            Box::pin(async { Err("the daemon is not running".to_owned()) })
+        });
+        let (_calls, calls) = mpsc::channel(1);
+        let (_refreshes, refreshes) = mpsc::channel(1);
+        let (starts, start_rx) = mpsc::channel(1);
+        let (msgs, mut shown) = mpsc::channel(16);
+        let stop = CancellationToken::new();
+        let inbox = Inbox {
+            calls,
+            refreshes,
+            starts: start_rx,
+        };
+        let actor = tokio::spawn(connection(connect, inbox, msgs, stop.clone()));
+        assert_eq!(
+            dialled.recv().await,
+            Some(Dial::Start),
+            "when the TUI opens"
+        );
+        assert!(matches!(shown.recv().await, Some(Msg::Disconnected(_))));
+        assert_eq!(dialled.recv().await, Some(Dial::Again), "a redial");
+        starts.send(()).await.unwrap();
+        let asked = loop {
+            match dialled.recv().await {
+                Some(Dial::Again) => {}
+                other => break other,
+            }
+        };
+        assert_eq!(asked, Some(Dial::Start), "the user asked");
+        stop.cancel();
+        actor.await.unwrap();
+    }
 
     /// #206: with a daemon too slow to keep up, a hundred ticks queue one refresh, and
     /// a user's action (or a plan a tick opens) still reaches the daemon.

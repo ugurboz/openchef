@@ -267,6 +267,9 @@ pub enum Cmd {
     /// Find out what kind of folder this is (it runs git; handled by the session off
     /// the input loop, #105).
     FolderKind(String),
+    /// Start the daemon the user stopped, then dial it (`/start`, #606; handled by the
+    /// session).
+    StartDaemon,
 }
 
 /// Which pane keys go to.
@@ -426,6 +429,13 @@ fn changes_popup(d: &openchef_api::TaskDiff) -> Popup {
 /// why, shown as the notice instead of the start-again hint (#483).
 pub const NOT_STARTED: &str = "the daemon did not start: ";
 
+/// The end of a notice about a daemon that is not running: a click on it, like
+/// `/start`, starts the daemon (#606).
+pub const START_IT: &str = "Start it";
+
+/// The notice while the daemon the user asked for starts.
+const STARTING: &str = "starting the daemon…";
+
 /// The state of the daemon connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
@@ -520,6 +530,8 @@ pub struct App {
     pub opened: Option<Opened>,
     /// The daemon connection.
     pub link: Link,
+    /// The user asked to start the daemon and it has not answered yet (#606).
+    pub starting: bool,
     /// The last thing to tell the user (a failed call, a watch that ended).
     pub notice: Option<String>,
     /// Rows of the terminal, for paging.
@@ -681,6 +693,7 @@ impl Default for App {
             focus: Focus::Input,
             opened: None,
             link: Link::Connecting,
+            starting: false,
             notice: None,
             rows: 24,
             quit: false,
@@ -777,6 +790,7 @@ impl App {
     /// task's is re-established.
     fn connected(&mut self) -> Vec<Cmd> {
         self.link = Link::Up;
+        self.starting = false;
         self.notice = None;
         self.watching.clear();
         let mut cmds = vec![
@@ -801,7 +815,8 @@ impl App {
     }
 
     /// The daemon is gone: what it showed goes with it, so nothing looks live (#319).
-    /// A reconnect reads it all again. The TUI starts the daemon only when it opens.
+    /// A reconnect reads it all again. The TUI starts the daemon itself only when it
+    /// opens; later the notice offers to (#606).
     fn disconnected(&mut self, why: String) -> Vec<Cmd> {
         self.approvals.clear();
         self.details.clear();
@@ -815,11 +830,38 @@ impl App {
         }
         self.notice = Some(match why.strip_prefix(NOT_STARTED) {
             // Why it did not start is what the user can act on (#483).
-            Some(cause) => format!("{cause} · fix it, then: openchef daemon start"),
-            None => "start the daemon again with: openchef daemon start".into(),
+            Some(cause) => format!("{cause} · fix it, then: {START_IT}"),
+            None => format!("The daemon is not running · {START_IT}"),
         });
         self.link = Link::Down(why);
+        self.starting = false;
         Vec::new()
+    }
+
+    /// The notice ends in [`START_IT`], to click: the daemon is not running and the user
+    /// has not asked to start it yet.
+    pub(crate) fn offers_start(&self) -> bool {
+        !self.starting
+            && matches!(self.link, Link::Down(_))
+            && self
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.ends_with(START_IT))
+    }
+
+    /// `/start` and the notice's [`START_IT`]: starts a daemon that is not running. The
+    /// TUI never does it unasked, so a daemon the user stopped stays stopped (#606).
+    pub(crate) fn start_daemon(&mut self) -> Vec<Cmd> {
+        if self.starting {
+            return Vec::new();
+        }
+        if !matches!(self.link, Link::Down(_)) {
+            self.notice = Some("the daemon is running".into());
+            return Vec::new();
+        }
+        self.starting = true;
+        self.notice = Some(STARTING.into());
+        vec![Cmd::StartDaemon]
     }
 
     /// A watch began: the task's past events replace its transcript.

@@ -712,13 +712,14 @@ impl Run<'_> {
                     // Not a login: signing in again does not help (#594).
                     FailureKind::NotInPlan => {
                         let reason = format!(
-                            "agent {} ({}): the account's plan does not include {}; choose another model for it in /model or change the plan, then `openchef retry {}`: {}",
+                            "agent {} ({}): the account's plan does not include {}; {}, or change the plan, then `openchef retry {}`: {}",
                             agent.name,
                             agent.runtime,
                             agent.model.as_deref().map_or_else(
                                 || "its model".to_owned(),
                                 |m| format!("the model {m}")
                             ),
+                            other_model(&agent.runtime),
                             self.task.id,
                             f.message
                         );
@@ -1188,4 +1189,24 @@ pub(crate) fn patch_path(wt: &Worktree, name: &str) -> (std::path::PathBuf, Stri
         },
     );
     (abs, shown)
+}
+
+/// Where the user picks another model for an agent whose plan lacks its own (#594).
+/// `/model` lists no models for an ACP agent (#632).
+fn other_model(runtime: &str) -> &'static str {
+    if runtime == "acp" {
+        "set `model` on its agent in config.toml, or ask Chef for another model"
+    } else {
+        "choose another model for it in /model"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// #632: an ACP agent's advice does not send the user to `/model`.
+    #[test]
+    fn an_acp_agent_gets_another_model_in_its_config() {
+        assert!(super::other_model("acp").contains("config.toml"));
+        assert!(super::other_model("claude").contains("/model"));
+    }
 }

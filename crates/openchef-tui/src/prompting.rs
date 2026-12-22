@@ -292,6 +292,7 @@ impl App {
             Command::Report => return self.toggle_report(),
             Command::Diff(task) => return self.diff(task),
             Command::Decisions => return self.toggle_decisions(),
+            Command::Start => return self.start_daemon(),
             Command::Quit => self.quit = true,
         }
         Vec::new()
