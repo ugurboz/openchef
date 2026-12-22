@@ -2,23 +2,23 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
- ◉ OpenChef · repo · add a dark mode                                       ● 1 open task · 0 agents
-                                                                │ Quota
-                                                                │ reading…
+ ◉ OpenChef · repo ▾ · add a dark …    Chat    Agents    Work                            + New chat
+                                                                │ Active
                                                                 │
-                                                                │ Tasks
-                                                                │ ● add rate limiting · r
-                                                                │ ✓ older but finished · r
+                                                                │ ● add rate limiting
+                                                                │
+                                                                │
+                                                                │
                                                                 │
  you  › add a dark mode                                         │
                                                                 │
  chef › I planned it in two steps: codex builds the toggle, opus│
-        reviews it. Shall I start?                              │
+        reviews it. Shall I start?  Copy                        │
         ↳ task aaaaaaaaa1                                       │
  sending…                                                       │
 
-────────────────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
- ◉ Chef —
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                             ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
+ ◉ Chef —                                                                                 CLIs ›

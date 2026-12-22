@@ -151,6 +151,7 @@ impl Client {
 pub fn chef_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
     let reason = reason();
+    let answered = json!({ "type": "integer", "description": "Only when the task waits for the user's answer (asked_user) and they gave it in another conversation: that message's id." });
     let mut tools = vec![
         tool(
             "set_away",
@@ -189,8 +190,14 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["request", "reason"],
         ),
         tool(
+            "change_request",
+            "The user wants something different in a task that is not finished: text is the change, complete in itself. It is kept with the task, so the steps, reviewers and the audit follow it, and agents at work are told now.",
+            json!({ "consent": answered, "task": { "type": "string" }, "text": { "type": "string" } }),
+            &["task", "text"],
+        ),
+        tool(
             "message",
-            "Stop a running implementer's turn and give it a message; it continues with it.",
+            "Stop a running implementer's turn and give it a hint; it continues with it. Only that attempt hears it: what the user wants differently goes through change_request.",
             json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "text", "reason"],
         ),
@@ -203,19 +210,19 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         tool(
             "reassign",
             "As restart, but the next attempt goes to the named agent (a silent planner can be moved too), or to the router's pick among a runtime's agents; give exactly one of agent or runtime; model (from list_models) picks the model too and names its CLI's agent.",
-            json!({ "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
+            json!({ "consent": answered, "task": { "type": "string" }, "attempt": { "type": "integer" }, "agent": { "type": "string" }, "runtime": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
             &["task", "attempt", "reason"],
         ),
         tool(
             "retry",
-            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. At most twice per task.",
-            json!({ "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "reason": reason }),
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. verify: only when the check itself cannot run here or is wrong (a test tool that is not installed); it takes that check's place, never an easier one for work that fails. At most twice per task.",
+            json!({ "consent": answered, "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "verify": { "type": "string" }, "reason": reason }),
             &["task", "text", "reason"],
         ),
         tool(
             "cancel",
             "Cancel a task that cannot succeed or wastes quota.",
-            json!({ "task": { "type": "string" }, "reason": reason }),
+            json!({ "consent": answered, "task": { "type": "string" }, "reason": reason }),
             &["task", "reason"],
         ),
         tool(
@@ -288,8 +295,8 @@ fn project_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "set_project",
-            "Move a conversation to a project folder: the work continues in that project's latest conversation (a new one when it has none), the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say.",
-            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "reason": reason }),
+            "Move a conversation to a project folder: the work continues in a new conversation there, the user's last message comes along, and the user's screen follows. Your tools then act in that folder. Call it without asking when the user names one project and find_project gives one clear match; when several match, ask which with say. create: true makes the folder first when it does not exist (work that writes a new folder), never in the operating system's folders.",
+            json!({ "conversation": { "type": "integer" }, "path": { "type": "string" }, "create": { "type": "boolean" }, "reason": reason }),
             &["conversation", "path", "reason"],
         ),
         tool(
@@ -299,9 +306,15 @@ fn project_tools() -> Vec<serde_json::Value> {
             &["conversation", "consent", "reason"],
         ),
         tool(
+            "commit_changes",
+            "Commit files of the conversation's git project as they are now, on the branch the user has open: your own direct change, or edits of the user that a merge waits for. files: exactly the paths to commit, from the project's root; look at git status and git diff first, and tell the user when a file also holds edits that are not yours. Everything else stays uncommitted. text: the commit message (subject line, optional body). consent: the id of the user's newest message, which agreed or asked for it.",
+            json!({ "conversation": { "type": "integer" }, "files": { "type": "array", "items": { "type": "string" }, "minItems": 1 }, "text": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["conversation", "files", "text", "consent", "reason"],
+        ),
+        tool(
             "publish",
-            "Send the project's checked-out branch to GitHub: a push to its remote, never forced. A project without one needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished work first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
-            json!({ "conversation": { "type": "integer" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
+            "Send one branch to GitHub: a push to its remote, never forced, whichever branch the user has open. Give exactly one of task or branch. task: a merged task that began on a branch; its work goes out. branch: for work with no task branch (a folder task, the user's own commits), the branch the user named; name it to the user in your answer. A project without a remote needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished task first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
+            json!({ "conversation": { "type": "integer" }, "task": { "type": "string" }, "branch": { "type": "string" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
             &["conversation", "consent", "reason"],
         ),
     ]
@@ -314,13 +327,13 @@ fn office_tools() -> Vec<serde_json::Value> {
     vec![
         tool(
             "say",
-            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it. `name` names the conversation, as a chat title: 2-6 words in the user's language, given in your first answer and again only when the work clearly changes.",
-            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" }, "name": { "type": "string" } }),
+            "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it. `name` names the conversation, as a chat title: 2-6 words in the user's language, given in your first answer and again only when the work clearly changes. `answers`: when the text ends with one question that has short answers (yes/no, a choice of approaches), give them (at most 4, each at most 40 characters, in the user's language); the user clicks one or types their own.",
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" }, "name": { "type": "string" }, "answers": { "type": "array", "items": { "type": "string" }, "maxItems": 4 } }),
             &["conversation", "text"],
         ),
         tool(
             "start_task",
-            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans.",
+            "Start a task in the conversation's project. kind: run (one step, small requests) or pipeline (planned first). Choose the model (from list_models): it runs the task with that model on its CLI; or pin an agent. One of them is required. The user's /model pin on that CLI wins. importance: low|normal|high|critical. mode: isolated|team. verify: the command that proves the change (the project's tests or build); OpenChef runs it and the step is done only when it passes. needs: what the work needs its agent to take in beyond text (audio, image, video, long_context, web; see list_models); only an agent that has all of it takes the task. council: true plans a pipeline by council: every CLI writes its own plan, the members rank them all anonymously, the best-ranked becomes the plan; read them all with council_plans. ask_first: true when the user wants to see the result or be asked before it goes in (\"ask me when it is done\"); merge_task then needs their consent, whatever merge is set to.",
             json!({
                 "conversation": { "type": "integer" },
                 "prompt": {
@@ -341,6 +354,7 @@ fn office_tools() -> Vec<serde_json::Value> {
                     },
                 },
                 "council": { "type": "boolean" },
+                "ask_first": { "type": "boolean" },
                 "reason": reason,
             }),
             &["conversation", "prompt", "kind", "reason"],
@@ -370,12 +384,25 @@ fn office_tools() -> Vec<serde_json::Value> {
             &["task", "reason"],
         ),
         tool(
+            "take_back",
+            "Take a finished task's change out again when the user asks for it: git undoes exactly that change on the branch it was merged into, or the folder goes back to how it was; later work stays. Use it before any task that would undo something by hand. Refused when later work changed the same lines or the user has uncommitted edits there: then nothing changed. consent: the id of the user's newest message, which asked for it. A change that came in through a task that combined it after a conflict: give that task.",
+            json!({ "task": { "type": "string" }, "consent": { "type": "integer" }, "reason": reason }),
+            &["task", "consent", "reason"],
+        ),
+        tool(
+            "undo_chef_change",
+            "When the user asks to take back a change you made yourself (not a task's): path, the folder, goes back to how it was before your last turn that changed it; files you added go. Only for your last such turn, and only when nobody changed the folder since (refused when the project got commits since): it also takes back later edits there (they are kept aside and the result says how to get them back). Otherwise edit the files back yourself.",
+            json!({ "path": { "type": "string" }, "reason": reason }),
+            &["path", "reason"],
+        ),
+        tool(
             "merge_task",
-            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask. A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
+            "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask or the task was started with ask_first. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does.",
             json!({
                 "task": { "type": "string" },
                 "consent": { "type": "integer" },
                 "reason": reason,
+                "as_is": { "type": "boolean" },
                 "commits": {
                     "type": "array",
                     "items": {

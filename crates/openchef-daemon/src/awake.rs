@@ -1,7 +1,7 @@
-//! Keeps the machine awake while at least one unattended task is active (§21.1, R7.3).
+//! Keeps the machine awake while at least one task works (§21.1, R7.3, D-109).
 //!
 //! One actor (D-030) owns the single keep-awake hold. Every task status event asks it to
-//! count again; it reads the unattended tasks that need the machine from the store, so a
+//! count again; it reads the tasks that need the machine from the store, so a
 //! coalesced or repeated event can never leave the count wrong (D-050). It takes the
 //! hold when the count leaves zero and drops it at zero or when the daemon stops.
 
@@ -30,7 +30,7 @@ impl Hold for openchef_procs::AwakeGuard {
 /// Takes a hold; the error says why the machine cannot be kept awake.
 pub(crate) type Acquire = Arc<dyn Fn() -> Result<Box<dyn Hold>, String> + Send + Sync>;
 
-/// Counts the unattended tasks that need the machine awake now.
+/// Counts the tasks that need the machine awake now.
 pub(crate) type Count =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<usize, String>> + Send>> + Send + Sync>;
 
@@ -63,18 +63,13 @@ pub(crate) fn store_count(store: Store) -> Count {
     })
 }
 
-/// Whether a task keeps the machine awake: an unattended one while an engine loop
-/// drives it or while it waits for a quota reset to resume on its own (D-050). A plan
-/// awaiting approval or a task needing attention waits for the user, who is away.
+/// Whether a task keeps the machine awake: any task while an engine loop drives it
+/// (D-109), and an unattended one while it waits for a quota reset to resume on its own
+/// (D-050). A plan awaiting approval or a task needing attention waits for the user.
 pub(crate) const fn needs_awake(unattended: bool, status: TaskStatus) -> bool {
-    if !unattended {
-        return false;
-    }
     match status {
-        TaskStatus::Planning
-        | TaskStatus::Running
-        | TaskStatus::Reviewing
-        | TaskStatus::WaitingQuota => true,
+        TaskStatus::Planning | TaskStatus::Running | TaskStatus::Reviewing => true,
+        TaskStatus::WaitingQuota => unattended,
         TaskStatus::AwaitingApproval
         | TaskStatus::NeedsAttention
         | TaskStatus::Done
@@ -191,7 +186,7 @@ impl Actor {
         let n = match (self.count)().await {
             Ok(n) => n,
             Err(e) => {
-                log(&format!("keep-awake: count unattended tasks: {e}"));
+                log(&format!("keep-awake: count tasks: {e}"));
                 return;
             }
         };
@@ -210,7 +205,7 @@ impl Actor {
                 Ok(h) => self.hold = Some(h),
                 Err(e) => {
                     log(&format!(
-                        "keep-awake: {e}; unattended tasks run, but the machine may sleep"
+                        "keep-awake: {e}; tasks run, but the machine may sleep"
                     ));
                     self.failed = true;
                 }
@@ -312,11 +307,15 @@ mod tests {
         *fake.tasks.lock().unwrap() = vec![
             (true, TaskStatus::AwaitingApproval),
             (true, TaskStatus::AwaitingApproval),
-            (false, TaskStatus::Running),
+            (false, TaskStatus::WaitingQuota),
         ];
         let awake = start(&fake);
         awake.recount().await;
-        assert_eq!(fake.counts(), (0, 0), "attended work keeps nothing awake");
+        assert_eq!(
+            fake.counts(),
+            (0, 0),
+            "an attended wait keeps nothing awake"
+        );
 
         fake.set(0, TaskStatus::Running);
         awake.recount().await;
@@ -379,20 +378,20 @@ mod tests {
         awake.stop().await;
     }
 
+    /// D-109: work holds the machine whoever watches; a quota wait only with nobody there.
     #[test]
-    fn only_unattended_work_needs_awake() {
-        for s in TaskStatus::ALL {
-            assert!(!needs_awake(false, *s), "{s}");
-        }
-        let awake: Vec<_> = TaskStatus::ALL
-            .iter()
-            .filter(|s| needs_awake(true, **s))
-            .map(|s| s.as_str())
-            .collect();
+    fn working_tasks_need_awake() {
+        let awake = |unattended| -> Vec<_> {
+            TaskStatus::ALL
+                .iter()
+                .filter(|s| needs_awake(unattended, **s))
+                .map(|s| s.as_str())
+                .collect()
+        };
+        assert_eq!(awake(false), ["planning", "running", "reviewing"]);
         assert_eq!(
-            awake,
-            ["planning", "running", "reviewing", "waiting_quota"],
-            "{awake:?}"
+            awake(true),
+            ["planning", "running", "reviewing", "waiting_quota"]
         );
     }
 }

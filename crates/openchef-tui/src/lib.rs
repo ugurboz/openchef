@@ -6,6 +6,9 @@ pub mod app;
 pub mod approving;
 pub mod away;
 pub mod chat;
+pub mod click;
+pub mod clipboard;
+pub mod clis;
 pub mod debate;
 pub mod decisions;
 pub mod editor;
@@ -17,7 +20,10 @@ pub mod history;
 pub mod icon;
 pub mod input;
 pub mod keys;
+pub mod menu;
+mod page;
 pub mod picker;
+pub mod projects;
 mod prompting;
 pub mod quick;
 pub mod report;
@@ -32,7 +38,7 @@ pub mod tree;
 pub mod view;
 
 pub use app::{App, Cmd, Focus, Link, Modal, Msg, NOT_STARTED, Opened, Options, Popup};
-pub use runtime::{Connect, Control, Editor, Input, Start, TerminalGuard, run, session};
+pub use runtime::{Connect, Control, Dial, Editor, Input, Start, TerminalGuard, run, session};
 
 /// Why the TUI could not run.
 #[derive(Debug, thiserror::Error)]

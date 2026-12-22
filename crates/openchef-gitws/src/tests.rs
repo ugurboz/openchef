@@ -93,6 +93,49 @@ fn step(n: u32, agent: &str, pool: &str) -> StepCommit {
     }
 }
 
+#[cfg(unix)]
+fn make_hook(path: &Path, executable: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    write(path, "#!/bin/sh\nexit 1\n");
+    let mode = if executable { 0o755 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn commit_hooks_lists_the_hooks_git_would_run() {
+    let f = new_repo().await;
+    let hooks = f.repo.root.join(".git/hooks");
+    // `git init` leaves `.sample` files only.
+    assert_eq!(f.repo.commit_hooks().await, Vec::<String>::new());
+    make_hook(&hooks.join("pre-commit"), true);
+    make_hook(&hooks.join("commit-msg"), false);
+    make_hook(&hooks.join("pre-push"), true);
+    assert_eq!(f.repo.commit_hooks().await, ["pre-commit"]);
+    // husky and the like move the hooks with `core.hooksPath`.
+    must(
+        &f.git,
+        &f.repo.root,
+        &["config", "core.hooksPath", ".husky/_"],
+    )
+    .await;
+    assert_eq!(f.repo.commit_hooks().await, Vec::<String>::new());
+    make_hook(&f.repo.root.join(".husky/_/commit-msg"), true);
+    assert_eq!(f.repo.commit_hooks().await, ["commit-msg"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn commit_hooks_lists_the_hooks_git_would_run() {
+    let f = new_repo().await;
+    assert_eq!(f.repo.commit_hooks().await, Vec::<String>::new());
+    write(
+        &f.repo.root.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\nexit 1\n",
+    );
+    assert_eq!(f.repo.commit_hooks().await, ["pre-commit"]);
+}
+
 #[tokio::test]
 async fn open_resolves_main_tree() {
     let mut f = new_repo().await;
@@ -222,6 +265,14 @@ async fn step_commit_leaves_out_new_build_output() {
     write(&wt.path.join(".pytest_cache").join("v").join("x"), "x");
     write(&wt.path.join(".DS_Store"), "x");
     write(&wt.path.join("build").join("make.sh"), "echo\n");
+    // The reviewer sees what the commit takes: a finding about files the verify run
+    // makes again each time cannot be fixed.
+    let diff = wt.diff(100_000).await.unwrap();
+    let shown: Vec<&str> = diff
+        .lines()
+        .filter_map(|l| l.strip_prefix("new file: "))
+        .collect();
+    assert_eq!(shown, ["build/make.sh", "cart.py"]);
     let sha = wt
         .commit_step(&base, &step(1, "gpt", "chatgpt"))
         .await
@@ -681,6 +732,17 @@ async fn changed_files_have_line_counts_only() {
         ]
     );
     assert!(f.repo.changed_files(&base, "no-such-branch").await.is_err());
+    let patch = f
+        .repo
+        .diff_between(&base, &wt.branch, 10_000)
+        .await
+        .unwrap();
+    assert!(
+        patch.contains("+++ b/feature.txt") && patch.contains("\n+changed\n"),
+        "{patch}"
+    );
+    let cut = f.repo.diff_between(&base, &wt.branch, 20).await.unwrap();
+    assert_eq!(cut.len(), 20);
 }
 
 #[tokio::test]
@@ -692,8 +754,10 @@ async fn merge_into_the_users_branch() {
     let root = f.repo.root.clone();
 
     write(&root.join("README.md"), "local edit\n");
-    let dirty = f.repo.merge_into_current(&wt.branch).await.unwrap_err();
-    assert!(dirty.to_string().contains("uncommitted changes"), "{dirty}");
+    must(&f.git, &root, &["add", "README.md"]).await;
+    let staged = f.repo.merge_into_current(&wt.branch).await.unwrap_err();
+    assert!(staged.to_string().contains("staged"), "{staged}");
+    must(&f.git, &root, &["reset", "--quiet"]).await;
     must(&f.git, &root, &["checkout", "--quiet", "--", "README.md"]).await;
 
     assert_eq!(
@@ -748,6 +812,89 @@ async fn merge_into_the_users_branch() {
         f.repo.merge_into_current(&wt3.branch).await.is_err(),
         "detached"
     );
+}
+
+/// D-110: the user's unfinished edit of another file does not hold the merge up; one of
+/// a file the task changed does, and stays.
+#[tokio::test]
+async fn a_merge_keeps_unrelated_edits() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    write(&root.join("mine.txt"), "m\n");
+    must(&f.git, &root, &["add", "mine.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "mine"]).await;
+    write(&wt.path.join("README.md"), "theirs\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+
+    write(&root.join("README.md"), "half done\n");
+    let held = f.repo.merge_into_current(&wt.branch).await.unwrap_err();
+    assert!(
+        held.to_string()
+            .contains("uncommitted changes in README.md"),
+        "{held}"
+    );
+    assert_eq!(read(&root.join("README.md")), "half done\n");
+    must(&f.git, &root, &["checkout", "--quiet", "--", "README.md"]).await;
+
+    write(&root.join("mine.txt"), "half done\n");
+    assert!(matches!(
+        f.repo.merge_into_current(&wt.branch).await.unwrap(),
+        Merged::Merge(_)
+    ));
+    assert_eq!(read(&root.join("mine.txt")), "half done\n");
+    assert_eq!(read(&root.join("README.md")), "theirs\n");
+}
+
+/// D-110: work lands on the branch it began on while another one is open: that branch
+/// moves, the open one and the user's files do not.
+#[tokio::test]
+async fn merge_onto_a_branch_that_is_not_open() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    let main = f.repo.current_branch().await.unwrap();
+    write(&wt.path.join("README.md"), "theirs\n");
+    let sha = wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    must(&f.git, &root, &["switch", "--quiet", "-c", "other"]).await;
+    write(&root.join("README.md"), "half done\n");
+
+    assert_eq!(
+        f.repo.merge_onto(&main, &sha, "m").await.unwrap(),
+        Merged::FastForward(sha.clone())
+    );
+    assert_eq!(f.repo.branch_head(&main).await, Some(sha.clone()));
+    assert_eq!(f.repo.head().await.unwrap(), base, "the open branch stays");
+    assert_eq!(read(&root.join("README.md")), "half done\n");
+    assert_eq!(
+        f.repo.merge_onto(&main, &sha, "m").await.unwrap(),
+        Merged::Nothing
+    );
+
+    // `other` moves on another file: a merge commit on it from `main`'s side.
+    must(&f.git, &root, &["checkout", "--quiet", "--", "README.md"]).await;
+    write(&root.join("user.txt"), "u\n");
+    must(&f.git, &root, &["add", "user.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "user work"]).await;
+    must(&f.git, &root, &["switch", "--quiet", "--detach"]).await;
+    let Merged::Merge(made) = f.repo.merge_onto("other", &sha, "both").await.unwrap() else {
+        panic!("no merge commit");
+    };
+    let files = must(&f.git, &root, &["ls-tree", "--name-only", &made]).await;
+    assert!(files.contains("user.txt"), "{files}");
+    assert!(f.repo.contains("other", &sha).await.unwrap());
+
+    // The same file on both sides: a conflict that moves nothing.
+    must(&f.git, &root, &["switch", "--quiet", "-c", "third", &base]).await;
+    write(&root.join("README.md"), "ours\n");
+    must(&f.git, &root, &["commit", "--quiet", "-am", "ours"]).await;
+    let third = f.repo.head().await.unwrap();
+    must(&f.git, &root, &["switch", "--quiet", "--detach"]).await;
+    assert_eq!(
+        f.repo.merge_onto("third", &sha, "m").await.unwrap(),
+        Merged::Conflict(vec!["README.md".to_owned()])
+    );
+    assert_eq!(f.repo.branch_head("third").await, Some(third));
 }
 
 #[tokio::test]
@@ -898,7 +1045,12 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
         .unwrap();
     assert_eq!(steps.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!(steps[2].1, tip);
-    assert!(!f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+    assert!(
+        !f.repo
+            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    );
 
     let trailer = "\n\nOpenChef-Task: k3m9x2q7ab\n";
     let plan = [
@@ -927,9 +1079,14 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
     .await;
     assert_eq!(log, "Add b\nAdd a");
     assert_eq!(read(&root.join("b.txt")), "b\n");
-    assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
     assert!(
-        !f.repo.contains(&wt.branch).await.unwrap(),
+        f.repo
+            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.repo.contains("HEAD", &wt.branch).await.unwrap(),
         "step commits stay out"
     );
 
@@ -946,6 +1103,128 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
         .await
         .unwrap();
     assert_eq!(same, base);
+}
+
+/// D-127: only the named files are committed, new and deleted ones too; what the user
+/// staged or edited elsewhere stays theirs, and no hook runs.
+#[tokio::test]
+async fn commit_files_takes_only_the_named_files() {
+    let f = new_repo().await;
+    let root = f.repo.root.clone();
+    for name in ["a.txt", "gone.txt", "mine.txt"] {
+        write(&root.join(name), "old\n");
+    }
+    must(&f.git, &root, &["add", "--all"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "start"]).await;
+    let hook = root.join(".git").join("hooks").join("pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    write(&hook, "#!/bin/sh\nexit 1\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    write(&root.join("a.txt"), "new\n");
+    write(&root.join("[m]ine.txt"), "a name, not a pattern\n");
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    write(&root.join("mine.txt"), "the user's\n");
+    must(&f.git, &root, &["add", "mine.txt"]).await;
+    write(&root.join("notes.txt"), "the user's\n");
+
+    let commit = |files: &[&str]| {
+        let files: Vec<String> = files.iter().map(|s| (*s).to_owned()).collect();
+        let repo = &f.repo;
+        async move { repo.commit_files(&files, "Fix a\n").await }
+    };
+    for (files, why) in [(&[][..], "name the files"), (&["none.txt"], "no change")] {
+        let e = commit(files).await;
+        assert!(
+            matches!(&e, Err(Error::Invalid(m)) if m.contains(why)),
+            "{e:?}"
+        );
+    }
+    let sha = commit(&["a.txt", "gone.txt", "[m]ine.txt"]).await.unwrap();
+    assert_eq!(f.repo.head().await.unwrap(), sha);
+    let show = ["show", "--name-only", "--format=%s", "HEAD"];
+    let held = f.git.line(&root, &show).await.unwrap();
+    let mut held: Vec<&str> = held.lines().filter(|l| !l.is_empty()).collect();
+    held.sort_unstable();
+    assert_eq!(held, ["Fix a", "[m]ine.txt", "a.txt", "gone.txt"]);
+    let staged = ["diff", "--cached", "--name-only"];
+    assert_eq!(f.git.line(&root, &staged).await.unwrap(), "mine.txt");
+    assert_eq!(read(&root.join("notes.txt")), "the user's\n");
+
+    must(&f.git, &root, &["switch", "--quiet", "--detach"]).await;
+    let e = commit(&["notes.txt"]).await;
+    assert!(
+        matches!(&e, Err(Error::Invalid(m)) if m.contains("detached")),
+        "{e:?}"
+    );
+}
+
+/// D-116: a merged task's change is taken out again with git; what came later stays, a
+/// conflict and the user's uncommitted edit change nothing, and it can come in again.
+#[tokio::test]
+async fn take_back_undoes_only_the_task() {
+    use crate::SquashCommit;
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    write(&wt.path.join("a.txt"), "by the task\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    let squash = || async {
+        let plan = [SquashCommit {
+            through: wt.branch.clone(),
+            message: "Change a\n\nOpenChef-Task: k3m9x2q7ab\n".into(),
+        }];
+        f.repo.squash(&base, &plan).await.unwrap()
+    };
+    let back = |onto: Option<&'static str>| {
+        let (repo, base) = (&f.repo, &base);
+        async move { repo.take_back(onto, base, "k3m9x2q7ab", "Change a").await }
+    };
+    let holds = || async {
+        f.repo
+            .holds_task("main", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    };
+    let early = back(None).await;
+    assert!(
+        matches!(&early, Err(Error::Invalid(m)) if m.contains("does not hold")),
+        "{early:?}"
+    );
+
+    let tip = squash().await;
+    f.repo.merge_squashed(&tip, "Merge").await.unwrap();
+    assert!(holds().await && root.join("a.txt").exists());
+    write(&root.join("later.txt"), "the user's\n");
+    must(&f.git, &root, &["add", "later.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "later"]).await;
+
+    write(&root.join("a.txt"), "the user is editing\n");
+    let dirty = back(Some("main")).await;
+    assert!(
+        matches!(&dirty, Err(Error::Invalid(m)) if m.contains("uncommitted")),
+        "{dirty:?}"
+    );
+    assert_eq!(read(&root.join("a.txt")), "the user is editing\n");
+    must(&f.git, &root, &["commit", "--quiet", "-am", "edit a"]).await;
+    let clash = back(Some("main")).await.unwrap();
+    assert_eq!(clash, Merged::Conflict(vec!["a.txt".into()]));
+    assert_eq!(read(&root.join("a.txt")), "the user is editing\n");
+    must(&f.git, &root, &["reset", "--quiet", "--hard", "HEAD~1"]).await;
+
+    // Also while the user has another branch open, whose files stay as they are.
+    must(&f.git, &root, &["switch", "--quiet", "-c", "wip"]).await;
+    let done = back(Some("main")).await.unwrap();
+    assert!(matches!(done, Merged::Merge(_)), "{done:?}");
+    assert!(root.join("a.txt").exists());
+    must(&f.git, &root, &["switch", "--quiet", "main"]).await;
+    assert!(!root.join("a.txt").exists(), "the task's file is gone");
+    assert_eq!(read(&root.join("later.txt")), "the user's\n");
+    assert!(!holds().await);
+    assert!(back(Some("main")).await.is_err(), "only once");
 }
 
 /// D-078: when the user moved on, the squashed commit comes in through a merge commit
@@ -980,7 +1259,12 @@ async fn a_squashed_task_merges_with_a_named_merge_commit() {
     assert!(matches!(merged, Merged::Merge(_)), "{merged:?}");
     let subject = must(&f.git, &root, &["log", "-1", "--format=%s"]).await;
     assert_eq!(subject, "Merge OpenChef task k3m9x2q7ab: add a");
-    assert!(f.repo.holds_task(&base, "k3m9x2q7ab").await.unwrap());
+    assert!(
+        f.repo
+            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .await
+            .unwrap()
+    );
 }
 
 /// #520: a tracked file under a folder the repository ignored later (`__pycache__/`
@@ -1048,8 +1332,8 @@ async fn a_folder_becomes_a_repository() {
     assert!(!parent.path().join(".git").exists(), "nothing left behind");
 }
 
-/// D-104: the checked-out branch goes to `origin`, never by force and without
-/// credentials in the answer; without a remote a name is needed.
+/// D-104: the task's branch goes to `origin`, never by force and without credentials
+/// in the answer; without a remote a name is needed.
 #[tokio::test]
 async fn publish_pushes_the_branch() {
     use crate::publish::{NewRemote, publish_with};
@@ -1059,12 +1343,12 @@ async fn publish_pushes_the_branch() {
         name: "blog".into(),
         public: false,
     };
-    let alone = publish_with(&f.repo.root, None, &f.git, gh).await;
+    let alone = publish_with(&f.repo.root, "main", None, &f.git, gh).await;
     assert!(
         matches!(&alone, Err(Error::Invalid(m)) if m.contains("name")),
         "{alone:?}"
     );
-    let no_gh = publish_with(&f.repo.root, Some(&blog), &f.git, gh).await;
+    let no_gh = publish_with(&f.repo.root, "main", Some(&blog), &f.git, gh).await;
     assert!(
         matches!(&no_gh, Err(Error::Invalid(m)) if m.contains("gh auth login")),
         "{no_gh:?}"
@@ -1083,7 +1367,9 @@ async fn publish_pushes_the_branch() {
     must(&f.git, root, &["remote", "add", "origin", &bare_arg]).await;
     write(&root.join("draft.txt"), "not committed\n");
     // The name of the remote it has: a push that failed after `gh` is tried again.
-    let done = publish_with(root, Some(&blog), &f.git, gh).await.unwrap();
+    let done = publish_with(root, "main", Some(&blog), &f.git, gh)
+        .await
+        .unwrap();
     assert!(!done.created && done.uncommitted, "{done:?}");
     let sent = format!("refs/heads/{}", done.branch);
     assert_eq!(
@@ -1094,10 +1380,62 @@ async fn publish_pushes_the_branch() {
         name: "shop".into(),
         public: false,
     };
-    let refused = publish_with(root, Some(&other), &f.git, gh).await;
+    let refused = publish_with(root, "main", Some(&other), &f.git, gh).await;
     assert!(
         matches!(&refused, Err(Error::Invalid(m)) if m.contains("already")),
         "{refused:?}"
+    );
+}
+
+/// #575: with another branch checked out, only the task's branch is pushed; the open
+/// branch and the user's changes there stay home. A branch that is gone is refused.
+#[tokio::test]
+async fn publish_pushes_only_the_task_branch() {
+    use crate::publish::publish_with;
+    let f = new_repo().await;
+    let gh = Path::new("openchef-no-such-gh");
+    let root = &f.repo.root;
+    let away = tempfile::tempdir().unwrap();
+    let bare = away.path().join("blog.git");
+    let bare_arg = bare.to_string_lossy().into_owned();
+    must(
+        &f.git,
+        away.path(),
+        &["init", "--quiet", "--bare", &bare_arg],
+    )
+    .await;
+    must(&f.git, root, &["remote", "add", "origin", &bare_arg]).await;
+    must(&f.git, root, &["switch", "--quiet", "-c", "wip"]).await;
+    write(&root.join("wip.txt"), "the user's own work\n");
+    must(&f.git, root, &["add", "wip.txt"]).await;
+    must(&f.git, root, &["commit", "--quiet", "-m", "wip"]).await;
+    write(&root.join("draft.txt"), "not committed\n");
+
+    let done = publish_with(root, "main", None, &f.git, gh).await.unwrap();
+    assert_eq!(done.branch, "main");
+    assert!(!done.created && !done.uncommitted, "{done:?}");
+    assert_eq!(
+        must(&f.git, &bare, &["rev-parse", "refs/heads/main"]).await,
+        must(&f.git, root, &["rev-parse", "main"]).await
+    );
+    let heads = must(&f.git, &bare, &["for-each-ref", "--format=%(refname)"]).await;
+    assert_eq!(heads, "refs/heads/main", "only main was sent");
+    assert_eq!(
+        must(&f.git, root, &["symbolic-ref", "--short", "HEAD"]).await,
+        "wip"
+    );
+    assert!(root.join("draft.txt").exists());
+
+    let gone = publish_with(root, "feature", None, &f.git, gh).await;
+    assert!(
+        matches!(&gone, Err(Error::Invalid(m)) if m.contains("no branch feature")),
+        "{gone:?}"
+    );
+    // A revision is no branch, though rev-parse would resolve it.
+    let revision = publish_with(root, "main~0", None, &f.git, gh).await;
+    assert!(
+        matches!(&revision, Err(Error::Invalid(m)) if m.contains("no branch main~0")),
+        "{revision:?}"
     );
 }
 
@@ -1126,7 +1464,7 @@ async fn publish_makes_the_github_repository() {
         name: "blog".into(),
         public: false,
     };
-    let done = publish_with(&f.repo.root, Some(&blog), &f.git, &gh)
+    let done = publish_with(&f.repo.root, "main", Some(&blog), &f.git, &gh)
         .await
         .unwrap();
     assert!(done.created && !done.uncommitted, "{done:?}");

@@ -5,14 +5,17 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
 
 use openchef_runtime::{Launch, ProgramProblem, cursor, resolve_launch, resolve_program};
 
-use crate::Runtime;
+use crate::{PlanTier, Runtime};
 
 openchef_core::string_enum! {
     /// Whether a CLI reports a login.
@@ -26,33 +29,34 @@ openchef_core::string_enum! {
     }
 }
 
-/// What doctor found for one agent CLI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// What doctor found for one agent CLI; also what the daemon's `clis/check` answers
+/// (#575).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeStatus {
     /// The runtime.
     pub runtime: Runtime,
     /// The executable name looked up on `PATH`.
-    pub binary: &'static str,
+    pub binary: Cow<'static, str>,
     /// Whether it was found.
     pub found: bool,
     /// The executable that will be started: on Windows the native executable behind
     /// an npm script shim, never the shim.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     /// The version it reported.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Login state.
     pub login: Login,
     /// The CLI's own words about the login, or how to log in.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_detail: Option<String>,
     /// Why it cannot be used.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     /// It decides its own edits, so it runs only confined and is never Chef (Cursor CLI,
     /// D-107).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confined_only: bool,
 }
 
@@ -61,6 +65,20 @@ impl RuntimeStatus {
     #[must_use]
     pub fn usable(&self) -> bool {
         self.found && self.problem.is_none() && self.login != Login::LoggedOut
+    }
+
+    /// The plan the CLI itself named, when OpenChef knows it (#575): only Cursor names
+    /// one ("Free plan"); every other plan is the user's to give.
+    #[must_use]
+    pub fn plan_tier(&self) -> Option<PlanTier> {
+        if self.runtime != Runtime::Cursor || self.login != Login::LoggedIn {
+            return None;
+        }
+        let named = self.login_detail.as_deref()?.strip_suffix(" plan")?;
+        match named.to_lowercase().as_str() {
+            "business" | "teams" => Some(PlanTier::Team),
+            other => other.parse().ok(),
+        }
     }
 }
 
@@ -177,7 +195,7 @@ impl Detector {
         let binary = runtime.binary();
         let mut st = RuntimeStatus {
             runtime,
-            binary,
+            binary: binary.into(),
             found: false,
             path: None,
             version: None,
@@ -435,16 +453,25 @@ impl Runner for SystemRunner {
             .spawn()
             .map_err(|e| format!("run {}: {e}", program.display()))?;
         // Drain both pipes on their own threads so a chatty command cannot block on a
-        // full pipe while we wait for it.
+        // full pipe while we wait for it. What is read is kept as it comes, so a child
+        // the command left holding a pipe open (#646) cannot keep it from us.
         let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
+            let got = Arc::new(Mutex::new(Vec::new()));
+            let (done, ended) = std::sync::mpsc::channel::<()>();
+            let keep = Arc::clone(&got);
+            drop(thread::spawn(move || {
+                let mut chunk = [0_u8; 8192];
                 if let Some(mut pipe) = pipe {
-                    // A read error leaves what was read so far, which is all we can report.
-                    drop(pipe.read_to_end(&mut buf));
+                    // A read error ends the pipe; what was read so far is all we report.
+                    while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                        keep.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .extend_from_slice(&chunk[..n]);
+                    }
                 }
-                buf
-            })
+                done.send(()).ok();
+            }));
+            (got, ended)
         };
         let stdout = drain(
             child
@@ -472,9 +499,18 @@ impl Runner for SystemRunner {
                 Err(e) => return Err(format!("wait for {}: {e}", program.display())),
             }
         };
+        // The pipes end soon after the command; one a leftover child holds stays open,
+        // so it gets two seconds and then what it gave is taken (#646).
+        let end = Instant::now() + Duration::from_secs(2);
+        let take = |(got, ended): (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>)| {
+            ended
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .ok();
+            std::mem::take(&mut *got.lock().unwrap_or_else(PoisonError::into_inner))
+        };
         Ok(CommandOutput {
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
+            stdout: take(stdout),
+            stderr: take(stderr),
             code: status.code().unwrap_or(-1),
         })
     }

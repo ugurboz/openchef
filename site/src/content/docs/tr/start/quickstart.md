@@ -42,7 +42,8 @@ Bir proje klasöründe (bir git deposu ya da herhangi bir klasör) terminal aray
 openchef
 ```
 
-Lider ajan olan Şef'le konuşursunuz; Şef kendisi kod yazmaz. Ne istediğinizi söyleyin:
+Lider ajan olan Şef'le konuşursunuz. Şef küçük düzeltmeleri klasörünüzde kendisi yapar,
+daha büyük işleri diğer ajanlara verir. Ne istediğinizi söyleyin:
 
 ```text
 add a --verbose flag to the CLI

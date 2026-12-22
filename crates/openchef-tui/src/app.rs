@@ -22,6 +22,18 @@ pub enum Msg {
     Key(KeyEvent),
     /// The terminal has this many rows now.
     Resize(u16),
+    /// Each agent CLI as detected on this computer.
+    Clis(Box<crate::clis::Detected>),
+    /// The daemon did not check the CLIs, and why: they are detected here instead.
+    ClisUnchecked(String),
+    /// A task's past events, for the events box.
+    Past(Vec<Event>),
+    /// Chef's message was copied, and how: only this says so (#624).
+    Copied(String),
+    /// A left click at a column and row.
+    Click(u16, u16),
+    /// The wheel turned: up when true.
+    Scroll(bool),
     /// Text was pasted (R6.6): it goes into the input and never submits.
     Paste(String),
     /// The console asks the session to end (`ctrl+break`, its window closing): leave
@@ -43,9 +55,15 @@ pub enum Msg {
         dir: String,
         /// Its kind, for the user.
         kind: String,
+        /// The branch open there, for the top bar.
+        branch: Option<String>,
     },
+    /// The projects worked in, for the top bar's menu.
+    Projects(Vec<openchef_api::ProjectWire>),
     /// The `/model` matrix.
     Settings(Box<openchef_api::SettingsWire>),
+    /// What each CLI lists now, for the open `/model`.
+    Listed(Vec<openchef_api::ListingWire>),
     /// What the user said, as the daemon recorded it, and its conversation.
     ChatSent(Box<openchef_api::ChatSent>),
     /// A conversation's history: a watch began.
@@ -99,6 +117,13 @@ pub enum Msg {
         /// Why.
         reason: String,
     },
+    /// What the user said to Chef was not taken: the text and why.
+    ChatRefused {
+        /// The message.
+        text: String,
+        /// The reason, for the user.
+        why: String,
+    },
     /// A daemon call failed; the message is for the user.
     Failed(String),
     /// A task action finished; what to tell the user.
@@ -115,6 +140,8 @@ pub enum Msg {
     Plan(Box<PlanResult>),
     /// A task's report (§21.4).
     Report(Box<Report>),
+    /// What a task changed.
+    Diff(openchef_api::TaskDiff),
     /// The plan text the user edited, or why editing failed.
     Edited {
         /// The task.
@@ -129,6 +156,13 @@ pub enum Msg {
 pub enum Cmd {
     /// List the tasks.
     RefreshTasks,
+    /// Ask the daemon to check the agent CLIs (versions, sign-in, each ACP agent's
+    /// handshake), beside the other calls (#575).
+    Clis,
+    /// Detect the agent CLIs here, off the input loop, when the daemon cannot (why).
+    ClisHere(String),
+    /// Read one task's past events without following it.
+    Past(String),
     /// Read one task's detail.
     Get(String),
     /// Watch a task, replaying its past events.
@@ -143,6 +177,8 @@ pub enum Cmd {
     Merge(String),
     /// Read a task's report (§21.4).
     Report(String),
+    /// Read what a task changed (#601).
+    Diff(String),
     /// Read the pools' quota.
     Quota,
     /// Read Chef's state.
@@ -171,6 +207,8 @@ pub enum Cmd {
     SavePlan(Box<openchef_api::EditParams>),
     /// Read the `/model` matrix.
     GetSettings,
+    /// Read what each CLI lists, keeping the edits of the open `/model`.
+    GetListed,
     /// Replace the `/model` matrix; `persist` also writes `config.toml`.
     SetSettings {
         /// The matrix.
@@ -200,6 +238,8 @@ pub enum Cmd {
         /// For the picker.
         resume: bool,
     },
+    /// The projects worked in, seen from this folder, for the top bar's menu.
+    Projects(String),
     /// Read the `/settings` values from `config.toml`.
     GetConfig,
     /// Write the `/settings` values into `config.toml`.
@@ -220,9 +260,16 @@ pub enum Cmd {
     StatusLine(String),
     /// Keep a submitted line in the history file (handled by the session).
     Remember(String),
+    /// Put this text on the terminal's clipboard with OSC 52 (handled by the session).
+    Copy(String),
+    /// Open this page in the browser (handled by the session).
+    OpenPage(std::path::PathBuf),
     /// Find out what kind of folder this is (it runs git; handled by the session off
     /// the input loop, #105).
     FolderKind(String),
+    /// Start the daemon the user stopped, then dial it (`/start`, #606; handled by the
+    /// session).
+    StartDaemon,
 }
 
 /// Which pane keys go to.
@@ -256,6 +303,13 @@ pub struct Options {
 /// nothing is approved without it).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
+    /// A `▾` menu of the line under the input; `at` is the highlighted value.
+    Menu {
+        /// The setting it changes.
+        row: crate::quick::Row,
+        /// The highlighted value.
+        at: usize,
+    },
     /// The requests waiting for the user; `index` is the one shown.
     Approvals {
         /// The request shown.
@@ -273,6 +327,15 @@ pub enum Modal {
         row: usize,
         /// The column of a matrix row.
         column: usize,
+        /// The open list of models for the cell (`m`): the highlighted one.
+        picking: Option<usize>,
+    },
+    /// The top bar's project menu and the highlighted row.
+    Projects {
+        /// The projects, last used first.
+        list: Vec<openchef_api::ProjectWire>,
+        /// The highlighted one; past the last is "Open a folder…".
+        at: usize,
     },
     /// `/resume`: the folder's conversations and the selected one.
     Resume {
@@ -331,13 +394,47 @@ pub struct Popup {
     pub title: String,
     /// Its lines.
     pub lines: Vec<String>,
+    /// Its lines are a patch: added, removed and place lines have their colour.
+    pub diff: bool,
     /// Lines scrolled down.
     pub scroll: usize,
+}
+
+/// What a task changed, in a box. A patch is another program's text: tabs become
+/// spaces and control characters are dropped.
+fn changes_popup(d: &openchef_api::TaskDiff) -> Popup {
+    let lines: Vec<String> = d
+        .patch
+        .lines()
+        .map(|l| {
+            l.replace('\t', "    ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect()
+        })
+        .collect();
+    Popup {
+        title: format!("changes of task {}", d.task),
+        lines: if lines.is_empty() {
+            vec!["This task changed no file.".to_owned()]
+        } else {
+            lines
+        },
+        diff: true,
+        scroll: 0,
+    }
 }
 
 /// How a connect error starts when the TUI could not start the daemon; the rest is
 /// why, shown as the notice instead of the start-again hint (#483).
 pub const NOT_STARTED: &str = "the daemon did not start: ";
+
+/// The end of a notice about a daemon that is not running: a click on it, like
+/// `/start`, starts the daemon (#606).
+pub const START_IT: &str = "Start it";
+
+/// The notice while the daemon the user asked for starts.
+const STARTING: &str = "starting the daemon…";
 
 /// The state of the daemon connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,6 +482,15 @@ impl Opened {
     }
 }
 
+/// A notable event as the events line and its box show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Happening {
+    /// When it happened.
+    pub at: time::OffsetDateTime,
+    /// Its line, with the local time.
+    pub line: String,
+}
+
 /// The whole TUI state.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(
@@ -392,6 +498,28 @@ impl Opened {
     reason = "independent screen switches, not a state machine"
 )]
 pub struct App {
+    /// Where the last frame drew what can be clicked.
+    pub hits: crate::click::Hits,
+    /// The agent CLIs as last detected; `None` while a check runs.
+    pub clis: Option<crate::clis::Detected>,
+    /// The CLIs screen is open.
+    pub clis_open: bool,
+    /// The first CLI the screen shows (#645): a short terminal scrolls it.
+    pub clis_scroll: usize,
+    /// How many CLIs the last frame had, to stop the scroll at the last one.
+    pub clis_count: std::cell::Cell<usize>,
+    /// This folder's latest conversations, for the home screen.
+    pub earlier: Vec<openchef_api::ConversationWire>,
+    /// How many lists of conversations asked for the home screen are still to come:
+    /// those go to the home screen, never into a `/resume` box. Answers come in the
+    /// order the calls went out.
+    pub earlier_asked: u8,
+    /// "Stop this task" was clicked once: the agent view asks to be sure.
+    pub stop_asked: bool,
+    /// Work was chosen: every task in the centre.
+    pub work: bool,
+    /// The CLIs screen's row whose details show.
+    pub cli_row: Option<usize>,
     /// The tasks, unfinished first, newest first.
     pub tasks: Vec<TaskWire>,
     /// The selected row of the list.
@@ -402,6 +530,8 @@ pub struct App {
     pub opened: Option<Opened>,
     /// The daemon connection.
     pub link: Link,
+    /// The user asked to start the daemon and it has not answered yet (#606).
+    pub starting: bool,
     /// The last thing to tell the user (a failed call, a watch that ended).
     pub notice: Option<String>,
     /// Rows of the terminal, for paging.
@@ -428,6 +558,8 @@ pub struct App {
     pub plan_told: Option<String>,
     /// What kind of folder requests run in (D-049), for the empty screen.
     pub cwd_kind: Option<String>,
+    /// The branch open in that folder, read again every few seconds.
+    pub cwd_branch: Option<String>,
     /// Where submitted lines are kept across sessions; `None` keeps them in memory.
     pub history_file: Option<std::path::PathBuf>,
     /// Options of new tasks.
@@ -450,6 +582,8 @@ pub struct App {
     pub streams: BTreeMap<i64, Transcript>,
     /// Tasks this connection watches.
     pub watching: BTreeSet<String>,
+    /// The tasks whose past events were read for the events box.
+    pub past_read: BTreeSet<String>,
     /// The focused agent (index into [`App::agents`]).
     pub cell: usize,
     /// The focused agent fills the centre.
@@ -490,6 +624,8 @@ pub struct App {
     pub plan_scroll: std::cell::Cell<(usize, usize)>,
     /// The conversation's furthest scroll and its page, as last drawn.
     pub chat_scroll: std::cell::Cell<(usize, usize)>,
+    /// The popup's furthest scroll and its page, as last drawn: its lines wrap (#591).
+    pub popup_scroll: std::cell::Cell<(usize, usize)>,
     /// The rows that box gives the request, as last drawn: pgup and pgdn step by them
     /// (#393).
     pub request_page: std::cell::Cell<usize>,
@@ -507,16 +643,23 @@ pub struct App {
     pub glyphs: crate::glyphs::Glyphs,
     /// Notable events of every followed task, newest last (`ctrl+e` lists them); the
     /// newest shows above the input.
-    pub happenings: Vec<String>,
+    pub happenings: Vec<Happening>,
 }
 
 /// The most notable events kept for `ctrl+e`.
 pub const HAPPENINGS: usize = 50;
 
+/// How many of the newest tasks have their past read for the events box.
+const PAST_TASKS: usize = 5;
+/// The events box's title.
+const EVENTS_TITLE: &str = "events";
+
 /// Permission modes `shift+tab` cycles through, as Claude Code (§9.1); `dontAsk` and
 /// `bypassPermissions` come only from flags or settings.
 pub const PERMISSION_CYCLE: [&str; 4] = ["manual", "acceptEdits", "plan", "auto"];
 
+/// Ticks between two looks at the folder's branch: the user switches it elsewhere.
+const BRANCH_EVERY: u64 = 10;
 /// Ticks between two quota refreshes.
 pub const QUOTA_EVERY: u64 = 15;
 
@@ -535,11 +678,22 @@ pub const QUIT_HINT: &str = "press ctrl+c again to exit (tasks keep running)";
 impl Default for App {
     fn default() -> Self {
         Self {
+            hits: crate::click::Hits::default(),
+            clis: None,
+            clis_open: false,
+            clis_scroll: 0,
+            clis_count: std::cell::Cell::new(0),
+            earlier: Vec::new(),
+            earlier_asked: 0,
+            stop_asked: false,
+            work: false,
+            cli_row: None,
             tasks: Vec::new(),
             selected: 0,
             focus: Focus::Input,
             opened: None,
             link: Link::Connecting,
+            starting: false,
             notice: None,
             rows: 24,
             quit: false,
@@ -553,6 +707,7 @@ impl Default for App {
             dismissed_plans: BTreeSet::new(),
             plan_told: None,
             cwd_kind: None,
+            cwd_branch: None,
             history_file: None,
             options: Options::default(),
             cwd: String::new(),
@@ -564,6 +719,7 @@ impl Default for App {
             details: BTreeMap::new(),
             streams: BTreeMap::new(),
             watching: BTreeSet::new(),
+            past_read: BTreeSet::new(),
             cell: 0,
             zoom: false,
             sandbox: false,
@@ -583,6 +739,7 @@ impl Default for App {
             request_scroll_max: std::cell::Cell::new(0),
             plan_scroll: std::cell::Cell::new((0, 1)),
             chat_scroll: std::cell::Cell::new((0, 1)),
+            popup_scroll: std::cell::Cell::new((0, 1)),
             request_page: std::cell::Cell::new(1),
             default_permissions: "manual".to_owned(),
             statusline: None,
@@ -629,18 +786,11 @@ impl App {
         usize::from(self.rows.saturating_sub(8)).max(1)
     }
 
-    /// Lines a box over the panes shows at once: the panes' rows (the terminal without
-    /// header, notice, input, key and status lines) inside its border; at least one.
-    #[must_use]
-    pub fn popup_page(&self) -> usize {
-        let around = 7 + crate::footer::extra_lines(self).len() + 2;
-        usize::from(self.rows).saturating_sub(around).max(1)
-    }
-
     /// A new connection: everything is read again; it has no watches, so the opened
     /// task's is re-established.
     fn connected(&mut self) -> Vec<Cmd> {
         self.link = Link::Up;
+        self.starting = false;
         self.notice = None;
         self.watching.clear();
         let mut cmds = vec![
@@ -651,6 +801,10 @@ impl App {
             Cmd::Away,
             Cmd::WatchApprovals(self.cwd.clone()),
         ];
+        if self.clis.is_none() {
+            // Once a session: the bottom line says when a CLI needs a look.
+            cmds.push(Cmd::Clis);
+        }
         if let Some(o) = &self.opened {
             self.watching.insert(o.id.clone());
             cmds.push(Cmd::Watch(o.id.clone()));
@@ -661,7 +815,8 @@ impl App {
     }
 
     /// The daemon is gone: what it showed goes with it, so nothing looks live (#319).
-    /// A reconnect reads it all again. The TUI starts the daemon only when it opens.
+    /// A reconnect reads it all again. The TUI starts the daemon itself only when it
+    /// opens; later the notice offers to (#606).
     fn disconnected(&mut self, why: String) -> Vec<Cmd> {
         self.approvals.clear();
         self.details.clear();
@@ -675,11 +830,38 @@ impl App {
         }
         self.notice = Some(match why.strip_prefix(NOT_STARTED) {
             // Why it did not start is what the user can act on (#483).
-            Some(cause) => format!("{cause} · fix it, then: openchef daemon start"),
-            None => "start the daemon again with: openchef daemon start".into(),
+            Some(cause) => format!("{cause} · fix it, then: {START_IT}"),
+            None => format!("The daemon is not running · {START_IT}"),
         });
         self.link = Link::Down(why);
+        self.starting = false;
         Vec::new()
+    }
+
+    /// The notice ends in [`START_IT`], to click: the daemon is not running and the user
+    /// has not asked to start it yet.
+    pub(crate) fn offers_start(&self) -> bool {
+        !self.starting
+            && matches!(self.link, Link::Down(_))
+            && self
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.ends_with(START_IT))
+    }
+
+    /// `/start` and the notice's [`START_IT`]: starts a daemon that is not running. The
+    /// TUI never does it unasked, so a daemon the user stopped stays stopped (#606).
+    pub(crate) fn start_daemon(&mut self) -> Vec<Cmd> {
+        if self.starting {
+            return Vec::new();
+        }
+        if !matches!(self.link, Link::Down(_)) {
+            self.notice = Some("the daemon is running".into());
+            return Vec::new();
+        }
+        self.starting = true;
+        self.notice = Some(STARTING.into());
+        vec![Cmd::StartDaemon]
     }
 
     /// A watch began: the task's past events replace its transcript.
@@ -695,6 +877,27 @@ impl App {
                 o.transcript.push(ev);
             }
             o.back = 0;
+        }
+        self.past(events)
+    }
+
+    /// The mouse wheel moves what lies on top (#591): the model list, the CLIs
+    /// screen (#645), a popup, else the chat.
+    pub(crate) fn wheel(&mut self, up: bool) -> Vec<Cmd> {
+        if matches!(self.modal, Some(Modal::Model { .. })) {
+            let key = if up {
+                crossterm::event::KeyCode::Up
+            } else {
+                crossterm::event::KeyCode::Down
+            };
+            return self.key(KeyEvent::from(key));
+        }
+        if self.clis_open && self.modal.is_none() {
+            self.scroll_clis(up, 1);
+        } else if self.popup.is_some() {
+            self.scroll_popup(up);
+        } else {
+            self.scroll_chat(up);
         }
         Vec::new()
     }
@@ -712,8 +915,16 @@ impl App {
                 self.rows = rows;
                 Vec::new()
             }
+            Msg::Click(column, row) => self.click(column, row),
+            Msg::Clis(list) => {
+                self.clis = Some(*list);
+                Vec::new()
+            }
+            Msg::ClisUnchecked(why) => vec![Cmd::ClisHere(why)],
+            Msg::Scroll(up) => self.wheel(up),
             Msg::Tick => self.tick(),
             Msg::Settings(s) => self.got_settings(*s),
+            Msg::Listed(l) => self.got_listed(l),
             Msg::ChatSent(s) => self.chat_sent(*s),
             Msg::Chat(c) => self.chat_history(*c),
             Msg::ChatMessage(m) => self.chat_message(*m),
@@ -726,13 +937,8 @@ impl App {
             Msg::Away(w) => self.got_away(w),
             Msg::AwaySet(w) => self.away_saved(w),
             Msg::StatusLine(out) => self.status_line_done(out),
-            Msg::FolderKind { dir, kind } => {
-                // An answer for a folder the user has left since is stale.
-                if dir == self.cwd {
-                    self.cwd_kind = Some(kind);
-                }
-                Vec::new()
-            }
+            Msg::FolderKind { dir, kind, branch } => self.got_folder(&dir, kind, branch),
+            Msg::Projects(list) => self.got_projects(list),
             Msg::Connected => self.connected(),
             Msg::Disconnected(why) => self.disconnected(why),
             Msg::Tasks(tasks) => {
@@ -749,6 +955,7 @@ impl App {
                 omitted,
             } => self.watched(&id, &events, omitted),
             Msg::Event(ev) => self.event(&ev),
+            Msg::Past(events) => self.past(&events),
             Msg::WatchEnded { id, reason } => {
                 self.watching.remove(&id);
                 if self.opened.as_ref().is_some_and(|o| o.id == id) {
@@ -756,8 +963,9 @@ impl App {
                 }
                 Vec::new()
             }
-            Msg::Failed(why) => {
-                self.notice = Some(why);
+            Msg::ChatRefused { text, why } => self.chat_refused(&text, why),
+            Msg::Failed(told) | Msg::Copied(told) => {
+                self.notice = Some(told);
                 Vec::new()
             }
             Msg::Acted(text) => {
@@ -786,6 +994,7 @@ impl App {
                 self.got_report(r);
                 Vec::new()
             }
+            Msg::Diff(d) => self.got_changes(&d),
             Msg::Edited { id, result } => self.edited(&id, result),
         }
     }
@@ -963,12 +1172,30 @@ impl App {
         }
     }
 
-    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
-        if let Some(line) = crate::footer::happening(ev, self.local_offset) {
-            self.happenings.push(line);
-            let over = self.happenings.len().saturating_sub(HAPPENINGS);
-            self.happenings.drain(..over);
+    /// Keeps the notable ones of `events`, each once and in time order: a watch replays a
+    /// task's past, also what this session saw live (#626).
+    fn remember<'a>(&mut self, events: impl IntoIterator<Item = &'a Event>) {
+        for ev in events {
+            let Some(line) = crate::footer::happening(ev, self.local_offset) else {
+                continue;
+            };
+            let new = Happening { at: ev.at, line };
+            let after = self.happenings.partition_point(|h| h.at <= new.at);
+            let seen = self.happenings[..after]
+                .iter()
+                .rev()
+                .take_while(|h| h.at == new.at)
+                .any(|h| *h == new);
+            if !seen {
+                self.happenings.insert(after, new);
+            }
         }
+        let over = self.happenings.len().saturating_sub(HAPPENINGS);
+        self.happenings.drain(..over);
+    }
+
+    fn task_event(&mut self, ev: &Event) -> Vec<Cmd> {
+        self.remember([ev]);
         if let Some(attempt) = ev.attempt {
             let _added = self.streams.entry(attempt).or_default().push(ev);
         }
@@ -1010,17 +1237,43 @@ impl App {
         Some(self.now? - t?)
     }
 
-    /// `ctrl+e`: every notable event, newest first.
-    pub(crate) fn show_happenings(&mut self) {
-        self.popup = Some(crate::app::Popup {
-            title: "events".to_owned(),
-            lines: if self.happenings.is_empty() {
-                vec!["nothing notable yet".to_owned()]
-            } else {
-                self.happenings.iter().rev().cloned().collect()
-            },
+    /// `ctrl+e`: every notable event, newest first. The newest tasks that are not followed
+    /// have their past read once: they ended or stopped before this TUI opened (#626).
+    pub(crate) fn show_happenings(&mut self) -> Vec<Cmd> {
+        self.popup = Some(Popup {
+            title: EVENTS_TITLE.to_owned(),
+            lines: self.happening_lines(),
+            diff: false,
             scroll: 0,
         });
+        let mut newest: Vec<&TaskWire> = self.tasks.iter().collect();
+        newest.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let unread: Vec<String> = newest
+            .into_iter()
+            .take(PAST_TASKS)
+            .map(|t| t.id.clone())
+            .filter(|id| !self.watching.contains(id) && !self.past_read.contains(id))
+            .collect();
+        self.past_read.extend(unread.iter().cloned());
+        unread.into_iter().map(Cmd::Past).collect()
+    }
+
+    fn happening_lines(&self) -> Vec<String> {
+        if self.happenings.is_empty() {
+            return vec!["nothing notable yet".to_owned()];
+        }
+        let newest_first = self.happenings.iter().rev();
+        newest_first.map(|h| h.line.clone()).collect()
+    }
+
+    /// A task's past events join the list, and the open box shows them.
+    fn past(&mut self, events: &[Event]) -> Vec<Cmd> {
+        self.remember(events);
+        let lines = self.happening_lines();
+        if let Some(p) = self.popup.as_mut().filter(|p| p.title == EVENTS_TITLE) {
+            p.lines = lines;
+        }
+        Vec::new()
     }
 
     /// `ctrl+o`: the opened task's debate view instead of its events, and back.
@@ -1077,6 +1330,12 @@ impl App {
         cmds
     }
 
+    /// What a task changed arrived (#601): shown in a box.
+    fn got_changes(&mut self, d: &openchef_api::TaskDiff) -> Vec<Cmd> {
+        self.popup = Some(changes_popup(d));
+        Vec::new()
+    }
+
     /// A report arrived: shown in the task pane from its top, if its task is still open.
     fn got_report(&mut self, r: Box<Report>) {
         let Some(o) = self.opened.as_mut().filter(|o| o.id == r.task.as_str()) else {
@@ -1113,6 +1372,15 @@ impl App {
 
     /// One second passed: refresh, now and then the quota, and the status line command
     /// when it is not still running.
+    /// What the folder is; an answer for a folder the user has left since is stale.
+    fn got_folder(&mut self, dir: &str, kind: String, branch: Option<String>) -> Vec<Cmd> {
+        if dir == self.cwd {
+            self.cwd_kind = Some(kind);
+            self.cwd_branch = branch;
+        }
+        Vec::new()
+    }
+
     fn tick(&mut self) -> Vec<Cmd> {
         self.ticks += 1;
         // The exit hint leaves with its window: a press after it only warns again (#151).
@@ -1123,6 +1391,9 @@ impl App {
             }
         }
         let mut cmds = self.refresh();
+        if !cmds.is_empty() && self.lists_are_read() {
+            cmds.push(Cmd::GetListed);
+        }
         let observed = self.quota.as_ref().is_some_and(|q| !q.pools.is_empty());
         let every = if observed {
             QUOTA_EVERY
@@ -1141,6 +1412,9 @@ impl App {
             cmds.push(Cmd::Chef);
         }
         cmds.extend(self.prompt_waiting());
+        if !self.cwd.is_empty() && self.ticks.is_multiple_of(BRANCH_EVERY) {
+            cmds.push(Cmd::FolderKind(self.cwd.clone()));
+        }
         if self.statusline.is_some() && !self.status_busy {
             self.status_busy = true;
             cmds.push(Cmd::StatusLine(crate::footer::status_input(self)));

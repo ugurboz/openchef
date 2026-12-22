@@ -7,8 +7,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 /// Orchestrate AI coding agents across your subscriptions.
 ///
 /// OpenChef plans work, hands each step to the best available coding agent (Claude
-/// Code, Codex, Antigravity), verifies the result itself, and fails over to another
-/// subscription when one runs out of quota.
+/// Code, Codex, Antigravity, OpenCode, Cursor CLI, or an ACP agent such as Qwen Code),
+/// verifies the result itself, and fails over to another subscription when one runs
+/// out of quota.
 #[derive(Debug, Parser)]
 #[command(name = "openchef", version, disable_help_subcommand = true)]
 pub(crate) struct Cli {
@@ -71,11 +72,12 @@ pub(crate) enum Command {
     Cancel(TaskArgs),
     /// Retry a task that needs attention or waits for quota.
     Retry(TaskArgs),
-    /// Bring a done task's branch into your current branch.
+    /// Bring a done task's branch into the branch it began on.
     ///
-    /// Fast-forwards your branch to the task's branch when it can, else makes a merge
-    /// commit. Refuses a detached HEAD or uncommitted changes to tracked files; a
-    /// conflict is aborted and its files listed, leaving your branch as it was.
+    /// The branch you had open when the work began, also when another one is open now
+    /// (your files then stay as they are); the open one when that branch is gone.
+    /// Fast-forwards when it can, else makes a merge commit. Refuses staged changes and
+    /// uncommitted changes to the files the task changed; a conflict is aborted and its files listed, leaving your branch as it was.
     Merge(TaskArgs),
     /// Put a folder back as it was before a task.
     ///
@@ -86,6 +88,11 @@ pub(crate) enum Command {
     /// timestamps, Windows ACLs, alternate data streams and hard links are not restored.
     /// Refuses while the task runs, or when the folder changed since the task.
     Undo(TaskArgs),
+    /// Show what a task changed, as a patch.
+    ///
+    /// The commits of its finished steps, whether or not they are merged. Nothing is
+    /// printed when the task changed no file.
+    Diff(TaskArgs),
     /// Show what a task did: steps, failovers, approvals, deferred items, assumptions.
     ///
     /// The report an unattended task leaves for your return (an OS notification

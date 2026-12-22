@@ -23,9 +23,9 @@ pub(crate) struct Git {
 /// Where hooks are looked up for a task worktree: a path that can hold no hook, so
 /// even the `post-commit` hook `commit --no-verify` still runs is never found.
 #[cfg(unix)]
-const NO_HOOKS: &str = "/dev/null";
+pub(crate) const NO_HOOKS: &str = "/dev/null";
 #[cfg(not(unix))]
-const NO_HOOKS: &str = "NUL";
+pub(crate) const NO_HOOKS: &str = "NUL";
 
 /// Drops variables that would redirect git (`GIT_DIR`, `GIT_WORK_TREE`,
 /// `GIT_INDEX_FILE`, …) and makes output stable and non-interactive.
@@ -352,13 +352,22 @@ impl Repo {
             .ok()
     }
 
-    /// Whether `rev` is already in the user's checkout (an ancestor of `HEAD`): a
+    /// The commit `branch` is on; `None` when the repository has no such branch.
+    pub async fn branch_head(&self, branch: &str) -> Option<String> {
+        let full = format!("refs/heads/{branch}^{{commit}}");
+        self.git
+            .line(&self.root, &["rev-parse", "--verify", "--quiet", &full])
+            .await
+            .ok()
+    }
+
+    /// Whether `rev` is already in `at` (an ancestor of it; `HEAD` or a branch): a
     /// task's branch after it was merged. `false` when `rev` does not exist.
     ///
     /// # Errors
     ///
     /// When git cannot read `HEAD`.
-    pub async fn contains(&self, rev: &str) -> Result<bool, Error> {
+    pub async fn contains(&self, at: &str, rev: &str) -> Result<bool, Error> {
         let commit = format!("{rev}^{{commit}}");
         if self
             .git
@@ -372,11 +381,7 @@ impl Repo {
         // Exit 1 means "not an ancestor"; both revisions were checked above.
         Ok(self
             .git
-            .run(
-                &self.root,
-                None,
-                &["merge-base", "--is-ancestor", rev, "HEAD"],
-            )
+            .run(&self.root, None, &["merge-base", "--is-ancestor", rev, at])
             .await
             .is_ok())
     }

@@ -182,7 +182,7 @@ impl Evaluator {
         let v = if req.tool == "Bash" {
             self.bash(req.command.as_deref().unwrap_or(""))
         } else if is_edit(&req.tool) || is_read(&req.tool) {
-            self.files(&req.tool, &req.paths)
+            self.files(&req.tool, &req.paths, Named::ByTool)
         } else {
             self.other(req)
         };
@@ -347,14 +347,14 @@ impl Evaluator {
         let mut worst = Verdict::allow();
         let abs = |p: &str| pathguard::absolute(p, dir, &self.home);
         for w in &s.writes {
-            let v = self.files("Write", &[abs(w)]);
+            let v = self.files("Write", &[abs(w)], Named::ByCommand);
             if v.decision == Decision::Deny {
                 return Step::Deny(v);
             }
             worst = worse(worst, v);
         }
         for r in &s.reads {
-            let v = self.files("Read", &[abs(r)]);
+            let v = self.files("Read", &[abs(r)], Named::ByCommand);
             if v.decision == Decision::Deny {
                 return Step::Deny(v);
             }
@@ -392,7 +392,7 @@ impl Evaluator {
                 // Reading and printing never asks (D-056); the files it names still do
                 // when they are outside the workspace or denied.
                 for r in &reads {
-                    let v = self.files("Read", &[abs(r)]);
+                    let v = self.files("Read", &[abs(r)], Named::ByCommand);
                     if v.decision == Decision::Deny {
                         return Step::Deny(v);
                     }
@@ -443,13 +443,13 @@ impl Evaluator {
 
     /// File tools on their paths: invariants, then rules; inside the workspace reads are
     /// allowed and edits follow the mode.
-    fn files(&self, tool: &str, paths: &[PathBuf]) -> Verdict {
+    fn files(&self, tool: &str, paths: &[PathBuf], by: Named) -> Verdict {
         if paths.is_empty() {
             return Verdict::new(Decision::Ask, "the request names no file");
         }
         let mut worst = Verdict::allow();
         for raw in paths {
-            match self.file(tool, raw) {
+            match self.file(tool, raw, by) {
                 Err(v) => return v,
                 Ok(v) => worst = worse(worst, v),
             }
@@ -457,12 +457,25 @@ impl Evaluator {
         worst
     }
 
-    /// One path; `Err` is a deny that ends the request.
-    fn file(&self, tool: &str, raw: &Path) -> Result<Verdict, Verdict> {
+    /// One path; `Err` ends the request: a deny, or the ask for a path that cannot be
+    /// checked.
+    fn file(&self, tool: &str, raw: &Path, by: Named) -> Result<Verdict, Verdict> {
         let given = self.abs(&raw.to_string_lossy());
+        // A file tool's path that cannot be checked is refused. A command's is asked
+        // (#586): our reading of a command can be wrong, and nothing runs without a yes.
+        // OpenChef's own files and denied paths, as given, stay refused.
         let unchecked = |e: Error| {
+            let refused = self.private(&given)
+                || first(&self.policy.deny, |r| {
+                    r.matches_tool(tool) && r.matches_path(&given, &self.workspace, &self.home)
+                })
+                .is_some();
+            let decision = match by {
+                Named::ByCommand if !refused => Decision::Ask,
+                Named::ByCommand | Named::ByTool => Decision::Deny,
+            };
             Verdict::by(
-                Decision::Deny,
+                decision,
                 "invariant: workspace",
                 format!("OpenChef could not check {}: {e}", given.display()),
             )
@@ -605,6 +618,13 @@ fn combine(first: Step, second: Step) -> Step {
             by_rule,
         },
     }
+}
+
+/// Who names a path: a file tool, or a command that we read it from (#586).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    ByTool,
+    ByCommand,
 }
 
 enum Step {

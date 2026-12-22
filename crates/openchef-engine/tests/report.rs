@@ -352,6 +352,7 @@ async fn eventful(e: &Env) -> TaskId {
         needs: Vec::new(),
         council: false,
         chef_pick: false,
+        base_branch: None,
         unattended: true,
         permissions: PermissionMode::Manual,
         branch: None,
@@ -383,6 +384,7 @@ async fn eventful(e: &Env) -> TaskId {
         "openchef/aaaaaaaaa1",
         &e.dir.path().join("wt"),
         "0123456789abcdef",
+        None,
     )
     .await
     .unwrap();

@@ -93,12 +93,19 @@ pub struct MergeResult {
     /// or `in_place` for a folder task (D-049),
     /// whose work is already in the folder.
     pub outcome: String,
+    /// The branch it went into: the one the task began on (D-110).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<String>,
     /// The user's branch's new commit (not on a conflict).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// The conflicting files; the merge was aborted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+    /// The project's commit and merge hooks, which the task's commits did not run
+    /// (#575).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks_skipped: Vec<String>,
 }
 
 /// `task/undo`'s result (D-049).
@@ -239,6 +246,10 @@ pub struct TaskWire {
     /// The conversation Chef started it from (#446); older daemons send none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<i64>,
+    /// Done lately, and its change is in no branch of the user's yet. Only `task/list`
+    /// fills it, from a look at git that is a few seconds old.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmerged: bool,
 }
 
 fn git_workspace() -> String {
@@ -271,6 +282,7 @@ impl From<&Task> for TaskWire {
             sandbox: t.backend == openchef_core::Backend::Sandbox,
             workspace: t.workspace.to_string(),
             conversation: t.conversation,
+            unmerged: false,
         }
     }
 }

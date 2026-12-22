@@ -14,9 +14,10 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio_util::sync::CancellationToken;
 
 use crate::Error;
-use crate::probe::{HttpsFetcher, Prober};
+use crate::probe::{Fetcher, HttpsFetcher, Prober};
 use crate::state::{Observation, Source, Window, canonical, clamp};
 
 /// Claude's subscription usage endpoint (undocumented; §10.2 risk policy).
@@ -29,6 +30,8 @@ pub const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage"
 
 const FIVE_HOURS: Duration = Duration::from_hours(5);
 const SEVEN_DAYS: Duration = Duration::from_hours(7 * 24);
+/// `agy usage` starts its language server first: 7 to 11 s here.
+const AGY_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// A bearer token. Its `Debug` hides the value so it cannot end up in a log line.
 #[derive(Clone, PartialEq, Eq)]
@@ -112,6 +115,125 @@ fn chatgpt_headers(login: &Login) -> Result<HeaderMap, Error> {
         h.insert(HeaderName::from_static("chatgpt-account-id"), v);
     }
     Ok(h)
+}
+
+/// agy's account quota, asked of agy itself (`agy usage --json`): its login stays its own.
+/// An agy without the command refuses the arguments, and the pool stays unknown.
+pub fn agy_probe(pool: impl Into<String>) -> Prober {
+    Prober::new(pool, "agy", Box::new(AgyUsage), parse_agy)
+}
+
+/// Runs `agy usage --json`.
+struct AgyUsage;
+
+impl Fetcher for AgyUsage {
+    fn fetch(&self, cancel: CancellationToken) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        let failed = |reason: String| Error::Request {
+            host: "agy usage".to_owned(),
+            reason,
+        };
+        Box::pin(async move {
+            let program = openchef_runtime::resolve_program(Path::new("agy"))
+                .map_err(|e| failed(e.to_string()))?;
+            let out = tokio::process::Command::new(program)
+                .args(["usage", "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let out = tokio::select! {
+                () = cancel.cancelled() => return Err(Error::Cancelled { host: "agy usage".to_owned() }),
+                out = tokio::time::timeout(AGY_TIMEOUT, out) => out,
+            };
+            match out {
+                Ok(Ok(o)) if o.status.success() => Ok(o.stdout),
+                Ok(Ok(o)) => Err(failed(o.status.to_string())),
+                Ok(Err(e)) => Err(failed(e.to_string())),
+                Err(_) => Err(failed(format!("no answer in {AGY_TIMEOUT:?}"))),
+            }
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct AgyAnswer {
+    command: Option<AgyCommand>,
+}
+
+#[derive(Deserialize)]
+struct AgyCommand {
+    data: AgyData,
+}
+
+#[derive(Deserialize)]
+struct AgyData {
+    groups: Vec<AgyGroup>,
+}
+
+#[derive(Deserialize)]
+struct AgyGroup {
+    buckets: Vec<AgyBucket>,
+}
+
+#[derive(Deserialize)]
+struct AgyBucket {
+    id: String,
+    window: String,
+    remaining_fraction: Option<f64>,
+    reset_time: Option<String>,
+    #[serde(default)]
+    disabled: bool,
+}
+
+/// Reads the Gemini models' weekly and 5-hour buckets of `agy usage --json` (1.6.0);
+/// a disabled bucket does not apply.
+// shortcut: the pool shows Gemini's limits only; agy's Claude and GPT models have their
+// own, to be a pool of their own when agents use them.
+pub fn parse_agy(body: &[u8], at: OffsetDateTime) -> Result<Observation, Error> {
+    let raw: AgyAnswer =
+        serde_json::from_slice(body).map_err(|e| shape("agy", format!("decode: {e}")))?;
+    let groups = raw
+        .command
+        .ok_or_else(|| shape("agy", "command missing"))?
+        .data
+        .groups;
+    let mut windows = Vec::new();
+    for b in groups.iter().flat_map(|g| &g.buckets) {
+        let (name, duration) = match (b.id.starts_with("gemini-"), b.window.as_str()) {
+            (true, "5h") => ("five_hour", FIVE_HOURS),
+            (true, "weekly") => ("weekly", SEVEN_DAYS),
+            _ => continue,
+        };
+        if b.disabled {
+            continue;
+        }
+        let left = b
+            .remaining_fraction
+            .ok_or_else(|| shape("agy", format!("{}.remaining_fraction missing", b.id)))?;
+        let resets_at = match b.reset_time.as_deref() {
+            None | Some("") => None,
+            Some(s) => Some(
+                OffsetDateTime::parse(s, &Rfc3339)
+                    .map_err(|e| shape("agy", format!("{}.reset_time: {e}", b.id)))?,
+            ),
+        };
+        windows.push(Window {
+            name: name.to_owned(),
+            utilization: clamp(1.0 - left),
+            resets_at,
+            duration: Some(duration),
+        });
+    }
+    if windows.is_empty() {
+        return Err(shape("agy", "no Gemini limit present"));
+    }
+    Ok(Observation {
+        pool: String::new(),
+        source: Source::Probe,
+        at,
+        windows,
+        exhausted: false,
+    })
 }
 
 /// The `Authorization` value, marked sensitive so HTTP-level debugging never prints it.

@@ -13,6 +13,10 @@ report a vulnerability privately to **iletisim.ugurboz@gmail.com**.
 - **Your working tree.** Agents work only in worktrees on `openchef/<task>` branches;
   your branch changes only when verified work is merged (by Chef, or by you with
   `merge = "ask"`).
+- **Chef's own changes.** Chef makes small changes in your open folder directly, under the
+  permission mode you chose, without a worktree, check or review. OpenChef keeps a copy
+  first, so the last change can be taken back. While you are away Chef changes nothing
+  itself.
 - **Permission rules.** Every request from every runtime goes through one evaluator.
   Deny rules and the built-in invariants hold in every mode.
 - **Verification.** Success is decided by commands OpenChef runs, never by an agent's

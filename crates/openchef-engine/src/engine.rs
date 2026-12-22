@@ -477,7 +477,7 @@ impl<'e> Run<'e> {
         if self.task.status == TaskStatus::Reviewing
             && self.store().audit(&self.task.id).await? == Some(openchef_core::Audit::Fixing)
         {
-            self.set_status(TaskStatus::Running, "fixing the audit's blockers", None)
+            self.set_status(TaskStatus::Running, "fixing the audit's findings", None)
                 .await?;
         }
         loop {
@@ -520,7 +520,16 @@ impl<'e> Run<'e> {
         }
         let repo = Repo::open(&self.task.repo_root).await?;
         if self.task.worktree.is_none() {
-            let base = repo.head().await?;
+            let onto = match self.task.base_branch.clone() {
+                Some(b) => Some(b),
+                None => repo.current_branch().await,
+            };
+            let base = match &onto {
+                Some(b) => repo.branch_head(b).await.ok_or_else(|| {
+                    Error::Config(format!("the repository has no branch {b} any more"))
+                })?,
+                None => repo.head().await?,
+            };
             let branch = format!("openchef/{}", self.task.id);
             let path = self
                 .e
@@ -529,8 +538,9 @@ impl<'e> Run<'e> {
                 .join(repo.id())
                 .join(self.task.id.as_str());
             self.store()
-                .set_workspace(&self.task.id, &branch, &path, &base)
+                .set_workspace(&self.task.id, &branch, &path, &base, onto.as_deref())
                 .await?;
+            self.task.base_branch = onto;
             self.task.branch = Some(branch);
             self.task.worktree = Some(path);
             self.task.base_commit = Some(base);
@@ -564,7 +574,7 @@ impl<'e> Run<'e> {
         if self.task.worktree.is_none() {
             let base = wt.root_commit().await?;
             self.store()
-                .set_workspace(&self.task.id, &wt.branch, &wt.path, &base)
+                .set_workspace(&self.task.id, &wt.branch, &wt.path, &base, None)
                 .await?;
             self.task.branch = Some(wt.branch.clone());
             self.task.worktree = Some(wt.path.clone());

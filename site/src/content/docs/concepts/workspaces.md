@@ -8,7 +8,9 @@ description: Where agents work, how their commits are made, and how results reac
 Every task gets its own git worktree under `~/.openchef/worktrees/`, outside your
 repository, on a branch named `openchef/<task>` created from your current `HEAD`. The
 worktree never shows up in your `git status`, and your working tree and current branch are
-never written by OpenChef until the finished work is merged.
+never written by a task until its finished work is merged. Chef's own small changes are the
+exception: it makes them in your open checkout, after OpenChef keeps a copy of the folder,
+and can take its last one back. It commits files only when you say so.
 
 - Step commits stage only the paths the agent changed and carry the trailers
   `OpenChef-Task`, `OpenChef-Step`, `OpenChef-Agent` and `OpenChef-Pool`. They are

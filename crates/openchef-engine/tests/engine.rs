@@ -264,6 +264,7 @@ impl Harness {
             needs: Vec::new(),
             council: false,
             chef_pick: false,
+            base_branch: None,
             unattended: false,
             workspace: openchef_core::Workspace::Git,
             permissions: PermissionMode::AcceptEdits,
@@ -328,11 +329,17 @@ impl Harness {
 
     /// Runs a task until its first turn hangs, then stops the engine as a shutdown would.
     async fn shutdown_mid_turn(&self) -> TaskId {
+        let id = self.run_task().await;
+        self.shutdown_during(&id).await;
+        id
+    }
+
+    /// Runs `id` until its first turn is under way, then stops the engine.
+    async fn shutdown_during(&self, id: &TaskId) {
         self.claude.push([Turn {
             hang: true,
             ..Turn::default()
         }]);
-        let id = self.run_task().await;
         let shutdown = CancellationToken::new();
         let trigger = shutdown.clone();
         let claude = self.claude.clone();
@@ -341,10 +348,9 @@ impl Harness {
             trigger.cancel();
         }));
         assert!(matches!(
-            self.engine().run(&id, &shutdown).await,
+            self.engine().run(id, &shutdown).await,
             Err(Error::Shutdown)
         ));
-        id
     }
 }
 
@@ -620,9 +626,12 @@ async fn rate_limit_backs_off_in_same_session() {
     let mut first = Failure::new(FailureKind::RateLimited, "slow");
     first.resets_at = Some(OffsetDateTime::now_utc() + time::Duration::seconds(40));
     h.claude.push([
+        // Work begun in this session is worth the wait (D-124).
         Turn {
             fail: Some(first),
-            ..Turn::default()
+            ..Turn::editing("", |dir: &Path| {
+                std::fs::write(dir.join("begun.txt"), "half").map_err(|e| e.to_string())
+            })
         },
         Turn::failing(FailureKind::RateLimited, "slow down"),
         Turn::editing("", write_done),
@@ -646,16 +655,62 @@ async fn rate_limit_backs_off_in_same_session() {
     assert_eq!(h.attempts(&id).await.len(), 1);
 }
 
+/// Found live: a CLI that answered nothing but "Rate limited" held a step for three and
+/// a half minutes while another agent was free.
 #[tokio::test(flavor = "multi_thread")]
-async fn rate_limits_beyond_budget_fail_over() {
+async fn a_rate_limited_agent_that_did_nothing_hands_over_after_one_wait() {
     let h = harness().await;
     h.claude
-        .push((0..4).map(|_| Turn::failing(FailureKind::RateLimited, "slow down")));
+        .push((0..2).map(|_| Turn::failing(FailureKind::RateLimited, "slow down")));
     h.codex.push([Turn::editing("", write_done)]);
     let id = h.run_task().await;
     h.run(&id).await.unwrap();
     let a = h.attempts(&id).await;
     assert!(a.len() == 2 && a[1].agent == "gpt", "{a:?}");
+    assert_eq!(*h.sleeps.lock().unwrap(), [Duration::from_secs(30)]);
+}
+
+/// Found live: the user changed the request while the agent waited out a rate limit, and
+/// the agent that took over was given the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_agent_hears_a_change_made_meanwhile() {
+    let h = harness().await;
+    let id = h.run_task().await;
+    let (store, task) = (h.store.clone(), id.clone());
+    h.claude.push([Turn {
+        fail: Some(Failure::new(FailureKind::QuotaExhausted, "out")),
+        ..Turn::editing("", move |_: &Path| {
+            let change = store.amend_request(
+                &task,
+                "\n\nChanged by the user since:",
+                "\n- title Hesap".into(),
+            );
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(change))
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+    }]);
+    h.codex.push([Turn::editing("", write_done)]);
+    h.run(&id).await.unwrap();
+    let turns = h.codex.turns();
+    assert!(turns[0].contains("- title Hesap"), "{turns:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limits_beyond_budget_fail_over() {
+    let h = harness().await;
+    let begun =
+        |dir: &Path| std::fs::write(dir.join("begun.txt"), "half").map_err(|e| e.to_string());
+    h.claude.push((0..4).map(|_| Turn {
+        fail: Some(Failure::new(FailureKind::RateLimited, "slow down")),
+        ..Turn::editing("", begun)
+    }));
+    h.codex.push([Turn::editing("", write_done)]);
+    let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    let a = h.attempts(&id).await;
+    assert!(a.len() == 2 && a[1].agent == "gpt", "{a:?}");
+    assert_eq!(h.sleeps.lock().unwrap().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -886,6 +941,27 @@ async fn auth_failure_needs_attention() {
     assert!(
         t.status == TaskStatus::NeedsAttention
             && reason.contains("not logged in")
+            && reason.contains(&format!("openchef retry {id}")),
+        "{t:?}"
+    );
+}
+
+/// #594: a model the plan lacks is its own failure: signing in again does not help.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_missing_from_the_plan_is_not_a_login() {
+    let h = harness().await;
+    h.claude.push([Turn::failing(
+        FailureKind::NotInPlan,
+        "Cursor: the account's plan does not include this model",
+    )]);
+    let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    let t = h.task(&id).await;
+    let reason = t.reason.clone().unwrap_or_default();
+    assert!(
+        t.status == TaskStatus::NeedsAttention
+            && reason.contains("plan does not include")
+            && !reason.contains("not logged in")
             && reason.contains(&format!("openchef retry {id}")),
         "{t:?}"
     );
@@ -1248,6 +1324,30 @@ async fn recovery_resumes_interrupted_turn() {
             && old[0].outcome.as_deref() == Some("daemon restart"),
         "{old:?}"
     );
+    h.no_live_sessions().await;
+}
+
+/// #599: a resumed turn that leaves the files unchanged is not taken as the finished
+/// step when no check objects: the agent is asked once more, and only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_that_changed_nothing_is_asked_once_more() {
+    let h = harness().await;
+    let id = h.task_with(None, None).await;
+    h.shutdown_during(&id).await;
+    let e = h.engine();
+    e.kill_leftovers().await.unwrap();
+    h.claude.push([
+        Turn::completed("cut off again before I changed anything"),
+        Turn::completed("nothing needs a change"),
+    ]);
+    e.run(&id, &CancellationToken::new()).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    let turns = h.claude.turns();
+    assert!(
+        turns.len() == 3 && turns[2].starts_with("No file has changed in this step"),
+        "{turns:?}"
+    );
+    assert_eq!(h.attempts(&id).await.len(), 1, "the same attempt goes on");
     h.no_live_sessions().await;
 }
 

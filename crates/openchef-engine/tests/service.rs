@@ -434,9 +434,13 @@ async fn report_tells_a_merged_task() {
         "{:?}",
         before.merge
     );
+    let patch = s.diff(&t.id).await.unwrap();
+    assert!(patch.contains("+++ b/out.txt"), "{patch}");
     s.merge(&t.id).await.unwrap();
+    // #601: the change can still be looked at once it is merged.
+    assert_eq!(s.diff(&t.id).await.unwrap(), patch);
     let after = s.report(&t.id).await.unwrap();
-    let Some(Merge::Merged { branch, into }) = &after.merge else {
+    let Some(Merge::Merged { branch, into, .. }) = &after.merge else {
         panic!("not reported as merged: {:?}", after.merge);
     };
     let done = s.get(&t.id).await.unwrap().task;
@@ -445,6 +449,43 @@ async fn report_tells_a_merged_task() {
     let text = after.lines().join("\n");
     assert!(text.contains("merged: branch"), "{text}");
     assert!(!text.contains("openchef merge"), "{text}");
+    // D-116: taken back, it is a task that can be merged again.
+    let (_, back) = s.take_back(&t.id).await.unwrap();
+    assert!(
+        matches!(back, openchef_engine::service::Merged::FastForward(_)),
+        "{back:?}"
+    );
+    let undone = s.report(&t.id).await.unwrap();
+    assert!(
+        matches!(&undone.merge, Some(Merge::Branch { .. })),
+        "{:?}",
+        undone.merge
+    );
+    stop(&s).await;
+}
+
+/// #575: the task's commits skip the project's hooks; the report and the merge say
+/// which ones, so the user runs their checks.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn report_names_the_hooks_that_did_not_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let e = env().await;
+    let s = e.service();
+    let hook = e.repo.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let report = s.report(&t.id).await.unwrap();
+    assert_eq!(report.hooks_skipped, ["pre-commit"]);
+    let text = report.lines().join("\n");
+    assert!(text.contains("git hooks did not run"), "{text}");
+    // The hook that would have refused every commit did not stop the merge.
+    s.merge(&t.id).await.unwrap();
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(s.commit_hooks(&done).await, ["pre-commit"]);
     stop(&s).await;
 }
 
@@ -509,6 +550,39 @@ async fn plan_events_name_the_actor_and_a_merge_is_known() {
     s.merge(&t.id).await.unwrap();
     let into = s.merged_into(&done).await;
     assert!(into.as_deref().is_some_and(|b| b != "HEAD"), "{into:?}");
+    stop(&s).await;
+}
+
+/// D-110, found live: the user opened another branch while a task ran, and its work went
+/// there. It lands on the branch it began on, and is known as merged into that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_lands_on_the_branch_it_began_on() {
+    use openchef_engine::service::Merged;
+    let e = env().await;
+    let s = e.service();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&e.repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let began = git(&["branch", "--show-current"]);
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s.run(e.run("Add out.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    git(&["switch", "--quiet", "-c", "elsewhere"]);
+    let here = git(&["rev-parse", "HEAD"]);
+
+    let (task, merged) = s.merge(&t.id).await.unwrap();
+    assert!(matches!(merged, Some(Merged::FastForward(_))), "{merged:?}");
+    assert_eq!(task.base_branch.as_deref(), Some(began.as_str()));
+    assert_eq!(git(&["rev-parse", "HEAD"]), here, "the open branch stays");
+    assert!(git(&["ls-tree", "--name-only", &began]).contains("out.txt"));
+    let done = s.get(&t.id).await.unwrap().task;
+    assert_eq!(s.merged_into(&done).await, Some(began));
     stop(&s).await;
 }
 
@@ -578,6 +652,114 @@ async fn a_merge_brings_the_commits_chef_chose() {
         Some(Merge::Merged { .. })
     ));
     assert!(s.merged_into(&done).await.is_some());
+    stop(&s).await;
+}
+
+/// Found live: a merge conflicted, a second task brought the change in, and the first
+/// one's report still told the user to merge it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_another_task_brought_in_is_merged() {
+    use openchef_engine::service::{Merge, Merged};
+    let e = env().await;
+    let s = e.service();
+    let edit = |text: &'static str| {
+        Turn::editing(text, move |dir: &Path| {
+            std::fs::write(dir.join("out.txt"), text).map_err(|e| e.to_string())
+        })
+    };
+    e.claude.push([edit("theirs"), edit("both")]);
+    let first = s.run(e.run("first")).await.unwrap();
+    e.wait_status(&first.id, TaskStatus::Done).await;
+    std::fs::write(e.repo.join("out.txt"), "mine").unwrap();
+    git(&e.repo, &["add", "out.txt"]);
+    git(&e.repo, &["commit", "-qm", "mine"]);
+    let conflict = s.merge(&first.id).await.unwrap().1;
+    assert!(
+        matches!(conflict, Some(Merged::Conflict(_))),
+        "{conflict:?}"
+    );
+
+    let second = s.run(e.run("second")).await.unwrap();
+    s.combines(&second.id, &first.id).await.unwrap();
+    e.wait_status(&second.id, TaskStatus::Done).await;
+    let done = s.get(&first.id).await.unwrap().task;
+    assert_eq!(
+        s.merged_into(&done).await,
+        None,
+        "the second is not merged yet"
+    );
+    s.merge(&second.id).await.unwrap();
+
+    let into = s.merged_into(&done).await.unwrap_or_default();
+    assert!(into.contains(second.id.as_str()), "{into}");
+    let report = s.report(&first.id).await.unwrap();
+    assert!(
+        matches!(&report.merge, Some(Merge::Merged { with: Some(by), .. }) if *by == second.id),
+        "{:?}",
+        report.merge
+    );
+    let again = s.merge(&first.id).await.unwrap_err().to_string();
+    assert!(again.contains("already"), "{again}");
+    stop(&s).await;
+}
+
+/// Found live: `gc` kept the worktree of a task whose change another task brought in
+/// after a conflict (D-123), as if its work were not merged.
+#[tokio::test(flavor = "multi_thread")]
+async fn gc_removes_a_task_another_task_brought_in() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let mut e = env().await;
+    let ahead = Arc::new(AtomicI64::new(0));
+    let clock: openchef_engine::Clock = {
+        let ahead = Arc::clone(&ahead);
+        Arc::new(move || {
+            OffsetDateTime::now_utc() + time::Duration::days(ahead.load(Ordering::SeqCst))
+        })
+    };
+    e.store = Store::open_with(
+        &e.dir.path().join("clocked.db"),
+        openchef_store::OpenOptions {
+            migrations: None,
+            clock: Some(Arc::clone(&clock)),
+        },
+    )
+    .await
+    .unwrap();
+    let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
+    let edit = |text: &'static str| {
+        Turn::editing(text, move |dir: &Path| {
+            std::fs::write(dir.join("out.txt"), text).map_err(|e| e.to_string())
+        })
+    };
+    e.claude.push([edit("theirs"), edit("both")]);
+    let first = s.run(e.run("first")).await.unwrap();
+    e.wait_status(&first.id, TaskStatus::Done).await;
+    std::fs::write(e.repo.join("out.txt"), "mine").unwrap();
+    git(&e.repo, &["add", "out.txt"]);
+    git(&e.repo, &["commit", "-qm", "mine"]);
+    assert!(
+        s.merge(&first.id).await.unwrap().1.is_some(),
+        "it conflicts"
+    );
+    let second = s.run(e.run("second")).await.unwrap();
+    s.combines(&second.id, &first.id).await.unwrap();
+    e.wait_status(&second.id, TaskStatus::Done).await;
+    s.merge(&second.id).await.unwrap();
+    let first_wt = e.store.task(&first.id).await.unwrap().worktree.unwrap();
+    assert!(first_wt.exists());
+
+    ahead.store(31, Ordering::SeqCst);
+    let done = s
+        .gc(GcOptions {
+            days: 30,
+            keep_costs: 20,
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert!(!first_wt.exists(), "{done:?}");
+    assert!(!done.kept.iter().any(|(id, _)| *id == first.id), "{done:?}");
     stop(&s).await;
 }
 
@@ -2813,6 +2995,7 @@ async fn chef_has_a_stopped_task_tried_again() {
             Rescue {
                 advice: advice(),
                 pick: Some(("ghost".into(), None)),
+                verify: None,
             },
         )
         .await;
@@ -2823,6 +3006,7 @@ async fn chef_has_a_stopped_task_tried_again() {
             Rescue {
                 advice: advice(),
                 pick: Some(("opus".into(), None)),
+                verify: None,
             },
         )
         .await
@@ -2837,6 +3021,43 @@ async fn chef_has_a_stopped_task_tried_again() {
         last.contains("write done.txt first") && last.contains("stagnated"),
         "{last}"
     );
+    stop(&s).await;
+}
+
+/// #627: a check that cannot run here is replaced when Chef has the task tried again, on
+/// the step and on the task, and the finished work passes with the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_replaces_a_check_that_cannot_run() {
+    use openchef_engine::service::Rescue;
+    let e = env().await;
+    let s = e.service_deps(|d| {
+        check_done(d);
+        d.engine.router = opus_only();
+    });
+    e.claude.push([
+        Turn::editing("done", write_done),
+        Turn::completed("the check cannot run"),
+        Turn::completed("still cannot run"),
+        Turn::completed("nothing to change"),
+    ]);
+    let wrong = "openchef-no-such-test-tool";
+    let mut req = e.run("checked");
+    req.verify = Some(wrong.into());
+    let t = s.run(req).await.unwrap();
+    let stopped = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    let why = stopped.reason.unwrap_or_default();
+    assert!(why.contains("verification"), "{why}");
+    let right = env!("CARGO_BIN_EXE_verify-test-helper");
+    let rescue = Rescue {
+        advice: "the check is fixed".into(),
+        pick: None,
+        verify: Some(right.into()),
+    };
+    let _t = s.rescue(&t.id, rescue).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let d = s.get(&t.id).await.unwrap();
+    assert_eq!(d.steps[0].verify.as_deref(), Some(right));
+    assert_ne!(d.task.verify.as_deref(), Some(wrong));
     stop(&s).await;
 }
 
@@ -3509,7 +3730,7 @@ async fn the_next_provider_audits_when_one_gives_no_answer() {
 }
 
 /// After the last step of a `high` pipeline, a provider that implemented no step reads
-/// the whole diff; a clean audit leaves the task done, its majors and nits reported.
+/// the whole diff; a clean audit leaves the task done, its nits reported.
 #[tokio::test(flavor = "multi_thread")]
 async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
     let e = env().await;
@@ -3520,7 +3741,7 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
         Turn::completed(review_answer(&[])),
         Turn::completed(review_answer(&[])),
         Turn::completed(review_answer(&[
-            ("F1", "major", Some("a.txt")),
+            ("F1", "nit", Some("a.txt")),
             ("F2", "nit", None),
         ])),
     ]);
@@ -3556,8 +3777,8 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
         .collect();
     assert_eq!(
         audit_findings,
-        [("F1".into(), "open".into()), ("F2".into(), "nit".into())],
-        "majors and nits only go to the report"
+        [("F1".into(), "nit".into()), ("F2".into(), "nit".into())],
+        "nits only go to the report"
     );
     assert_eq!(e.store.steps(&id).await.unwrap().len(), 2, "no fix step");
     // The store has `done` before the event is published (#190).
@@ -3575,8 +3796,8 @@ async fn high_pipeline_is_audited_by_an_uninvolved_provider() {
     stop(&s).await;
 }
 
-/// An audit blocker adds one fix step, which is not reviewed; after it the task is done
-/// without a second audit.
+/// An audit's blocker and major (D-112) add one fix step, which is not reviewed; after
+/// it they are fixed and the task is done without a second audit.
 #[tokio::test(flavor = "multi_thread")]
 async fn audit_blocker_adds_one_fix_step() {
     let e = env().await;
@@ -3590,7 +3811,10 @@ async fn audit_blocker_adds_one_fix_step() {
     ]);
     e.codex.push([
         Turn::completed(review_answer(&[])),
-        Turn::completed(review_answer(&[("F1", "blocker", Some("a.txt"))])),
+        Turn::completed(review_answer(&[
+            ("F1", "blocker", Some("a.txt")),
+            ("F2", "major", Some("a.txt")),
+        ])),
     ]);
     let _approved = s.approve(&id).await.unwrap();
     e.wait_status(&id, TaskStatus::Done).await;
@@ -3602,7 +3826,16 @@ async fn audit_blocker_adds_one_fix_step() {
     assert_eq!(fix.verify.as_deref(), Some("git --version"));
     assert_eq!(fix.status, openchef_core::StepStatus::Verified);
     let fixer = e.claude.turns().pop().unwrap();
-    assert!(fixer.contains("F1 [blocker] a.txt: F1 is wrong"), "{fixer}");
+    assert!(
+        fixer.contains("F1 [blocker] a.txt: F1 is wrong")
+            && fixer.contains("F2 [major] a.txt: F2 is wrong"),
+        "{fixer}"
+    );
+    let open = e.store.findings(&id).await.unwrap();
+    assert!(
+        open.iter().all(|f| f.status == "fixed"),
+        "a fixed finding does not hold the merge up: {open:?}"
+    );
     assert_eq!(
         e.codex.turns().len(),
         3,
@@ -4010,6 +4243,53 @@ async fn implementer(e: &Env, id: &TaskId) -> openchef_core::Attempt {
     })
     .await;
     found.unwrap()
+}
+
+/// D-111, found live: the user changed a requirement mid-task, only the agent at work
+/// heard it, and the reviewers judged its correct code by the old request. The change
+/// stays with the task: the agent at work, the next step, the reviewer and the auditor
+/// are told, and a task that is over refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_request_reaches_everyone() {
+    let e = env().await;
+    let s = e.service();
+    let id = audited_pipeline(&e, &s, &[("a", None), ("b", None)]).await;
+    let before = e.claude.turns().len();
+    e.claude.push([
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+        writes("a"),
+        writes("b"),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    wait_for(async || e.claude.turns().len() == before + 1).await;
+    let _running = implementer(&e, &id).await;
+    let told = s
+        .change_request(&id, "return 404,\n not 400")
+        .await
+        .unwrap();
+    assert_eq!(told, 1, "the agent at work");
+    e.wait_status(&id, TaskStatus::Done).await;
+
+    let change = "- return 404, not 400";
+    let turns = e.claude.turns();
+    for turn in &turns[before + 1..] {
+        assert_eq!(turn.matches(change).count(), 1, "{turn}");
+    }
+    assert!(turns[before + 1].contains("the user now wants: return 404, not 400"));
+    let judges = e.codex.turns();
+    let judges = &judges[judges.len() - 3..];
+    assert!(judges.iter().all(|t| t.contains(change)), "{judges:?}");
+    let late = s.change_request(&id, "more").await.unwrap_err();
+    assert!(late.to_string().contains("start a new task"), "{late}");
+    stop(&s).await;
 }
 
 /// D-046: Chef's message stops the turn and becomes the next one, spending no retry;

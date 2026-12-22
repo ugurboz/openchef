@@ -3,7 +3,7 @@
 //! top. Every cell starts `auto` and shows what the router would choose.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use openchef_api::{PinWire, SettingsWire};
+use openchef_api::{LIST_READING, ListingWire, PinWire, SettingsWire};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -105,6 +105,7 @@ impl App {
             settings: None,
             row: HEAD_ROWS,
             column: 0,
+            picking: None,
         });
         vec![Cmd::GetSettings]
     }
@@ -118,9 +119,11 @@ impl App {
             Some(
                 Modal::Approvals { .. }
                 | Modal::Resume { .. }
+                | Modal::Projects { .. }
                 | Modal::Settings { .. }
                 | Modal::Sandbox { .. }
                 | Modal::Away { .. }
+                | Modal::Menu { .. }
                 | Modal::Plan { .. },
             )
             | None => {}
@@ -144,11 +147,13 @@ impl App {
                 settings: None,
                 row,
                 column,
+                picking: None,
             });
             return Vec::new();
         };
         let rows = HEAD_ROWS + s.targets.len();
         let mut cmds = Vec::new();
+        let mut picking = None;
         match k.code {
             KeyCode::Up => row = row.saturating_sub(1),
             KeyCode::Down => row = (row + 1).min(rows.saturating_sub(1)),
@@ -165,16 +170,11 @@ impl App {
                 s.strategy = (v != "auto").then(|| v.to_owned());
             }
             KeyCode::Char('m') if row >= HEAD_ROWS => {
-                let i = row - HEAD_ROWS;
-                let target = s.targets[i].clone();
-                let mut cycle = vec!["auto".to_owned()];
-                cycle.extend(s.models.get(i).cloned().unwrap_or_default());
-                cycle.push("auto".to_owned());
-                let pin = cell(&mut s, COLUMNS[column], &target);
-                let now = pin.model.clone().unwrap_or_else(|| "auto".to_owned());
-                let at = cycle.iter().position(|v| *v == now).unwrap_or(0);
-                let v = &cycle[(at + 1).min(cycle.len() - 1)];
-                pin.model = (v != "auto").then(|| v.clone());
+                let now = pinned(&s, (row, column));
+                picking = Some(now.map_or(0, |m| {
+                    let at = offered(&s, row).iter().position(|o| *o == m);
+                    at.map_or(0, |i| i + 1)
+                }));
             }
             KeyCode::Char('e') if row >= HEAD_ROWS => {
                 let target = s.targets[row - HEAD_ROWS].clone();
@@ -200,20 +200,188 @@ impl App {
             }
             _ => {}
         }
-        if matches!(k.code, KeyCode::Char('m' | 'e')) && row >= HEAD_ROWS {
-            // The daemon's preview was for the old pin; the next answer brings the new one.
-            let target = &s.targets[row - HEAD_ROWS];
-            s.preview
-                .retain(|p| !(p.column == COLUMNS[column] && p.target == *target));
+        if k.code == KeyCode::Char('e') && row >= HEAD_ROWS {
+            edited(&mut s, (row, column));
         }
         s.pins.retain(|p| p.model.is_some() || p.effort.is_some());
         self.modal = Some(Modal::Model {
             settings: Some(s),
             row,
             column,
+            picking,
         });
         cmds
     }
+
+    /// The open list of models: ↑↓ move, enter takes the model for the cell.
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "crossterm's KeyCode: keys without a binding do nothing"
+    )]
+    pub(crate) fn pick_key(
+        &mut self,
+        code: KeyCode,
+        mut settings: Option<Box<SettingsWire>>,
+        (row, column): (usize, usize),
+        mut at: usize,
+    ) -> Vec<Cmd> {
+        let mut picking = true;
+        if let Some(s) = &mut settings {
+            // `auto` is the first entry.
+            let offered = offered(s, row);
+            match code {
+                KeyCode::Up => at = at.saturating_sub(1),
+                KeyCode::Down => at = (at + 1).min(offered.len()),
+                KeyCode::Enter => {
+                    let model = at.checked_sub(1).and_then(|i| offered.get(i).cloned());
+                    let target = s.targets[row - HEAD_ROWS].clone();
+                    cell(s, COLUMNS[column], &target).model = model;
+                    edited(s, (row, column));
+                    s.pins.retain(|p| p.model.is_some() || p.effort.is_some());
+                    picking = false;
+                }
+                _ => {}
+            }
+        }
+        self.modal = Some(Modal::Model {
+            settings,
+            row,
+            column,
+            picking: picking.then_some(at),
+        });
+        Vec::new()
+    }
+
+    /// A click on entry `i` of the open list takes it.
+    pub(crate) fn take_model(&mut self, i: usize) -> Vec<Cmd> {
+        if let Some(Modal::Model { picking, .. }) = self.modal.as_mut() {
+            *picking = Some(i);
+        }
+        self.key(KeyEvent::from(KeyCode::Enter))
+    }
+
+    /// Whether `/model` is open on a list its CLI is still being asked for.
+    pub(crate) fn lists_are_read(&self) -> bool {
+        matches!(&self.modal, Some(Modal::Model { settings: Some(s), .. })
+            if s.listed.iter().any(|l| l.problem.as_deref() == Some(LIST_READING)))
+    }
+
+    /// The lists read meanwhile join the open `/model`; its unsaved edits stay.
+    pub(crate) fn got_listed(&mut self, listed: Vec<ListingWire>) -> Vec<Cmd> {
+        if let Some(Modal::Model {
+            settings: Some(s), ..
+        }) = &mut self.modal
+        {
+            s.listed = listed;
+        }
+        Vec::new()
+    }
+}
+
+/// The models a row can take: the configured agents', then those its CLI lists.
+fn offered(s: &SettingsWire, row: usize) -> Vec<String> {
+    let i = row.saturating_sub(HEAD_ROWS);
+    let mut all = s.models.get(i).cloned().unwrap_or_default();
+    for m in s.listed.get(i).map_or(&[][..], |l| &l.models) {
+        if !all.contains(m) {
+            all.push(m.clone());
+        }
+    }
+    all
+}
+
+/// The model the user pinned in a cell.
+fn pinned(s: &SettingsWire, (row, column): (usize, usize)) -> Option<String> {
+    let target = s.targets.get(row.checked_sub(HEAD_ROWS)?)?;
+    s.pins
+        .iter()
+        .find(|p| p.column == COLUMNS[column] && p.target == *target)
+        .and_then(|p| p.model.clone())
+}
+
+/// Drops the daemon's preview of a cell: it was for the old pin, the next answer brings
+/// the new one.
+fn edited(s: &mut SettingsWire, (row, column): (usize, usize)) {
+    let target = &s.targets[row - HEAD_ROWS];
+    s.preview
+        .retain(|p| !(p.column == COLUMNS[column] && p.target == *target));
+}
+
+/// The first of `len` entries shown when `room` of them fit around the highlighted one.
+fn first_shown(at: usize, len: usize, room: usize) -> usize {
+    at.saturating_sub(room / 2).min(len.saturating_sub(room))
+}
+
+/// Lines of [`list`] above and below the models.
+const LIST_HEAD: usize = 2;
+const LIST_FOOT: usize = 2;
+
+/// The entry on line `line` of a [`list`] of `lines` lines, for a click.
+#[must_use]
+pub fn entry_at(
+    s: &SettingsWire,
+    row: usize,
+    at: usize,
+    line: usize,
+    lines: usize,
+) -> Option<usize> {
+    let room = lines.checked_sub(LIST_HEAD + LIST_FOOT)?;
+    let n = line.checked_sub(LIST_HEAD).filter(|n| *n < room)?;
+    Some(first_shown(at, offered(s, row).len() + 1, room) + n)
+}
+
+/// Rows of the list's box that are not models: borders, title, note and keys.
+const LIST_FRAME: usize = 8;
+
+/// The models to choose from for a cell, as many as fit in `height` rows around the
+/// highlighted one.
+#[must_use]
+pub fn list(
+    s: &SettingsWire,
+    (row, column): (usize, usize),
+    at: usize,
+    height: usize,
+) -> Vec<Line<'static>> {
+    let i = row.saturating_sub(HEAD_ROWS);
+    let target = s.targets.get(i).map_or("", String::as_str);
+    let now = pinned(s, (row, column));
+    let mut entries = vec![("auto — OpenChef chooses".to_owned(), now.is_none())];
+    entries.extend(offered(s, row).into_iter().map(|m| {
+        let current = now.as_ref() == Some(&m);
+        (openchef_core::text::sanitize(&m), current)
+    }));
+    let room = height.saturating_sub(LIST_FRAME).clamp(1, entries.len());
+    let first = first_shown(at, entries.len(), room);
+    let mut out = vec![
+        Line::from(vec![
+            Span::raw(format!("   Model for {target} · ")),
+            Span::styled(COLUMNS[column], accent().add_modifier(Modifier::BOLD)),
+        ]),
+        Line::raw(""),
+    ];
+    for (n, (name, current)) in entries.iter().enumerate().skip(first).take(room) {
+        let mark = if *current { "  ● now" } else { "" };
+        let mut spans = label(name, n == at);
+        spans.push(Span::styled(mark, dim()));
+        out.push(Line::from(spans));
+    }
+    let shown = if room < entries.len() {
+        format!("   {}–{} of {}", first + 1, first + room, entries.len())
+    } else {
+        String::new()
+    };
+    let problem = s.listed.get(i).and_then(|l| l.problem.as_deref());
+    out.push(Line::styled(
+        problem.map_or(shown, |p| {
+            format!("   {}", openchef_core::text::sanitize(p))
+        }),
+        dim(),
+    ));
+    out.push(Line::styled(
+        "   ↑↓ choose · enter take it · esc back",
+        dim(),
+    ));
+    out
 }
 
 /// Width of the row labels.
@@ -273,7 +441,13 @@ fn choices(
 
 /// One part of a cell: a pin bright, an `auto` choice dim.
 fn part(p: &Part, width: usize, selected: bool) -> Span<'static> {
-    let text = format!("{:<width$}", p.value);
+    // A long name is cut: the line under the matrix has it whole.
+    let text = if p.value.chars().count() > width {
+        let cut: String = p.value.chars().take(width.saturating_sub(1)).collect();
+        format!("{cut}…")
+    } else {
+        format!("{:<width$}", p.value)
+    };
     if p.value == BLOCKED {
         let red = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
         return Span::styled(
@@ -294,11 +468,41 @@ fn part(p: &Part, width: usize, selected: bool) -> Span<'static> {
     Span::styled(text, style)
 }
 
+/// The line under the matrix: the selected cell's model when the matrix had to cut it,
+/// else what a `⊘` means. It takes the blank line, so the box stays as tall at 24 rows
+/// (#502).
+fn remark(s: &SettingsWire, row: usize, column: usize) -> Line<'static> {
+    let cut = row
+        .checked_sub(HEAD_ROWS)
+        .and_then(|i| s.targets.get(i))
+        .map(|t| shown(s, COLUMNS[column], t).0.value)
+        .filter(|m| m.chars().count() > MODEL_W);
+    if let Some(m) = cut {
+        return Line::raw(format!("   {} = {m}", COLUMNS[column]));
+    }
+    let blocked = s
+        .targets
+        .iter()
+        .any(|t| COLUMNS.iter().any(|c| shown(s, c, t).1.value == BLOCKED));
+    if !blocked {
+        return Line::raw("");
+    }
+    Line::from(vec![
+        Span::styled(format!("   {BLOCKED}"), Style::new().fg(Color::Red)),
+        Span::raw(" = no agent here runs this model: nothing can start on it"),
+    ])
+}
+
 /// The picker: the profile and selection as choices, then one row per Chef and runtime
 /// with model and effort under each profile. `auto` values are dim (what OpenChef would
 /// pick now), pins bright; the selected cell is reversed.
 #[must_use]
-pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'static>> {
+pub fn lines(
+    s: Option<&SettingsWire>,
+    row: usize,
+    column: usize,
+    height: usize,
+) -> Vec<Line<'static>> {
     let Some(s) = s else {
         return vec![Line::styled(" reading the matrix…", dim())];
     };
@@ -370,19 +574,7 @@ pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'s
         }
         out.push(Line::from(spans));
     }
-    let blocked = s
-        .targets
-        .iter()
-        .any(|t| COLUMNS.iter().any(|c| shown(s, c, t).1.value == BLOCKED));
-    if blocked {
-        out.push(Line::from(vec![
-            Span::styled(format!("   {BLOCKED}"), Style::new().fg(Color::Red)),
-            Span::raw(" = no agent here runs this model: nothing can start on it"),
-        ]));
-    } else {
-        // The legend takes the blank line, so the box stays as tall at 24 rows (#502).
-        out.push(Line::raw(""));
-    }
+    out.push(remark(s, row, column));
     out.push(Line::from(vec![
         Span::raw("   "),
         Span::styled("dim", dim()),
@@ -394,5 +586,9 @@ pub fn lines(s: Option<&SettingsWire>, row: usize, column: usize) -> Vec<Line<'s
         "   ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close",
         dim(),
     ));
+    // With every CLI set up the box is taller than 24 rows leave: the keys stay in view.
+    if out.len() + 2 > height {
+        out.retain(|l| l.width() > 0);
+    }
     out
 }

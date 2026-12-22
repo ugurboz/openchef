@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use openchef_api::{Client, ProbeStatus, QuotaParams};
-use openchef_config::{Config, Error as ConfigError, Login, Paths, Runtime, RuntimeStatus};
+use openchef_config::{
+    AcpAgent, Config, Error as ConfigError, Login, NOT_ACP, Paths, Runtime, RuntimeStatus,
+};
 use openchef_procs::AwakeCheck;
 use serde::Serialize;
 
@@ -54,116 +56,40 @@ pub(crate) struct Report {
     pub(crate) healthy: bool,
 }
 
-/// An agent of the ACP registry installed here (D-095).
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of one handshake"
-)]
-#[derive(Debug, Serialize)]
-pub(crate) struct AcpAgent {
-    /// The registry id: its runtime name.
-    pub(crate) id: String,
-    /// Its display name.
-    pub(crate) name: String,
-    /// The executable that will be started.
-    pub(crate) path: std::path::PathBuf,
-    /// The arguments that start its ACP server.
-    pub(crate) args: Vec<String>,
-    /// Its handshake: signed in, its version and models (D-095); absent when it did not
-    /// answer as an ACP agent, with why in `problem`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) version: Option<String>,
-    pub(crate) signed_in: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) models: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) problem: Option<String>,
-    /// Its prompts take audio / images (`promptCapabilities`).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) audio: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) image: bool,
-    /// Signed in, but its session has no mode that asks before edits and commands: it
-    /// runs only confined, never as Chef (#538, D-102).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) confined_only: bool,
-}
-
 /// What `doctor` says of an agent that decides its own edits (D-102, D-107).
 const CONFINED_ONLY: &str = "decides its own permissions: runs only confined, never as Chef";
-
-/// What `doctor` says of a program that did not shake hands.
-const NOT_ACP: &str = "does not answer as an ACP agent";
 
 /// How long each step of an ACP agent's handshake may take in `doctor`.
 const ACP_PROBE_WAIT: Duration = Duration::from_secs(10);
 
-/// Shakes hands with `a` in an empty folder (D-095): no prompt, nothing spent.
-fn probe_acp(a: &mut AcpAgent) {
-    let dir = std::env::temp_dir().join(format!("openchef-acp-probe-{}", std::process::id()));
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        a.problem = Some(format!("no folder for the handshake: {e}"));
-        return;
+/// The registry's agents installed here, each checked by a handshake unless the tests
+/// turn it off; a registry that cannot be read finds none (a test keeps the shipped
+/// copy readable).
+pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
+    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
+    let found = deps.detector.acp_agents(&registry);
+    if !deps.probe_acp {
+        return found.into_iter().map(AcpAgent::found).collect();
     }
     let rt = match client_runtime() {
         Ok(rt) => rt,
         Err(e) => {
-            a.problem = Some(format!("{e:#}"));
-            return;
+            let why = format!("{e:#}");
+            return found
+                .into_iter()
+                .map(|f| AcpAgent {
+                    problem: Some(why.clone()),
+                    ..AcpAgent::found(f)
+                })
+                .collect();
         }
     };
-    let env: Vec<(String, String)> = std::env::vars().collect();
-    let got = rt.block_on(openchef_runtime::acp::probe(
-        &a.path,
-        &a.args,
-        &dir,
-        env,
-        ACP_PROBE_WAIT,
-    ));
-    rt.shutdown_background();
-    // An empty folder left behind is harmless; the next probe reuses its name.
-    drop(std::fs::remove_dir_all(&dir));
-    match got {
-        Ok(p) => {
-            a.version = p.version;
-            a.signed_in = p.signed_in;
-            a.models = p.models;
-            a.problem = p.problem;
-            a.audio = p.audio;
-            a.image = p.image;
-            a.confined_only = p.signed_in && !p.asks;
-        }
-        Err(e) => a.problem = Some(format!("{NOT_ACP}: {e}")),
-    }
-}
-
-/// The registry's agents installed here; a registry that cannot be read finds none
-/// (a test keeps the shipped copy readable).
-pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
-    let registry = openchef_config::acp_registry::embedded().unwrap_or_default();
-    deps.detector
-        .acp_agents(&registry)
+    let checked = found
         .into_iter()
-        .map(|f| {
-            let mut a = AcpAgent {
-                id: f.agent.id,
-                name: f.agent.name,
-                path: f.path,
-                args: f.agent.args,
-                version: None,
-                signed_in: false,
-                models: Vec::new(),
-                problem: None,
-                audio: false,
-                image: false,
-                confined_only: false,
-            };
-            if deps.probe_acp {
-                probe_acp(&mut a);
-            }
-            a
-        })
-        .collect()
+        .map(|f| rt.block_on(AcpAgent::check(f, ACP_PROBE_WAIT)))
+        .collect();
+    rt.shutdown_background();
+    checked
 }
 
 /// Whether `--sandbox` can run here (§21.3); optional, so it never makes the report
@@ -484,7 +410,7 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The keep-awake line and what still sleeps the machine during unattended tasks.
+/// The keep-awake line and what still sleeps the machine while tasks run.
 fn render_awake(out: &mut dyn Write, a: &AwakeCheck) -> anyhow::Result<()> {
     if a.available {
         writeln!(
@@ -502,7 +428,7 @@ Keep-awake: unavailable ({}); unattended tasks run, but the machine may sleep",
         )?;
     }
     if !a.still_sleeps.is_empty() {
-        writeln!(out, "Still sleeps the machine during unattended tasks:")?;
+        writeln!(out, "Still sleeps the machine while tasks run:")?;
         for s in &a.still_sleeps {
             writeln!(out, "  - {s}")?;
         }

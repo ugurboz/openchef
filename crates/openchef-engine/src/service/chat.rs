@@ -16,6 +16,11 @@ const TITLE_CHARS: usize = 60;
 /// The longest name a conversation takes (#422): a few words, as a chat title.
 pub const MAX_NAME: usize = 60;
 
+/// How many answers Chef may offer under one question (#575).
+pub const ANSWERS: usize = 4;
+/// How long one offered answer may be, in characters.
+pub const ANSWER_LEN: usize = 40;
+
 impl Service {
     /// The project `dir` belongs to, spelled as tasks record it: a repository's root, or
     /// the folder itself outside any repository.
@@ -60,19 +65,38 @@ impl Service {
         }
     }
 
-    /// Pushes the branch checked out in `dir`'s repository to its remote, or to the GitHub
-    /// repository `new` made for it (D-104).
+    /// Commits `files` of `dir`'s repository on the open branch (D-127); returns the
+    /// commit and the project's hooks that did not run on it.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] outside a repository, without a remote or a name, when `gh`
-    /// or the push fails.
+    /// [`Error::Invalid`] outside a repository or when git cannot commit them.
+    pub async fn commit_files(
+        &self,
+        dir: &Path,
+        files: &[String],
+        message: &str,
+    ) -> Result<(String, Vec<String>), Error> {
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let repo = Repo::open(dir).await.map_err(git)?;
+        let commit = repo.commit_files(files, message).await.map_err(git)?;
+        Ok((commit, repo.commit_hooks().await))
+    }
+
+    /// Pushes `branch` of `dir`'s repository to its remote, or to the GitHub repository
+    /// `new` made for it (D-104), whichever branch is checked out.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] outside a repository, for a branch that is gone, without a
+    /// remote or a name, when `gh` or the push fails.
     pub async fn publish(
         &self,
         dir: &Path,
+        branch: &str,
         new: Option<&openchef_gitws::NewRemote>,
     ) -> Result<openchef_gitws::Published, Error> {
-        openchef_gitws::publish(dir, new)
+        openchef_gitws::publish(dir, branch, new)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))
     }
@@ -161,14 +185,58 @@ impl Service {
         text: &str,
         tasks: Vec<String>,
     ) -> Result<MessageRow, Error> {
+        self.chef_asked(conversation, text, tasks, Vec::new()).await
+    }
+
+    /// [`Service::chef_said`] for OpenChef's own line (Chef waits for quota, a request
+    /// waits): it answers no message of the user's (D-122).
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::chef_said`].
+    pub async fn chef_line(
+        &self,
+        conversation: i64,
+        text: &str,
+        tasks: Vec<String>,
+    ) -> Result<MessageRow, Error> {
+        let row = self.chef_said(conversation, text, tasks).await?;
+        self.inner.store.mark_line(row.id).await?;
+        Ok(row)
+    }
+
+    /// [`Service::chef_said`] with short answers the user can pick (#575): at most
+    /// [`ANSWERS`], each one line of at most [`ANSWER_LEN`] characters.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an empty message or answers beyond those limits; store
+    /// failures.
+    pub async fn chef_asked(
+        &self,
+        conversation: i64,
+        text: &str,
+        tasks: Vec<String>,
+        answers: Vec<String>,
+    ) -> Result<MessageRow, Error> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Chef's message is empty".into()));
         }
+        let answers: Vec<String> = answers.iter().map(|a| a.trim().to_owned()).collect();
+        if answers.len() > ANSWERS
+            || answers
+                .iter()
+                .any(|a| a.is_empty() || a.contains('\n') || a.chars().count() > ANSWER_LEN)
+        {
+            return Err(Error::Invalid(format!(
+                "answers: at most {ANSWERS}, each one line of 1-{ANSWER_LEN} characters"
+            )));
+        }
         Ok(self
             .inner
             .store
-            .add_message(conversation, Role::Chef, text, tasks)
+            .add_message_with(conversation, Role::Chef, text, tasks, answers)
             .await?)
     }
 
@@ -221,6 +289,27 @@ impl Service {
     /// Store failures.
     pub async fn presented(&self, task: &TaskId) -> Result<Option<MessageRow>, Error> {
         Ok(self.inner.store.presented(task.as_str()).await?)
+    }
+
+    /// The user's messages since `since` that Chef has not answered, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn unanswered(
+        &self,
+        since: time::OffsetDateTime,
+    ) -> Result<Vec<(ConversationRow, MessageRow)>, Error> {
+        Ok(self.inner.store.unanswered(since).await?)
+    }
+
+    /// Chef's latest question about `task` that the user has not answered (#629).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn open_question(&self, task: &TaskId) -> Result<Option<MessageRow>, Error> {
+        Ok(self.inner.store.open_question(task.as_str()).await?)
     }
 
     /// The files a git task changed on its branch, with line counts; empty for a task

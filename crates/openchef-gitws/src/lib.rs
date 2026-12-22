@@ -19,7 +19,8 @@ mod worktree;
 use std::path::PathBuf;
 
 pub use commit::{
-    StepCommit, TRAILER_AGENT, TRAILER_DEFERRED, TRAILER_POOL, TRAILER_STEP, TRAILER_TASK,
+    StepCommit, TRAILER_AGENT, TRAILER_DEFERRED, TRAILER_POOL, TRAILER_STEP, TRAILER_TAKEN_BACK,
+    TRAILER_TASK,
 };
 pub use create::create_repository;
 pub use git::{GitDirs, Repo, linked_git_dirs};

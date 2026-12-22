@@ -112,6 +112,9 @@ pub(super) struct Actor {
     pub(super) told_waiting: bool,
     /// Failed turns in a row; each doubles the pause before the next (D-062).
     pub(super) failures: u32,
+    /// The messages whose conversation heard that Chef's turns keep failing, so each is
+    /// told once, until a turn answers (#598).
+    pub(super) told_failing: BTreeSet<i64>,
     /// Chef works away from its home agent (a successor or a ladder step); the
     /// conversations hear when it is back (D-063).
     pub(super) away: bool,
@@ -127,6 +130,8 @@ pub(super) struct Actor {
     /// `telling` are those of the turn under way (D-108).
     pub(super) untold: Vec<openchef_core::TaskId>,
     pub(super) telling: Vec<openchef_core::TaskId>,
+    /// Tasks whose end Chef was asked to tell after a silent turn (#600).
+    pub(super) asked_to_tell: BTreeSet<String>,
     /// Running attempts: their task, where they belong (`task step N`) and their agent.
     pub(super) attempts: BTreeMap<i64, (String, String, String)>,
     /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
@@ -145,9 +150,9 @@ pub(super) struct Actor {
     /// The conversation Chef handles and its project (D-089): set by the newest user
     /// message of a turn, or by `set_project`. Chef's tools act there.
     pub(super) acting: Option<Acting>,
-    /// The folder the open session works in; a turn for another project opens a new
-    /// session there (D-089).
-    pub(super) session_dir: Option<std::path::PathBuf>,
+    /// The conversation the open session serves: each has its own (D-110 amends D-089),
+    /// so a new conversation never goes on with another's talk.
+    pub(super) session_for: Option<i64>,
     /// The conversations the open session already knows; another one is briefed with
     /// where it left off (D-089).
     pub(super) briefed: BTreeSet<i64>,
@@ -168,7 +173,12 @@ impl Actor {
                     Some(Command::Said(said)) => {
                         self.heard_in(said.conversation);
                         self.said.push(said);
+                        // The user may have repaired what failed: no pause for them.
+                        if self.failures > 0 && !self.told_waiting {
+                            self.wait_until = None;
+                        }
                     }
+                    Some(Command::Unanswered(left)) => self.left_unanswered(left),
                     Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
                     Some(Command::Settings(reply)) => {
                         // The caller may have gone; nothing changed.
@@ -198,6 +208,12 @@ impl Actor {
                     Some(Command::Recheck) => self.rechecked = None,
                     Some(Command::Ran(key, reply)) => {
                         drop(reply.send(self.acted.get(&key).cloned()));
+                    }
+                    Some(Command::Answers(conversation, task, reply)) => {
+                        let ended = self.telling.contains(&task) || self.untold.contains(&task);
+                        let asked = self.in_flight.iter().any(|m| m.conversation == conversation);
+                        // The caller may have gone; nothing changed.
+                        let _sent = reply.send(asked && !ended);
                     }
                     Some(Command::Acted(key, done, reply)) => {
                         // Only a turn's calls can be repeated by its retry.
@@ -241,6 +257,25 @@ impl Actor {
         }
     }
 
+    /// Messages the daemon stopped on. That turn may have acted before it was stopped, and
+    /// what it did is not in this process: Chef looks before it acts again.
+    fn left_unanswered(&mut self, left: Vec<crate::chat::Said>) {
+        if left.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = left.iter().map(|m| m.id.to_string()).collect();
+        self.notes.push(format!(
+            "the daemon stopped before you answered message {}: you may have started the work \
+             already, so look at the tasks in this digest before you start any",
+            ids.join(", ")
+        ));
+        for m in &left {
+            self.heard_in(m.conversation);
+        }
+        // Said before anything this daemon heard.
+        self.said.splice(0..0, left);
+    }
+
     pub(super) async fn close(&mut self) {
         if let Some(s) = self.session.take() {
             // Chef keeps no work in its session; a failed close leaves nothing behind.
@@ -258,6 +293,7 @@ impl Actor {
     /// A task ended or waits for someone.
     fn task_stopped(&mut self, ev: &Event) {
         self.ended.insert(ev.task.to_string());
+        self.asked_to_tell.remove(ev.task.as_str());
         let status = ev.status.as_deref().unwrap_or_default();
         // A plan that waits shows itself in a box.
         if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(&ev.task) {
@@ -466,7 +502,12 @@ impl Actor {
         {
             return;
         }
-        let said = std::mem::take(&mut self.said);
+        // One conversation per turn: the others' messages wait for their own session.
+        let first = self.said.first().map(|m| m.conversation);
+        let (said, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.said)
+            .into_iter()
+            .partition(|m| Some(m.conversation) == first);
+        self.said = later;
         self.follow(&said);
         let why: Vec<String> = said
             .iter()
@@ -651,7 +692,7 @@ impl Actor {
 
     /// Remembers that the user spoke in `conversation`.
     /// The newest user message names the conversation Chef handles now; a session
-    /// working in another folder gives way to one in its project (D-089).
+    /// of another conversation gives way to a new one in its project (D-089, D-113).
     fn follow(&mut self, said: &[crate::chat::Said]) {
         if let Some(m) = said.last() {
             self.act_in(Acting {
@@ -660,9 +701,11 @@ impl Actor {
                 permissions: m.choices.permissions,
             });
         }
-        if self.session_dir != self.project()
+        if self.session_for != self.conversation()
             && let Some(old) = self.session.take()
         {
+            // Another conversation's summary is not this one's.
+            self.summary = None;
             // Chef keeps no work in its session; a failed close leaves nothing behind.
             drop(tokio::spawn(async move {
                 let _closed = old.close().await;
@@ -674,7 +717,7 @@ impl Actor {
     /// they left off (D-089); a `fresh` session has seen none and works in the project.
     fn brief(&mut self, said: &[crate::chat::Said], fresh: bool) -> Vec<i64> {
         if fresh {
-            self.session_dir = self.project();
+            self.session_for = self.conversation();
             self.briefed.clear();
         }
         let acting = self.acting.as_ref().map(|a| a.conversation);
@@ -691,9 +734,9 @@ impl Actor {
         self.acting = Some(acting);
     }
 
-    /// The folder Chef's session works in: the project of the conversation it handles.
-    fn project(&self) -> Option<std::path::PathBuf> {
-        self.acting.as_ref().map(|a| a.folder.clone())
+    /// The conversation Chef handles.
+    fn conversation(&self) -> Option<i64> {
+        self.acting.as_ref().map(|a| a.conversation)
     }
 
     pub(super) fn heard_in(&mut self, conversation: i64) {
@@ -791,16 +834,59 @@ impl Actor {
         }
     }
 
-    /// Chef wrote how `tasks` ended but said it to nobody: the user hears it from its
-    /// note (D-108).
-    fn tell_outcome(&self, tasks: Vec<openchef_core::TaskId>, note: &str) {
-        let said = self.acted.keys().any(|k| k.starts_with("say "));
-        if said || note.is_empty() {
+    /// Chef ended a turn without telling anyone how `tasks` ended. Its text outside `say`
+    /// is its own note and stays private (#600): Chef is asked once to tell them, and a
+    /// task it keeps silent about again is told in one plain line (D-115).
+    fn tell_outcome(&mut self, tasks: Vec<openchef_core::TaskId>) {
+        if self.acted.keys().any(|k| k.starts_with("say ")) {
             return;
         }
-        let text: String = note.chars().take(hands::MAX_SAY).collect();
-        if let Some(task) = tasks.into_iter().next_back() {
-            self.kitchen.announce_task(task, self.talked.clone(), text);
+        for task in tasks {
+            // A task Chef has tried again is not over: its next end is told.
+            let goes_on = self.acted.keys().any(|k| {
+                (k.starts_with("retry ") || k.starts_with("reassign ")) && k.contains(task.as_str())
+            });
+            if goes_on {
+                continue;
+            }
+            if self.asked_to_tell.insert(task.to_string()) {
+                self.want(format!(
+                    "the user has not heard how task {task} ended: tell them with say"
+                ));
+                self.untold.push(task);
+            } else {
+                let line = format!("Task {task} stopped or ended: `openchef report {task}`.");
+                self.kitchen.announce_task(task, self.talked.clone(), line);
+            }
+        }
+    }
+
+    /// Chef's turns keep failing: each conversation that waits for an answer hears why,
+    /// once per message (#598). One failure alone is retried quietly.
+    fn tell_failing(&mut self, why: &str) {
+        if self.failures < 2 || self.stop.is_cancelled() {
+            return;
+        }
+        let waiting: BTreeSet<i64> = self
+            .said
+            .iter()
+            .filter(|m| self.told_failing.insert(m.id))
+            .map(|m| m.conversation)
+            .collect();
+        let agent = self.agent.as_ref().map_or("my agent", |a| &a.name);
+        // The CLI's own words say it best; what OpenChef was doing is for the log.
+        let why = why
+            .rsplit_once("(stderr: ")
+            .map_or(why, |(_, own)| own.trim_end_matches(')'));
+        for c in waiting {
+            self.kitchen.announce(
+                c,
+                format!(
+                    "I cannot answer now: {agent} failed ({}). Your message is kept and I \
+                     keep trying; /clis shows whether its CLI is signed in.",
+                    one_line(why)
+                ),
+            );
         }
     }
 
@@ -814,11 +900,12 @@ impl Actor {
         let telling = std::mem::take(&mut self.telling);
         match done.note {
             Ok(note) => {
-                self.tell_outcome(telling, &note);
+                self.tell_outcome(telling);
                 self.status.note = Some(note);
                 self.wait_until = None;
                 self.told_waiting = false;
                 self.failures = 0;
+                self.told_failing.clear();
                 self.acted.clear();
             }
             Err(e) => {
@@ -832,6 +919,7 @@ impl Actor {
                 // rather than never.
                 self.said.splice(0..0, delivered);
                 self.untold.splice(0..0, telling);
+                self.tell_failing(&e);
             }
         }
         if let Some(s) = done.summary {

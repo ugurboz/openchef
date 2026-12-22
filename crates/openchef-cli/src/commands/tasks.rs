@@ -459,6 +459,18 @@ pub(crate) fn undo(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyho
     })
 }
 
+/// `openchef diff`: what a task changed, as git writes it.
+pub(crate) fn diff(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
+    client_runtime()?.block_on(async {
+        let c = connect(None, paths).await?;
+        let result = c.diff(&args.task).await;
+        c.close();
+        let d = result.map_err(|e| api(&e))?;
+        report(out, args.json, &d, d.patch.trim_end())?;
+        Ok(exit::OK)
+    })
+}
+
 /// `openchef merge`: brings a done task's branch into the user's branch. A conflict
 /// fails with its files; nothing changed.
 pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyhow::Result<i32> {
@@ -468,19 +480,28 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
         c.close();
         let m = result.map_err(|e| api(&e))?;
         let branch = m.task.branch.as_deref().unwrap_or("");
+        let into = m.into.as_deref().unwrap_or("HEAD");
         let commit = short_sha(m.commit.as_deref().unwrap_or(""));
         let text = match m.outcome.as_str() {
-            "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
-            "merge" => format!("merged {branch} ({commit})"),
+            "fast_forward" => format!("fast-forwarded {into} to {branch} ({commit})"),
+            "merge" => format!("merged {branch} into {into} ({commit})"),
             "nothing" => format!("task {} changed no file; nothing to merge", m.task.id),
             "in_place" => format!(
                 "task {} worked in {} itself; nothing to merge (undo: openchef undo {})",
                 m.task.id, m.task.repo, m.task.id
             ),
             _ => format!(
-                "merging {branch} conflicts in {}; nothing was changed",
+                "merging {branch} into {into} conflicts in {}; nothing was changed",
                 m.conflicts.join(", ")
             ),
+        };
+        let text = if m.hooks_skipped.is_empty() {
+            text
+        } else {
+            format!(
+                "{text}\n{}",
+                openchef_engine::service::hooks_note(&m.hooks_skipped)
+            )
         };
         report(out, args.json, &m, &text)?;
         Ok(if m.outcome == "conflict" {
@@ -492,41 +513,45 @@ pub(crate) fn merge(out: &mut dyn Write, paths: &Paths, args: &TaskArgs) -> anyh
 }
 
 /// How the TUI dials the daemon: like the task commands, starting it when it is not
-/// running (§3), but only on the first dial. A redial after the daemon went away does
-/// not start it again, so `openchef daemon stop` is not undone by an open TUI; the TUI
-/// keeps redialing and reconnects once the daemon is started. Errors are the
-/// user-facing text; a start that failed stays the reason while the daemon is not
-/// running (#483), so "not running" does not hide why.
+/// running (§3), but only on [`openchef_tui::Dial::Start`]: when the TUI opens and when
+/// the user asks (#606). A redial after the daemon went away does not start it, so
+/// `openchef daemon stop` is not undone by an open TUI. Errors are the user-facing
+/// text; a start that failed stays the reason while the daemon is not running (#483),
+/// so "not running" does not hide why.
 pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
     let (start, paths) = (deps.start_daemon.clone(), paths.clone());
-    let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let failed: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::default();
-    std::sync::Arc::new(move || {
+    std::sync::Arc::new(move |dial: openchef_tui::Dial| {
         let (start, paths, failed) = (start.clone(), paths.clone(), failed.clone());
-        let first = first.swap(false, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
-            match Client::dial(&paths.socket, CLIENT_NAME).await {
-                Err(openchef_api::Error::NotRunning) if first => {}
+            let dialled = match Client::dial(&paths.socket, CLIENT_NAME).await {
+                Err(openchef_api::Error::NotRunning) if dial == openchef_tui::Dial::Start => {
+                    let started = match start {
+                        Some(start) => start(&paths),
+                        None => launch(&paths).await.map(drop),
+                    };
+                    if let Err(e) = started {
+                        let why =
+                            format!("{}{}", openchef_tui::NOT_STARTED, not_started(&paths, &e));
+                        if let Ok(mut f) = failed.lock() {
+                            *f = Some(why.clone());
+                        }
+                        return Err(why);
+                    }
+                    Client::dial(&paths.socket, CLIENT_NAME).await
+                }
                 Err(openchef_api::Error::NotRunning) => {
                     let why = failed.lock().ok().and_then(|f| f.clone());
                     return Err(why.unwrap_or_else(|| friendly(&openchef_api::Error::NotRunning)));
                 }
-                other => return other.map_err(|e| friendly(&e)),
-            }
-            let started = match start {
-                Some(start) => start(&paths),
-                None => launch(&paths).await.map(drop),
+                other => other,
             };
-            if let Err(e) = started {
-                let why = format!("{}{}", openchef_tui::NOT_STARTED, not_started(&paths, &e));
-                if let Ok(mut f) = failed.lock() {
-                    *f = Some(why.clone());
-                }
-                return Err(why);
+            let client = dialled.map_err(|e| friendly(&e))?;
+            // A daemon that runs again, started here or by hand, has left that failure.
+            if let Ok(mut f) = failed.lock() {
+                *f = None;
             }
-            Client::dial(&paths.socket, CLIENT_NAME)
-                .await
-                .map_err(|e| friendly(&e))
+            Ok(client)
         })
     })
 }
@@ -637,10 +662,11 @@ mod tests {
         );
     }
 
-    /// The TUI starts a daemon that is not running only when it opens: a daemon gone
-    /// later (`openchef daemon stop`) stays stopped, and the TUI says so.
+    /// The TUI starts a daemon that is not running only when it opens and when the user
+    /// asks (#606): a daemon gone later (`openchef daemon stop`) stays stopped on a
+    /// redial, and the TUI says so.
     #[tokio::test]
-    async fn tui_starts_the_daemon_only_when_it_opens() {
+    async fn tui_starts_the_daemon_only_when_asked() {
         let home = tempfile::tempdir().unwrap();
         let paths = Paths::in_home(home.path()).unwrap();
         let starts = Arc::new(AtomicUsize::new(0));
@@ -651,15 +677,27 @@ mod tests {
             Ok(())
         }));
         let connect = tui_connect(&deps, &paths);
-        assert!(connect().await.is_err(), "no daemon in the test");
+        assert!(
+            connect(openchef_tui::Dial::Start).await.is_err(),
+            "no daemon in the test"
+        );
         assert_eq!(
             starts.load(Ordering::SeqCst),
             1,
             "started when the TUI opens"
         );
-        let again = connect().await.err().unwrap_or_default();
+        let again = connect(openchef_tui::Dial::Again)
+            .await
+            .err()
+            .unwrap_or_default();
         assert_eq!(starts.load(Ordering::SeqCst), 1, "not started on a redial");
         assert!(again.contains("not running"), "{again}");
+        assert!(connect(openchef_tui::Dial::Start).await.is_err());
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            2,
+            "started when the user asks"
+        );
     }
 
     /// #483: a start that failed over an invalid `config.toml` says which problem, and
@@ -681,7 +719,10 @@ mod tests {
             ))
         }));
         let connect = tui_connect(&deps, &paths);
-        let first = connect().await.err().unwrap_or_default();
+        let first = connect(openchef_tui::Dial::Start)
+            .await
+            .err()
+            .unwrap_or_default();
         let why = first
             .strip_prefix(openchef_tui::NOT_STARTED)
             .unwrap_or_else(|| panic!("{first}"));
@@ -689,7 +730,10 @@ mod tests {
             why.starts_with("config.toml is invalid: pools.paid: an api pool needs"),
             "{why}"
         );
-        let again = connect().await.err().unwrap_or_default();
+        let again = connect(openchef_tui::Dial::Again)
+            .await
+            .err()
+            .unwrap_or_default();
         assert_eq!(again, first, "the reason stays on a redial");
     }
 }

@@ -22,7 +22,7 @@ run commands on your machine. Its job is to keep their work verifiable and conta
 
 | Boundary | Guarantee |
 |---|---|
-| Your working tree | Agents work only in git worktrees outside the repository. Your branch changes only through `openchef merge`, which refuses a dirty tree. |
+| Your working tree | Tasks work only in git worktrees outside the repository. A task reaches your branch only through a merge, which refuses to touch a file with uncommitted changes. Chef, the lead agent, also makes small changes in the open checkout itself, under your permission mode and after a copy of the folder is kept; it changes nothing while you are away. |
 | Permission rules | One evaluator decides every request from every runtime. Deny rules and the built-in invariants (no writes outside the worktree, no reads of OpenChef's state, no history-rewriting git) hold in every permission mode. Shell commands are parsed; anything not modelled is asked, never allowed. |
 | The OS sandbox (`--sandbox`) | Agents and verification commands can write only to the task's worktree, temporary directory and tool caches, and cannot read the rest of your home directory. It fails closed: a task that cannot be confined is refused. |
 | Credentials | OpenChef stores none. Quota probes read a CLI's stored login in memory per request, never refresh, log or persist it, and send it only to that provider's own host. |

@@ -466,16 +466,22 @@ fn undo_start(platform: &sys::Platform, child: &mut Child) {
     best_effort(child.wait());
 }
 
-/// Adds `spec.args` to `cmd`. `cmd.exe` does not split its command line with the C
+/// Whether `program` is `cmd.exe`, which does not split its command line with the C
 /// runtime rules that `Command::args` quotes for: it would see `\"` where the caller wrote
-/// `"`. So its arguments go through verbatim, as `raw_arg` is meant for.
+/// `"`. So its arguments go through verbatim, with and without the sandbox.
+#[cfg(windows)]
+pub fn is_cmd_exe(program: &std::path::Path) -> bool {
+    program.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd")
+    })
+}
+
+/// Adds `spec.args` to `cmd`, verbatim for `cmd.exe` ([`is_cmd_exe`]), as `raw_arg` is
+/// meant for.
 #[cfg(windows)]
 fn add_args(cmd: &mut Command, spec: &Spec) {
     use std::os::windows::process::CommandExt as _;
-    let is_cmd = spec.program.file_name().is_some_and(|name| {
-        name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd")
-    });
-    if !is_cmd {
+    if !is_cmd_exe(&spec.program) {
         let _ = cmd.args(&spec.args);
         return;
     }

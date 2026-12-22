@@ -21,7 +21,7 @@ use crate::agy::{self, AgyOptions};
 use crate::cursor::{self, CursorOptions};
 use crate::generic::{self, GenericOptions};
 use crate::opencode::{self, OpenCodeOptions};
-use crate::{Error, McpServer, Session, SessionRef, TurnEvents, TurnInput};
+use crate::{Error, FailureKind, McpServer, Session, SessionRef, TurnEvents, TurnInput};
 
 /// An agent CLI that speaks ACP, with its options.
 #[derive(Debug, Clone)]
@@ -152,11 +152,13 @@ impl Cli {
     }
 
     /// The failure for an answer that says the account cannot be used yet, if `text`
-    /// is one.
-    pub(crate) fn account_problem(&self, text: &str) -> Option<String> {
+    /// is one: agy's account needs a check (auth), Cursor's plan lacks the model.
+    pub(crate) fn account_problem(&self, text: &str) -> Option<(FailureKind, String)> {
         match self {
-            Self::Agy(_) => agy::account_problem(text),
-            Self::CursorDated(_) => cursor::cli::account_problem(text),
+            Self::Agy(_) => agy::account_problem(text).map(|m| (FailureKind::Auth, m)),
+            Self::CursorDated(_) => {
+                cursor::cli::account_problem(text).map(|m| (FailureKind::NotInPlan, m))
+            }
             Self::OpenCode(_) | Self::Cursor(_) | Self::Generic(_) => None,
         }
     }

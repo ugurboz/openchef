@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::{Error, Identity};
 
-/// What keeps this machine awake during unattended tasks and what still sleeps it
+/// What keeps this machine awake while tasks run and what still sleeps it
 /// (`openchef doctor`, §21.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AwakeCheck {

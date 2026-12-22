@@ -39,7 +39,7 @@ your tasks and settles routine requests, and a task that turns risky moves into 
   subscription.
 - **State is durable before it is acted on.** The task store (SQLite) is written before
   every side effect, so a crash at any point is resumable.
-- **Your tree is never modified while work runs.** Agents work in worktrees; only a merge
+- **No task modifies your tree while it runs.** Agents work in worktrees; only a merge
   writes your branch: Chef's once the work is verified, or yours with `openchef merge`.
 
 ## One binary, one daemon

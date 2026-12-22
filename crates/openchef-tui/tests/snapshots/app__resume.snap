@@ -2,19 +2,19 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 16)"
 ---
- ◉ OpenChef · repo                                                         ● 1 open task · 0 agents
-                                ○                               │ Quota
+ ◉ OpenChef · repo ▾                   Chat    Agents    Work                            + New chat
+  What should we build? Tell Chef below; it plans the work with │ Active
            ┌ /resume — conversations of this folder ───────────────────────────────────┐
            │                                                                           │
            │  › add a dark mode                                     2026-12-05 09:30   │
-           │    fix the flaky login test                            2026-12-05 09:30   │r
-           │                                                                           │ r
-What should│    ↑↓ choose · enter open · esc close                                     │
-           └───────────────────────────────────────────────────────────────────────────┘
-           › add a refund when a booking is cancelled           │
+           │    fix the flaky login test                            2026-12-05 09:30   │
+           │                                                                           │
+  Earlier c│    ↑↓ choose · enter open · esc close                                     │
+  › add a d└───────────────────────────────────────────────────────────────────────────┘
+  › fix the flaky login test                  2026-12-05 09:30  │
 
-────────────────────────────────────────────────────────────────────────────────────────────────────
- › talk to Chef, or / for commands
-────────────────────────────────────────────────────────────────────────────────────────────────────
- manual (shift+tab) · isolated (ctrl+t) · normal   / commands · ↑ history · tab agents and tasks
- ◉ Chef —
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                             ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   isolated ▾   This Mac ▾   Away ○─
+ ◉ Chef —                                                                                 CLIs ›

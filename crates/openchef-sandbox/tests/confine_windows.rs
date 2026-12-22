@@ -4,9 +4,10 @@
 //! in its worktree and temp dir and read system files. `release` removes every ACE the
 //! sandbox added.
 //!
-//! The scripts run through `cmd /d /s /c`, which does not undo the C runtime's `\"`
-//! escaping, so they name paths through environment variables and never quote them;
-//! every denial has a control that shows the same script works where it is allowed.
+//! The scripts run through `cmd /d /s /c`. The unconfined controls pass them with the C
+//! runtime's `\"` escaping, which `cmd.exe` does not undo, so these scripts name paths
+//! through environment variables and never quote them; every denial has a control that
+//! shows the same script works where it is allowed.
 #![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
@@ -180,6 +181,20 @@ fn succeeds(out: &Output, what: &str) {
         text(&out.stdout),
         text(&out.stderr)
     );
+}
+
+/// A verification command arrives as `cmd /d /s /c "<command>"`, already quoted for
+/// `cmd.exe`, and reaches it as written: the same command line as without the sandbox.
+#[test]
+fn quotes_reach_a_confined_cmd_unchanged() {
+    let f = fixture();
+    let out = confined(&f, r#""echo one && echo "x y"""#);
+    succeeds(&out, "a quoted command");
+    let lines: Vec<String> = text(&out.stdout)
+        .lines()
+        .map(|l| l.trim_end().to_owned())
+        .collect();
+    assert_eq!(lines, ["one", r#""x y""#]);
 }
 
 /// A read that works unconfined and fails confined.

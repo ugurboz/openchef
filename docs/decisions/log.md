@@ -1938,6 +1938,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the files stay in the task's worktree, uncommitted, and never
   reach a merge. The list is fixed in `openchef-gitws`; a project needing more adds a
   `.gitignore`.
+- **Later (2026-12-17):** the reviewer's diff leaves the same files out. Found live: the
+  reviewer reported `__pycache__`, the implementer deleted it, the next verify run made
+  it again, and the finding stayed open until the rounds ran out.
 
 ## D-075 — Variables that cannot pick the code to run keep a command static
 *2026-12-07 · #345 · amends D-021*
@@ -2167,7 +2170,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   not followed.
 - **Consequences:** `cd src && ls`, `git -C <worktree> diff` and `cd <worktree> && git
   status` run without asking; `cd src && git diff` still asks; `cd ..` and paths that
-  leave the workspace still ask. PowerShell's `Set-Location` is not followed yet.
+  leave the workspace still ask.
+- **Amended (2026-12-18, #438):** PowerShell's `Set-Location` is followed the same way:
+  the splitter (D-072) gives it and its aliases `cd`, `sl` and `chdir` that canonical
+  name, and one literal folder is followed, also after `-Path` or `-LiteralPath` written
+  out in full. Its `+` and `-` (history), a shortened parameter and a provider path such
+  as `env:` are not followed, so they ask.
 
 ## D-085 — While away, a risky host task moves into the sandbox; bypass never runs unbounded
 *2026-12-10 · maintainer decision*
@@ -2706,6 +2714,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a host that builds from the repository (Vercel, Netlify) updates the
   site at each publish. Without `gh`, or signed out, Chef tells the user the one command
   to sign in. Other forges work once the project has a remote.
+- **Amended (2026-12-18, #575 item 4):** `publish` takes the task whose work goes out and
+  pushes the branch that work landed on (`tasks.base_branch`, D-110), not the branch that
+  happens to be checked out: a user who opened another branch meanwhile would have had it
+  sent. Work with no task branch (a folder task made a repository by `make_repository`,
+  the user's own commits) is published with `branch`, the one the user names, and Chef
+  names it in its answer. Exactly one of `task` and `branch` is given; neither or both is
+  refused, so `publish` never falls back to the open branch. A task with no branch (a
+  detached `HEAD`, a folder, a task from before) is refused with a hint to call again
+  with `branch`. Only an existing branch is sent: a name is checked as `refs/heads/<name>`
+  exactly, so a revision such as `main~1` is refused.
 
 ## D-105 — Agents' questions go to Chef first
 *2026-12-16 · maintainer decision · extends D-094*
@@ -2804,3 +2822,296 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     it after three minutes and its `reassign` was refused.
 - **Cost:** a user who names a model in words only (not with the pin) can see the work
   finish on another one when theirs runs out; the failover is shown and reported.
+
+## D-109 — Any working task keeps the machine awake
+*2026-12-17 · found in a live run · amends D-050*
+
+- **Context:** only unattended tasks held the machine awake. A user who starts a task and
+  leaves the desk without a word came back to an idle-slept Mac: the planner and Chef's
+  turn were frozen in the middle for half an hour.
+- **Decision:** a task in planning, running or reviewing holds the machine, whoever
+  watches. `waiting_quota` still holds it only for an unattended task: a present user's
+  laptop should not stay awake for a weekly reset.
+- **Cost:** on battery a long task uses more power. Closing the lid still sleeps it.
+
+## D-110 — Work lands on the branch it began on
+*2026-12-18 · found in a live run*
+
+- **Context:** `merge` went into whatever branch was open. A user who opened another
+  branch while a task ran got the work there, with the commits of the branch it began on,
+  and Chef told them it was on main.
+- **Decision:** a task remembers the branch that was open when its work began
+  (`tasks.base_branch`), and its result goes there. When another branch is open that one
+  moves without a file of the user's being touched: a fast-forward, or a merge commit made
+  with `git merge-tree` (git 2.38; an older one asks the user to switch). When the branch
+  is gone, or HEAD was detached, the open branch is used as before. Every result names the
+  branch. The task that resolves a conflict begins on the same branch.
+- **Also:** a merge is held up only by uncommitted changes in files the task changed too,
+  and by staged changes, over which git does not merge. Any unrelated edit stopped it.
+- **Cost:** after a merge the work is not in the open folder when another branch is open;
+  Chef says which branch has it.
+
+## D-111 — A changed request stays with the task
+*2026-12-18 · found in a live run*
+
+- **Context:** the user changed a requirement while a task ran. Chef's `message` told the
+  agent at work, nobody else: the reviewer and the auditor judged correct code by the old
+  request and called it a blocker.
+- **Decision:** Chef's tool `change_request` adds the change to the task's request, under
+  its own heading. The agents at work hear it at once; later steps, reviewers, the arbiter
+  and the auditor read it, and are told that it wins over the plan. A task that is over
+  refuses it. `message` stays for hints to one attempt.
+- **Cost:** steps that were finished are not done again by themselves; the audit of a
+  `high` task sees what is missing, otherwise Chef checks the result.
+
+## D-112 — The audit's majors are fixed too
+*2026-12-18 · found in a live run · amends D-042*
+
+- **Context:** only blockers got the fix step, but an open major keeps Chef from merging,
+  and a finished task cannot be retried: the work was stuck. Blockers stayed open after
+  their fix step too.
+- **Decision:** blockers and majors go to the one fix step, and are `fixed` once it is
+  verified. Nits go to the report.
+- **Cost:** a fix turn for audits that find only majors.
+
+## D-113 — Each conversation has its own Chef session
+*2026-12-18 · maintainer request after the demo · amends D-089*
+
+- **Context:** one Chef session served every conversation of a project, and moving to
+  a project continued its latest conversation. A user who opened a new conversation found
+  Chef going on with the old one's work, as if they had never left it.
+- **Decision:** as in Claude Code, a conversation is its own. Chef's session serves one
+  conversation; a message in another opens a new session, briefed with that
+  conversation's own last messages. A turn handles one conversation's messages; the
+  others wait for theirs. `set_project` starts a new conversation in the project. The
+  project's other conversations' tasks are told as background, marked as not this
+  conversation's work: Chef does not continue or report them unasked, and when the user
+  says "continue" it names what it sees and asks which. `/resume` and `openchef -c` still
+  bring an old conversation back.
+- **Cost:** switching between conversations opens a session each time: one short
+  briefing more, while the digest of running tasks stays shared.
+
+## D-114 — Chef plans with the user before work starts
+*2026-12-18 · maintainer request after the demo*
+
+- **Context:** Chef started a task as soon as a request came in. The maintainer wants it
+  to say "let's plan" first, as a colleague would.
+- **Decision:** before any work, Chef answers in a few lines: what it understood, how it
+  would go about it, how it will be checked, and at most three questions whose answers
+  change the work. It starts when the user agrees or answers. A pipeline's step list
+  still comes in its box, so Chef does not write one in the chat. It starts at once,
+  with one sentence, when the user says to do it directly, for an obvious one-line fix,
+  and while the user is away. Questions and lookups are answered right away.
+- **Cost:** one exchange more before work. "doğrudan yap" skips it.
+
+## D-115 — Chef's note stays private, and Chef writes the user's language
+*2026-12-19 · found in the persona tests · amends D-108*
+
+- **Context:** Chef is told that its text outside `say` is its own note. D-108 showed that
+  note to the user when Chef had said nothing, so a beginner who writes Turkish read in
+  English: "I'm not telling the user yet". After a daemon restart Chef also reported in
+  English, because its new session had not seen what language the user writes.
+- **Decision:** the note is never shown. When a task stopped or ended and Chef's turn
+  ends without a `say`, Chef is asked once to tell the user; if it is silent again,
+  OpenChef says one plain line with the report's command. A task Chef tried again in that
+  turn is not over, so nobody is told. A task that ended carries the user's newest
+  message in the digest, and Chef writes in that language.
+- **Cost:** one Chef turn more when it forgets to report.
+
+## D-116 — Taking a change back is git's work, not an agent's
+*2026-12-19 · found in the persona tests · extends D-049, D-078*
+
+- **Context:** "Take it back" under a finished task made Chef start a task that undoes the
+  change by hand. In two of three live tries the first agent changed nothing (its own
+  approval refused the command, or it left the file alone), and a second task was needed:
+  about a minute and an agent's quota for something git does exactly.
+- **Decision:** Chef has a tool, `take_back(task, consent, reason)`. For a merged git task
+  a commit on top of the task's own holds the files as they were before it, and is merged
+  like any other (`Repo::take_back`): later work stays, nothing is rewritten. The commit
+  carries the trailer `OpenChef-Taken-Back: <task>`, so the task counts as not merged and
+  can come in again. A folder task goes through the existing undo.
+- **Limits:** only on the user's newest message in the task's conversation. It is refused,
+  with nothing changed, when later work changed the same lines, the user has uncommitted
+  edits in those files, or other commits stand between the task's own. Then Chef starts a
+  task as before.
+- **Cost:** no check runs on the result; Chef is told so and tells the user.
+
+## D-117 — A path in a command that cannot be checked is asked, not refused
+*2026-12-19 · maintainer decision on #586 · extends D-072, D-084*
+
+- **Context:** OpenChef refused a command at once when a path it read from the command
+  could not be resolved (Windows: `os error 123`). On Windows each word was also read
+  with `\` as a separator, and for Codex's `powershell -Command "…"` that reading was the
+  whole script with the outer shell's `\"` kept. Codex's `Add-Content …; findstr /C:\"…\"`
+  was refused three times in a millisecond: no approval, no event, and Codex only heard
+  "rejected by user".
+- **Decision:** a path a command names that OpenChef cannot check makes the command an
+  ask, with the rule `invariant: workspace`, so it is always the user's: no mode or Chef
+  allows it, dontAsk refuses it, and while away it is deferred or refused as any other
+  critical request. It stays refused when the path, as written, is OpenChef's own or
+  matches a deny rule. A path that resolves and lies outside the workspace keeps its
+  verdict, and a file tool's path that cannot be checked is still refused. A PowerShell
+  script that splits (D-072) is judged command by command in its own syntax, so its
+  words are not read again as paths. Every policy refusal also leaves a notice on the
+  task with the request and the reason.
+- **Cost:** a command OpenChef misreads asks the user once more instead of failing
+  silently.
+
+## D-118 — A question Chef put to the user stays theirs
+*2026-12-19 · maintainer · #629, #625 · extends D-108, amends #487*
+
+- **Context:** Chef asked the user to choose how a stopped task goes on. After a daemon
+  restart its new session saw only a task that needs attention, cancelled it and started
+  another. Nothing recorded that the question was open. Separately, a question about a
+  task, asked in another conversation, was answered in the task's own one.
+- **Decision:** Chef's latest message about a task that offers answers, or asks with a `?`
+  (two questions in one message have no answers to pick from), is an open question until
+  the user writes in its conversation. The digest and `task_status` carry it as
+  `asked_user`, so a new session knows it. While it is open, `cancel`, `retry`, `reassign`
+  and `change_request` on that task are refused; a user message written since in another
+  conversation, named as `consent`, opens them, and so does Away, where Chef decides for
+  the user. What Chef says about a task goes to the conversation it names when that is
+  where the user wrote this turn; the news that a task stopped or ended still goes to the
+  task's own conversation.
+- **Cost:** a courtesy question about a task ("anything else?") also holds it until the user
+  writes; a request put without a `?` and without answers is not recorded as open.
+
+## D-119 — Chef can replace a check that cannot run
+*2026-12-19 · maintainer · #627 · extends D-108*
+
+- **Context:** Chef gave a task `pytest` as its check in a project that uses `unittest`.
+  The work was fine, the check could not run, and the only way out was to cancel the task
+  and do the work again.
+- **Decision:** `retry` takes `verify`: it replaces the command the task stopped on, on the
+  step and on the task, and the work so far is kept. Only for a task Chef started: the
+  user's own check is theirs. It cannot be empty, it counts as one of the two retries, and
+  the report shows the new command.
+- **Cost:** Chef could name an easier check; the tool text forbids it and the decision is
+  on the task for the user to see.
+
+## D-120 — A turn's account failure stands on the CLIs screen until a turn works
+*2026-12-19 · maintainer decision on #238 · #593, #594 · extends D-095*
+
+- **Context:** a Codex task failed with "Your access token could not be refreshed", yet the
+  CLIs screen said "Signed in": `codex login status` reads only the stored login. Qwen Code
+  passed its ACP handshake while every prompt failed with "404 This model is unavailable
+  for free", which OpenChef read as a rate limit. Cursor's "Upgrade your plan to continue"
+  was reported as "not logged in", though signing in again cannot help.
+- **Decision:** a new failure kind, `not_in_plan`: the account's plan does not include
+  the model (Cursor's answer; ACP errors that say "unavailable for free", "membership
+  required" or "upgrade your plan"). The task needs attention with "the account's plan
+  does not include the model …; choose another model …", not "not logged in". The daemon
+  keeps each CLI's last `auth` failure and each model's last `not_in_plan` failure, and
+  `clis/check` returns them in `failed`: the CLIs screen shows them, in the CLI's words,
+  over "Signed in". No check clears one, since the checks passed in both cases; a turn on
+  the CLI that works clears its login failure and the plan failure of the model it ran.
+- **Cost:** the record lives in the daemon's memory: a restart forgets it until the next
+  failed turn. A task model chosen over the agent's own (D-092) is recorded under the
+  agent's model. Chef's own turns do not feed it.
+
+## D-121 — `/model` offers each CLI's own models; an agent with no model runs its CLI's pin
+*2026-12-19 · maintainer decision on #563 · extends D-045, D-092, D-097*
+
+- **Context:** `/model` offered only the models the configured agents name. `init` writes
+  Codex's agent without a model, so its row had nothing to pin but `auto`, though
+  `codex debug models` lists the current ones. A pin also bound only to an agent naming
+  that model, so a listed one would have shown `⊘`.
+- **Decision:** `settings/get` adds `listed`, row by row: what each row's CLI lists, from
+  the catalog Chef's `list_models` reads (D-092). It never waits for a CLI: a list not
+  read yet says `reading the list…` while one read runs in the background, and a failed
+  read is kept as long as a listing (an hour), so it is not read again on every call.
+  Chef's row lists nothing, and the ACP row says each ACP agent lists its own models.
+  A runtime's agent with no `model` runs any model its row pins, as it runs Chef's pick;
+  an agent that names another model stays out. `settings/set` accepts a listed model
+  when such an agent exists, and `config.toml` accepts a pin for a runtime that has one.
+- **Cost:** a pin in `config.toml` for a model-less agent is not checked against the CLI's
+  list when the file loads (that would run the CLI); a model the CLI does not have fails
+  at the first turn.
+
+## D-122 — A message the daemon stopped on is answered by the next one
+*2026-12-20 · maintainer · extends D-062*
+
+- **Context:** the user's messages waited for Chef in memory only. A daemon stopped, updated
+  or killed while Chef was thinking left the message in the conversation for good, with no
+  answer and no note.
+- **Decision:** at its start the daemon hands Chef every user message of the last day with
+  nothing of Chef's after it in its conversation, before anything new. Chef is told that
+  it may have started the work already and to look at the tasks first: the stopped turn's
+  calls are not known to the new process.
+  OpenChef's own lines in Chef's name (it waits for quota, it keeps failing) are marked
+  in the store and answer nothing.
+- **Cost:** an answer given in a conversation counts for every message before it there.
+
+## D-123 — A change another task brought in after a conflict counts as merged
+*2026-12-20 · maintainer · extends D-110*
+
+- **Context:** found live. A merge conflicted, Chef's second task combined the
+  change and was merged, and the first task's report still said `openchef merge <task>`.
+  Doing so conflicted again.
+- **Decision:** the second task records whose change it brings in (`tasks.combines`). The
+  first one's report names the branch and the task that brought it in, Chef sees the same,
+  and merging it again is refused with that answer. Once the second task is taken back, the
+  first is unmerged again.
+- **Cost:** `gc` still keeps the first task's worktree: an agent carried the change over, so
+  the original stays until the user removes it. Conflicts settled before this have no link.
+
+## D-124 — A rate-limited agent that did nothing yet hands over after one wait
+*2026-12-20 · maintainer · refines architecture §7.2*
+
+- **Context:** found live. Cursor answered "Rate limited" to the first message. The step
+  waited 30, 60 and 120 s in the same session before another agent got it, although one
+  was free the whole time.
+- **Decision:** the same session waits out a rate limit because its context is worth it.
+  When the attempt has changed no file and an agent on another pool can take the step now,
+  one wait is enough; then the step fails over. The pool rests for `max_backoff` (5 min)
+  when the CLI names no reset, not the hour of a spent quota.
+- **Cost:** an agent that only read files so far loses that reading.
+
+## D-125 — "Ask me first" holds with merge = auto
+*2026-12-20 · maintainer · extends D-061*
+
+- **Context:** found live. The user ended a request with "ask me when it is done", Chef
+  promised to, and then merged: `merge = auto` let it, and nothing held the promise.
+- **Decision:** `start_task` takes `ask_first`, kept with the task. `merge_task` then needs
+  the user's consent as with `merge = ask`. The task that settles such a task's conflict
+  does not ask again: the user said yes to that change.
+- **Cost:** Chef has to set it, from the user's words. A wish said only after the start is
+  Chef's to remember.
+
+## D-126 — Chef changes the project itself, and its change can be taken back
+*2026-12-21 · maintainer · replaces D-100's read-only rule*
+
+- **Context:** the user wanted Chef to work as Claude Code does: a one-line fix or a quick
+  test run as a task cost a worktree, an agent and minutes.
+- **Decision:** Chef edits files and runs commands in the conversation's project under the
+  mode the user chose there, with the deny rules, OpenChef's private files and the system
+  paths as for any worker. In a git project it writes the open checkout, as Claude Code
+  does. Small things (a few lines, one or two files, a quick command) Chef does itself;
+  bigger, multi-step, parallel or reviewed work stays a task. While the user is away Chef
+  only reads and starts tasks, which run in the sandbox. Before Chef's first change in a
+  turn OpenChef keeps a copy of the folder in a shadow of its own (D-049);
+  `undo_chef_change` puts the folder back to it, keeping what it held just then. A folder
+  OpenChef cannot copy (a home or root folder, one too big) gets no direct change: Chef
+  starts a task.
+- **Cost:** Chef's own change has no worktree, check or review, and in a git project it can
+  meet a running task's merge. Only Chef's last changing turn per folder can be taken back,
+  and that takes back later edits there too (kept aside).
+
+## D-127 — Chef commits its own change with the user's yes
+*2026-12-22 · lead · extends D-126*
+
+- **Context:** found live. Chef fixed a typo in the open checkout while a task changed the
+  same file. The merge then refused, rightly, because of the uncommitted edit. Chef's
+  `git commit` is refused (OpenChef owns git history), so it told the user to commit by
+  hand: a user who does not know git was stuck on Chef's own edit.
+- **Options:** (a) let Chef run `git commit`; (b) commit Chef's edits before every merge;
+  (c) one narrow tool.
+- **Decision:** (c), `commit_changes(conversation, files, text, consent)`. It commits
+  exactly the named files on the open branch, on the user's newest message in that
+  conversation, as `make_repository`. (a) opens every form of `commit` (`--amend`, `-a`);
+  (b) commits edits of the user nobody asked about.
+- **Also:** `undo_chef_change` refuses when the project got commits since the copy was
+  kept: putting it back would take a merged task's files out of the checkout. Chef then
+  edits its change back.
+- **Cost:** a file with both Chef's and the user's edits is committed whole; Chef has to
+  say so first.

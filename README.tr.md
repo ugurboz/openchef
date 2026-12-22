@@ -49,10 +49,11 @@ tek bir şefin, **Chef**'in yönettiği tek bir mutfak gibi çalıştırır:
 - **Yalnızca kontrol edilmiş iş birleşir.** Bir görevin her adımını OpenChef kendisi
   test eder ve birleşmeden önce başka bir sağlayıcının ajanı inceler.
 
-Chef de Claude Code gibi tam bir ajandır: adını verdiğin projeyi bulur, bir şeye bakar
-ve kodu açıklar, ama klasörünü kendisi asla değiştirmez. Tek satırlık bir düzeltme
-dahil her değişikliği görev olarak diğer ajanlara verir; OpenChef bunu kontrol eder,
-sen de geri alabilirsin.
+Chef de Claude Code gibi tam bir ajandır: adını verdiğin projeyi bulur, bir şeye bakar,
+kodu açıklar ve küçük değişiklikleri senin izin moduna uyarak klasöründe kendisi yapar.
+İstersen son değişikliğini geri alır. Daha büyük işleri görev olarak diğer ajanlara verir;
+OpenChef bunları kontrol eder, sen de geri alabilirsin. Sen yokken Chef kendisi hiçbir
+şeyi değiştirmez.
 
 Ajanların isteklerine, sen bilgisayar başındayken de yokken de, Chef karar verir. İşletim
 sistemine uzananlar (sistem klasörleri, gizli ayar dosyaların, `sudo`) sende kalır. Sen
@@ -91,7 +92,8 @@ yokken riskli hale gelen görev sandbox'a geçer ve geliştirme orada sürer.
 
 | Alan | |
 |---|---|
-| Ajanlar | Claude Code, Codex, Antigravity (agy), OpenCode, Cursor ve kurulu, ACP konuşan ajanlar (örneğin Qwen Code): canlı oturumlar, devam ettirme, kesme |
+| Ajanlar | Claude Code, Codex, Antigravity (agy): canlı oturumlar, devam ettirme, kesme |
+| Diğer ajanlar | OpenCode, Cursor CLI ve ACP kayıt defterindeki ajanlar (örneğin Qwen Code) |
 | Chef | her zaman açık lider: proje başına sohbetler, işleri kayda geçen onayınla başlatır ve birleştirir, rutin istekleri karşılar, takılan ajanları yönlendirir, kendine kota ayırır ve kotası bitince devreder |
 | Akış | Chef'e söylersin; küçük bir isteği tek adımda, büyüğünü planla yürütür (planla → onayla → uygula → incele → birleştir) |
 | Modlar | **izole** (adımlar sırayla) ve **ekip** (bağımsız adımlar paralel, bir kuyrukla birleştirilir) |

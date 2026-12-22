@@ -34,11 +34,11 @@ const UNATTENDED: &str = r#"
 
 /// Shown before asking (§10.2: init explains the probes and asks).
 const PROBES_EXPLAINED: &str =
-    "Usage probes let OpenChef route by how much of each plan is left. They read the
-login Claude Code and Codex stored on this machine (read only; never refreshed,
-stored or sent anywhere but the provider) and call the providers' usage endpoints,
-which are undocumented: they may change or be disallowed at any time. Use at your
-own risk.";
+    "OpenChef can check how much of each plan's usage is left (usage probes), to give
+work to the tool that has room. They read the login Claude Code and Codex stored on
+this machine (read only; never refreshed, stored or sent anywhere but the provider)
+and call the providers' usage endpoints, which are undocumented: they may change or
+be disallowed at any time. Use at your own risk.";
 
 fn parse_plans(flags: &[String]) -> anyhow::Result<BTreeMap<Runtime, PlanTier>> {
     let mut plans = BTreeMap::new();
@@ -80,17 +80,8 @@ fn probe_consent(
     if dry_run || !deps.interactive {
         return Ok(true);
     }
-    write!(out, "{PROBES_EXPLAINED}\nEnable usage probes? [Y/n] ")?;
-    out.flush()?;
-    let mut answer = String::new();
-    let _bytes = std::io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .context("read answer")?;
-    Ok(matches!(
-        answer.trim().to_lowercase().as_str(),
-        "" | "y" | "yes"
-    ))
+    writeln!(out, "{PROBES_EXPLAINED}")?;
+    ask_until(out, &mut stdin_line, "Enable usage probes? [Y/n] ", yes_no)
 }
 
 /// Shown before asking how agents ask (D-056).
@@ -114,29 +105,51 @@ fn approvals_choice(
     if dry_run || !deps.interactive {
         return Ok(Approvals::Ask);
     }
-    write!(out, "\n{APPROVALS_EXPLAINED}\nChoose [1]: ")?;
-    out.flush()?;
-    let mut answer = String::new();
-    let _bytes = std::io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .context("read answer")?;
-    Ok(match answer.trim().to_lowercase().as_str() {
-        "2" | "never" => Approvals::Never,
-        _ => Approvals::Ask,
+    writeln!(out, "\n{APPROVALS_EXPLAINED}")?;
+    ask_until(out, &mut stdin_line, "Choose [1]: ", |a| {
+        match a.to_lowercase().as_str() {
+            "" | "1" | "ask" => Ok(Approvals::Ask),
+            "2" | "never" => Ok(Approvals::Never),
+            _ => Err("Please answer 1 or 2.".to_owned()),
+        }
     })
 }
 
-/// One line the user typed after `prompt`.
-fn ask(out: &mut dyn Write, prompt: &str) -> anyhow::Result<String> {
-    write!(out, "{prompt}")?;
-    out.flush()?;
-    let mut answer = String::new();
-    let _bytes = std::io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .context("read answer")?;
-    Ok(answer.trim().to_owned())
+/// One line from standard input, locked only while it is read (#163).
+fn stdin_line(line: &mut String) -> std::io::Result<usize> {
+    std::io::stdin().lock().read_line(line)
+}
+
+/// A yes or no answer; enter is yes (#605).
+fn yes_no(answer: &str) -> Result<bool, String> {
+    match answer.to_lowercase().as_str() {
+        "" | "y" | "yes" => Ok(true),
+        "n" | "no" => Ok(false),
+        _ => Err("Please answer y or n.".to_owned()),
+    }
+}
+
+/// Asks with `prompt` until `parse` takes the answer: an answer it does not know is
+/// never taken as a no (#605). It prints `parse`'s hint and asks again.
+fn ask_until<T>(
+    out: &mut dyn Write,
+    read_line: &mut dyn FnMut(&mut String) -> std::io::Result<usize>,
+    prompt: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> anyhow::Result<T> {
+    loop {
+        write!(out, "{prompt}")?;
+        out.flush()?;
+        let mut answer = String::new();
+        if read_line(&mut answer).context("read answer")? == 0 {
+            // Input that ended gave no answer: not even enter, which means yes.
+            bail!("no answer to {:?}: the input ended", prompt.trim());
+        }
+        match parse(answer.trim()) {
+            Ok(v) => return Ok(v),
+            Err(hint) => writeln!(out, "{hint}")?,
+        }
+    }
 }
 
 /// Shown before the limits: the first time the user hears of Chef.
@@ -178,7 +191,8 @@ fn reserve_answer(answer: &str, default: f64) -> Result<f64, String> {
 }
 
 /// Shows each pool's sessions at once and Chef's reserve on a terminal and asks once
-/// whether they are fine; only a no asks for each. Elsewhere the suggestions stay. A bad answer keeps the suggestion and says so.
+/// whether they are fine; only a no asks for each. Elsewhere the suggestions stay. An
+/// answer out of range is asked again.
 fn capacity_choices(
     out: &mut dyn Write,
     deps: &Deps,
@@ -202,8 +216,7 @@ fn capacity_choices(
         "  {:.0} % of its CLI's quota kept for Chef, so it can always answer you",
         config.chef.reserve * 100.0
     )?;
-    let fine = ask(out, "Use these limits? [Y/n] ")?.to_lowercase();
-    if matches!(fine.as_str(), "" | "y" | "yes") {
+    if ask_until(out, &mut stdin_line, "Use these limits? [Y/n] ", yes_no)? {
         return Ok(());
     }
     writeln!(out, "{SESSIONS_EXPLAINED}")?;
@@ -211,23 +224,23 @@ fn capacity_choices(
         let plan = pool
             .plan_tier
             .map_or_else(|| "-".to_owned(), |t| t.to_string());
-        let answer = ask(
+        let suggested = pool.max_concurrent;
+        pool.max_concurrent = ask_until(
             out,
-            &format!("  {name} ({plan} plan) [{}]: ", pool.max_concurrent),
+            &mut stdin_line,
+            &format!("  {name} ({plan} plan) [{suggested}]: "),
+            |a| sessions_answer(a, suggested).map_err(|e| format!("  {e}.")),
         )?;
-        match sessions_answer(&answer, pool.max_concurrent) {
-            Ok(n) => pool.max_concurrent = n,
-            Err(e) => writeln!(out, "  {e}; keeping {}", pool.max_concurrent)?,
-        }
     }
     writeln!(out, "{RESERVE_EXPLAINED}")?;
     let default = config.chef.reserve;
     let pct = (default * 100.0).round();
-    let answer = ask(out, &format!("Chef's reserve in % [{pct}]: "))?;
-    match reserve_answer(&answer, default) {
-        Ok(r) => config.chef.reserve = r,
-        Err(e) => writeln!(out, "{e}; keeping {pct} %")?,
-    }
+    config.chef.reserve = ask_until(
+        out,
+        &mut stdin_line,
+        &format!("Chef's reserve in % [{pct}]: "),
+        |a| reserve_answer(a, default).map_err(|e| format!("{e}.")),
+    )?;
     Ok(())
 }
 
@@ -276,7 +289,7 @@ pub(crate) fn run(
     paths: &Paths,
     args: &InitArgs,
 ) -> anyhow::Result<i32> {
-    let plans = parse_plans(&args.plans)?;
+    let mut plans = parse_plans(&args.plans)?;
     // Before any question: answers to a run that then refuses would be lost (#206).
     if paths.config.exists() && !args.force && !args.dry_run {
         bail!(
@@ -290,6 +303,12 @@ pub(crate) fn run(
         .into_iter()
         .partition(RuntimeStatus::usable);
     let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
+    // --plan wins over the plan a CLI names itself.
+    for s in &usable {
+        if let Some(tier) = s.plan_tier() {
+            let _given = plans.entry(s.runtime).or_insert(tier);
+        }
+    }
     let mut config = default_config(&runtimes, &plans);
     // Every other agent of the ACP registry installed here joins too (D-095).
     let acp_skipped = signed_in_acp(deps, &mut config);
@@ -350,15 +369,19 @@ pub(crate) fn run(
         "Probes:   {} (change with: openchef quota probes on|off)",
         if probes { "on" } else { "off" }
     )?;
-    writeln!(
-        out,
-        "Approvals: {} (change in {})",
-        match approvals {
-            Approvals::Ask => "ask",
-            Approvals::Never => "never ask",
-        },
-        paths.settings.display()
-    )?;
+    // Asking writes no file: point to where it can be turned off, not to a missing file.
+    match approvals {
+        Approvals::Ask => writeln!(
+            out,
+            "Approvals: ask (to stop: answer a request with \"never ask again\", which writes {})",
+            paths.settings.display()
+        )?,
+        Approvals::Never => writeln!(
+            out,
+            "Approvals: never ask (change in {})",
+            paths.settings.display()
+        )?,
+    }
     writeln!(
         out,
         "Chef:     {:.0} % of its CLI's quota kept for Chef ([chef] reserve)",
@@ -386,17 +409,14 @@ pub(crate) fn offer(
     paths: &Paths,
     create: impl FnOnce(&mut dyn Write) -> anyhow::Result<i32>,
 ) -> anyhow::Result<bool> {
-    write!(
+    writeln!(
         out,
         "OpenChef is not set up yet: no configuration at {}.\n\
-         It finds your agent CLIs (claude, codex, agy, opencode, cursor-agent) and writes one.\n\
-         Create it now? [Y/n] ",
+         It looks for the AI coding tools on this computer (Claude Code, Codex,\n\
+         Antigravity, OpenCode, Cursor CLI) and writes one.\n",
         paths.config.display()
     )?;
-    out.flush()?;
-    let mut answer = String::new();
-    let _bytes = read_line(&mut answer).context("read answer")?;
-    if !matches!(answer.trim().to_lowercase().as_str(), "" | "y" | "yes") {
+    if !ask_until(out, read_line, "Create it now? [Y/n] ", yes_no)? {
         writeln!(out, "Run `openchef init` when you are ready.")?;
         return Ok(false);
     }
@@ -467,5 +487,40 @@ mod offer_tests {
         })
         .unwrap_err();
         assert!(err.to_string().contains("no usable agent CLI"));
+    }
+
+    /// #605: "evet" or any answer it does not know is asked again with a hint, never
+    /// taken as a no; input that ends without an answer is an error, not a no.
+    #[test]
+    fn an_unknown_answer_asks_again() {
+        use super::{ask_until, yes_no};
+        let lines = |text: &'static str| {
+            let mut input = std::io::Cursor::new(text);
+            move |line: &mut String| input.read_line(line)
+        };
+        let (_dir, p) = paths();
+        let mut out = Vec::new();
+        let mut called = false;
+        let open = offer(&mut out, &mut lines("evet\nne demek bu\ny\n"), &p, |_| {
+            called = true;
+            Ok(crate::exit::OK)
+        })
+        .unwrap();
+        assert!(open && called);
+        let shown = String::from_utf8(out).unwrap();
+        assert_eq!(shown.matches("Create it now? [Y/n]").count(), 3, "{shown}");
+        assert_eq!(shown.matches("Please answer y or n.").count(), 2, "{shown}");
+
+        let mut out = Vec::new();
+        let no = ask_until(&mut out, &mut lines("maybe\nNO\n"), "? ", yes_no).unwrap();
+        assert!(!no);
+        let ended = ask_until(&mut Vec::new(), &mut lines("maybe\n"), "? ", yes_no);
+        assert!(ended.is_err(), "{ended:?}");
+
+        let n = ask_until(&mut Vec::new(), &mut lines("0\nmany\n3\n"), "? ", |a| {
+            super::sessions_answer(a, 4)
+        })
+        .unwrap();
+        assert_eq!(n, 3, "a number out of range is asked again too");
     }
 }

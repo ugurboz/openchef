@@ -1896,6 +1896,7 @@ dependencies = [
 name = "openchef-api"
 version = "0.1.0"
 dependencies = [
+ "openchef-config",
  "openchef-core",
  "openchef-engine",
  "openchef-quota",

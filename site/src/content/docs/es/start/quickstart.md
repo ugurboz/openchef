@@ -41,7 +41,8 @@ Dentro de una carpeta de proyecto (un repositorio de git o cualquier carpeta), i
 openchef
 ```
 
-Hablas con Chef, el agente líder; nunca escribe código por sí mismo. Dile qué necesitas:
+Hablas con Chef, el agente líder. Hace él mismo los arreglos pequeños en tu carpeta y
+reparte el trabajo más grande a los demás agentes. Dile qué necesitas:
 
 ```text
 add a --verbose flag to the CLI

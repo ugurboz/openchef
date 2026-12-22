@@ -16,7 +16,7 @@ use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
     chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, rescue_prompt,
-    resume_prompt, retry_prompt, stall_prompt, step_prompt,
+    resume_prompt, retry_prompt, stall_prompt, step_prompt, unchanged_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
@@ -71,6 +71,7 @@ impl Run<'_> {
     /// Works on step `i` until it is verified (`true`) or the task is parked (`false`).
     pub(crate) async fn run_step(&mut self, i: usize) -> Result<bool, Error> {
         let index = self.steps[i].index;
+        self.reread_request().await?;
         let left = self.running_attempt(index).await?;
         // A step commit is only made after verification passed, so a commit for a step
         // that is not verified yet means a crash came between the two: finish it.
@@ -89,7 +90,6 @@ impl Run<'_> {
             ev.message = Some(self.steps[i].title.clone());
             self.publish(ev);
         }
-        let mut exclude: Vec<String> = Vec::new();
         // Feedback turns on this step across attempts, and the stagnation signals. The
         // retries spent are stored, so a daemon restart does not refill them (#253).
         let mut progress = Progress::default();
@@ -116,23 +116,27 @@ impl Run<'_> {
             let agent = match (&carry, named) {
                 (Some(c), _) => c.agent.clone(),
                 (None, Some(a)) => a,
-                (None, None) => match self
-                    .e
-                    .cfg
-                    .router
-                    .route(&self.task, &self.steps[i], &exclude)
-                {
-                    Ok(a) => a,
-                    Err(no) => {
-                        self.no_agent(no, earliest_reset).await?;
-                        return Ok(false);
+                (None, None) => {
+                    match self
+                        .e
+                        .cfg
+                        .router
+                        .route(&self.task, &self.steps[i], &progress.exclude)
+                    {
+                        Ok(a) => a,
+                        Err(no) => {
+                            self.no_agent(no, earliest_reset).await?;
+                            return Ok(false);
+                        }
                     }
-                },
+                }
             };
-            match self
+            let end = self
                 .attempt(i, &agent, kind, &msg, &mut progress, carry.take())
-                .await?
-            {
+                .await?;
+            // A change told to an agent that stopped since is the next one's to hear.
+            self.reread_request().await?;
+            match end {
                 AttemptEnd::Verified => return Ok(true),
                 AttemptEnd::Parked => return Ok(false),
                 end @ (AttemptEnd::Restart | AttemptEnd::Steered(_)) => {
@@ -146,7 +150,7 @@ impl Run<'_> {
                     );
                 }
                 AttemptEnd::CouldNotStart { pool, from, why } => {
-                    exclude.push(pool);
+                    progress.exclude.push(pool);
                     self.notice(
                         index,
                         None,
@@ -159,7 +163,7 @@ impl Run<'_> {
                     from,
                     patch,
                 } => {
-                    exclude.push(pool.clone());
+                    progress.exclude.push(pool.clone());
                     progress.restart(); // the workspace was reset
                     if let Some(r) = resets_at {
                         earliest_reset = Some(earliest_reset.map_or(r, |e| e.min(r)));
@@ -181,7 +185,7 @@ impl Run<'_> {
         self.notice(
             self.steps[i].index,
             None,
-            format!("{from} ran out of quota on pool {pool}; failing over"),
+            format!("{from} is out of quota or rate limited on pool {pool}; failing over"),
         );
         let msg = handoff_prompt(
             &self.task,
@@ -511,6 +515,18 @@ impl Run<'_> {
             match self.run_turn(l, a, agent, kind, &msg, None).await? {
                 TurnEnd::Completed(_) => {
                     let outcome = self.verify(i).await?;
+                    // The check can pass on the old code: a resumed turn that left the
+                    // files as they were is asked once if the step is done (#599).
+                    if kind == TurnKind::Recovery
+                        && outcome.as_ref().is_none_or(|o| o.passed)
+                        && self.worktree()?.changed().await?.is_empty()
+                    {
+                        (kind, msg) = (
+                            TurnKind::Nudge,
+                            unchanged_prompt(&self.task, &self.steps[i], self.total()),
+                        );
+                        continue;
+                    }
                     match outcome {
                         None => return self.reviewed_commit(i, a, agent, live, progress).await,
                         Some(o) if o.passed => {
@@ -572,6 +588,7 @@ impl Run<'_> {
                 }
                 TurnEnd::Steered(Order::Message(text)) => {
                     // Chef's word is not a failure: it spends no retry.
+                    self.reread_request().await?;
                     (kind, msg) = (
                         TurnKind::Nudge,
                         chef_prompt(&self.task, &self.steps[i], self.total(), &text),
@@ -628,7 +645,16 @@ impl Run<'_> {
                         .steered(i, a, agent, live.take(), &reason, Some((to, model)))
                         .await;
                 }
-                TurnEnd::Failed(f) => match f.kind {
+                TurnEnd::Failed(mut f) => match f.kind {
+                    FailureKind::RateLimited
+                        if rate_limits > 0
+                            && self.free_to_hand_over(i, agent, progress).await? =>
+                    {
+                        // A short limit, not a spent quota: the pool is not out for long.
+                        let soon = self.e.now() + lim.max_backoff;
+                        f.resets_at = f.resets_at.or(Some(soon));
+                        return self.exhausted(i, a, live.take(), agent, &f).await;
+                    }
                     FailureKind::RateLimited if rate_limits < lim.rate_limit_retries => {
                         rate_limits += 1;
                         self.backoff(index, a, &f, rate_limits).await?;
@@ -683,6 +709,22 @@ impl Run<'_> {
                         );
                         return self.give_up(i, a, live.take(), &reason).await;
                     }
+                    // Not a login: signing in again does not help (#594).
+                    FailureKind::NotInPlan => {
+                        let reason = format!(
+                            "agent {} ({}): the account's plan does not include {}; {}, or change the plan, then `openchef retry {}`: {}",
+                            agent.name,
+                            agent.runtime,
+                            agent.model.as_deref().map_or_else(
+                                || "its model".to_owned(),
+                                |m| format!("the model {m}")
+                            ),
+                            other_model(&agent.runtime),
+                            self.task.id,
+                            f.message
+                        );
+                        return self.give_up(i, a, live.take(), &reason).await;
+                    }
                     FailureKind::ContextOverflow | FailureKind::Unknown => {
                         let reason = format!(
                             "agent {} failed ({}): {}",
@@ -695,6 +737,30 @@ impl Run<'_> {
                 },
             }
         }
+    }
+
+    /// Whether a rate-limited `agent` may hand step `i` over at once (D-124): it changed no
+    /// file yet, so nothing is lost, and an agent on another pool can take the step now.
+    async fn free_to_hand_over(
+        &self,
+        i: usize,
+        agent: &Agent,
+        progress: &Progress,
+    ) -> Result<bool, Error> {
+        let mut exclude = progress.exclude.clone();
+        exclude.push(agent.pool.clone());
+        let other = self
+            .e
+            .cfg
+            .router
+            .route(&self.task, &self.steps[i], &exclude);
+        Ok(other.is_ok() && self.worktree()?.changed().await?.is_empty())
+    }
+
+    /// The request as it stands now: the user may have changed it since (D-111).
+    pub(crate) async fn reread_request(&mut self) -> Result<(), Error> {
+        self.task.prompt = self.store().task(&self.task.id).await?.prompt;
+        Ok(())
     }
 
     /// Chef's reassign: its agent, with the model it chose where allowed (D-092).
@@ -1123,4 +1189,24 @@ pub(crate) fn patch_path(wt: &Worktree, name: &str) -> (std::path::PathBuf, Stri
         },
     );
     (abs, shown)
+}
+
+/// Where the user picks another model for an agent whose plan lacks its own (#594).
+/// `/model` lists no models for an ACP agent (#632).
+fn other_model(runtime: &str) -> &'static str {
+    if runtime == "acp" {
+        "set `model` on its agent in config.toml, or ask Chef for another model"
+    } else {
+        "choose another model for it in /model"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// #632: an ACP agent's advice does not send the user to `/model`.
+    #[test]
+    fn an_acp_agent_gets_another_model_in_its_config() {
+        assert!(super::other_model("acp").contains("config.toml"));
+        assert!(super::other_model("claude").contains("/model"));
+    }
 }

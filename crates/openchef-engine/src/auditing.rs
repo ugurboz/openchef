@@ -1,7 +1,7 @@
 //! The integration audit of a pipeline (§7.5 phase 5, D-042): after the last step the
 //! task's verification runs on the integrated work, then a reviewer from a provider that
-//! implemented no step reads the whole diff. Blockers become one appended fix step;
-//! everything else goes to the report.
+//! implemented no step reads the whole diff. Blockers and majors become one appended fix
+//! step (D-112); everything else goes to the report.
 
 use openchef_core::{Attempt, AttemptRole, AttemptStatus, Audit, Kind, Step, TaskStatus};
 use openchef_store::{FindingRow, NewAttempt};
@@ -37,9 +37,16 @@ impl Run<'_> {
     /// Decides what happens once every step is verified: done, or an audit that is
     /// clean (done) or appends its fix step (the task runs again).
     pub(crate) async fn after_steps(&mut self) -> Result<AfterSteps, Error> {
-        if self.task.kind != Kind::Pipeline || self.store().audit(&self.task.id).await?.is_some() {
+        if self.task.kind != Kind::Pipeline {
             return Ok(AfterSteps::Done);
         }
+        if let Some(audit) = self.store().audit(&self.task.id).await? {
+            if audit == Audit::Fixing {
+                self.store().audit_fixed(&self.task.id).await?;
+            }
+            return Ok(AfterSteps::Done);
+        }
+        self.reread_request().await?;
         let mut level = Level::new(audit::importance(&self.task, &self.steps));
         if !self.depth(level).audit {
             return self.users_verification().await;
@@ -53,9 +60,8 @@ impl Run<'_> {
         let reviewed = self.audit_review(&commands, &mut level).await?;
         let summary = match &reviewed {
             Reviewed::Findings(found) => {
-                let (blocking, other): (Vec<&Finding>, Vec<&Finding>) = found
-                    .iter()
-                    .partition(|f| f.severity == review::Severity::Blocker);
+                let (blocking, other): (Vec<&Finding>, Vec<&Finding>) =
+                    found.iter().partition(|f| f.severity.blocking());
                 blockers.extend(blocking.into_iter().cloned());
                 format!("{} reported for the report", other.len())
             }
@@ -85,7 +91,7 @@ impl Run<'_> {
         self.audit_finished(
             "fixing",
             &format!(
-                "{} blocker(s) ({}) go to step {}; {summary}",
+                "{} finding(s) ({}) go to step {}; {summary}",
                 blockers.len(),
                 ids.join(", "),
                 step.index
@@ -93,7 +99,7 @@ impl Run<'_> {
         );
         self.steps.push(step);
         self.debate_steps = self.steps.len();
-        self.set_status(TaskStatus::Running, "fixing the audit's blockers", None)
+        self.set_status(TaskStatus::Running, "fixing the audit's findings", None)
             .await?;
         Ok(AfterSteps::Fix)
     }

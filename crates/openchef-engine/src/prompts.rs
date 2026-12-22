@@ -7,6 +7,23 @@ use openchef_core::{Kind, Step, Task, Workspace};
 
 use crate::verify::Outcome;
 
+/// What separates a request from the changes the user made while the task ran (D-111).
+pub(crate) const CHANGES: &str = "\n\nChanged by the user since:";
+
+/// The user's later changes of `request`, for an agent that is told about one step; empty
+/// without any.
+pub(crate) fn changes(request: &str) -> String {
+    request
+        .split_once(CHANGES)
+        .map_or_else(String::new, |(_, list)| {
+            format!(
+                "\nThe user changed the request while the work ran. Where the step or the \
+                 plan says otherwise, the change is right:{}\n",
+                list.trim_end()
+            )
+        })
+}
+
 fn restate(t: &Task, s: &Step, total: usize) -> String {
     let mut b = format!(
         "Step {} of {total}: {}\n\n{}\n",
@@ -31,8 +48,10 @@ fn restate(t: &Task, s: &Step, total: usize) -> String {
          ask the user about it.\n",
     );
     if t.kind == Kind::Pipeline {
-        let _w = write!(b, "\nOverall request: {}\n", t.prompt.trim());
+        let request = t.prompt.split(CHANGES).next().unwrap_or_default();
+        let _w = write!(b, "\nOverall request: {}\n", request.trim());
     }
+    b.push_str(&changes(&t.prompt));
     b
 }
 
@@ -115,6 +134,15 @@ pub(crate) fn confined_note(reason: &str) -> String {
 pub(crate) fn resume_prompt(t: &Task, s: &Step, total: usize) -> String {
     format!(
         "Your previous process ended unexpectedly. Check the current state of the workspace and continue.\n\n{}",
+        restate(t, s, total)
+    )
+}
+
+/// After a resumed turn that left every file as it was (#599).
+pub(crate) fn unchanged_prompt(t: &Task, s: &Step, total: usize) -> String {
+    format!(
+        "No file has changed in this step, and nothing interrupts you now. If the step needs a change, \
+         make it. If it needs none, say why in one sentence.\n\n{}",
         restate(t, s, total)
     )
 }

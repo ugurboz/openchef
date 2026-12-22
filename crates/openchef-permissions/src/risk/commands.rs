@@ -498,6 +498,76 @@ static WC: Spec = Spec {
     single_dash_long: false,
 };
 
+/// `nl`: `cat` with line numbers, how Codex reads a file.
+static NL: Spec = Spec {
+    long: &[],
+    short: &[
+        ('b', T),
+        ('d', T),
+        ('f', T),
+        ('h', T),
+        ('i', T),
+        ('l', T),
+        ('n', T),
+        ('s', T),
+        ('v', T),
+        ('w', T),
+        ('p', N),
+    ],
+    words: Words::Read,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: false,
+};
+
+/// `sort`; `-o`, `-T`, `--compress-program` and `--files0-from` are missing on purpose.
+static SORT: Spec = Spec {
+    long: &[("reverse", N), ("unique", N), ("numeric-sort", N)],
+    short: &[
+        ('b', N),
+        ('c', N),
+        ('d', N),
+        ('f', N),
+        ('g', N),
+        ('h', N),
+        ('i', N),
+        ('n', N),
+        ('r', N),
+        ('s', N),
+        ('u', N),
+        ('V', N),
+        ('k', T),
+        ('t', T),
+    ],
+    words: Words::Read,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: false,
+};
+
+/// `uniq` in a pipe only: its second word is a file it writes.
+static UNIQ: Spec = Spec {
+    long: &[("count", N)],
+    short: &[('c', N), ('d', N), ('i', N), ('u', N)],
+    words: Words::None,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: false,
+};
+
+static CUT: Spec = Spec {
+    long: &[],
+    short: &[('b', T), ('c', T), ('d', T), ('f', T), ('s', N)],
+    words: Words::Read,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: false,
+};
+
+static TR: Spec = Spec {
+    long: &[],
+    short: &[('c', N), ('C', N), ('d', N), ('s', N)],
+    words: Words::Text,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: false,
+};
+
 static GREP: Spec = Spec {
     long: &[
         ("recursive", N),
@@ -922,6 +992,11 @@ pub(super) fn spec(program: &str, sub: Option<&str>) -> Option<&'static Spec> {
         ("cat", _) => &CAT,
         ("head" | "tail", _) => &HEAD_TAIL,
         ("wc", _) => &WC,
+        ("nl", _) => &NL,
+        ("sort", _) => &SORT,
+        ("uniq", _) => &UNIQ,
+        ("cut", _) => &CUT,
+        ("tr", _) => &TR,
         ("grep", _) => &GREP,
         ("rg", _) => &RG,
         ("mkdir", _) => &MKDIR,

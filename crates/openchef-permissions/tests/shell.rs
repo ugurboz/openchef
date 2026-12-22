@@ -75,6 +75,10 @@ const KNOWN: &[(&str, &str)] = &[
         "Rust correct: the shell drops an escape's backslash",
     ),
     (
+        "if [ -f x ]; then rm x; fi",
+        "Rust correct: a lone `[` is the test command, not a glob",
+    ),
+    (
         "env -S 'rm x'",
         "Rust correct: env -S splits its string into the command it runs",
     ),

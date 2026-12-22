@@ -58,7 +58,7 @@ pub struct StepChange {
 }
 
 pub(crate) const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
-     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council, chef_pick";
+     permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council, chef_pick, base_branch";
 
 const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
 
@@ -94,6 +94,7 @@ pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
             .map_or_else(|| Ok(Vec::new()), parse_needs)?,
         council: r.get::<_, i64>(24)? != 0,
         chef_pick: r.get::<_, i64>(25)? != 0,
+        base_branch: opt(26)?,
     })
 }
 
@@ -238,7 +239,7 @@ impl Store {
         self.write(move |tx| {
             let stamp = format_time(now);
             let _ = tx.execute(
-                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"),
+                &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)"),
                 params![
                     task.id.as_str(),
                     task.kind.as_str(),
@@ -265,7 +266,8 @@ impl Store {
                     task.model_pin.as_deref().and_then(non_empty),
                     format_needs(&task.needs),
                     i64::from(task.council),
-                    i64::from(task.chef_pick)
+                    i64::from(task.chef_pick),
+                    task.base_branch.as_deref().and_then(non_empty)
                 ],
             )?;
             for s in &steps {
@@ -469,7 +471,7 @@ impl Store {
         .await
     }
 
-    /// Records the branch, worktree and base commit of a task's workspace. It is written
+    /// Records the branch, worktree, base commit and base branch of a task's workspace. It is written
     /// before the worktree is created, so a crash in between leaves a record of the path
     /// to clean up. The task must not be terminal.
     pub async fn set_workspace(
@@ -478,6 +480,7 @@ impl Store {
         branch: &str,
         worktree: &std::path::Path,
         base_commit: &str,
+        base_branch: Option<&str>,
     ) -> Result<(), Error> {
         if branch.is_empty() || worktree.as_os_str().is_empty() || base_commit.is_empty() {
             return Err(Error::Invalid(
@@ -486,16 +489,17 @@ impl Store {
         }
         let (id, branch, base) = (id.clone(), branch.to_owned(), base_commit.to_owned());
         let worktree = path_text("worktree", worktree)?;
+        let onto = base_branch.and_then(non_empty).map(str::to_owned);
         let now = format_time(self.now());
         self.write(move |tx| {
             let ok = exec_one(
                 tx,
                 &format!(
-                    "UPDATE tasks SET branch = ?1, worktree = ?2, base_commit = ?3, updated_at = ?4 \
-                     WHERE id = ?5 AND status NOT IN {}",
+                    "UPDATE tasks SET branch = ?1, worktree = ?2, base_commit = ?3, updated_at = ?4, \
+                     base_branch = ?6 WHERE id = ?5 AND status NOT IN {}",
                     terminal_sql()
                 ),
-                params![branch, worktree, base, now, id.as_str()],
+                params![branch, worktree, base, now, id.as_str(), onto],
             )?;
             if ok {
                 Ok(())
@@ -526,6 +530,31 @@ impl Store {
         .await
     }
 
+    /// Adds `item` to the request of a task that is not over, under `heading`, which the
+    /// first one brings. `false` when the task is over or unknown.
+    pub async fn amend_request(
+        &self,
+        id: &TaskId,
+        heading: &'static str,
+        item: String,
+    ) -> Result<bool, Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                &format!(
+                    "UPDATE tasks SET prompt = prompt || \
+                     CASE WHEN instr(prompt, ?1) > 0 THEN '' ELSE ?1 END || ?2, updated_at = ?3 \
+                     WHERE id = ?4 AND status NOT IN {}",
+                    terminal_sql()
+                ),
+                params![heading, item, now, id.as_str()],
+            )
+        })
+        .await
+    }
+
     /// Replaces a task's own verification command (#460: Chef edits it with the plan);
     /// `None` or an empty command drops it. `false` for an unknown task.
     pub async fn set_verify(&self, id: &TaskId, verify: Option<String>) -> Result<bool, Error> {
@@ -541,16 +570,24 @@ impl Store {
         .await
     }
 
-    /// Sets the model Chef chose (`runtime:model`, D-092); `None` clears it.
-    pub async fn set_model(&self, id: &TaskId, model: Option<String>) -> Result<bool, Error> {
-        let id = id.clone();
+    /// Replaces the verification command `old` with `new` wherever the task has it, as its
+    /// own and on its steps (#627). `false` when it has it nowhere.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn replace_verify(&self, id: &TaskId, old: &str, new: &str) -> Result<bool, Error> {
+        let (id, old, new) = (id.clone(), old.to_owned(), new.to_owned());
         let now = format_time(self.now());
         self.write(move |tx| {
-            exec_one(
-                tx,
-                "UPDATE tasks SET model_pin = ?1, updated_at = ?2 WHERE id = ?3",
-                params![model.as_deref().and_then(non_empty), now, id.as_str()],
-            )
+            let mut changed = 0;
+            for sql in [
+                "UPDATE tasks SET verify = ?1, updated_at = ?2 WHERE id = ?3 AND verify = ?4",
+                "UPDATE steps SET verify = ?1, updated_at = ?2 WHERE task_id = ?3 AND verify = ?4",
+            ] {
+                changed += tx.execute(sql, params![new, now, id.as_str(), old])?;
+            }
+            Ok(changed > 0)
         })
         .await
     }
@@ -575,6 +612,59 @@ impl Store {
                     id.as_str()
                 ],
             )
+        })
+        .await
+    }
+
+    /// Records that the user wants to be asked before `id` is merged.
+    pub async fn set_ask_first(&self, id: &TaskId) -> Result<bool, Error> {
+        let id = id.clone();
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET ask_first = 1 WHERE id = ?1",
+                params![id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// Whether the user wants to be asked before `id` is merged.
+    pub async fn ask_first(&self, id: &TaskId) -> Result<bool, Error> {
+        let id = id.clone();
+        self.read(move |c| {
+            Ok(c.query_row(
+                "SELECT ask_first FROM tasks WHERE id = ?1",
+                [id.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+    }
+
+    /// Records that `id` brings in the change of `original`, whose merge conflicted.
+    pub async fn set_combines(&self, id: &TaskId, original: &TaskId) -> Result<bool, Error> {
+        let (id, original) = (id.clone(), original.clone());
+        self.write(move |tx| {
+            exec_one(
+                tx,
+                "UPDATE tasks SET combines = ?1 WHERE id = ?2",
+                params![original.as_str(), id.as_str()],
+            )
+        })
+        .await
+    }
+
+    /// The done tasks that brought in the change of `original`, newest first.
+    pub async fn combined_by(&self, original: &TaskId) -> Result<Vec<Task>, Error> {
+        let original = original.clone();
+        self.read(move |c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM tasks WHERE combines = ?1 AND status = 'done' \
+                 ORDER BY created_at DESC"
+            ))?;
+            let rows = stmt.query_map([original.as_str()], |r| Ok(scan_task(r)))?;
+            rows.map(|r| r?).collect()
         })
         .await
     }

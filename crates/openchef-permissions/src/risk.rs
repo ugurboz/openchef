@@ -260,14 +260,11 @@ impl Classifier {
     #[must_use]
     pub fn system_reach(&self, req: &Request) -> Option<String> {
         let named: Vec<String> = if req.tool == "Bash" {
-            let cmds = split(req.command.as_deref().unwrap_or("")).ok()?;
-            if let Some(s) = cmds.iter().find(|s| {
-                s.args.first().is_some_and(|p| {
-                    ["sudo", "doas", "su", "pkexec", "runas"].contains(&p.as_str())
-                })
-            }) {
-                return Some(format!("runs {} as another user", s.args.join(" ")));
+            let command = req.command.as_deref().unwrap_or("");
+            if let Some(s) = as_another_user(command) {
+                return Some(format!("runs {s} as another user"));
             }
+            let cmds = split(command).ok()?;
             cmds.iter()
                 .flat_map(|s| {
                     let n = builtin(s).unwrap_or_default();
@@ -539,13 +536,22 @@ const READ_ONLY: &[&str] = &[
     "head",
     "tail",
     "wc",
+    "nl",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
     "grep",
     "rg",
     "pwd",
     "echo",
     "printf",
-    // `test` only looks at files and strings and sets an exit status (#486).
+    // These only look at files and strings and set an exit status (#486).
     "test",
+    "[",
+    "true",
+    "false",
+    "exit",
     // `command -v`/`-V` only: every other `command` line is unwrapped (D-073).
     "command",
     "find",
@@ -553,6 +559,7 @@ const READ_ONLY: &[&str] = &[
     "git",
     // A literal folder only (D-084); the line's later commands are checked from it.
     "cd",
+    "Set-Location",
     // PowerShell (D-072), by the canonical names the splitter gives them.
     "Get-Content",
     "Get-ChildItem",
@@ -610,12 +617,21 @@ const UNITTEST_FLAGS: &[&str] = &[
 const MAX_DIRS: usize = 8;
 
 /// The folder a `cd` changes to when it names one literal folder (D-084): no option,
-/// no `-`, nothing known only at run time.
+/// no `-`, nothing known only at run time. PowerShell's `Set-Location` too (#438), also
+/// with `-Path` or `-LiteralPath` written out; its `+` goes forward in its history.
 pub(crate) fn cd_target(s: &Simple) -> Option<&str> {
-    let [cd, dir] = s.args.as_slice() else {
-        return None;
+    let dir = match s.args.as_slice() {
+        [cd, dir] if cd == "cd" => dir,
+        [sl, dir] if sl == "Set-Location" => dir,
+        [sl, path, dir]
+            if sl == "Set-Location" && matches!(path.as_str(), "-path" | "-literalpath") =>
+        {
+            dir
+        }
+        _ => return None,
     };
-    if cd != "cd" || s.dynamic || dir.starts_with('-') {
+    let history = dir == "+" && s.args[0] == "Set-Location";
+    if s.dynamic || history || dir.starts_with('-') {
         return None;
     }
     let spelled = dir.starts_with(['/', '\\', '.', '~']) || Path::new(dir).is_absolute();
@@ -680,8 +696,10 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "sed" => return sed(rest),
         // These only print, or only test files and strings (#486); a redirect is
         // checked as a write on its own.
-        "echo" | "printf" | "command" | "test" => return Ok(args::Parsed::default()),
-        "cd" => {
+        "echo" | "printf" | "command" | "test" | "[" | "true" | "false" | "exit" => {
+            return Ok(args::Parsed::default());
+        }
+        "cd" | "Set-Location" => {
             return cd_target(s)
                 .map(|dir| args::Parsed {
                     reads: vec![dir.to_owned()],
@@ -883,6 +901,20 @@ fn sed(args: &[String]) -> Result<args::Parsed, String> {
     })
 }
 
+/// The simple command of `command` that runs a program as another user (`sudo`,
+/// `doas`, `su`, `pkexec`, `runas`), if any. No sandbox lets an agent do that, and it
+/// asks for the user's password.
+#[must_use]
+pub fn as_another_user(command: &str) -> Option<String> {
+    split(command).ok()?.into_iter().find_map(|s| {
+        s.args
+            .first()
+            .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p))
+            .is_some_and(|p| ["sudo", "doas", "su", "pkexec", "runas"].contains(&p))
+            .then(|| s.args.join(" "))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -953,6 +985,21 @@ mod tests {
             "cd src && git diff".to_owned(),
             "git -C .. diff".to_owned(),
             "cd \"$X\" && ls".to_owned(),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
+        }
+        // #438: PowerShell's Set-Location and its aliases too.
+        let ps = "pwsh -Command";
+        for cmd in [
+            format!("{ps} 'cd src; Get-ChildItem'"),
+            format!("{ps} 'Set-Location -Path src; cargo test'"),
+        ] {
+            assert_eq!(bash(&c, &cmd), Risk::Routine, "{cmd}");
+        }
+        for cmd in [
+            format!("{ps} 'Set-Location ..; Get-ChildItem'"),
+            format!("{ps} 'sl src; Get-Content ../../x'"),
+            format!("{ps} 'Set-Location +; Get-ChildItem'"),
         ] {
             assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
         }
@@ -1540,5 +1587,22 @@ mod tests {
             Classifier::new(Classes::default(), Path::new("ws"), Path::new("/h")),
             Err(Error::Workspace(_))
         ));
+    }
+
+    /// #575: found live, Codex wraps a command in `zsh -lc`; a full path counts too.
+    #[test]
+    fn as_another_user_sees_through_a_shell_and_a_path() {
+        for (command, want) in [
+            ("sudo -n true", Some("sudo -n true")),
+            ("/bin/zsh -lc 'sudo -n true'", Some("sudo -n true")),
+            (
+                "cd /tmp && /usr/bin/sudo make install",
+                Some("/usr/bin/sudo make install"),
+            ),
+            ("echo sudo", None),
+            ("npm test", None),
+        ] {
+            assert_eq!(as_another_user(command).as_deref(), want, "{command}");
+        }
     }
 }

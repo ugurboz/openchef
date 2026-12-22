@@ -23,9 +23,18 @@ use crate::Error;
 use crate::app::{App, Cmd, LIST_LIMIT, Msg};
 use crate::keys::{Normaliser, Paster, Platform};
 
-/// Dials the daemon (starting it when needed, as the CLI does); the error is for the
-/// user.
-pub type Connect = Arc<dyn Fn() -> BoxFuture<'static, Result<Client, String>> + Send + Sync>;
+/// What a dial does when the daemon is not running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dial {
+    /// Starts it, as the CLI does: when the TUI opens, and when the user asks (`/start`,
+    /// #606).
+    Start,
+    /// Only dials: a daemon the user stopped stays stopped.
+    Again,
+}
+
+/// Dials the daemon, starting it on [`Dial::Start`]; the error is for the user.
+pub type Connect = Arc<dyn Fn(Dial) -> BoxFuture<'static, Result<Client, String>> + Send + Sync>;
 
 /// Lets the user edit text in their editor (`$VISUAL`, `$EDITOR`) and returns the
 /// result; the terminal belongs to the editor meanwhile.
@@ -76,6 +85,8 @@ where
     let (calls, call_rx) = mpsc::channel(CMD_QUEUE);
     // One refresh waits at most: a slow daemon skips ticks instead of piling them up.
     let (refreshes, refresh_rx) = mpsc::channel(1);
+    // The user's start of a stopped daemon; one waits at most.
+    let (starts, start_rx) = mpsc::channel(1);
     let mut outbox = Outbox::new(calls, refreshes);
     let sender_for_observer = sender.clone();
     let actor = tokio::spawn(connection(
@@ -83,6 +94,7 @@ where
         Inbox {
             calls: call_rx,
             refreshes: refresh_rx,
+            starts: start_rx,
         },
         sender,
         stop.clone(),
@@ -120,28 +132,13 @@ where
                 let tick = matches!(m, Msg::Tick);
                 let mut calls = Vec::new();
                 for c in app.update(m) {
-                    if let Cmd::StatusLine(input) = c {
-                        // Off the daemon actor: a slow command must not hold up calls.
-                        if let Some(command) = app.statusline.clone() {
-                            let back = sender_for_observer.clone();
-                            drop(tokio::spawn(async move {
-                                let out = run_status_line(&command, input).await;
-                                drop(back.send(Msg::StatusLine(out)).await);
-                            }));
-                        }
+                    let Some(c) = run_here(&app, c, &sender_for_observer) else {
                         continue;
-                    }
-                    if let Cmd::FolderKind(dir) = c {
-                        // git runs in its own task: a key press never waits for it (#105).
-                        spawn_folder_kind(dir, sender_for_observer.clone());
-                        continue;
-                    }
-                    if let Cmd::Remember(line) = c {
-                        if let Some(path) = &app.history_file
-                            && let Err(why) = crate::history::append(path, &line)
-                        {
-                            drop(sender_for_observer.try_send(Msg::Failed(why)));
-                        }
+                    };
+                    if matches!(c, Cmd::StartDaemon) {
+                        // The connection reads no calls while the daemon is gone. A
+                        // full channel already holds a start, so this one is not needed.
+                        starts.try_send(()).ok();
                         continue;
                     }
                     if let Cmd::EditPlan { id, text } = c {
@@ -259,6 +256,7 @@ impl Outbox {
 struct Inbox {
     calls: mpsc::Receiver<Cmd>,
     refreshes: mpsc::Receiver<Vec<Cmd>>,
+    starts: mpsc::Receiver<()>,
 }
 
 /// A read that every tick makes again, so a skipped one loses nothing.
@@ -270,12 +268,16 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Quota
         | Cmd::Chef
         | Cmd::Away => true,
-        Cmd::Watch(_)
+        Cmd::Clis
+        | Cmd::ClisHere(_)
+        | Cmd::Watch(_)
+        | Cmd::Past(_)
         | Cmd::Unwatch(_)
         | Cmd::Cancel(_)
         | Cmd::Retry(_)
         | Cmd::Merge(_)
         | Cmd::Report(_)
+        | Cmd::Diff(_)
         | Cmd::Decide(_)
         | Cmd::GetPlan(_)
         | Cmd::ApprovePlan(_)
@@ -283,11 +285,13 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::EditPlan { .. }
         | Cmd::SavePlan(_)
         | Cmd::GetSettings
+        | Cmd::GetListed
         | Cmd::SetSettings { .. }
         | Cmd::ChatSend { .. }
         | Cmd::ChatWatch(_)
         | Cmd::ChatUnwatch(_)
         | Cmd::ChatList { .. }
+        | Cmd::Projects(_)
         | Cmd::GetConfig
         | Cmd::SetConfig(_)
         | Cmd::SandboxCheck
@@ -296,7 +300,10 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SetChef(_)
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
+        | Cmd::Copy(_)
+        | Cmd::OpenPage(_)
         | Cmd::FolderKind(_)
+        | Cmd::StartDaemon
         | Cmd::WatchApprovals(_) => false,
     }
 }
@@ -312,11 +319,122 @@ enum Step {
 
 /// Finds out what kind of folder `dir` is in a task of its own and sends the answer
 /// back as a message.
+/// Runs in the session what never goes to the daemon, off the daemon connection so a
+/// slow one holds up no call; `None` when done here. The rest goes back to be sent.
+fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
+    match c {
+        Cmd::StatusLine(input) => {
+            if let Some(command) = app.statusline.clone() {
+                let back = back.clone();
+                drop(tokio::spawn(async move {
+                    let out = run_status_line(&command, input).await;
+                    drop(back.send(Msg::StatusLine(out)).await);
+                }));
+            }
+        }
+        // Probing every CLI takes a while; on the connection, the calls behind it
+        // waited (found live: a message sat in "sending…" for a minute after start).
+        Cmd::ClisHere(why) => spawn_clis(why, back.clone()),
+        // git runs in its own task: a key press never waits for it (#105).
+        Cmd::FolderKind(dir) => spawn_folder_kind(dir, back.clone()),
+        Cmd::Copy(text) if crate::clipboard::on_this_mac() => {
+            crate::clipboard::spawn_pbcopy(text, back.clone());
+        }
+        Cmd::Copy(text) => copy_out(&text, back),
+        Cmd::OpenPage(page) => crate::page::spawn_open(page, back.clone()),
+        Cmd::Remember(line) => {
+            if let Some(path) = &app.history_file
+                && let Err(why) = crate::history::append(path, &line)
+            {
+                drop(back.try_send(Msg::Failed(why)));
+            }
+        }
+        other @ (Cmd::RefreshTasks
+        | Cmd::Clis
+        | Cmd::Get(_)
+        | Cmd::Watch(_)
+        | Cmd::Past(_)
+        | Cmd::Unwatch(_)
+        | Cmd::Cancel(_)
+        | Cmd::Retry(_)
+        | Cmd::Merge(_)
+        | Cmd::Report(_)
+        | Cmd::Diff(_)
+        | Cmd::Quota
+        | Cmd::Chef
+        | Cmd::RefreshApprovals
+        | Cmd::WatchApprovals(_)
+        | Cmd::Decide(_)
+        | Cmd::GetPlan(_)
+        | Cmd::ApprovePlan(_)
+        | Cmd::RejectPlan(_)
+        | Cmd::EditPlan { .. }
+        | Cmd::SavePlan(_)
+        | Cmd::GetSettings
+        | Cmd::GetListed
+        | Cmd::SetSettings { .. }
+        | Cmd::ChatSend { .. }
+        | Cmd::ChatWatch(_)
+        | Cmd::ChatUnwatch(_)
+        | Cmd::ChatList { .. }
+        | Cmd::Projects(_)
+        | Cmd::GetConfig
+        | Cmd::SetConfig(_)
+        | Cmd::SandboxCheck
+        | Cmd::SetSandbox(_)
+        | Cmd::Away
+        | Cmd::SetAway(_)
+        | Cmd::SetChef(_)
+        | Cmd::StartDaemon) => return Some(other),
+    }
+    None
+}
+
+fn spawn_clis(why: String, back: mpsc::Sender<Msg>) {
+    drop(tokio::spawn(async move {
+        let found = tokio::task::spawn_blocking(move || crate::clis::Detected::here(why));
+        let msg = match found.await {
+            Ok(found) => Msg::Clis(Box::new(found)),
+            Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+        };
+        // A closed channel means the TUI is leaving; the answer is no longer needed.
+        drop(back.send(msg).await);
+    }));
+}
+
+/// Why the daemon did not check the CLIs, as the screen says it.
+fn unchecked(e: &openchef_api::Error) -> String {
+    let older = matches!(
+        e,
+        openchef_api::Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. })
+            if error.code == openchef_runtime::linerpc::CODE_METHOD_NOT_FOUND
+    );
+    if older {
+        "The daemon is older than this OpenChef: restart it (openchef daemon stop)".to_owned()
+    } else {
+        format!("The daemon did not check them ({e})")
+    }
+}
+
+fn spawn_check(client: &Client, back: mpsc::Sender<Msg>) {
+    let checking = client.clis_check_apart();
+    drop(tokio::spawn(async move {
+        // A daemon that is older or gone does not check: the CLIs are checked here.
+        let msg = match checking.await {
+            Ok(w) => Msg::Clis(Box::new(w.into())),
+            Err(e) => Msg::ClisUnchecked(unchecked(&e)),
+        };
+        // A closed channel means the TUI is leaving; the answer is no longer needed.
+        drop(back.send(msg).await);
+    }));
+}
+
 fn spawn_folder_kind(dir: String, back: mpsc::Sender<Msg>) {
     drop(tokio::spawn(async move {
-        let kind = crate::folders::kind(std::path::Path::new(&dir)).await;
+        let at = std::path::Path::new(&dir);
+        let (kind, branch) = tokio::join!(crate::folders::kind(at), crate::folders::branch(at));
         // A closed channel means the TUI is leaving; the answer is no longer needed.
-        drop(back.send(Msg::FolderKind { dir, kind }).await);
+        drop(back.send(Msg::FolderKind { dir, kind, branch }).await);
     }));
 }
 
@@ -330,19 +448,29 @@ async fn connection(
     stop: CancellationToken,
 ) {
     let mut backoff = Duration::from_millis(250);
+    // Started when the TUI opens; later only when the user asks, so `openchef daemon
+    // stop` is not undone by an open TUI (#606).
+    let mut dial = Dial::Start;
     loop {
         let dialled = tokio::select! {
-            c = connect() => c,
+            c = connect(dial) => c,
             () = stop.cancelled() => return,
         };
+        dial = Dial::Again;
         let mut client = match dialled {
             Ok(c) => c,
             Err(why) => {
+                // Asked during a redial: the start's answer is the next one shown.
+                if inbox.starts.try_recv().is_ok() {
+                    dial = Dial::Start;
+                    continue;
+                }
                 if msgs.send(Msg::Disconnected(why)).await.is_err() {
                     return;
                 }
                 tokio::select! {
                     () = tokio::time::sleep(backoff) => {}
+                    Some(()) = inbox.starts.recv() => dial = Dial::Start,
                     () = stop.cancelled() => return,
                 }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -374,6 +502,12 @@ async fn connection(
                     client.close();
                     return;
                 }
+                // The daemon's check of every CLI takes a while: the calls behind it
+                // go on meanwhile (#581).
+                Step::Call(Cmd::Clis) => {
+                    spawn_check(&client, msgs.clone());
+                    None
+                }
                 Step::Call(c) => Some(call(&client, c).await),
                 Step::Refresh => match refresh.pop_front() {
                     Some(c) => Some(call(&client, c).await),
@@ -392,6 +526,11 @@ async fn connection(
                 continue;
             };
             let lost = matches!(msg, Msg::Disconnected(_));
+            if lost {
+                // Asked before this connection stood: it must not start a daemon that
+                // the user stopped since (#606). Nothing waiting is fine.
+                inbox.starts.try_recv().ok();
+            }
             if msgs.send(msg).await.is_err() {
                 client.close();
                 return;
@@ -467,6 +606,20 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             },
             Err(e) => failed(&e),
         },
+        Cmd::Past(id) => {
+            let replay = WatchParams {
+                id: id.clone(),
+                replay: true,
+            };
+            match client.watch(&replay).await {
+                Ok(w) => {
+                    // The watch of an ended task may be over already.
+                    drop(client.unwatch(&id).await);
+                    Msg::Past(w.events)
+                }
+                Err(e) => failed(&e),
+            }
+        }
         Cmd::Unwatch(id) => match client.unwatch(&id).await {
             Ok(()) => Msg::Tick,
             Err(e) => failed(&e),
@@ -487,8 +640,16 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(r) => Msg::Report(Box::new(r)),
             Err(e) => failed(&e),
         },
+        Cmd::Diff(id) => match client.diff(&id).await {
+            Ok(d) => Msg::Diff(d),
+            Err(e) => failed(&e),
+        },
         Cmd::GetSettings => match client.settings().await {
             Ok(s) => Msg::Settings(Box::new(s)),
+            Err(e) => failed(&e),
+        },
+        Cmd::GetListed => match client.settings().await {
+            Ok(s) => Msg::Listed(s.listed),
             Err(e) => failed(&e),
         },
         Cmd::SetSettings { settings, persist } => match client
@@ -511,14 +672,17 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
                 &openchef_api::ChatSendParams {
                     dir,
                     conversation,
-                    text,
+                    text: text.clone(),
                 },
                 &choices,
             )
             .await
         {
             Ok(s) => Msg::ChatSent(Box::new(s)),
-            Err(e) => failed(&e),
+            Err(e) => Msg::ChatRefused {
+                text,
+                why: said(&e),
+            },
         },
         Cmd::ChatWatch(id) => match client
             .chat_watch(&openchef_api::ChatGetParams { id, limit: None })
@@ -539,6 +703,16 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
                 list: l.conversations,
                 resume,
             },
+            Err(e) => failed(&e),
+        },
+        Cmd::Projects(cwd) => match client
+            .find_projects(&openchef_api::FindProjectParams {
+                text: String::new(),
+                cwd,
+            })
+            .await
+        {
+            Ok(p) => Msg::Projects(p.projects),
             Err(e) => failed(&e),
         },
         Cmd::GetConfig => match client.config().await {
@@ -572,6 +746,16 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(saved) => Msg::SandboxSet(saved),
             Err(e) => failed(&e),
         },
+        Cmd::Clis => match client.clis_check().await {
+            Ok(w) => Msg::Clis(Box::new(w.into())),
+            Err(e) => Msg::ClisUnchecked(unchecked(&e)),
+        },
+        Cmd::ClisHere(why) => {
+            match tokio::task::spawn_blocking(move || crate::clis::Detected::here(why)).await {
+                Ok(found) => Msg::Clis(Box::new(found)),
+                Err(e) => Msg::Failed(format!("checking the CLIs failed: {e}")),
+            }
+        }
         Cmd::Quota => match client.quota(&QuotaParams::default()).await {
             Ok(q) => Msg::Quota(Box::new(q)),
             Err(e) => failed(&e),
@@ -622,9 +806,13 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         // The session runs the editor itself; this never reaches the actor.
         // The session runs the status line command itself; this never reaches the actor.
         Cmd::StatusLine(_) => Msg::StatusLine(Err("not run on the daemon connection".to_owned())),
-        // The session writes the history file and asks git for a folder's kind itself;
-        // these never reach the actor.
-        Cmd::Remember(_) | Cmd::FolderKind(_) => Msg::Tick,
+        // The session writes the history file, asks git for a folder's kind and hands a
+        // start to the dial itself; these never reach the actor.
+        Cmd::Remember(_)
+        | Cmd::Copy(_)
+        | Cmd::OpenPage(_)
+        | Cmd::FolderKind(_)
+        | Cmd::StartDaemon => Msg::Tick,
         Cmd::EditPlan { id, .. } => Msg::Edited {
             id,
             result: Err("the editor runs in the TUI, not the daemon connection".into()),
@@ -632,19 +820,46 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
     }
 }
 
+/// Writes `text` to the terminal's clipboard (OSC 52) between two draws, where the
+/// sequence moves no cursor; a failure reaches the user through `back`.
+fn copy_out(text: &str, back: &mpsc::Sender<Msg>) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout();
+    let msg = match out
+        .write_all(crate::clipboard::osc52(text).as_bytes())
+        .and_then(|()| out.flush())
+    {
+        // No terminal says whether it took the sequence, so this does not claim it (#624).
+        Ok(()) => Msg::Copied(
+            "sent Chef's message to the terminal's clipboard; if it is not there, select it with shift and the mouse"
+                .to_owned(),
+        ),
+        Err(e) => Msg::Failed(format!("could not copy: {e}")),
+    };
+    // A full queue only loses the note.
+    drop(back.try_send(msg));
+}
+
 /// What `merge` did, for the status bar.
 fn merged(m: &MergeResult) -> String {
     let branch = m.task.branch.as_deref().unwrap_or("the task's branch");
+    let into = m.into.as_deref().unwrap_or("HEAD");
     let commit = m.commit.as_deref().map_or("", |c| c.get(..12).unwrap_or(c));
-    match m.outcome.as_str() {
-        "fast_forward" => format!("fast-forwarded to {branch} ({commit})"),
-        "merge" => format!("merged {branch} ({commit})"),
+    let said = match m.outcome.as_str() {
+        "fast_forward" => format!("fast-forwarded {into} to {branch} ({commit})"),
+        "merge" => format!("merged {branch} into {into} ({commit})"),
         "in_place" => format!("task {} worked in its folder; nothing to merge", m.task.id),
         "nothing" => format!("task {} changed no file; nothing to merge", m.task.id),
         _ => format!(
-            "merging {branch} conflicts in {}; nothing was changed",
+            "merging {branch} into {into} conflicts in {}; nothing was changed",
             m.conflicts.join(", ")
         ),
+    };
+    if m.hooks_skipped.is_empty() {
+        said
+    } else {
+        // The status bar is one line: the report says the rest (#575).
+        format!("{said}; hooks did not run: {}", m.hooks_skipped.join(", "))
     }
 }
 
@@ -713,7 +928,7 @@ impl Input {
 /// resize with the window's rows. `None` when the terminal cannot be read.
 #[allow(
     clippy::wildcard_enum_match_arm,
-    reason = "crossterm's Event: focus and mouse events are not used"
+    reason = "crossterm's Event and mouse kinds: focus events, drags and moves are not used"
 )]
 fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
     let mut out = Vec::new();
@@ -724,6 +939,19 @@ fn read_burst(keys: &mut Normaliser, paster: &mut Paster) -> Option<Vec<Msg>> {
             TermEvent::Paste(text) => {
                 out.extend(keys_to_msgs(paster, std::mem::take(&mut burst)));
                 out.push(Msg::Paste(text));
+            }
+            TermEvent::Mouse(m) => {
+                use crossterm::event::{MouseButton, MouseEventKind};
+                let msg = match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) => Some(Msg::Click(m.column, m.row)),
+                    MouseEventKind::ScrollUp => Some(Msg::Scroll(true)),
+                    MouseEventKind::ScrollDown => Some(Msg::Scroll(false)),
+                    _ => None,
+                };
+                if let Some(msg) = msg {
+                    out.extend(keys_to_msgs(paster, std::mem::take(&mut burst)));
+                    out.push(msg);
+                }
             }
             // Windows reports the console buffer's size; the window is what is drawn.
             TermEvent::Resize(_, rows) => {
@@ -882,7 +1110,11 @@ fn system_editor(paused: Arc<AtomicBool>) -> Editor {
         let result = crate::editor::run(text);
         let back = crossterm::terminal::enable_raw_mode()
             .and_then(|()| {
-                crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+                crossterm::execute!(
+                    std::io::stdout(),
+                    crossterm::terminal::EnterAlternateScreen,
+                    crossterm::event::EnableMouseCapture
+                )
             })
             .map_err(|e| Error::Terminal(e.to_string()))
             .and_then(|()| bracketed_paste());
@@ -927,6 +1159,7 @@ fn restore() {
     drop(crossterm::terminal::disable_raw_mode());
     drop(crossterm::execute!(
         std::io::stdout(),
+        crossterm::event::DisableMouseCapture,
         crossterm::terminal::LeaveAlternateScreen,
         crossterm::cursor::Show
     ));
@@ -949,6 +1182,9 @@ impl TerminalGuard {
         let guard = Self;
         crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
             .map_err(|e| Error::Terminal(format!("alternate screen: {e}")))?;
+        // Clicks reach the TUI; selecting text takes shift (option in iTerm2) meanwhile.
+        crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)
+            .map_err(|e| Error::Terminal(format!("mouse: {e}")))?;
         bracketed_paste()?;
         Ok(guard)
     }
@@ -1095,10 +1331,123 @@ fn said(e: &openchef_api::Error) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use tokio::sync::mpsc;
+    use std::sync::Arc;
 
-    use super::{CMD_QUEUE, Outbox, run_status_line};
-    use crate::app::Cmd;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{CMD_QUEUE, Connect, Dial, Inbox, Outbox, connection, run_status_line};
+    use crate::app::{Cmd, Msg};
+
+    /// #606: the connection starts the daemon on its first dial and when the user asks,
+    /// never on a plain redial, so a daemon the user stopped stays stopped.
+    #[tokio::test]
+    async fn the_connection_starts_the_daemon_only_when_asked() {
+        let (dials, mut dialled) = mpsc::unbounded_channel();
+        let connect: Connect = Arc::new(move |dial: Dial| {
+            dials.send(dial).unwrap();
+            Box::pin(async { Err("the daemon is not running".to_owned()) })
+        });
+        let (_calls, calls) = mpsc::channel(1);
+        let (_refreshes, refreshes) = mpsc::channel(1);
+        let (starts, start_rx) = mpsc::channel(1);
+        let (msgs, mut shown) = mpsc::channel(16);
+        let stop = CancellationToken::new();
+        let inbox = Inbox {
+            calls,
+            refreshes,
+            starts: start_rx,
+        };
+        let actor = tokio::spawn(connection(connect, inbox, msgs, stop.clone()));
+        assert_eq!(
+            dialled.recv().await,
+            Some(Dial::Start),
+            "when the TUI opens"
+        );
+        assert!(matches!(shown.recv().await, Some(Msg::Disconnected(_))));
+        assert_eq!(dialled.recv().await, Some(Dial::Again), "a redial");
+        starts.send(()).await.unwrap();
+        let asked = loop {
+            match dialled.recv().await {
+                Some(Dial::Again) => {}
+                other => break other,
+            }
+        };
+        assert_eq!(asked, Some(Dial::Start), "the user asked");
+        stop.cancel();
+        actor.await.unwrap();
+    }
+
+    /// #606: the user asks for a start while a redial finds the daemon already running.
+    /// That start is done with: when the user stops the daemon later, it stays stopped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_asked_for_before_a_reconnect_does_not_undo_a_later_stop() {
+        use std::io::{BufRead as _, Write as _};
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (stop_daemon, stopped) = std::sync::mpsc::channel::<()>();
+        // A daemon that answers `initialize`, then closes when the user stops it.
+        let daemon = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let answer = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": asked["id"],
+                "result": { "version": openchef_api::VERSION, "daemonVersion": "t", "pid": 1 },
+            });
+            writeln!(stream, "{answer}").unwrap();
+            stopped.recv().unwrap();
+            stream.shutdown(std::net::Shutdown::Both).unwrap();
+        });
+        let (starts, start_rx) = mpsc::channel(1);
+        let (dials, mut dialled) = mpsc::unbounded_channel();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connect: Connect = Arc::new(move |dial: Dial| {
+            dials.send(dial).unwrap();
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (socket, starts) = (socket.clone(), starts.clone());
+            Box::pin(async move {
+                if n != 1 {
+                    return Err("the daemon is not running".to_owned());
+                }
+                // The user asks while this redial is under way.
+                starts.try_send(()).unwrap();
+                openchef_api::Client::dial_without_token(&socket, "test")
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+        });
+        let (_calls, calls) = mpsc::channel(1);
+        let (_refreshes, refreshes) = mpsc::channel(1);
+        let (msgs, mut shown) = mpsc::channel(16);
+        let stop = CancellationToken::new();
+        let inbox = Inbox {
+            calls,
+            refreshes,
+            starts: start_rx,
+        };
+        let actor = tokio::spawn(connection(connect, inbox, msgs, stop.clone()));
+        while !matches!(shown.recv().await, Some(Msg::Connected)) {}
+        stop_daemon.send(()).unwrap();
+        let mut seen = Vec::new();
+        while seen.len() < 4 {
+            seen.push(dialled.recv().await.unwrap());
+        }
+        assert_eq!(
+            seen,
+            [Dial::Start, Dial::Again, Dial::Again, Dial::Again],
+            "a stopped daemon was started unasked"
+        );
+        stop.cancel();
+        actor.await.unwrap();
+        daemon.join().unwrap();
+    }
 
     /// #206: with a daemon too slow to keep up, a hundred ticks queue one refresh, and
     /// a user's action (or a plan a tick opens) still reaches the daemon.

@@ -51,6 +51,32 @@ pub struct Said {
     pub name: Option<String>,
 }
 
+/// How far back a starting daemon looks for messages the last one left unanswered: a
+/// computer shut down for the night still owes an answer, an older request is stale.
+const UNANSWERED: time::Duration = time::Duration::days(1);
+
+/// What the user said that no daemon has answered, oldest first (D-122).
+pub(crate) async fn unanswered(
+    service: &openchef_engine::service::Service,
+) -> Result<Vec<Said>, openchef_engine::service::Error> {
+    let since = time::OffsetDateTime::now_utc() - UNANSWERED;
+    let left = service.unanswered(since).await?;
+    Ok(left
+        .into_iter()
+        .map(|(conv, msg)| Said {
+            id: msg.id,
+            conversation: conv.id,
+            folder: conv.folder.display().to_string(),
+            text: msg.text,
+            choices: serde_json::from_str(&conv.choices)
+                .ok()
+                .and_then(|c| Choices::from_wire(c).ok())
+                .unwrap_or_default(),
+            name: conv.name,
+        })
+        .collect())
+}
+
 /// The user's choices for the work Chef starts in a conversation (#147, D-070), as
 /// `/run` takes them; none set leaves each to Chef.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -172,6 +198,7 @@ impl Chat {
         conversation: i64,
         text: &str,
         tasks: Vec<String>,
+        answers: Vec<String>,
         name: Option<&str>,
     ) -> Result<MessageWire, openchef_engine::service::Error> {
         // Named before the message, so a refused name records nothing.
@@ -179,7 +206,10 @@ impl Chat {
             Some(n) => Some(self.service.name_conversation(conversation, n).await?),
             None => None,
         };
-        let msg = self.service.chef_said(conversation, text, tasks).await?;
+        let msg = self
+            .service
+            .chef_asked(conversation, text, tasks, answers)
+            .await?;
         let message = MessageWire {
             name,
             ..message_wire(&msg)
@@ -188,9 +218,23 @@ impl Chat {
         Ok(message)
     }
 
+    /// Says OpenChef's own line in `conversation`, which answers nothing (D-122).
+    pub(crate) async fn line(
+        &self,
+        conversation: i64,
+        text: &str,
+    ) -> Result<(), openchef_engine::service::Error> {
+        let msg = self
+            .service
+            .chef_line(conversation, text, Vec::new())
+            .await?;
+        self.publish(&message_wire(&msg));
+        Ok(())
+    }
+
     /// Moves the work of conversation `from` to the project of `dir` (D-089): it
-    /// continues in that project's latest conversation, or a new one, so "continue
-    /// openchef" said anywhere picks up where the user left off there. The user's last
+    /// continues in a new conversation there (D-113); Chef is told what the project's
+    /// earlier conversations did, and asks before it goes on with any of it. The user's last
     /// message in `from` comes along; a Chef line in `from` says where the work went and
     /// carries [`MovedWire`] so its watchers follow. Returns the conversation and its
     /// project; `from` itself when it is already that project's.
@@ -215,13 +259,7 @@ impl Chat {
             .rev()
             .find(|m| m.role == Role::User)
             .ok_or_else(|| Error::Invalid(format!("conversation {from} has no message to move")))?;
-        let latest = self
-            .service
-            .conversations(&project, 1)
-            .await?
-            .first()
-            .map(|c| c.id);
-        let (to, carried) = self.service.user_said(&project, latest, &last.text).await?;
+        let (to, carried) = self.service.user_said(&project, None, &last.text).await?;
         self.publish(&message_wire(&carried));
         let choices = self.choices(from);
         if self.choices(to.id) == Choices::default() {
@@ -494,6 +532,7 @@ fn message_wire(m: &MessageRow) -> MessageWire {
         role: m.role.to_string(),
         text: m.text.clone(),
         tasks: m.tasks.clone(),
+        answers: m.answers.clone(),
         at: rfc3339(m.at),
         name: None,
         moved_to: None,
@@ -568,6 +607,7 @@ pub(crate) mod tests {
             role: "chef".into(),
             text: format!("line {id}"),
             tasks: Vec::new(),
+            answers: Vec::new(),
             at: String::new(),
             name: None,
             moved_to: None,

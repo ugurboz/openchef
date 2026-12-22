@@ -25,7 +25,7 @@ pub type StartDaemon = Arc<dyn Fn(&Paths) -> anyhow::Result<()> + Send + Sync>;
 /// Checks the OS sandbox: what enforces it, or why it cannot apply.
 pub type SandboxProbe = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
-/// Checks keep-awake: what keeps the machine awake during unattended tasks and what
+/// Checks keep-awake: what keeps the machine awake while tasks run and what
 /// still sleeps it.
 pub type AwakeProbe = Arc<dyn Fn() -> openchef_procs::AwakeCheck + Send + Sync>;
 

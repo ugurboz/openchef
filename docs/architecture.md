@@ -323,7 +323,8 @@ Rules every adapter must follow:
 - **Structured output (D-017):** schema appended to the prompt, the answer extracted and
   validated, one repair prompt; the final answer is the text after the last tool call.
   Turn end is the `session/prompt` response, after a barrier on preceding updates.
-- **Quota:** no L1 or L2 source. L3 estimation only (§10).
+- **Quota:** no L1 source. L2 asks the CLI itself, `agy usage --json` (§10); an agy
+  without it stays unknown.
 
 ---
 
@@ -362,7 +363,9 @@ for each step not yet verified:
             if ok:  commit step in workspace; mark verified; break
             if retries left: msg = verification failure + output; continue  // same session
             else: needs_attention
-        case rate_limited:   backoff, same message, same session (bounded)
+        case rate_limited:   backoff, same message, same session (bounded);
+                             no file changed and another pool free: one backoff,
+                             then as quota_exhausted (D-124)
         case quota_exhausted:
             capture partial work as patch; reset workspace to last verified commit
             cool down pool until its reset; route to an agent on another pool
@@ -585,8 +588,8 @@ above the table.
       when the round limit is hit (open findings are recorded and highlighted).
 5. **Integration audit** (`high` and `critical` tasks). After the last step the task's
    verification runs on the integration branch, then one reviewer from a provider that
-   wrote none of the steps reads the whole diff. Blockers get one fix round; everything
-   else goes to the report. The task is `reviewing` meanwhile. The verification is every
+   wrote none of the steps reads the whole diff. Blockers and majors get one fix round
+   (D-112); nits go to the report. The task is `reviewing` meanwhile. The verification is every
    distinct step command; a failure is a blocker. The fix round is one step appended to
    the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
    again, and the task is audited once (D-042).
@@ -617,7 +620,7 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
 - **`isolated`** — one git worktree per task on branch `openchef/<task-id>`, created from
   the user's current `HEAD`. All steps run sequentially in it. When the task is done the
   branch is left for the user, exactly like a pull request branch. `openchef merge <task>`
-  brings it into the user's branch on request as clean commits (D-078): one commit named
+  brings it into the branch it began on (D-110) on request as clean commits (D-078): one commit named
   after the task, or the 2–3 commits Chef chose for a large task. The step commits stay
   on the task's branch; they are OpenChef's checkpoints, not the user's history.
 - **`team`** — the task gets an integration branch `openchef/<task-id>`. Independent steps
@@ -632,10 +635,12 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   `<task-id>.step-N`), outside the
   repository, so they never appear in the user's `git status`.
 - The user's working tree and current branch are **never** written by OpenChef's tasks
-  except through `openchef merge`, which refuses to run on a dirty tree (a folder task,
-  D-049, works in place). Chef itself is a full agent (D-089) but read-only in the
-  user's folders (D-100): its requests are evaluated in plan mode, so every change goes
-  through a task.
+  except through `openchef merge`, which refuses to touch a file with uncommitted changes (a folder task,
+  D-049, works in place). Chef itself is a full agent (D-089) that makes
+  small changes in the user's checkout directly, under the user's permission mode, after
+  a copy of the folder is kept (D-126); bigger work goes through a task. While the user
+  is away it only reads. It commits only the files it names, with the user's yes
+  (`commit_changes`, D-127).
 - Step commits stage only the paths the agent changed (`git status --porcelain -z` in the
   worktree, minus ignored and `.openchef/` paths). Commits carry trailers
   `OpenChef-Task`, `OpenChef-Step`, `OpenChef-Agent`, `OpenChef-Pool`.
@@ -762,7 +767,7 @@ the task runs outside a worktree; unattended, it also requires `--sandbox`.
 | Level | Claude | Codex | agy |
 |---|---|---|---|
 | **L1** in-stream | `rate_limit_event` | `account/rateLimits/updated` (app-server) | — |
-| **L2** probe | `api/oauth/usage` (undocumented) | `account/rateLimits/read` (app-server); fallback `wham/usage` (undocumented) | — |
+| **L2** probe | `api/oauth/usage` (undocumented) | `account/rateLimits/read` (app-server); fallback `wham/usage` (undocumented) | `agy usage --json` (agy 1.6; Gemini's limits) |
 | **L3** estimate | per-step cost history | per-step cost history | per-step cost history |
 
 All sources are normalized to utilization in `[0,1]` with an absolute reset time, per
@@ -844,7 +849,8 @@ openchef status [task]            # tasks and their steps
 openchef logs <task|session> -f   # follow normalized events
 openchef approve|deny <id> / openchef answer <id> "<text>"
 openchef retry|cancel <task>
-openchef merge <task>             # bring a finished branch into the current branch
+openchef diff <task>              # what a task changed, as a patch (also after a merge)
+openchef merge <task>             # bring a finished branch into the one it began on
 openchef away [on|off] [--no-sandbox]                   # walk away: the switch (§21, D-079)
 openchef deferred [approve|reject <id>]                # critical requests held back
 openchef report <task>                                 # what happened while away
@@ -877,7 +883,7 @@ review, merge) that fills in post-order, the current node pulsing while agents w
 `ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
 collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
 they were resolved) in the centre. At the bottom: the input between two rules with slash
-commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/help`); a mode line
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/clis`, `/help`); a mode line
 with the permission mode the next task starts with (`shift+tab` cycles `manual →
 acceptEdits → plan → auto` as Claude Code; the start value is the settings'
 `defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its
@@ -885,7 +891,8 @@ workspace mode (`ctrl+t` isolated/team; running tasks keep their modes); then a 
 line (Chef, layout, agents, waiting requests). `/model` opens the model matrix (D-045): the active effort profile, the selection
 strategy, and per profile column (`economy`, `balanced`, `quality`) and row (Chef, then
 every configured runtime) a model and an effort, each `auto` (§7.4, shown as what it
-resolves to) or pinned; `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
+resolves to) or pinned; `m` lists the models to choose from: the configured agents', and
+what the CLI lists itself when one of its agents names no model (D-121); `enter` applies for the daemon's life (`settings/set`), `ctrl+s`
 also writes the `[models]` tables of `config.toml` (§7.4). A custom status line works as Claude
 Code's `statusLine`: `[tui.statusline] command` runs through the shell with a JSON object
 on stdin (cwd, layout, modes, agents, focused agent, open tasks, requests, quota), at
@@ -1175,7 +1182,7 @@ starts nothing on its own, and Chef's new tasks start in the OS sandbox (§21.3)
 the user said not to. The first message after returning offers to turn it off. While
 away, nothing may block on a human:
 
-- **Keep-awake** while the task is active: `caffeinate -i` (macOS),
+- **Keep-awake** while any task works, the user away or not (D-109): `caffeinate -i` (macOS),
   `systemd-inhibit --what=idle:sleep` (Linux), `SetThreadExecutionState` (Windows).
   `openchef doctor` warns about conditions that still sleep the machine (e.g. a closed
   laptop lid on battery).

@@ -41,7 +41,8 @@ Inside a project folder (a git repository or any folder), start the TUI:
 openchef
 ```
 
-You talk to Chef, the lead agent; it never codes itself. Say what you want:
+You talk to Chef, the lead agent. It makes small fixes in your folder itself and gives
+bigger work to the other agents. Say what you want:
 
 ```text
 add a --verbose flag to the CLI

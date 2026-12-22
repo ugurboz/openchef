@@ -21,10 +21,11 @@ conversation. Tell Chef what you want:
 add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused
 ```
 
-Chef decides how to run it. A quick look or an explanation it does itself, like Claude
-Code, but it only reads your folder: every change, a one-line fix too, is a task, so it
-gets its own worktree, OpenChef's checks and `openchef undo`. A change like this one
-becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
+Chef decides how to run it. A quick look, an explanation or a small fix it does itself,
+like Claude Code: it edits your folder directly, asks before it runs a command, and takes
+its last change back when you say so. While you are away it changes nothing itself.
+Anything bigger is a task with its own worktree and OpenChef's checks. A change like this
+one becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
 first, gets a plan (step 2). Chef says what it started and why:
 
 ```text
@@ -145,7 +146,7 @@ Open the task in the TUI (`tab`, then `enter`) or follow it with
   ▶ verify  python3 -m unittest discover -s tests -t . -v
   ✓ verification passed in 57ms
 ◇ integration audit by gpt
-◇ integration audit: no blockers (0 reported for the report)
+◇ integration audit: no blockers or majors (0 reported for the report)
 ✔ done
 ```
 
@@ -156,6 +157,14 @@ and the branch is checked and audited as a whole at the end.
 In the TUI each running agent has a line under the conversation that says what it does
 at this moment. Press `↓` on an empty input, or type `/view`, to watch all of them live;
 `enter` fills the screen with one, `esc` goes back.
+
+**CLIs ›** at the bottom right, or `/clis`, shows each agent CLI: whether it is signed in,
+how much of its quota is used and what is missing. The daemon checks them where its agents
+start, and asks each ACP agent, such as Qwen Code, whether it is signed in. While the
+daemon is not running, the screen checks the CLIs itself and says that the ACP agents'
+sign-in is checked when they first run. When a task's turn failed because the CLI's login
+no longer works, or its plan does not include the model, the screen says so in the CLI's
+own words, even if the CLI still reports itself signed in, until a turn on it works.
 
 ### 4. The result
 
@@ -175,6 +184,11 @@ c692b4d Add shipping to the cart (cart.py): orders with a subtotal of 50 or mor�
 061a42f Add discount code support to the cart: code SAVE10 takes 10% off the su…
 193392a cart with subtotal
 ```
+
+Under that message, **See the changes** shows the patch in a box and **Take it back** asks
+Chef to undo it. When the project has an `index.html` at its root, **Open the page** shows
+it in your browser. `/diff` shows the patch of the opened task or of the last one
+that finished, `/diff <task>` of any task, `openchef diff <task>` does it in a terminal.
 
 Your branch gets clean commits, never one per step: one commit named after the task, or
 for a large task the few commits Chef chose, each saying what it does. A task that only
@@ -257,6 +271,7 @@ openchef report <task>          # steps, failovers, what was allowed, deferred a
 openchef deferred               # deferred requests of every task
 openchef deferred approve <id>  # the agent that asked finishes that part
 openchef deferred reject <id> [reason]
+openchef diff <task>            # what the task changed, as a patch
 openchef merge <task>           # bring the work into your branch
 ```
 

@@ -51,9 +51,10 @@ with your own logins, as one kitchen under one lead, **Chef**:
   reviewed by an agent from a different provider before it is merged.
 
 Chef is a full agent itself, like Claude Code: it finds the project you name, looks
-things up and explains code there, but it never changes your folder itself. Every
-change, a one-line fix too, goes to the other agents as a task, which OpenChef checks
-and you can undo.
+things up, explains code and makes small changes in your folder itself, under your
+permission mode. It can take its last change back when you ask. Anything bigger goes to
+the other agents as a task, which OpenChef checks and you can undo. While you are away,
+Chef changes nothing itself.
 
 Chef decides the agents' requests for you, at your desk and away. What reaches the
 operating system (system folders, your dotfiles, `sudo`) stays yours. When you are away,
@@ -93,7 +94,8 @@ a task that turns risky moves into the sandbox and keeps building there.
 
 | Area | |
 |---|---|
-| Agents | Claude Code, Codex, Antigravity (agy), OpenCode, Cursor, and installed agents that speak ACP, such as Qwen Code: live sessions, resume, interrupts |
+| Agents | Claude Code, Codex, Antigravity (agy): live sessions, resume, interrupts |
+| More agents | OpenCode, Cursor CLI, and the ACP registry's agents such as Qwen Code |
 | Chef | the lead, always on: per-project conversations, starts and merges work with your recorded consent, settles routine requests, steers stuck agents, keeps a quota reserve and hands over when its quota ends |
 | Workflow | you tell Chef; it runs a small request as one step and a larger one as a plan (plan → approve → implement → review → integrate) |
 | Modes | **isolated** (steps one after another) and **team** (independent steps in parallel, merged through a queue) |
@@ -141,7 +143,7 @@ From the shell:
 
 ```sh
 openchef status                     # tasks and their steps
-openchef merge <task>               # bring a finished task into your branch
+openchef merge <task>               # bring a finished task into the branch it began on
 openchef away on                    # you leave: routine requests pass, new tasks sandboxed
 openchef deferred                   # what waited for you while you were away
 openchef report <task>              # what a task did

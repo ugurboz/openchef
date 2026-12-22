@@ -71,9 +71,23 @@ pub(crate) fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     } else {
         Style::new().add_modifier(Modifier::BOLD)
     };
+    let heights: Vec<usize> = items.iter().map(ListItem::height).collect();
     f.render_stateful_widget(
         List::new(items).highlight_style(highlight),
         rest,
         &mut state,
     );
+    // Each shown task clicks open, over all its rows.
+    let mut y = rest.y;
+    for (i, h) in heights.iter().enumerate().skip(state.offset()) {
+        if y >= rest.bottom() {
+            break;
+        }
+        let high = u16::try_from(*h).unwrap_or(u16::MAX).min(rest.bottom() - y);
+        app.hits.borrow_mut().push((
+            Rect::new(rest.x, y, rest.width, high),
+            crate::click::Target::Task(i),
+        ));
+        y += high;
+    }
 }

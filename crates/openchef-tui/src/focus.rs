@@ -28,6 +28,21 @@ impl App {
         if quit_key {
             return self.quit_key();
         }
+        if self.clis_open && k.code == KeyCode::Esc {
+            self.clis_open = false;
+            return Vec::new();
+        }
+        if self.clis_open && self.modal.is_none() && self.popup.is_none() {
+            let by = match k.code {
+                KeyCode::Up | KeyCode::Down => Some(1),
+                KeyCode::PageUp | KeyCode::PageDown => Some(3),
+                _ => None,
+            };
+            if let Some(by) = by {
+                self.scroll_clis(matches!(k.code, KeyCode::Up | KeyCode::PageUp), by);
+                return Vec::new();
+            }
+        }
         if self.popup.is_some() {
             self.popup_key(k.code);
             // A letter that closes the box is also typed, so `/quota` after `/chef` runs (#361).
@@ -61,8 +76,7 @@ impl App {
                 KeyCode::Char('e')
                     if self.focus != Focus::Input || self.input.text().is_empty() =>
                 {
-                    self.show_happenings();
-                    return Vec::new();
+                    return self.show_happenings();
                 }
                 KeyCode::Char('o') => {
                     return self.toggle_debate();
@@ -121,16 +135,28 @@ impl App {
 
     /// A key while a box is open: the arrows and page keys scroll one that does not fit;
     /// any other key, or any key on one that fits, closes it.
+    /// The mouse wheel over the popup; it never closes one.
+    pub(crate) fn scroll_popup(&mut self, up: bool) {
+        const NOTCH: usize = 3;
+        let (last, _) = self.popup_scroll.get();
+        if let Some(p) = self.popup.as_mut() {
+            p.scroll = if up {
+                p.scroll.saturating_sub(NOTCH)
+            } else {
+                (p.scroll + NOTCH).min(last)
+            };
+        }
+    }
+
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "crossterm's KeyCode: every key without a scroll binding closes the box"
     )]
     fn popup_key(&mut self, code: KeyCode) {
-        let page = self.popup_page();
+        let (last, page) = self.popup_scroll.get();
         let Some(p) = self.popup.as_mut() else {
             return;
         };
-        let last = p.lines.len().saturating_sub(page);
         let to = match code {
             _ if last == 0 => None,
             KeyCode::Up => Some(p.scroll.saturating_sub(1)),
@@ -163,7 +189,10 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Right => return self.open(),
             KeyCode::Tab if self.opened.is_some() => self.focus = Focus::Task,
-            KeyCode::Tab | KeyCode::Esc => self.focus = Focus::Input,
+            KeyCode::Tab | KeyCode::Esc => {
+                self.focus = Focus::Input;
+                self.work = false;
+            }
             _ => {}
         }
         Vec::new()

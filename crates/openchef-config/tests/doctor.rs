@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use openchef_config::{
-    CommandOutput, Detector, Login, Runner, Runtime, RuntimeStatus, SystemRunner,
+    CommandOutput, Detector, Login, PlanTier, Runner, Runtime, RuntimeStatus, SystemRunner,
 };
 use openchef_runtime::ProgramProblem;
 
@@ -111,16 +111,18 @@ fn detect_all_installed_and_logged_in() {
         ],
     );
     let got = by_runtime(d.detect());
-    let status = |runtime, binary, path: &str, version: &str, login, detail: &str| RuntimeStatus {
-        runtime,
-        binary,
-        found: true,
-        path: Some(path.into()),
-        version: Some(version.to_owned()),
-        login,
-        login_detail: Some(detail.to_owned()),
-        problem: None,
-        confined_only: false,
+    let status = |runtime, binary: &'static str, path: &str, version: &str, login, detail: &str| {
+        RuntimeStatus {
+            runtime,
+            binary: std::borrow::Cow::Borrowed(binary),
+            found: true,
+            path: Some(path.into()),
+            version: Some(version.to_owned()),
+            login,
+            login_detail: Some(detail.to_owned()),
+            problem: None,
+            confined_only: false,
+        }
     };
     assert_eq!(
         got[&Runtime::Claude],
@@ -293,8 +295,11 @@ fn cursor_cli_is_usable_only_confined() {
         (st.login, st.login_detail.as_deref()),
         (Login::LoggedIn, Some("Free plan"))
     );
+    // #575: init writes the plan the CLI named, and none for a signed-out CLI.
+    assert_eq!(st.plan_tier(), Some(PlanTier::Free));
     let out = cursor_cli(Ok(launcher), &run, "Not logged in\n");
     assert_eq!(out.login, Login::LoggedOut, "{out:?}");
+    assert_eq!(out.plan_tier(), None);
 }
 
 /// #507, #482: on Windows Cursor CLI installs only script shims; doctor runs the build
@@ -402,6 +407,27 @@ fn command_failure_is_reported() {
         s.found && s.problem.as_deref().unwrap().contains("timed out"),
         "{s:?}"
     );
+}
+
+/// #646: a command that leaves a child holding its stdout open still answers soon
+/// after it exits, with what it printed.
+#[cfg(unix)]
+#[test]
+fn a_child_left_holding_the_pipe_does_not_hold_the_runner() {
+    let started = std::time::Instant::now();
+    let res = SystemRunner
+        .run(
+            Path::new("/bin/sh"),
+            &["-c", "echo listed; sleep 20 &"],
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "listed");
 }
 
 #[test]

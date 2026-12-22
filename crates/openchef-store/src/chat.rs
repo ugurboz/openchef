@@ -82,12 +82,14 @@ pub struct MessageRow {
     pub text: String,
     /// The tasks it is about (a plan, a result).
     pub tasks: Vec<String>,
+    /// The short answers Chef offers to a question it asks (#575); empty otherwise.
+    pub answers: Vec<String>,
     /// When.
     pub at: OffsetDateTime,
 }
 
 const CONVERSATION_COLUMNS: &str = "id, folder, title, created_at, updated_at, choices, name";
-const MESSAGE_COLUMNS: &str = "id, conversation_id, role, text, tasks, at";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, role, text, tasks, at, answers";
 
 type RawConversation = (i64, String, String, String, String, String, Option<String>);
 
@@ -116,7 +118,7 @@ fn conversation_of(raw: RawConversation) -> Result<ConversationRow, Error> {
     })
 }
 
-type RawMessage = (i64, i64, String, String, String, String);
+type RawMessage = (i64, i64, String, String, String, String, String);
 
 fn message_row(r: &Row<'_>) -> rusqlite::Result<RawMessage> {
     Ok((
@@ -126,14 +128,19 @@ fn message_row(r: &Row<'_>) -> rusqlite::Result<RawMessage> {
         r.get(3)?,
         r.get(4)?,
         r.get(5)?,
+        r.get(6)?,
     ))
 }
 
 fn message_of(raw: RawMessage) -> Result<MessageRow, Error> {
-    let (id, conversation, role, text, tasks, at) = raw;
+    let (id, conversation, role, text, tasks, at, answers) = raw;
     let tasks = serde_json::from_str(&tasks).map_err(|_| Error::Corrupt {
         column: "messages.tasks",
         value: tasks.clone(),
+    })?;
+    let answers = serde_json::from_str(&answers).map_err(|_| Error::Corrupt {
+        column: "messages.answers",
+        value: answers.clone(),
     })?;
     Ok(MessageRow {
         id,
@@ -141,6 +148,7 @@ fn message_of(raw: RawMessage) -> Result<MessageRow, Error> {
         role: role.parse()?,
         text,
         tasks,
+        answers,
         at: parse_time("messages.at", &at)?,
     })
 }
@@ -283,8 +291,27 @@ impl Store {
         text: &str,
         tasks: Vec<String>,
     ) -> Result<MessageRow, Error> {
+        self.add_message_with(conversation, role, text, tasks, Vec::new())
+            .await
+    }
+
+    /// [`Store::add_message`] with the short answers Chef offers to its question.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::add_message`].
+    pub async fn add_message_with(
+        &self,
+        conversation: i64,
+        role: Role,
+        text: &str,
+        tasks: Vec<String>,
+        answers: Vec<String>,
+    ) -> Result<MessageRow, Error> {
         let tasks_json = serde_json::to_string(&tasks)
             .map_err(|e| Error::Invalid(format!("message tasks: {e}")))?;
+        let answers_json = serde_json::to_string(&answers)
+            .map_err(|e| Error::Invalid(format!("message answers: {e}")))?;
         let (text, now) = (text.to_owned(), self.now());
         self.write(move |tx| {
             let changed = tx.execute(
@@ -295,14 +322,15 @@ impl Store {
                 return Err(Error::NotFound(format!("conversation {conversation}")));
             }
             let _ = tx.execute(
-                "INSERT INTO messages (conversation_id, role, text, tasks, at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO messages (conversation_id, role, text, tasks, at, answers) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     conversation,
                     role.as_str(),
                     text,
                     tasks_json,
-                    format_time(now)
+                    format_time(now),
+                    answers_json
                 ],
             )?;
             Ok(MessageRow {
@@ -311,6 +339,7 @@ impl Store {
                 role,
                 text,
                 tasks,
+                answers,
                 at: now,
             })
         })
@@ -369,6 +398,78 @@ impl Store {
                         "SELECT {MESSAGE_COLUMNS} FROM messages WHERE role = 'chef' AND \
                          EXISTS (SELECT 1 FROM json_each(messages.tasks) WHERE value = ?1) \
                          ORDER BY id DESC LIMIT 1"
+                    ),
+                    [task],
+                    message_row,
+                )
+                .optional()?;
+            raw.map(message_of).transpose()
+        })
+        .await
+    }
+
+    /// Marks `message` as OpenChef's own line in Chef's name, not Chef's answer.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn mark_line(&self, message: i64) -> Result<(), Error> {
+        self.write(move |tx| {
+            let _ = tx.execute("UPDATE messages SET line = 1 WHERE id = ?1", [message])?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The user's messages since `since` with nothing of Chef's after them in their
+    /// conversation, oldest first: a daemon that stopped had not answered them.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn unanswered(
+        &self,
+        since: OffsetDateTime,
+    ) -> Result<Vec<(ConversationRow, MessageRow)>, Error> {
+        let rows: Vec<MessageRow> = self
+            .read(|c| {
+                let mut q = c.prepare(&format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages u WHERE role = 'user' AND NOT EXISTS (\
+                     SELECT 1 FROM messages a WHERE a.role = 'chef' AND a.line = 0 AND a.id > u.id AND \
+                     a.conversation_id = u.conversation_id) ORDER BY id"
+                ))?;
+                let raw = q
+                    .query_map([], message_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                raw.into_iter().map(message_of).collect()
+            })
+            .await?;
+        let mut out = Vec::new();
+        for m in rows.into_iter().filter(|m| m.at >= since) {
+            out.push((self.conversation(m.conversation).await?, m));
+        }
+        Ok(out)
+    }
+
+    /// Chef's latest question about `task` (a message with answers to pick from, or with a
+    /// `?` that ends a word: two questions in one message have no answers), when the user
+    /// wrote nothing in its conversation since (#629).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn open_question(&self, task: &str) -> Result<Option<MessageRow>, Error> {
+        let task = task.to_owned();
+        self.read(move |c| {
+            let raw = c
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages q WHERE id = (\
+                         SELECT MAX(id) FROM messages WHERE role = 'chef' AND (answers <> '[]' OR \
+                         text GLOB '*[?？]' OR text GLOB '*[?？][^A-Za-z0-9=&`]*') AND \
+                         EXISTS (SELECT 1 FROM json_each(messages.tasks) WHERE value = ?1)) \
+                         AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.role = 'user' AND \
+                         u.conversation_id = q.conversation_id AND u.id > q.id)"
                     ),
                     [task],
                     message_row,

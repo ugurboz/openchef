@@ -4,9 +4,11 @@
 use super::*;
 
 impl Service {
-    /// Brings a finished task's branch into the user's current branch (`openchef
-    /// merge`, §8.2): a fast-forward when possible, else a merge commit; a conflict is
-    /// aborted and reported. The one request that writes the user's working tree.
+    /// Brings a finished task's branch into the branch it began on (`openchef merge`,
+    /// §8.2, D-110), or into the open one when that is gone or unknown; the returned
+    /// task's `base_branch` names it. A fast-forward when possible, else a merge commit;
+    /// a conflict is aborted and reported. The one request that writes the user's
+    /// working tree.
     ///
     /// # Errors
     ///
@@ -15,7 +17,7 @@ impl Service {
     /// # Errors
     ///
     /// [`Error::Invalid`] unless the task is done, on a detached HEAD or a tree with
-    /// tracked changes, or when git fails.
+    /// changes to the same files, or when git fails.
     pub async fn merge(&self, id: &TaskId) -> Result<(Task, Option<Merged>), Error> {
         self.merge_as(id, &[]).await
     }
@@ -34,7 +36,7 @@ impl Service {
         id: &TaskId,
         parts: &[MergePart],
     ) -> Result<(Task, Option<Merged>), Error> {
-        let t = self.inner.store.task(id).await?;
+        let mut t = self.inner.store.task(id).await?;
         if t.status != TaskStatus::Done {
             return Err(Error::Invalid(format!(
                 "task {id} is {}; only done tasks can be merged",
@@ -47,6 +49,11 @@ impl Service {
         let Some(branch) = t.branch.clone() else {
             return Err(Error::Invalid(format!("task {id} has no branch")));
         };
+        if let Some((into, Some(by))) = self.inner.landed(&t).await {
+            return Err(Error::Invalid(format!(
+                "the change of task {id} is in {into} already: task {by} brought it in"
+            )));
+        }
         let repo = Repo::open(&t.repo_root)
             .await
             .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -62,8 +69,77 @@ impl Service {
         let plan = squash_plan(&t, &steps, &commits, &branch, parts)?;
         let tip = repo.squash(&base, &plan).await.map_err(git)?;
         let message = format!("Merge OpenChef task {id}: {}", super::title(&t.prompt));
-        let merged = repo.merge_squashed(&tip, &message).await.map_err(git)?;
+        let onto = match t.base_branch.take() {
+            Some(b) if repo.branch_head(&b).await.is_some() => Some(b),
+            Some(_) | None => repo.current_branch().await,
+        };
+        let merged = match &onto {
+            Some(b) => repo.merge_onto(b, &tip, &message).await,
+            None => repo.merge_squashed(&tip, &message).await,
+        }
+        .map_err(git)?;
+        t.base_branch = onto;
         Ok((t, Some(merged)))
+    }
+
+    /// Records that the user wants to be asked before task `id` is merged (D-125).
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn set_ask_first(&self, id: &TaskId) -> Result<(), Error> {
+        let _set = self.inner.store.set_ask_first(id).await?;
+        Ok(())
+    }
+
+    /// Whether the user wants to be asked before task `id` is merged.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn ask_first(&self, id: &TaskId) -> Result<bool, Error> {
+        Ok(self.inner.store.ask_first(id).await?)
+    }
+
+    /// Records that task `id` brings in the change of `original`, whose merge conflicted:
+    /// once `id` is merged, `original` is.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn combines(&self, id: &TaskId, original: &TaskId) -> Result<(), Error> {
+        let _set = self.inner.store.set_combines(id, original).await?;
+        Ok(())
+    }
+
+    /// Takes a merged git task's change out of its branch again (D-116).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a task that did not work in a git repository or whose
+    /// change is not in the branch by itself; as [`Service::merge`].
+    pub async fn take_back(&self, id: &TaskId) -> Result<(Task, Merged), Error> {
+        let mut t = self.inner.store.task(id).await?;
+        let (Workspace::Git, Some(base)) = (t.workspace, t.base_commit.clone()) else {
+            return Err(Error::Invalid(format!("task {id} was never merged")));
+        };
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let repo = Repo::open(&t.repo_root).await.map_err(git)?;
+        let onto = match t.base_branch.take() {
+            Some(b) if repo.branch_head(&b).await.is_some() => Some(b),
+            Some(_) | None => repo.current_branch().await,
+        };
+        let back = repo
+            .take_back(
+                onto.as_deref(),
+                &base,
+                id.as_str(),
+                &super::title(&t.prompt),
+            )
+            .await
+            .map_err(git)?;
+        t.base_branch = onto;
+        Ok((t, back))
     }
 
     /// Puts a folder task's folder back as it was before the task (`openchef undo`,
@@ -86,7 +162,7 @@ impl Service {
             Workspace::Folder => {}
             Workspace::Git => {
                 return Err(Error::Invalid(format!(
-                    "task {id} worked on its own branch; your files were not changed"
+                    "task {id} worked on its own branch, and undo is for tasks that worked in the folder itself; if it was merged, ask Chef to take the change back"
                 )));
             }
             Workspace::Plain => {

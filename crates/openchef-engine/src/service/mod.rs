@@ -6,7 +6,7 @@
 
 mod approvals;
 mod chat;
-pub use chat::MAX_NAME;
+pub use chat::{ANSWER_LEN, ANSWERS, MAX_NAME};
 mod create;
 mod events;
 mod finish;
@@ -16,7 +16,7 @@ mod inner;
 mod plans;
 mod report;
 
-use inner::{leftovers_killed, merged_into, trimmed};
+use inner::{commit_hooks, leftovers_killed, trimmed};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ use openchef_store::{Store, TaskChange, TaskFilter};
 pub use report::{
     ANSWER, Assumptions, AwayQuestion, ChefMoveLine, DeferredItem, DeferredState, EXCERPT,
     Failover, FinalAnswer, FindingLine, Granted, Merge, QuotaWait, Report, StepAnswer, StepLine,
-    Verification, cut, deferred_state, excerpt,
+    Verification, cut, deferred_state, excerpt, hooks_note,
 };
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -161,6 +161,8 @@ pub struct RunRequest {
     pub unattended: bool,
     /// The conversation Chef starts it from (#446).
     pub conversation: Option<i64>,
+    /// The branch the work begins on and lands on (D-110); `None` is the one open then.
+    pub base_branch: Option<String>,
 }
 
 /// How Chef has a stopped task tried again (D-108).
@@ -171,6 +173,9 @@ pub struct Rescue {
     /// The agent that goes on and, with it, the model as `runtime:model`; `None` keeps
     /// the task's.
     pub pick: Option<(String, Option<String>)>,
+    /// The command that takes the place of the check the task stopped on, when that check
+    /// itself is wrong (#627).
+    pub verify: Option<String>,
 }
 
 /// Where an admitted request works, before a folder gets its shadow (D-049).
@@ -519,6 +524,17 @@ impl Service {
         self.inner.report(id).await
     }
 
+    /// What the task changed, as a patch (#601): the commits of its finished steps;
+    /// empty when it changed no file.
+    ///
+    /// # Errors
+    ///
+    /// When the task does not exist, its changes are not tracked or no longer kept, or
+    /// git fails.
+    pub async fn diff(&self, id: &TaskId) -> Result<String, Error> {
+        self.inner.diff(id).await
+    }
+
     /// Tasks, newest first.
     ///
     /// # Errors
@@ -718,6 +734,14 @@ impl Service {
                     .iter()
                     .find(|s| s.status != openchef_core::StepStatus::Verified)
             });
+        if let Some(new) = &r.verify {
+            // With every step verified it stopped on the task's own check.
+            let old = stopped.map_or(t.verify.as_deref(), |s| s.verify.as_deref());
+            let old = old.ok_or_else(|| {
+                Error::Invalid(format!("task {} did not stop on a check to replace", t.id))
+            })?;
+            let _changed = self.inner.store.replace_verify(&t.id, old, new).await?;
+        }
         if let Some(s) = stopped {
             let why = t.reason.as_deref().unwrap_or("it did not finish");
             self.inner.engine.board.advise(
@@ -797,6 +821,51 @@ impl Service {
             )));
         }
         Ok(())
+    }
+
+    /// Keeps a change the user made to the request with the task (D-111): every later
+    /// step, reviewer, arbiter and the audit is told, and each implementer at work gets it
+    /// now. Returns how many did.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an empty change or a task that is over, or the store's error.
+    pub async fn change_request(&self, id: &TaskId, change: &str) -> Result<usize, Error> {
+        let change = change.split_whitespace().collect::<Vec<_>>().join(" ");
+        if change.is_empty() {
+            return Err(Error::Invalid("the change is empty".into()));
+        }
+        let store = &self.inner.store;
+        if !store
+            .amend_request(id, crate::prompts::CHANGES, format!("\n- {change}"))
+            .await?
+        {
+            let t = store.task(id).await?;
+            return Err(Error::Invalid(format!(
+                "task {id} is {}; start a new task for the change",
+                t.status
+            )));
+        }
+        let mut ev = Event::new(id, self.inner.now(), EventKind::Notice);
+        ev.message = Some(format!("the user changed the request: {change}"));
+        self.inner.sink.publish(ev);
+        let mut told = 0;
+        for a in store.attempts(id).await?.iter().filter(|a| {
+            a.status == openchef_core::AttemptStatus::Running
+                && a.role == openchef_core::AttemptRole::Implement
+        }) {
+            let order = crate::steer::Order::Message(format!("the user now wants: {change}"));
+            // An attempt in review takes no order; its reviewer reads the task.
+            told += usize::from(self.inner.engine.board.post(a.id, order));
+        }
+        Ok(told)
+    }
+
+    /// Leaves a notice on `task` in its event log, for the user and Chef (#586).
+    pub fn notice(&self, task: &TaskId, message: String) {
+        let mut ev = Event::new(task, self.inner.now(), EventKind::Notice);
+        ev.message = Some(message);
+        self.inner.sink.publish(ev);
     }
 
     /// Moves a task that runs on the host into the OS sandbox (D-085), from its running

@@ -294,19 +294,11 @@ impl Worktree {
                 ],
             )
             .await?;
-        let mut text = String::from_utf8_lossy(&out).into_owned();
-        if text.len() > limit {
-            let mut cut = limit;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            text.truncate(cut);
-        }
-        Ok(text)
+        Ok(cut_text(&out, limit))
     }
 
     /// The step's uncommitted change for a reviewer: `git diff HEAD` of tracked files and
-    /// the contents of untracked ones, cut at `limit` bytes. Read-only for the files: in a
+    /// the contents of untracked ones a step commit takes (D-074), cut at `limit` bytes. Read-only for the files: in a
     /// task worktree the index is not touched; in a shadow-tracked folder a hidden
     /// `.gitignore` is staged so it shows (#105), and a change to ignore rules starts the
     /// diff with a note that the files they hide are not shown.
@@ -350,7 +342,7 @@ impl Worktree {
                 break;
             }
             let rel = String::from_utf8_lossy(raw).into_owned();
-            if rel == CONTROL_DIR || rel.starts_with(&control) {
+            if rel == CONTROL_DIR || rel.starts_with(&control) || is_build_output(&rel) {
                 continue;
             }
             let body = std::fs::read(self.path.join(&rel)).unwrap_or_default();
@@ -429,4 +421,17 @@ pub(crate) fn is_build_output(path: &str) -> bool {
         }
     }
     false
+}
+
+/// Git's output as text of at most `limit` bytes, cut between characters.
+pub(crate) fn cut_text(out: &[u8], limit: usize) -> String {
+    let mut text = String::from_utf8_lossy(out).into_owned();
+    if text.len() > limit {
+        let mut cut = limit;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    text
 }

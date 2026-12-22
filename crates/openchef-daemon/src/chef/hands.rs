@@ -37,6 +37,9 @@ pub(crate) struct Hands {
     /// Finds the project a request names, for `find_project` (D-089); `None` where the
     /// daemon serves none.
     pub(crate) finder: Option<Arc<crate::projects::Finder>>,
+    /// Chef's copies of the folders it changed, for `undo_chef_change` (D-126); `None`
+    /// where the daemon keeps none.
+    pub(crate) copies: Option<Arc<super::Copies>>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -70,6 +73,8 @@ pub(super) struct Args {
     pub(super) needs: Option<Vec<String>>,
     /// `start_task`: plan the pipeline by council (D-101).
     pub(super) council: Option<bool>,
+    /// `start_task`: the user wants to be asked before it is merged (D-125).
+    pub(super) ask_first: Option<bool>,
     /// `add_step`: the new step (an object); `remove_step`: its 1-based number.
     pub(super) step: Option<serde_json::Value>,
     pub(super) after: Option<i64>,
@@ -79,10 +84,37 @@ pub(super) struct Args {
     pub(super) sandbox: Option<bool>,
     /// `merge_task`: the commits the user's branch gets (D-078); none for one commit.
     pub(super) commits: Option<Vec<CommitArg>>,
-    /// `set_project`: the project folder the conversation moves to (D-089).
+    /// `say`: short answers to the question asked, shown as buttons (#575).
+    pub(super) answers: Option<Vec<String>>,
+    /// `merge_task`: the user wants the work in despite open review findings (#575).
+    pub(super) as_is: Option<bool>,
+    /// `set_project`: the project folder the conversation moves to (D-089);
+    /// `undo_chef_change`: the folder to put back (D-126).
     pub(super) path: Option<String>,
+    /// `set_project`: make the folder first when it does not exist yet.
+    pub(super) create: Option<bool>,
     /// `publish`: anyone may read the GitHub repository it makes (D-104).
     pub(super) public: Option<bool>,
+    /// `publish`: the branch the user named, for work with no task branch (#575).
+    pub(super) branch: Option<String>,
+    /// `commit_changes`: the files it commits, from the project's root (D-127).
+    pub(super) files: Option<Vec<String>>,
+}
+
+/// The branch `publish`'s task began on (D-110): its merged work is there.
+async fn task_branch(s: &Service, a: &Args, conversation: i64) -> Result<String, String> {
+    let work = task_of("publish", a)?;
+    let began = s.get(&work).await.map_err(|e| e.to_string())?.task;
+    if began.conversation != Some(conversation) {
+        return Err(format!(
+            "task {work} was not started in conversation {conversation}"
+        ));
+    }
+    began.base_branch.ok_or_else(|| {
+        format!(
+            "task {work} began on no branch, so there is none of its to push; ask the user which branch to send and call again with branch"
+        )
+    })
 }
 
 /// One commit of `merge_task` (D-078).
@@ -256,6 +288,7 @@ impl Hands {
             .ok_or("the daemon is still starting")?;
         let status = self.chef.status().await;
         let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
+        self.not_the_users_choice(&s, tool, &a).await?;
         match tool {
             "approve" | "deny" => decide(&s, &me, tool, &a).await,
             "answer" | "hand_over" => answer(&s, &me, tool, &a).await,
@@ -287,6 +320,7 @@ impl Hands {
                 // while they are away Chef may move it (an agent out of quota).
                 Err("this is the user's task: ask them with say before you move it to another agent".to_owned())
             }
+            "change_request" => change_request(&s, &me, &a).await,
             "message" | "restart" => steer(&s, &me, tool, &a, None).await,
             "reassign" => {
                 let model = self.chef_model(&a, None).await?;
@@ -307,6 +341,7 @@ impl Hands {
             "set_project" => self.set_project(&a).await,
             "set_away" => self.set_away(&s, &a).await,
             "make_repository" => self.make_repository(&s, &a).await,
+            "commit_changes" => commit_changes(&s, &a).await,
             "publish" => self.publish(&s, &a).await,
             "sandbox_task" => self.sandbox_task(&s, &me, &a).await,
             "start_task" => self.start(&s, &me, &a).await,
@@ -322,6 +357,8 @@ impl Hands {
             }
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
+            "take_back" => take_back(&s, &me, &a).await,
+            "undo_chef_change" => self.undo_chef_change(&a).await,
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
@@ -333,6 +370,40 @@ impl Hands {
             }
             other => Err(format!("unknown tool {other}")),
         }
+    }
+}
+
+/// Where a message about a task is said (#487, #625): in the task's conversation `own`,
+/// unless it answers what the user wrote elsewhere: Chef names the conversation of this
+/// turn's message and the task did not just end, which its own conversation must hear.
+pub(super) fn said_in(own: Option<i64>, named: Option<i64>, answering: bool) -> Option<i64> {
+    if answering { named } else { own.or(named) }
+}
+
+impl Hands {
+    /// Refuses to settle a task another way while Chef's question about it waits for the
+    /// user (#629), also after a restart. Away, Chef decides for them; an answer given in
+    /// another conversation counts when Chef names it as consent.
+    async fn not_the_users_choice(&self, s: &Service, tool: &str, a: &Args) -> Result<(), String> {
+        if !matches!(tool, "cancel" | "retry" | "reassign" | "change_request") || self.user_away() {
+            return Ok(());
+        }
+        let id = task_of(tool, a)?;
+        let Some(q) = s.open_question(&id).await.map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        if let Some(answer) = a.consent {
+            let m = s.message(answer).await.map_err(|e| e.to_string())?;
+            if m.role == openchef_store::Role::User && m.id > q.id {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "you asked the user about {id} in conversation {} and they have not answered: the \
+             choice is theirs, so leave the task as it is and start none in its place. If they \
+             answered in another conversation, pass that message's id as consent",
+            q.conversation
+        ))
     }
 }
 
@@ -370,17 +441,44 @@ impl Hands {
                 .filter(|n| !n.trim().is_empty())
                 .map(|agent| (agent, None)),
         };
-        let on = pick.as_ref().map_or_else(String::new, |(agent, model)| {
+        let mut on = pick.as_ref().map_or_else(String::new, |(agent, model)| {
             format!(" on {}", model.as_deref().unwrap_or(agent))
         });
-        s.rescue(&id, openchef_engine::service::Rescue { advice, pick })
-            .await
-            .map_err(|e| e.to_string())?;
+        let verify = a.verify.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        if let Some(v) = verify {
+            if !chef_started(s, &id).await? {
+                return Err(format!(
+                    "task {id} is the user's and so is its check: ask them with say before you change it"
+                ));
+            }
+            on = format!("{on}, checked with `{v}`");
+        }
+        let rescue = openchef_engine::service::Rescue {
+            advice,
+            pick,
+            verify: verify.map(str::to_owned),
+        };
+        s.rescue(&id, rescue).await.map_err(|e| e.to_string())?;
         record(
             s.chef_action(&id, me, TOOL, &format!("again{on}: {why}"))
                 .await,
         );
         Ok(format!("task {id} goes on{on}"))
+    }
+
+    /// D-126: puts a folder back as it was before Chef's last turn that changed it.
+    async fn undo_chef_change(&self, a: &Args) -> Result<String, String> {
+        text_of("undo_chef_change", "reason", a.reason.as_deref())?;
+        let folder = a
+            .path
+            .as_deref()
+            .ok_or("undo_chef_change needs the path of the folder")?;
+        let copies = self.copies.as_ref().ok_or("no copies are kept here")?;
+        let recover = copies.take_back(std::path::Path::new(folder)).await?;
+        Ok(format!(
+            "{folder} is back as it was before your last change there. What it held just \
+             now is kept; to get it back: {recover}"
+        ))
     }
 
     /// `find_project`: the projects a text names, best first, as Chef sees them from
@@ -400,7 +498,7 @@ impl Hands {
     }
 
     /// `set_project`: moves a conversation's work to a project (D-089): it continues
-    /// in that project's latest conversation with the user's last message, the user's
+    /// in a new conversation there (D-113) with the user's last message, the user's
     /// screen follows, and Chef's tools act there from now on.
     pub(super) async fn set_project(&self, a: &Args) -> Result<String, String> {
         text_of("set_project", "reason", a.reason.as_deref())?;
@@ -413,9 +511,16 @@ impl Hands {
         if path.is_empty() {
             return Err("set_project needs a path".to_owned());
         }
-        let dir = crate::projects::expand(path, std::env::home_dir().as_deref());
+        let home = std::env::home_dir();
+        let dir = crate::projects::expand(path, home.as_deref());
+        if a.create == Some(true) && !dir.exists() {
+            make_folder(&dir, home.as_deref())?;
+        }
         if !dir.is_dir() {
-            return Err(format!("{} is not a folder", dir.display()));
+            return Err(format!(
+                "{} is not a folder; to make it, call again with create: true",
+                dir.display()
+            ));
         }
         let (to, folder) = chat.moved(from, &dir).await.map_err(|e| e.to_string())?;
         self.chef
@@ -438,6 +543,21 @@ impl Hands {
     }
 }
 
+/// Makes `dir` for `set_project`, as an agent would with `mkdir -p`: never in the
+/// operating system's folders, which stay the user's (D-049).
+fn make_folder(dir: &std::path::Path, home: Option<&std::path::Path>) -> Result<(), String> {
+    if !dir.is_absolute() {
+        return Err(format!("{} is not an absolute path", dir.display()));
+    }
+    if openchef_permissions::system::is_system(dir, home.unwrap_or(std::path::Path::new("/"))) {
+        return Err(format!(
+            "{} is in the operating system's folders: ask the user to make it",
+            dir.display()
+        ));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))
+}
+
 /// The longest message Chef may say at once: a plan's explanation fits, a dump does not.
 pub(super) const MAX_SAY: usize = 8_000;
 
@@ -458,8 +578,6 @@ impl Hands {
             .map(str::parse::<openchef_core::TaskId>)
             .transpose()
             .map_err(|e| e.to_string())?;
-        // #487: what Chef says about a task goes to the task's own conversation, not
-        // the one the user spoke in last; a task without one takes Chef's.
         let own = match &about {
             Some(id) => {
                 s.get(id)
@@ -470,17 +588,36 @@ impl Hands {
             }
             None => None,
         };
-        let conversation = own.or(a.conversation).ok_or("say needs a conversation")?;
+        let answering = match (a.conversation, &about) {
+            (Some(c), Some(id)) => self.chef.answers(c, id.clone()).await,
+            (Some(_) | None, _) => false,
+        };
+        let conversation =
+            said_in(own, a.conversation, answering).ok_or("say needs a conversation")?;
         let tasks = about.iter().map(ToString::to_string).collect();
         let msg = chat
-            .chef_said(conversation, text, tasks, a.name.as_deref())
+            .chef_said(
+                conversation,
+                text,
+                tasks,
+                a.answers.clone().unwrap_or_default(),
+                a.name.as_deref(),
+            )
             .await
             .map_err(|e| e.to_string())?;
         if let Some(id) = &about {
             let note = format!("said in conversation {conversation}: {}", one_line(text));
             record(s.chef_action(id, me, "say", &note).await);
         }
-        Ok(format!("said (message {})", msg.id))
+        Ok(if a.conversation.is_some_and(|c| c != conversation) {
+            format!(
+                "said in conversation {conversation}, where the task belongs (message {}); a \
+                 message of the user elsewhere still needs its own answer",
+                msg.id
+            )
+        } else {
+            format!("said (message {})", msg.id)
+        })
     }
 }
 
@@ -550,8 +687,9 @@ impl Hands {
         ))
     }
 
-    /// `publish` (D-104): the project's branch goes to its remote, or to a GitHub
-    /// repository made for it. `consent` is any message of the user in this conversation
+    /// `publish` (D-104): the branch the task's work landed on (D-110), or the one the user
+    /// named, goes to its remote or to a GitHub repository made for it; never the branch
+    /// that happens to be open. `consent` is any message of the user in this conversation
     /// that asked for it: "put it online" still stands when the work is done.
     pub(super) async fn publish(&self, s: &Service, a: &Args) -> Result<String, String> {
         text_of("publish", "reason", a.reason.as_deref())?;
@@ -565,6 +703,18 @@ impl Hands {
                 "message {id} is not the user's in conversation {conversation}"
             ));
         }
+        let named = a.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
+        let branch = match (a.task.is_some(), named) {
+            (true, None) => task_branch(s, a, conversation).await?,
+            (false, Some(named)) => named.to_owned(),
+            (true, Some(_)) => return Err("publish takes a task or a branch, not both".to_owned()),
+            (false, None) => {
+                return Err(
+                    "publish needs a task whose work goes out, or the branch the user named"
+                        .to_owned(),
+                );
+            }
+        };
         let (talk, _) = s
             .conversation(conversation, 1)
             .await
@@ -574,7 +724,7 @@ impl Hands {
             public: a.public.unwrap_or(false),
         });
         let done = s
-            .publish(&talk.folder, new.as_ref())
+            .publish(&talk.folder, &branch, new.as_ref())
             .await
             .map_err(|e| e.to_string())?;
         let made = match (&new, done.created) {
@@ -669,26 +819,43 @@ impl Hands {
         let id = task_of(TOOL, a)?;
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
         let detail = s.get(&id).await.map_err(|e| e.to_string())?;
-        let blocking: Vec<&str> = detail
+        named_after_a_change(&detail, a)?;
+        let open: Vec<&openchef_store::FindingRow> = detail
             .findings
             .iter()
             .filter(|f| f.status == "open" && matches!(f.severity.as_str(), "blocker" | "major"))
-            .map(|f| f.finding.as_str())
             .collect();
-        if !blocking.is_empty() {
-            return Err(format!(
-                "{id} has open review findings: {}; fix them first",
+        let blocking: Vec<&str> = open.iter().map(|f| f.finding.as_str()).collect();
+        let yes = if blocking.is_empty() {
+            let merge = self
+                .chef
+                .settings()
+                .await
+                .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
+            let promised = s.ask_first(&id).await.map_err(|e| e.to_string())?;
+            if promised || merge == openchef_config::MergePolicy::Ask {
+                consent(s, &id, a.consent).await?
+            } else {
+                "merge = auto".to_owned()
+            }
+        } else if a.as_is == Some(true) {
+            // Bringing in what a reviewer refused is the user's call, even with
+            // merge = auto: always their yes to these findings.
+            format!(
+                "{}; as is, with open findings {}",
+                consent(s, &id, a.consent).await?,
                 blocking.join(", ")
+            )
+        } else {
+            return Err(format!(
+                "{id} has open review findings: {}; tell the user what they mean for them. \
+                 If they want it in as it is, present that with say(about: {id}) and, after \
+                 their yes, call merge_task with as_is: true and that consent",
+                open.iter()
+                    .map(|f| finding_line(f))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ));
-        }
-        let merge = self
-            .chef
-            .settings()
-            .await
-            .map_or(openchef_config::MergePolicy::Ask, |c| c.merge);
-        let yes = match merge {
-            openchef_config::MergePolicy::Auto => "merge = auto".to_owned(),
-            openchef_config::MergePolicy::Ask => consent(s, &id, a.consent).await?,
         };
         let parts: Vec<openchef_engine::service::MergePart> = a
             .commits
@@ -705,29 +872,36 @@ impl Hands {
             Some(
                 openchef_engine::service::Merged::FastForward(commit)
                 | openchef_engine::service::Merged::Merge(commit),
-            ) => {
-                format!("merged at {}", commit.chars().take(12).collect::<String>())
-            }
+            ) => merged_line(s, &merged_task, &commit).await,
             Some(openchef_engine::service::Merged::Nothing) => {
                 "nothing to merge: the task changed no file".to_owned()
             }
             Some(openchef_engine::service::Merged::Conflict(files)) => {
+                let changed = s.changed_files(&id).await.map_err(|e| e.to_string())?;
+                let changed: Vec<String> = changed.into_iter().map(|f| f.path).collect();
+                let mut steps = detail.steps.iter().rev();
+                let verify = merged_task
+                    .verify
+                    .clone()
+                    .or_else(|| steps.find_map(|st| st.verify.clone()));
                 let fix = s
                     .run(openchef_engine::service::RunRequest {
-                        prompt: format!(
-                            "Merge branch {} (task {id}) into the current branch and resolve the conflicts in: {}. Keep the intent of both sides.",
+                        prompt: conflict_prompt(
+                            &id,
+                            &openchef_engine::service::title(&merged_task.prompt),
                             merged_task.branch.as_deref().unwrap_or_default(),
-                            files.join(", ")
+                            &changed,
+                            &files,
                         ),
                         dir: merged_task.repo_root.clone(),
+                        verify,
+                        conversation: merged_task.conversation,
+                        base_branch: merged_task.base_branch.clone(),
                         ..openchef_engine::service::RunRequest::default()
                     })
                     .await
                     .map_err(|e| format!("{id} conflicts in {}; {e}", files.join(", ")))?;
-                record(
-                    s.chef_action(&fix.id, me, TOOL, &format!("resolves the conflict of {id}"))
-                        .await,
-                );
+                resolves(s, me, &fix.id, &id).await;
                 format!(
                     "conflict in {}; started {} to resolve it",
                     files.join(", "),
@@ -741,6 +915,158 @@ impl Hands {
         );
         Ok(outcome)
     }
+}
+
+/// Records that task `fix` brings in the change of `original`. It runs already: without
+/// the link only the original's report is off.
+async fn resolves(
+    s: &Service,
+    me: &str,
+    fix: &openchef_core::TaskId,
+    original: &openchef_core::TaskId,
+) {
+    record(s.combines(fix, original).await);
+    let what = format!("resolves the conflict of {original}");
+    record(s.chef_action(fix, me, "merge_task", &what).await);
+}
+
+/// The default commit is named after the first request. Once the user changed that on the
+/// way it no longer says what was built, and their history would name a file that does not
+/// exist, so Chef writes the message.
+fn named_after_a_change(detail: &openchef_engine::service::Detail, a: &Args) -> Result<(), String> {
+    let changed = detail.chef.iter().any(|c| c.tool == "change_request");
+    if !changed || a.commits.as_ref().is_some_and(|c| !c.is_empty()) {
+        return Ok(());
+    }
+    Err(format!(
+        "the user changed {} on the way, so its title no longer says what was built; call \
+         merge_task again with commits: one with through_step {} and a message that says what \
+         is in it now",
+        detail.task.id,
+        detail.steps.len().max(1)
+    ))
+}
+
+/// `take_back` (D-116): the user wants a finished task's change out again. Git does it, or
+/// the folder's own history; only what they cannot do is left to a task.
+async fn take_back(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    const TOOL: &str = "take_back";
+    const BY_TASK: &str = "nothing changed; start a task that undoes the change, with a verify that fails while it is still there";
+    let id = task_of(TOOL, a)?;
+    let why = text_of(TOOL, "reason", a.reason.as_deref())?;
+    let asked = a
+        .consent
+        .ok_or("take_back needs consent: the id of the user's message that asked for it")?;
+    let said = newest_user_message(s, TOOL, asked).await?;
+    let task = s.get(&id).await.map_err(|e| e.to_string())?.task;
+    if task.conversation != Some(said.conversation) {
+        return Err(format!(
+            "task {id} is not of conversation {}",
+            said.conversation
+        ));
+    }
+    let outcome = if task.workspace == openchef_core::Workspace::Folder {
+        let undone = s.undo(&id).await.map_err(|e| format!("{e}; {BY_TASK}"))?;
+        format!(
+            "taken back: the folder is as it was before the task; `{}` brings the change in again",
+            undone.recover
+        )
+    } else {
+        let (t, back) = s
+            .take_back(&id)
+            .await
+            .map_err(|e| format!("{e}; unless the user can clear that, {BY_TASK}"))?;
+        let branch = t.base_branch.as_deref().unwrap_or("HEAD");
+        match back {
+            openchef_engine::service::Merged::FastForward(commit)
+            | openchef_engine::service::Merged::Merge(commit) => format!(
+                "taken back on {branch} at {}; no check ran on the result; merge_task brings the change in again",
+                commit.chars().take(12).collect::<String>()
+            ),
+            openchef_engine::service::Merged::Nothing => {
+                "nothing to take back: the task changed no file".to_owned()
+            }
+            openchef_engine::service::Merged::Conflict(files) => {
+                return Err(format!(
+                    "{branch} changed the same lines since, in {}; {BY_TASK}",
+                    files.join(", ")
+                ));
+            }
+        }
+    };
+    record(
+        s.chef_action(&id, me, TOOL, &format!("{why}; {outcome}"))
+            .await,
+    );
+    Ok(outcome)
+}
+
+/// What the task that resolves a merge conflict is told. An agent may not run `git merge`,
+/// so it takes the branch's change over by hand: told only about the conflicting files, it
+/// left the others out and their change was lost. The first line becomes the title in the
+/// user's history, so it says what the work is, not how the branches are called.
+// shortcut: the agent carries the change over; prepare its worktree with the merge applied
+// when a branch is too big for that.
+pub(super) fn conflict_prompt(
+    id: &openchef_core::TaskId,
+    title: &str,
+    branch: &str,
+    changed: &[String],
+    conflicts: &[String],
+) -> String {
+    const COMBINED: &str = " (combined with newer changes)";
+    // Such a task can conflict itself: the words are said once.
+    let title = title.trim_end_matches(COMBINED);
+    format!(
+        "{title}{COMBINED}\n\
+         Bring the change of branch {branch} (task {id}) into the current branch. Do not run git merge; take the change over yourself. `git diff HEAD...{branch}` \
+         shows it, and `git show {branch}:<file>` prints a file as the branch has it.\n\
+         The branch changes these files: {}. All of it must be in your result, tests and \
+         files without a conflict too.\n\
+         Both sides changed: {}. Keep the intent of both there.\n\
+         At the end compare your result with `git diff HEAD...{branch}` file by file.",
+        changed.join(", "),
+        conflicts.join(", ")
+    )
+}
+
+/// `commit_changes` (D-127): the named files of the conversation's project go into one
+/// commit on the open branch, only on the user's newest message in that conversation.
+async fn commit_changes(s: &Service, a: &Args) -> Result<String, String> {
+    const TOOL: &str = "commit_changes";
+    text_of(TOOL, "reason", a.reason.as_deref())?;
+    let message = text_of(TOOL, "text", a.text.as_deref())?;
+    let conversation = a
+        .conversation
+        .ok_or("commit_changes needs a conversation")?;
+    let id = a
+        .consent
+        .ok_or("commit_changes needs consent: the id of the user's message that agreed")?;
+    let m = newest_user_message(s, TOOL, id).await?;
+    if m.conversation != conversation {
+        return Err(format!(
+            "message {id} was not said in conversation {conversation}"
+        ));
+    }
+    let (c, _) = s
+        .conversation(conversation, 1)
+        .await
+        .map_err(|e| e.to_string())?;
+    let files = a.files.as_deref().unwrap_or_default();
+    let (commit, hooks) = s
+        .commit_files(&c.folder, files, &message)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut said = format!(
+        "committed {} as {}",
+        files.join(", "),
+        commit.chars().take(12).collect::<String>()
+    );
+    if !hooks.is_empty() {
+        said.push_str("; tell the user: ");
+        said.push_str(&openchef_engine::service::hooks_note(&hooks));
+    }
+    Ok(said)
 }
 
 /// Message `id`, when it is the user's and the newest they said in its conversation:
@@ -918,6 +1244,9 @@ pub(super) async fn start_task(
         s.run(req).await
     }
     .map_err(|e| e.to_string())?;
+    if a.ask_first == Some(true) {
+        record(s.set_ask_first(&task.id).await);
+    }
     let note = format!("for conversation {conversation}: {why}");
     record(s.chef_action(&task.id, me, TOOL, &note).await);
     let mut out = format!(
@@ -1021,7 +1350,7 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
     let findings: Vec<String> = d
         .findings
         .iter()
-        .map(|f| one_line(&format!("[{} {}] {}", f.severity, f.status, f.finding)))
+        .map(|f| format!("{} {}", f.status, finding_line(f)))
         .collect();
     let files: Vec<String> = s
         .changed_files(&id)
@@ -1032,6 +1361,8 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
         .collect();
     let merged = s.merged_into(&d.task).await;
     let mut view = task_view(&d, &[], merged.as_deref(), time::OffsetDateTime::now_utc());
+    let asked = s.open_question(&id).await.map_err(|e| e.to_string())?;
+    add_question(&mut view, asked.as_ref());
     let away = openchef_store::ApprovalFilter {
         task: Some(id.clone()),
         deferred: true,
@@ -1046,6 +1377,14 @@ pub(super) async fn task_status(s: &Service, a: &Args) -> Result<String, String>
     add_answers(&mut view, &report, openchef_engine::service::ANSWER);
     if report.merge == Some(openchef_engine::service::Merge::Nothing) {
         view["changed_nothing"] = serde_json::json!(true);
+    }
+    // The whole plan while it can be changed, in the form edit_plan takes: the steps'
+    // titles alone made Chef present and rewrite a plan it had not read.
+    if d.task.status == openchef_core::TaskStatus::AwaitingApproval {
+        view["plan"] = serde_json::json!(openchef_engine::plan::Plan::from_steps(
+            &openchef_engine::service::title(&d.task.prompt),
+            &d.steps,
+        ));
     }
     if let Some(o) = view.as_object_mut() {
         drop(o.insert("changed_files".into(), serde_json::json!(files)));
@@ -1192,6 +1531,25 @@ pub(super) async fn chef_started(
 /// Whether these recorded Chef actions include the task's `start_task`.
 pub(super) fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool {
     actions.iter().any(|c| c.tool == "start_task")
+}
+
+/// `change_request`: what the user wants differently in work under way (D-111).
+async fn change_request(s: &Service, me: &str, a: &Args) -> Result<String, String> {
+    pub(super) const TOOL: &str = "change_request";
+    let id = task_of(TOOL, a)?;
+    let text = text_of(TOOL, "text", a.text.as_deref())?;
+    let told = s
+        .change_request(&id, &text)
+        .await
+        .map_err(|e| e.to_string())?;
+    record(s.chef_action(&id, me, TOOL, &text).await);
+    Ok(if told == 0 {
+        "kept with the task; nobody is implementing right now, so steps already finished do not \
+         have it: check the result for it, and start a task when it is missing"
+            .to_owned()
+    } else {
+        format!("kept with the task, and {told} agent(s) at work were told")
+    })
 }
 
 /// `message`, `restart`, `reassign`: an order to a running implementer (R7.C2b).
@@ -1378,4 +1736,23 @@ pub(super) async fn change_step(
             .await,
     );
     Ok(format!("task {id}: {} steps", steps.len()))
+}
+
+/// `merge_task`'s answer for a merge that went in, with the project's hooks that did
+/// not run (#575) for Chef to pass on.
+async fn merged_line(s: &Service, t: &openchef_core::Task, commit: &str) -> String {
+    let said = format!(
+        "merged into {} at {}",
+        t.base_branch.as_deref().unwrap_or("HEAD"),
+        commit.chars().take(12).collect::<String>()
+    );
+    let hooks = s.commit_hooks(t).await;
+    if hooks.is_empty() {
+        said
+    } else {
+        format!(
+            "{said}; tell the user: {}",
+            openchef_engine::service::hooks_note(&hooks)
+        )
+    }
 }

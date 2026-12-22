@@ -32,6 +32,24 @@ pub async fn kind(dir: &Path) -> String {
     }
 }
 
+/// The branch open in `dir`'s repository; `None` outside one and on a detached head.
+/// Runs git, as [`kind`].
+pub async fn branch(dir: &Path) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
 /// `~/x` under the user's home; other paths as given.
 #[must_use]
 pub fn expand(p: &str) -> PathBuf {

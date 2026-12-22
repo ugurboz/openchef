@@ -178,6 +178,8 @@ pub enum Command {
     Permissions(String),
     /// `/quota`: each pool's health and resets.
     Quota,
+    /// `/clis`: the agent CLIs OpenChef can use.
+    Clis,
     /// `/help`.
     Help,
     /// `/cancel`: the opened task.
@@ -188,6 +190,9 @@ pub enum Command {
     Merge,
     /// `/report`: what the opened task did (§21.4), in the task pane; again goes back.
     Report,
+    /// `/diff [task]`: what a task changed (#601); without one, the opened task or the
+    /// last one that finished in the conversation.
+    Diff(Option<String>),
     /// `/quit`.
     Quit,
     /// `/layout grid|tabs|list`.
@@ -212,6 +217,8 @@ pub enum Command {
     Sandbox,
     /// `/quick`: the often-changed settings in one panel, as `ctrl+s` (#383).
     Quick,
+    /// `/mode`, `/permissions` or `/importance` without a value: the panel on that row.
+    QuickAt(&'static str),
     /// `/away [off|nosandbox]`: the away switch (D-079); on starts new tasks sandboxed
     /// unless `nosandbox`.
     Away {
@@ -230,6 +237,8 @@ pub enum Command {
     Cd(String),
     /// `/chef`: Chef's state (D-046); Chef cannot be switched off (D-062).
     Chef,
+    /// `/start`: starts the daemon when it is not running (#606).
+    Start,
 }
 
 /// How `/council <topic>` reaches Chef (D-101); Chef's role names it.
@@ -244,7 +253,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "<name>|auto",
         "pin an agent for new tasks, or route again",
     ),
-    ("/mode", "isolated|team", "workspace mode of new pipelines"),
+    (
+        "/mode",
+        "[isolated|team]",
+        "workspace mode of new pipelines",
+    ),
     (
         "/council",
         "<what to plan>",
@@ -252,15 +265,20 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "/importance",
-        "low|normal|high|critical",
+        "[low|normal|high|critical]",
         "debate depth of new tasks",
     ),
     (
         "/permissions",
-        "manual|acceptEdits|plan|auto|dontAsk|bypassPermissions",
+        "[manual|acceptEdits|plan|auto|dontAsk|bypassPermissions]",
         "permission mode of new tasks",
     ),
     ("/quota", "", "each pool's health and resets"),
+    (
+        "/clis",
+        "",
+        "the agent CLIs: signed in, ready, or what is missing",
+    ),
     (
         "/layout",
         "grid|tabs|list",
@@ -291,9 +309,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
     ("/chef", "", "Chef, the lead: its state and agent"),
+    ("/start", "", "start the daemon when it is not running"),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
+    ("/diff", "[task]", "what a task changed"),
     (
         "/report",
         "",
@@ -366,12 +386,17 @@ pub fn parse(line: &str) -> Result<Command, String> {
     match name {
         "agent" => need("an agent name or auto")
             .map(|()| Command::Agent((arg != "auto").then(|| arg.to_owned()))),
+        // Without a value the panel opens on its row, to choose from (2026-12-18).
+        "mode" if arg.is_empty() => Ok(Command::QuickAt("Mode")),
+        "importance" if arg.is_empty() => Ok(Command::QuickAt("Importance")),
+        "permissions" if arg.is_empty() => Ok(Command::QuickAt("Permissions")),
         "mode" => one_of(arg, &MODES, "/mode").map(Command::Mode),
         // D-101: a message Chef reads as a request for a council.
         "council" => need("what to plan").map(|()| Command::Say(format!("{COUNCIL}{arg}"))),
         "importance" => one_of(arg, &IMPORTANCE, "/importance").map(Command::Importance),
         "permissions" => one_of(arg, &PERMISSIONS, "/permissions").map(Command::Permissions),
         "quota" => Ok(Command::Quota),
+        "clis" => Ok(Command::Clis),
         "model" | "models" => Ok(Command::Model),
         "new" => Ok(Command::New),
         "resume" => Ok(Command::Resume),
@@ -412,9 +437,11 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "retry" => Ok(Command::Retry),
         "merge" => Ok(Command::Merge),
         "report" => Ok(Command::Report),
+        "diff" => Ok(Command::Diff((!arg.is_empty()).then(|| arg.to_owned()))),
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
         "chef" if arg.is_empty() => Ok(Command::Chef),
         "chef" => Err("/chef takes no argument: Chef cannot be switched off".to_owned()),
+        "start" => Ok(Command::Start),
         "quit" | "exit" => Ok(Command::Quit),
         other => Err(format!("unknown command /{other}; /help lists them")),
     }

@@ -133,11 +133,17 @@ impl Kitchen for DaemonKitchen {
                         let calls = tools.get(id.as_str()).cloned().unwrap_or_default();
                         let merged = s.merged_into(&d.task).await;
                         let mut view = task_view(&d, &calls, merged.as_deref(), now);
+                        let asked = s.open_question(&id).await.unwrap_or_default();
+                        add_question(&mut view, asked.as_ref());
                         // Only a task that just ended: its answer is news once.
                         if ended.iter().any(|e| e == id.as_str())
                             && let Ok(r) = s.report(&id).await
                         {
                             add_answers(&mut view, &r, DIGEST_ANSWER);
+                            // A session opened since does not know their language (#600).
+                            if let Some(words) = user_wrote(s, d.task.conversation).await {
+                                view["user_wrote"] = serde_json::json!(words);
+                            }
                         }
                         tasks.push(view);
                     }
@@ -227,7 +233,7 @@ impl Kitchen for DaemonKitchen {
         };
         drop(tokio::spawn(async move {
             // The line is best effort: a conversation deleted meanwhile has no reader.
-            let _said = chat.chef_said(conversation, &text, Vec::new(), None).await;
+            let _said = chat.line(conversation, &text).await;
         }));
     }
 
@@ -244,7 +250,7 @@ impl Kitchen for DaemonKitchen {
                 .and_then(|d| d.task.conversation);
             for c in own.map_or(otherwise, |c| vec![c]) {
                 // Best effort, as `announce`: a deleted conversation has no reader.
-                let _said = chat.chef_said(c, &text, Vec::new(), None).await;
+                let _said = chat.line(c, &text).await;
             }
         }));
     }
@@ -300,6 +306,19 @@ const MEMORY_CHARS: usize = 400;
 /// How many of the project's latest tasks it reads.
 const MEMORY_TASKS: usize = 10;
 
+/// The start of the user's newest message in `conversation`.
+async fn user_wrote(
+    s: &openchef_engine::service::Service,
+    conversation: Option<i64>,
+) -> Option<String> {
+    let (_, messages) = s.conversation(conversation?, MEMORY_MESSAGES).await.ok()?;
+    let last = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == openchef_store::Role::User)?;
+    Some(short(&one_line(&last.text), 120))
+}
+
 /// Where conversation `id` left off (D-089): its last messages and its project's
 /// latest tasks, bounded. Empty when there is nothing to tell or it cannot be read.
 pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> String {
@@ -324,25 +343,34 @@ pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> 
         active: false,
         limit: Some(200),
     };
-    let tasks: Vec<String> = s
+    let line = |t: &openchef_core::Task| {
+        format!(
+            "- {} {}: {}\n",
+            t.id,
+            t.status,
+            openchef_engine::service::title(&t.prompt)
+        )
+    };
+    let (own, other): (Vec<_>, Vec<_>) = s
         .list(filter)
         .await
         .unwrap_or_default()
         .into_iter()
         .filter(|t| t.repo_root == conv.folder)
         .take(MEMORY_TASKS)
-        .map(|t| {
-            format!(
-                "- {} {}: {}\n",
-                t.id,
-                t.status,
-                openchef_engine::service::title(&t.prompt)
-            )
-        })
-        .collect();
-    if !tasks.is_empty() {
-        out.push_str("Latest tasks in this project, newest first:\n");
-        out.extend(tasks);
+        .partition(|t| t.conversation == Some(id));
+    if !own.is_empty() {
+        out.push_str("This conversation's tasks, newest first:\n");
+        out.extend(own.iter().map(line));
+    }
+    if !other.is_empty() {
+        // D-113: a new conversation is a new start, as in Claude Code.
+        out.push_str(
+            "Tasks of this project's other conversations, newest first. They are not this \
+             conversation's work: do not go on with them or report on them unless the user \
+             asks; when they ask to continue, name what you see and ask which:\n",
+        );
+        out.extend(other.iter().map(line));
     }
     out.push('\n');
     out

@@ -125,9 +125,20 @@ impl App {
             self.notice = Some("no request is waiting".to_owned());
             return;
         }
+        self.show_request(0);
+    }
+
+    /// Opens the request a card's `Answer ›` is about, not the first one waiting (#590).
+    pub(crate) fn open_request(&mut self, id: i64) {
+        if let Some(index) = self.approvals.iter().position(|a| a.id == id) {
+            self.show_request(index);
+        }
+    }
+
+    fn show_request(&mut self, index: usize) {
         self.dismissed.clear();
         self.modal = Some(Modal::Approvals {
-            index: 0,
+            index,
             answer: input::Line::default(),
             choice: 0,
         });
@@ -201,7 +212,9 @@ impl App {
                 self.notice = Some("still away · /away off when you are back".to_owned());
             }
             Some(
-                Modal::Model { .. }
+                Modal::Menu { .. }
+                | Modal::Projects { .. }
+                | Modal::Model { .. }
                 | Modal::Resume { .. }
                 | Modal::Settings { .. }
                 | Modal::Quick { .. },
@@ -244,6 +257,11 @@ impl App {
             return Vec::new();
         }
         if k.code == KeyCode::Esc {
+            if let Some(Modal::Model { picking, .. }) = &mut self.modal
+                && picking.take().is_some()
+            {
+                return Vec::new();
+            }
             // Esc on a permission request is "No", as in Claude Code.
             if let Some(Modal::Approvals { index, answer, .. }) = &self.modal
                 && let Some(no) = self
@@ -287,11 +305,20 @@ impl App {
                 settings,
                 row,
                 column,
+                picking: None,
             }) => self.model_key(k, settings, row, column),
+            Some(Modal::Model {
+                settings,
+                row,
+                column,
+                picking: Some(at),
+            }) => self.pick_key(k.code, settings, (row, column), at),
             Some(Modal::Resume { list, at }) => self.resume_key(k.code, list, at),
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
             Some(Modal::Away { choice }) => self.away_key(k.code, choice),
+            Some(Modal::Projects { list, at }) => self.projects_key(k.code, list, at),
+            Some(Modal::Menu { row, at }) => self.menu_key(k.code, row, at),
             Some(Modal::Quick { row, settings }) => self.quick_key(k.code, row, settings),
             None => Vec::new(),
         }
@@ -366,7 +393,12 @@ impl App {
             }
             // With "No, tell Chef" highlighted, letters are the note.
             Some(Modal::Plan { choice, .. }) => *choice != PLAN_TELL,
-            Some(Modal::Sandbox { .. } | Modal::Away { .. }) => true,
+            Some(
+                Modal::Sandbox { .. }
+                | Modal::Away { .. }
+                | Modal::Menu { .. }
+                | Modal::Projects { .. },
+            ) => true,
             // The panel's space changes a value.
             Some(
                 Modal::Model { .. }

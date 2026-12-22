@@ -51,6 +51,25 @@ impl Store {
         .await
     }
 
+    /// The audit's fix step is verified: the findings it was given are fixed.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn audit_fixed(&self, id: &TaskId) -> Result<(), Error> {
+        let id = id.clone();
+        let now = format_time(self.now());
+        self.write(move |tx| {
+            let _changed = tx.execute(
+                "UPDATE findings SET status = 'fixed', updated_at = ?1 \
+                 WHERE task_id = ?2 AND phase = 'audit' AND status = 'open'",
+                params![now, id.as_str()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Appends the audit's fix step to a reviewing task and records the audit as
     /// `fixing`, together: the step must be fresh, numbered right after the last step
     /// and within [`MAX_STEPS_WITH_AUDIT`].

@@ -358,7 +358,7 @@ fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
         let chat = chat.clone();
         Box::pin(async move {
             let text = format!("chef heard: {}", said.text);
-            chat.chef_said(said.conversation, &text, Vec::new(), None)
+            chat.chef_said(said.conversation, &text, Vec::new(), Vec::new(), None)
                 .await
                 .unwrap();
         })
@@ -1726,7 +1726,7 @@ fn merge_brings_a_task_into_the_users_branch() {
     let first = done_task(&e, "a.txt", "a\n");
     let (code, out, err) = e.cli(&["merge", &first]);
     assert_eq!(code, exit::OK, "{err}");
-    assert!(out.starts_with("fast-forwarded to openchef/"), "{out}");
+    assert!(out.starts_with("fast-forwarded main to openchef/"), "{out}");
     assert!(e.repo.join("a.txt").exists());
 
     let second = done_task(&e, "b.txt", "b\n");
@@ -1738,7 +1738,10 @@ fn merge_brings_a_task_into_the_users_branch() {
     git(&e.repo, &["commit", "--quiet", "-m", "mine"]);
     let (code, out, err) = e.cli(&["merge", &second]);
     assert_eq!(code, exit::OK, "{err}");
-    assert!(out.starts_with("merged openchef/"), "{out}");
+    assert!(
+        out.starts_with("merged openchef/") && out.contains(" into main ("),
+        "{out}"
+    );
     assert!(e.repo.join("b.txt").exists());
 
     let third = done_task(&e, "mine.txt", "theirs\n");
@@ -1833,7 +1836,7 @@ fn e2e_high_pipeline_isolated_across_providers() {
         Turn::completed(findings(&[])),
         Turn::completed(findings(&[])),
         Turn::completed(findings(&[])),
-        Turn::completed(findings(&[("F1", "major", Some("b.txt"))])),
+        Turn::completed(findings(&[("F1", "nit", Some("b.txt"))])),
     ]);
     let (code, out, err) = e.start(&["pipeline", "--yes", "--importance", "high", "build it"]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
@@ -1841,7 +1844,7 @@ fn e2e_high_pipeline_isolated_across_providers() {
         "plan critique by gpt",
         "review by gpt",
         "integration audit by gpt",
-        "integration audit: no blockers",
+        "integration audit: no blockers or majors",
     ] {
         assert!(out.contains(want), "output lacks {want:?}:\n{out}");
     }
@@ -1853,7 +1856,7 @@ fn e2e_high_pipeline_isolated_across_providers() {
         "status   done",
         "audit\n",
         "audit codex on chatgpt-plus: succeeded",
-        "open     F1 major   b.txt  F1 is wrong",
+        "findings 1 nit",
     ] {
         assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
     }
@@ -1914,7 +1917,7 @@ fn e2e_high_pipeline_team_with_an_audit_fix() {
     ]);
     assert_eq!(code, exit::OK, "{err}\n{out}");
     assert!(
-        out.contains("integration audit: 1 blocker(s) (F1) go to step 3"),
+        out.contains("integration audit: 1 finding(s) (F1) go to step 3"),
         "{out}"
     );
     let id = task_id_from(&out);
@@ -1922,8 +1925,8 @@ fn e2e_high_pipeline_team_with_an_audit_fix() {
     let (_, detail, _) = e.cli(&["status", &id]);
     for want in [
         "(pipeline, team, high importance)",
-        "step 3  verified Fix the integration audit's blockers",
-        "open     F1 blocker s1.txt  F1 is wrong",
+        "step 3  verified Fix the integration audit's findings",
+        "findings 1 fixed",
     ] {
         assert!(detail.contains(want), "status lacks {want:?}:\n{detail}");
     }
@@ -2033,7 +2036,7 @@ fn tui_lists_and_follows_a_task() {
         std::fs::write(d.join("tui.txt"), "x").map_err(|e| e.to_string())
     })]);
     let socket = paths.socket.clone();
-    let connect: openchef_tui::Connect = Arc::new(move || {
+    let connect: openchef_tui::Connect = Arc::new(move |_: openchef_tui::Dial| {
         let socket = socket.clone();
         Box::pin(async move {
             openchef_api::Client::dial(&socket, "tui-test")
@@ -2145,7 +2148,7 @@ fn tui_approves_a_plan() {
     assert_eq!(code, exit::OK, "{err}{out}");
     let id = task_id_from(&out);
     let socket = paths.socket.clone();
-    let connect: openchef_tui::Connect = Arc::new(move || {
+    let connect: openchef_tui::Connect = Arc::new(move |_: openchef_tui::Dial| {
         let socket = socket.clone();
         Box::pin(async move {
             openchef_api::Client::dial(&socket, "tui-test")

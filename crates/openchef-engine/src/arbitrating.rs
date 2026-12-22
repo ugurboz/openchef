@@ -171,7 +171,13 @@ impl Run<'_> {
         self.publish(ev);
         let diff = self.worktree()?.diff(review::MAX_DIFF + 1).await?;
         let list: Vec<Dispute> = disputes.iter().map(|(_, d)| d.clone()).collect();
-        let prompt = arbiter::prompt(&self.steps[i].title, &review::bounded_diff(&diff), &list);
+        let request = self.store().task(&self.task.id).await?.prompt;
+        let prompt = arbiter::prompt(
+            &request,
+            &self.steps[i].title,
+            &review::bounded_diff(&diff),
+            &list,
+        );
         let mut live = match self.open_session(&att, arbiter, None, None, 1).await {
             Ok(l) => Some(l),
             Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),

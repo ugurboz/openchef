@@ -190,6 +190,7 @@ impl Run<'_> {
                     ev.attempt = Some(a.id);
                     ev.agent = Some(agent.name.clone());
                     ev.runtime = Some(event.clone());
+                    ev.model.clone_from(&agent.model);
                     self.publish(ev);
                     if event.is_terminal() {
                         terminal = Some(event.body);

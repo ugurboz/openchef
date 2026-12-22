@@ -1,7 +1,7 @@
 //! Integration (§8.1 `team`, D-041): rebasing a step branch onto the integration branch,
 //! fast-forwarding the integration branch, and `openchef merge` into the user's branch.
 
-use crate::commit::{FALLBACK_IDENTITY, TRAILER_STEP, TRAILER_TASK};
+use crate::commit::{FALLBACK_IDENTITY, TRAILER_STEP, TRAILER_TAKEN_BACK, TRAILER_TASK};
 use crate::git::Repo;
 use crate::{Error, Worktree};
 
@@ -125,6 +125,30 @@ impl Repo {
             .collect())
     }
 
+    /// What changed from `base` to `branch` as a patch, cut at `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Git failures, an unknown commit or branch.
+    pub async fn diff_between(
+        &self,
+        base: &str,
+        branch: &str,
+        limit: usize,
+    ) -> Result<String, Error> {
+        let range = format!("{base}..{branch}");
+        let args = [
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            &range,
+            "--",
+        ];
+        let out = self.git.run(&self.root, None, &args).await?;
+        Ok(crate::worktree::cut_text(&out, limit))
+    }
+
     /// Brings `branch` into the user's current branch (`openchef merge`): a
     /// fast-forward when possible, else a merge commit; a conflict is aborted. A
     /// branch that changes no file since it left the current branch merges nothing:
@@ -148,31 +172,137 @@ impl Repo {
         self.merge_rev(commit, Some(message)).await
     }
 
+    /// [`Repo::merge_squashed`] into `onto`, the branch the task started on, whatever
+    /// the user has checked out meanwhile: another branch than the open one moves
+    /// without a file of the user's being touched.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::merge_into_current`]; [`Error::Invalid`] when `onto` is open in
+    /// another worktree, whose files would fall behind.
+    pub async fn merge_onto(
+        &self,
+        onto: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<Merged, Error> {
+        if self.current_branch().await.as_deref() == Some(onto) {
+            return self.merge_squashed(commit, message).await;
+        }
+        let full = format!("refs/heads/{onto}");
+        let open = self
+            .git
+            .line(&self.root, &["worktree", "list", "--porcelain"])
+            .await?;
+        if open.lines().any(|l| l == format!("branch {full}")) {
+            return Err(Error::Invalid(format!(
+                "{onto} is checked out in another worktree; merge it there"
+            )));
+        }
+        let tip = self
+            .git
+            .line(&self.root, &["rev-parse", "--verify", &full])
+            .await?;
+        if self.changed_between(&tip, commit).await?.is_empty() {
+            return Ok(Merged::Nothing);
+        }
+        let ahead = ["merge-base", "--is-ancestor", &tip, commit];
+        let merged = if self.git.run(&self.root, None, &ahead).await.is_ok() {
+            Merged::FastForward(commit.to_owned())
+        } else {
+            let tree = match self
+                .git
+                .line(&self.root, &["merge-tree", "--write-tree", &tip, commit])
+                .await
+            {
+                Ok(tree) => tree,
+                // A conflict says nothing and exits with 1; anything else says why.
+                Err(Error::Git { stderr, .. })
+                    if stderr.starts_with("exit ") && stderr.ends_with(": 1") =>
+                {
+                    let theirs = self.changed_between(&tip, commit).await?;
+                    let mut both = self.changed_between(commit, &tip).await?;
+                    both.retain(|f| theirs.contains(f));
+                    return Ok(Merged::Conflict(both));
+                }
+                Err(e) => {
+                    return Err(Error::Invalid(format!(
+                        "cannot merge into {onto} while another branch is open; \
+                         `git switch {onto}`, then merge again ({e})"
+                    )));
+                }
+            };
+            let mut args = self.identity().await;
+            args.extend(["commit-tree", &tree, "-p", &tip, "-p", commit, "-F", "-"]);
+            let made = self
+                .git
+                .run(&self.root, Some(message.as_bytes()), &args)
+                .await?;
+            Merged::Merge(String::from_utf8_lossy(&made).trim().to_owned())
+        };
+        if let Merged::FastForward(new) | Merged::Merge(new) = &merged {
+            // The old tip: a commit made meanwhile is never lost.
+            self.git
+                .run(&self.root, None, &["update-ref", &full, new, &tip])
+                .await?;
+        }
+        Ok(merged)
+    }
+
+    /// The files `rev` changed since it left `from`.
+    async fn changed_between(&self, from: &str, rev: &str) -> Result<Vec<String>, Error> {
+        let since = format!("{from}...{rev}");
+        let out = self
+            .git
+            .line(&self.root, &["diff", "--name-only", "--no-renames", &since])
+            .await?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+
+    /// The arguments that name a committer when the user's git names none.
+    async fn identity(&self) -> Vec<&'static str> {
+        let name = self.git.line(&self.root, &["config", "user.name"]).await;
+        let email = self.git.line(&self.root, &["config", "user.email"]).await;
+        if matches!((name, email), (Ok(n), Ok(e)) if !n.is_empty() && !e.is_empty()) {
+            Vec::new()
+        } else {
+            FALLBACK_IDENTITY.to_vec()
+        }
+    }
+
     async fn merge_rev(&self, branch: &str, message: Option<&str>) -> Result<Merged, Error> {
         let current = self
             .git
             .line(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
             .await
             .map_err(|_| Error::Invalid("HEAD is detached; check out a branch first".into()))?;
-        let since = format!("HEAD...{branch}");
-        if self
-            .git
-            .line(&self.root, &["diff", "--name-only", "--no-renames", &since])
-            .await?
-            .is_empty()
-        {
+        let changes = self.changed_between("HEAD", branch).await?;
+        if changes.is_empty() {
             return Ok(Merged::Nothing);
+        }
+        // git merges over unstaged changes of other files, never over staged ones.
+        let staged = self
+            .git
+            .line(&self.root, &["diff", "--cached", "--name-only"])
+            .await?;
+        if !staged.is_empty() {
+            return Err(Error::Invalid(format!(
+                "{current} has uncommitted changes that are staged; commit or stash them first"
+            )));
         }
         let dirty = self
             .git
-            .line(
-                &self.root,
-                &["status", "--porcelain", "--untracked-files=no"],
-            )
+            .line(&self.root, &["diff", "--name-only", "--no-renames"])
             .await?;
+        let dirty: Vec<&str> = dirty
+            .lines()
+            .filter(|f| changes.iter().any(|c| c == f))
+            .collect();
         if !dirty.is_empty() {
             return Err(Error::Invalid(format!(
-                "{current} has uncommitted changes; commit or stash them first"
+                "{current} has uncommitted changes in {}, which the task changed too; \
+                 commit or stash them first",
+                dirty.join(", ")
             )));
         }
         if self
@@ -183,12 +313,7 @@ impl Repo {
         {
             return Ok(Merged::FastForward(self.head().await?));
         }
-        let mut args: Vec<&str> = Vec::new();
-        let name = self.git.line(&self.root, &["config", "user.name"]).await;
-        let email = self.git.line(&self.root, &["config", "user.email"]).await;
-        if !matches!((name, email), (Ok(n), Ok(e)) if !n.is_empty() && !e.is_empty()) {
-            args.extend(FALLBACK_IDENTITY);
-        }
+        let mut args: Vec<&str> = self.identity().await;
         args.extend(["merge", "--no-ff", "--quiet"]);
         match message {
             Some(m) => args.extend(["-m", m]),
@@ -260,12 +385,7 @@ impl Repo {
             .git
             .line(&self.root, &["rev-parse", &tree(base)])
             .await?;
-        let mut identity: Vec<&str> = Vec::new();
-        let name = self.git.line(&self.root, &["config", "user.name"]).await;
-        let email = self.git.line(&self.root, &["config", "user.email"]).await;
-        if !matches!((name, email), (Ok(n), Ok(e)) if !n.is_empty() && !e.is_empty()) {
-            identity.extend(FALLBACK_IDENTITY);
-        }
+        let identity: Vec<&str> = self.identity().await;
         for c in commits {
             let files = self
                 .git
@@ -295,19 +415,183 @@ impl Repo {
         Ok(parent)
     }
 
-    /// Whether the user's checkout holds a squashed commit of `task` made since `base`
+    /// Whether `at` (a branch, or `HEAD`) holds a squashed commit of `task` made since `base`
     /// (its [`TRAILER_TASK`] trailer): the task was merged although its branch is not.
+    /// `false` again once it was taken back.
     ///
     /// # Errors
     ///
     /// Git failures, an unknown `base`.
-    pub async fn holds_task(&self, base: &str, task: &str) -> Result<bool, Error> {
-        let grep = format!("--grep=^{TRAILER_TASK}: {task}$");
-        let range = format!("{base}..HEAD");
-        Ok(!self
+    pub async fn holds_task(&self, at: &str, base: &str, task: &str) -> Result<bool, Error> {
+        Ok(!self.landed(at, base, task).await?.is_empty())
+    }
+
+    /// The commits of `task` that stand in `at` since `base`, newest first: those made
+    /// after the last one that took it back.
+    async fn landed(&self, at: &str, base: &str, task: &str) -> Result<Vec<String>, Error> {
+        let made = format!("--grep=^{TRAILER_TASK}: {task}$");
+        let back = format!("--grep=^{TRAILER_TAKEN_BACK}: {task}$");
+        let format =
+            format!("--format=%H %(trailers:key={TRAILER_TAKEN_BACK},valueonly,separator=%x2C)");
+        let range = format!("{base}..{at}");
+        let log = self
             .git
-            .line(&self.root, &["log", "-1", "--format=%H", &grep, &range])
-            .await?
-            .is_empty())
+            .line(
+                &self.root,
+                &["log", "--date-order", &format, &made, &back, &range],
+            )
+            .await?;
+        Ok(log
+            .lines()
+            .filter_map(|l| l.split_once(' ').or(Some((l, ""))))
+            .take_while(|(_, back)| back.trim().is_empty())
+            .map(|(commit, _)| commit.to_owned())
+            .collect())
+    }
+
+    /// Takes `task`'s merged change out of `onto` again (`None`: the open branch), as
+    /// `git revert` would (D-116): a commit on top of the task's own holds the files as
+    /// they were before it and is merged like any other, so what came later stays, and a
+    /// conflict or an uncommitted change of the user in the same files changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the branch does not hold the task's change, or other
+    /// commits stand between the task's own; as [`Repo::merge_onto`].
+    pub async fn take_back(
+        &self,
+        onto: Option<&str>,
+        base: &str,
+        task: &str,
+        title: &str,
+    ) -> Result<Merged, Error> {
+        let at = onto.map_or_else(|| "HEAD".to_owned(), |b| format!("refs/heads/{b}"));
+        let name = onto.unwrap_or("the open branch");
+        let commits = self.landed(&at, base, task).await?;
+        let (Some(last), Some(first)) = (commits.first(), commits.last()) else {
+            return Err(Error::Invalid(format!(
+                "{name} does not hold task {task}'s change"
+            )));
+        };
+        let before = format!("{first}^");
+        // With another commit between them, the files before the task lack that one too.
+        let range = format!("{before}..{last}");
+        let between = self
+            .git
+            .line(&self.root, &["rev-list", "--count", &range])
+            .await?;
+        if between != commits.len().to_string() {
+            return Err(Error::Invalid(format!(
+                "other commits stand between those of task {task} on {name}"
+            )));
+        }
+        let files = self
+            .git
+            .line(&self.root, &["rev-parse", &format!("{before}^{{tree}}")])
+            .await?;
+        let subject = format!("Take back: {title}");
+        let message = format!("{subject}\n\n{TRAILER_TAKEN_BACK}: {task}\n");
+        let mut args = self.identity().await;
+        args.extend(["commit-tree", &files, "-p", last, "-F", "-"]);
+        let made = self
+            .git
+            .run(&self.root, Some(message.as_bytes()), &args)
+            .await?;
+        let made = String::from_utf8_lossy(&made).trim().to_owned();
+        match onto {
+            Some(b) => self.merge_onto(b, &made, &subject).await,
+            None => self.merge_squashed(&made, &subject).await,
+        }
+    }
+
+    /// Commits exactly `files` (paths from the repository's root, untracked and deleted
+    /// ones too) as they are in the user's checkout, on the branch that is open (D-127).
+    /// Every other change, staged or not, stays as it is, and no hook runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] without files, on a detached `HEAD`, or when a file has
+    /// nothing to commit; git failures (a merge under way, an ignored file).
+    pub async fn commit_files(&self, files: &[String], message: &str) -> Result<String, Error> {
+        if files.is_empty() {
+            return Err(Error::Invalid("name the files to commit".into()));
+        }
+        // `HEAD` names no branch: the commit would be lost on the next switch.
+        self.git
+            .line(&self.root, &["symbolic-ref", "--quiet", "HEAD"])
+            .await
+            .map_err(|_| Error::Invalid("HEAD is detached; check out a branch first".into()))?;
+        for f in files {
+            // A path is a file's name, never a pattern that takes in more.
+            let args = ["--literal-pathspecs", "status", "--porcelain", "--", f];
+            if self.git.line(&self.root, &args).await?.is_empty() {
+                return Err(Error::Invalid(format!("{f} has no change to commit")));
+            }
+        }
+        let names = files.iter().map(String::as_str);
+        // Makes new files known, without their content, so `--only` takes them.
+        let mut add = vec!["--literal-pathspecs", "add", "--intent-to-add", "--"];
+        add.extend(names.clone());
+        self.git.run(&self.root, None, &add).await?;
+        let no_hooks = format!("core.hooksPath={}", crate::git::NO_HOOKS);
+        let mut args = self.identity().await;
+        // Nobody is at a terminal to unlock a signing key.
+        args.extend(["-c", "commit.gpgsign=false", "-c", &no_hooks]);
+        args.extend(["--literal-pathspecs", "commit", "--quiet", "--only"]);
+        args.extend(["--file=-", "--"]);
+        args.extend(names);
+        self.git
+            .run(&self.root, Some(message.as_bytes()), &args)
+            .await?;
+        self.head().await
+    }
+
+    /// The project's hooks git would run on a commit or a merge. OpenChef runs none
+    /// of them (they run arbitrary shell), so the user hears which were skipped.
+    /// Follows `core.hooksPath` (husky and the like); a hook git would not run (not
+    /// executable, a `.sample`) does not count. Empty when git cannot say.
+    pub async fn commit_hooks(&self) -> Vec<String> {
+        let Ok(dir) = self
+            .git
+            .line(
+                &self.root,
+                &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        let dir = std::path::Path::new(&dir);
+        COMMIT_HOOKS
+            .iter()
+            .filter(|h| runnable(&dir.join(h)))
+            .map(|h| (*h).to_owned())
+            .collect()
+    }
+}
+
+/// Hooks a commit or a merge in the user's checkout would run.
+const COMMIT_HOOKS: [&str; 6] = [
+    "pre-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-merge-commit",
+    "post-merge",
+];
+
+/// Whether git would run the hook file at `path`.
+fn runnable(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
     }
 }

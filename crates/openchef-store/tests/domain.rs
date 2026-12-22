@@ -83,6 +83,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         needs: Vec::new(),
         council: false,
         chef_pick: false,
+        base_branch: None,
         unattended: false,
         workspace: openchef_core::Workspace::Git,
         permissions: PermissionMode::AcceptEdits,
@@ -533,13 +534,13 @@ async fn set_workspace() {
     let task = create_run(&db).await;
     let wt = std::path::Path::new("/wt");
     assert!(
-        db.set_workspace(&task.id, "", wt, "abc")
+        db.set_workspace(&task.id, "", wt, "abc", None)
             .await
             .unwrap_err()
             .is_invalid()
     );
     let branch = format!("openchef/{}", task.id);
-    db.set_workspace(&task.id, &branch, wt, "abc123")
+    db.set_workspace(&task.id, &branch, wt, "abc123", Some("main"))
         .await
         .unwrap();
     let got = db.task(&task.id).await.unwrap();
@@ -556,7 +557,7 @@ async fn set_workspace() {
         .await
         .unwrap();
     assert!(
-        db.set_workspace(&task.id, "b", wt, "abc")
+        db.set_workspace(&task.id, "b", wt, "abc", None)
             .await
             .unwrap_err()
             .is_conflict(),

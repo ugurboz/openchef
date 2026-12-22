@@ -26,6 +26,8 @@ pub struct Chat {
     pub restore: bool,
     /// Its project's short name, for the header (#422).
     pub project: String,
+    /// The folder of its project: only messages from there belong to it.
+    pub folder: String,
     /// The name Chef gave it; `title` stands in until then.
     pub name: Option<String>,
     /// The start of its first message.
@@ -49,6 +51,7 @@ impl Chat {
     /// What the header shows of `c`.
     fn about(&mut self, c: &ConversationWire) {
         self.project.clone_from(&c.project);
+        self.folder.clone_from(&c.folder);
         self.name.clone_from(&c.name);
         self.title.clone_from(&c.title);
     }
@@ -68,9 +71,14 @@ impl Chat {
     }
 }
 
+/// How many earlier conversations the home screen lists.
+const EARLIER: usize = 5;
+
 impl App {
     /// What the user typed, said to Chef in the open conversation (a new one first).
     pub(crate) fn say(&mut self, text: String) -> Vec<Cmd> {
+        // The answer comes in the conversation: it must be on screen.
+        self.clis_open = false;
         self.say_in(self.chat.id, text)
     }
 
@@ -93,6 +101,17 @@ impl App {
                 permission_mode: self.options.permissions.clone(),
             },
         }]
+    }
+
+    /// The daemon did not take the message: it goes back into the input, unless the user
+    /// is already writing the next one.
+    pub(crate) fn chat_refused(&mut self, text: &str, why: String) -> Vec<Cmd> {
+        self.chat.sending = false;
+        if self.input.text().is_empty() {
+            self.input.set(text);
+        }
+        self.notice = Some(why);
+        Vec::new()
     }
 
     /// The daemon recorded what the user said: a new conversation is watched from now.
@@ -211,8 +230,21 @@ impl App {
                     resume: false,
                 }]
             }
-            None => Vec::new(),
+            None => {
+                // A list asked before the connection dropped never comes.
+                self.earlier_asked = 0;
+                self.ask_earlier()
+            }
         }
+    }
+
+    /// The home screen's earlier conversations, asked for quietly.
+    fn ask_earlier(&mut self) -> Vec<Cmd> {
+        self.earlier_asked = self.earlier_asked.saturating_add(1);
+        vec![Cmd::ChatList {
+            dir: self.cwd.clone(),
+            resume: true,
+        }]
     }
 
     /// `/new`: the next message opens a new conversation.
@@ -220,10 +252,13 @@ impl App {
         let old = self.chat.id.take();
         self.chat = Chat::default();
         self.notice = Some("new conversation: say something to Chef".to_owned());
-        old.map(Cmd::ChatUnwatch).into_iter().collect()
+        let mut cmds: Vec<Cmd> = old.map(Cmd::ChatUnwatch).into_iter().collect();
+        cmds.extend(self.ask_earlier());
+        cmds
     }
 
-    /// `/resume`: the folder's conversations to pick from arrive with the next answer.
+    /// `/resume`: the folder's conversations to pick from arrive after the home
+    /// screen's lists still on their way (found live: one of those opened the box).
     pub(crate) fn open_resume(&mut self) -> Vec<Cmd> {
         vec![Cmd::ChatList {
             dir: self.cwd.clone(),
@@ -238,6 +273,11 @@ impl App {
         list: Vec<ConversationWire>,
         resume: bool,
     ) -> Vec<Cmd> {
+        if resume && self.earlier_asked > 0 {
+            self.earlier_asked -= 1;
+            self.earlier = list.into_iter().take(EARLIER).collect();
+            return Vec::new();
+        }
         if resume {
             if list.is_empty() {
                 self.notice = Some("no earlier conversation in this folder".to_owned());
@@ -254,7 +294,7 @@ impl App {
     }
 
     /// Shows conversation `id`, its history arriving with the watch.
-    fn switch_to(&mut self, id: i64) -> Vec<Cmd> {
+    pub(crate) fn switch_to(&mut self, id: i64) -> Vec<Cmd> {
         let mut cmds: Vec<Cmd> = self.chat.id.map(Cmd::ChatUnwatch).into_iter().collect();
         self.chat = Chat {
             id: Some(id),
@@ -356,6 +396,15 @@ pub fn resume_lines(
     out
 }
 
+/// When a conversation was last spoken in, for a list.
+pub(crate) fn when(
+    rfc3339: &str,
+    now: Option<time::OffsetDateTime>,
+    offset: time::UtcOffset,
+) -> String {
+    ago(rfc3339, now).unwrap_or_else(|| local_minute(rfc3339, offset))
+}
+
 /// `just now`, `12m ago`, `2h ago`, `yesterday`, `4 days ago`; `None` without a clock
 /// or for a time that does not parse.
 fn ago(rfc3339: &str, now: Option<time::OffsetDateTime>) -> Option<String> {
@@ -392,10 +441,43 @@ fn local_minute(rfc3339: &str, offset: time::UtcOffset) -> String {
 /// their text; a Chef message about tasks names them.
 #[must_use]
 pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
+    marked_lines(chat, width, &|_| None).0
+}
+
+/// What a clickable spot of [`marked_lines`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Copies the message at this index.
+    Copy(usize),
+    /// Sends the answer at this index of the last message's answers (#575).
+    Answer(usize),
+    /// Shows what this message's task at the second index changed (#601).
+    Changes(usize, usize),
+    /// Opens the page of that task's project (#603).
+    Open(usize, usize),
+    /// Asks Chef to take that change back.
+    TakeBack(usize, usize),
+}
+
+/// A clickable spot of [`marked_lines`]: its line, column and width.
+pub type Spot = (usize, u16, u16, Mark);
+
+/// [`lines`] with a ` Copy` after each Chef message's last row and, under the last
+/// message when it is Chef's, its answers as buttons; and where each of them is. The last
+/// message about a task that is `done` offers its changes and to take them back; with
+/// `Some(true)` its project also has a page to open.
+#[must_use]
+pub fn marked_lines(
+    chat: &Chat,
+    width: usize,
+    done: &dyn Fn(&str) -> Option<bool>,
+) -> (Vec<Line<'static>>, Vec<Spot>) {
     const LABEL: usize = 7;
+    const COPY: &str = "Copy";
+    let mut marks = Vec::new();
     let text_width = width.saturating_sub(LABEL + 1).max(10);
     let mut out = Vec::new();
-    for m in &chat.messages {
+    for (index, m) in chat.messages.iter().enumerate() {
         let chef = m.role == "chef";
         if !out.is_empty() {
             out.push(Line::raw(""));
@@ -419,17 +501,114 @@ pub fn lines(chat: &Chat, width: usize) -> Vec<Line<'static>> {
             };
             out.push(Line::from(vec![head, Span::raw(row)]));
         }
+        if chef {
+            // A full last row leaves no room: it goes on the next one (#607).
+            if out
+                .last()
+                .is_none_or(|l| l.width() + 2 + COPY.len() > width)
+            {
+                out.push(Line::raw(" ".repeat(LABEL - 1)));
+            }
+            if let Some(last) = out.last_mut() {
+                let at = last.width() + 2;
+                last.spans.push(Span::raw("  "));
+                last.spans
+                    .push(Span::styled(COPY, dim().add_modifier(Modifier::UNDERLINED)));
+                marks.push((
+                    out.len() - 1,
+                    u16::try_from(at).unwrap_or(u16::MAX),
+                    4,
+                    Mark::Copy(index),
+                ));
+            }
+        }
         if chef && !m.tasks.is_empty() {
             out.push(Line::styled(
                 format!("{}↳ task {}", " ".repeat(LABEL + 1), m.tasks.join(", ")),
                 dim(),
             ));
+            for (t, id) in m.tasks.iter().enumerate() {
+                let later = chat.messages[index + 1..]
+                    .iter()
+                    .any(|n| n.role == "chef" && n.tasks.contains(id));
+                if let Some(page) = done(id).filter(|_| !later) {
+                    // With several tasks each row names its own.
+                    let of = if m.tasks.len() > 1 {
+                        format!(" {id}")
+                    } else {
+                        String::new()
+                    };
+                    let mut labels = vec![
+                        (format!("See the changes{of}"), Mark::Changes(index, t)),
+                        ("Take it back".to_owned(), Mark::TakeBack(index, t)),
+                    ];
+                    if page {
+                        labels.insert(0, ("Open the page".to_owned(), Mark::Open(index, t)));
+                    }
+                    buttons(&labels, LABEL + 1, width, &mut out, &mut marks);
+                }
+            }
         }
+    }
+    if let Some(last) = chat.messages.last().filter(|m| m.role == "chef") {
+        let answers: Vec<(String, Mark)> = last
+            .answers
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.clone(), Mark::Answer(i)))
+            .collect();
+        buttons(&answers, LABEL + 1, width, &mut out, &mut marks);
     }
     if chat.sending {
         out.push(Line::styled(" sending…", dim()));
     }
-    out
+    (out, marks)
+}
+
+/// A row of buttons from column `at`; one that does not fit in `width` starts the next
+/// row (#589). Chef's answers stand out; what can be done with a task is quieter.
+fn buttons(
+    labels: &[(String, Mark)],
+    at: usize,
+    width: usize,
+    out: &mut Vec<Line<'static>>,
+    marks: &mut Vec<Spot>,
+) {
+    if labels.is_empty() {
+        return;
+    }
+    let mut spans = vec![Span::raw(" ".repeat(at))];
+    let mut col = at;
+    for (a, mark) in labels {
+        let label = format!(
+            " {} ",
+            crate::transcript::first_line(a, width.saturating_sub(at + 2))
+        );
+        let wide = label.chars().count();
+        if col > at && col + wide > width {
+            out.push(Line::from(std::mem::replace(
+                &mut spans,
+                vec![Span::raw(" ".repeat(at))],
+            )));
+            col = at;
+        }
+        let style = match mark {
+            Mark::Answer(_) => Style::new().fg(Color::Black).bg(crate::view::ACCENT),
+            Mark::Changes(..) | Mark::Open(..) | Mark::TakeBack(..) | Mark::Copy(_) => {
+                Style::new().add_modifier(Modifier::REVERSED)
+            }
+        };
+        spans.push(Span::styled(label, style));
+        marks.push((
+            out.len(),
+            u16::try_from(col).unwrap_or(u16::MAX),
+            u16::try_from(wide).unwrap_or(u16::MAX),
+            *mark,
+        ));
+        spans.push(Span::raw("  "));
+        col += wide + 2;
+    }
+    out.push(Line::from(spans));
 }
 
 /// How wide the mark of a list item is: `- ` or `1. `; 0 for other text.
@@ -444,7 +623,7 @@ fn hang(line: &str) -> usize {
 /// `text` in rows of at most `width` characters, broken between words where it can
 /// (a longer word is cut); its own line breaks are kept, and a list item's next rows
 /// stand under its text.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for para in text.lines() {
         let hang = hang(para);
@@ -522,6 +701,7 @@ mod tests {
             role: role.into(),
             text: format!("m{id}"),
             tasks: Vec::new(),
+            answers: Vec::new(),
             at: String::new(),
             name: None,
             moved_to: None,

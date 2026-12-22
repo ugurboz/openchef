@@ -72,6 +72,10 @@ pub struct Report {
     /// How to bring the work in; only for a done task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<Merge>,
+    /// The project's commit and merge hooks, none of which ran on the task's commits
+    /// (#575): the user runs their checks before they push.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks_skipped: Vec<String>,
 }
 
 /// One step of the report.
@@ -315,6 +319,9 @@ pub enum Merge {
         branch: String,
         /// The branch it is in; `HEAD` on a detached checkout.
         into: String,
+        /// The task that brought the change in after a merge conflict, if one did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<TaskId>,
     },
     /// The task changed no file (it looked, checked or answered): nothing to merge
     /// or undo.
@@ -415,6 +422,7 @@ pub(crate) fn assemble(f: Facts<'_>) -> Report {
         findings: findings(f.findings),
         skipped_reviews: skipped_reviews(f),
         merge: merge(f.task),
+        hooks_skipped: Vec::new(),
     }
 }
 
@@ -1052,9 +1060,10 @@ impl Report {
             Merge::Branch { branch, command } => {
                 out.push(format!("  {command}   (branch {branch})"));
             }
-            Merge::Merged { branch, into } => {
-                out.push(format!("  merged: branch {branch} is in {into}"));
-            }
+            Merge::Merged { branch, into, with } => out.push(match with {
+                Some(by) => format!("  merged: task {by} brought its change into {into}"),
+                None => format!("  merged: branch {branch} is in {into}"),
+            }),
             Merge::Nothing => out.push("  the task changed no file; nothing to merge".to_owned()),
             Merge::InPlace { folder, undo } => {
                 out.push(format!("  the work is already in {folder}"));
@@ -1063,7 +1072,19 @@ impl Report {
                 }
             }
         }
+        if !self.hooks_skipped.is_empty() {
+            out.push(format!("  {}", hooks_note(&self.hooks_skipped)));
+        }
     }
+}
+
+/// What the user hears about the project's hooks OpenChef did not run (#575).
+#[must_use]
+pub fn hooks_note(hooks: &[String]) -> String {
+    format!(
+        "this project's git hooks did not run on the task's commits ({}); run your checks before you push",
+        hooks.join(", ")
+    )
 }
 
 fn section(out: &mut Vec<String>, name: &str) {

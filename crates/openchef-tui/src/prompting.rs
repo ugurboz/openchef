@@ -81,7 +81,18 @@ impl App {
         if text.is_empty() || self.popup.is_some() {
             return Vec::new();
         }
-        if self.modal.is_some() {
+        // A box whose answers are digits steps aside, as for a typed letter (D-047).
+        if matches!(
+            self.modal,
+            Some(
+                crate::app::Modal::Away { .. }
+                    | crate::app::Modal::Sandbox { .. }
+                    | crate::app::Modal::Menu { .. }
+                    | crate::app::Modal::Projects { .. }
+            )
+        ) {
+            self.dismiss_modal();
+        } else if self.modal.is_some() {
             self.paste_answer(&crate::keys::one_line(&text));
             return Vec::new();
         }
@@ -120,7 +131,7 @@ impl App {
         self.edited_with(|l| l.set(&text));
     }
 
-    fn submit(&mut self) -> Vec<Cmd> {
+    pub(crate) fn submit(&mut self) -> Vec<Cmd> {
         let Some(line) = self.input.submit() else {
             return Vec::new();
         };
@@ -151,7 +162,39 @@ impl App {
         id
     }
 
-    fn command(&mut self, c: Command) -> Vec<Cmd> {
+    /// `/diff`: the named task, else the opened one, else the one whose "See the changes"
+    /// the conversation shows last.
+    fn diff(&mut self, task: Option<String>) -> Vec<Cmd> {
+        let reported = || {
+            let done = |id: &&String| {
+                let found = self.tasks.iter().find(|t| t.id == **id);
+                found.is_some_and(|t| t.status == "done")
+            };
+            let said = self.chat.messages.iter().rev();
+            said.flat_map(|m| m.tasks.iter()).find(done).cloned()
+        };
+        let chosen = self.opened.is_some() || self.board;
+        let task = task.or_else(|| if chosen { None } else { reported() });
+        let task = task.or_else(|| self.target("diff"));
+        task.map(Cmd::Diff).into_iter().collect()
+    }
+
+    /// `/quota`: the last reading shows at once; a fresh one replaces it when it comes.
+    pub(crate) fn show_quota(&mut self) -> Vec<Cmd> {
+        self.popup = Some(self.quota.as_ref().map_or_else(
+            || Popup {
+                title: QUOTA.to_owned(),
+                lines: vec!["reading…".to_owned()],
+                diff: false,
+                scroll: 0,
+            },
+            |q| quota_popup(q, self.now, self.local_offset),
+        ));
+        self.quota_popup = true;
+        vec![Cmd::Quota]
+    }
+
+    pub(crate) fn command(&mut self, c: Command) -> Vec<Cmd> {
         // Every message goes to Chef at once; Chef moves to the project it names
         // (D-089).
         self.start(c)
@@ -161,9 +204,22 @@ impl App {
     /// runs git off the input loop (#105).
     pub(crate) fn move_to(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
         self.cwd_kind = None;
+        self.cwd_branch = None;
         self.cwd = dir.to_string_lossy().into_owned();
         self.notice = Some(format!("new tasks run in {}", self.cwd));
         vec![Cmd::FolderKind(self.cwd.clone())]
+    }
+
+    /// The user goes to `dir`. The open conversation belongs to its project: outside it
+    /// a new one starts, and the old one stays under that project's earlier chats.
+    pub(crate) fn change_folder(&mut self, dir: &std::path::Path) -> Vec<Cmd> {
+        let mut cmds = self.move_to(dir);
+        if self.chat.id.is_some() && !dir.starts_with(&self.chat.folder) {
+            let said = self.notice.take();
+            cmds.extend(self.new_conversation());
+            self.notice = said;
+        }
+        cmds
     }
 
     fn start(&mut self, c: Command) -> Vec<Cmd> {
@@ -177,7 +233,7 @@ impl App {
             }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
-                    Ok(dir) => return self.move_to(&dir),
+                    Ok(dir) => return self.change_folder(&dir),
                     Err(why) => self.notice = Some(why),
                 }
             }
@@ -206,19 +262,8 @@ impl App {
                 self.notice = Some(set("permissions", Some(&p)));
                 self.options.permissions = Some(p);
             }
-            Command::Quota => {
-                // The last reading shows at once; a fresh one replaces it when it comes.
-                self.popup = Some(self.quota.as_ref().map_or_else(
-                    || Popup {
-                        title: QUOTA.to_owned(),
-                        lines: vec!["reading…".to_owned()],
-                        scroll: 0,
-                    },
-                    |q| quota_popup(q, self.now, self.local_offset),
-                ));
-                self.quota_popup = true;
-                return vec![Cmd::Quota];
-            }
+            Command::Quota => return self.show_quota(),
+            Command::Clis => return self.open_clis(),
             Command::Layout(l) => self.set_layout(l),
             Command::Model => return self.open_models(),
             Command::New => return self.new_conversation(),
@@ -226,12 +271,17 @@ impl App {
             Command::Settings => return self.open_settings(),
             Command::Sandbox => return self.open_sandbox(),
             Command::Quick => return self.open_quick(),
+            Command::QuickAt("Mode") => return self.open_menu(crate::quick::Row::Mode),
+            Command::QuickAt("Permissions") => {
+                return self.open_menu(crate::quick::Row::Permissions);
+            }
+            Command::QuickAt(label) => return self.open_quick_at(label),
             Command::Away { on, sandbox } => {
                 return vec![Cmd::SetAway(openchef_api::AwayWire { on, sandbox })];
             }
             Command::Side => self.side = !self.side,
             Command::View => self.open_view(),
-            Command::Events => self.show_happenings(),
+            Command::Events => return self.show_happenings(),
             Command::Debate => return self.toggle_debate(),
             Command::Approvals => self.open_approvals(),
             Command::Plan => return self.open_plan(),
@@ -240,7 +290,9 @@ impl App {
             Command::Retry => return self.target("retry").map(Cmd::Retry).into_iter().collect(),
             Command::Merge => return self.target("merge").map(Cmd::Merge).into_iter().collect(),
             Command::Report => return self.toggle_report(),
+            Command::Diff(task) => return self.diff(task),
             Command::Decisions => return self.toggle_decisions(),
+            Command::Start => return self.start_daemon(),
             Command::Quit => self.quit = true,
         }
         Vec::new()
@@ -295,6 +347,7 @@ fn help_popup() -> Popup {
     Popup {
         title: "help".into(),
         lines,
+        diff: false,
         scroll: 0,
     }
 }
@@ -329,6 +382,7 @@ pub(crate) fn chef_popup(c: &openchef_api::ChefWire) -> Popup {
     Popup {
         title: "chef".into(),
         lines,
+        diff: false,
         scroll: 0,
     }
 }
@@ -379,6 +433,7 @@ pub(crate) fn quota_popup(
     Popup {
         title: QUOTA.to_owned(),
         lines,
+        diff: false,
         scroll: 0,
     }
 }

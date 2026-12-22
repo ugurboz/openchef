@@ -2,7 +2,7 @@
 //! run, list, get, cancel, retry, and watches that forward a task's live events to the
 //! connection as notifications.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -44,7 +44,21 @@ struct Watches {
 struct Handlers {
     service: Service,
     watches: Mutex<Watches>,
+    unmerged: Mutex<Unmerged>,
 }
+
+/// The tasks done lately whose change is not merged. Asking git takes several processes a
+/// task and the TUI lists every second, so a look in the background serves a while.
+#[derive(Default)]
+struct Unmerged {
+    looked: Option<tokio::time::Instant>,
+    tasks: HashSet<TaskId>,
+}
+
+/// How long one look at git serves.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+/// The newest done tasks one look asks git about.
+const LOOK_AT: usize = 10;
 
 /// `test/start` over `service`, for end-to-end tests and their helper daemons: users
 /// start work by telling Chef (D-080), so the real daemon does not register it.
@@ -53,6 +67,7 @@ pub fn test_start_methods(service: Service) -> HashMap<String, Method> {
     let h = Arc::new(Handlers {
         service,
         watches: Mutex::new(Watches::default()),
+        unmerged: Mutex::default(),
     });
     HashMap::from([(
         METHOD_TEST_START.to_owned(),
@@ -66,6 +81,7 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
     let h = Arc::new(Handlers {
         service,
         watches: Mutex::new(Watches::default()),
+        unmerged: Mutex::default(),
     });
     let mut methods: HashMap<String, Method> = HashMap::new();
     methods.insert(
@@ -111,6 +127,10 @@ pub fn task_methods(service: Service) -> HashMap<String, Method> {
     methods.insert(
         openchef_api::METHOD_TASK_REPORT.into(),
         method(&h, |h, _, p| async move { h.report(p).await }),
+    );
+    methods.insert(
+        openchef_api::METHOD_TASK_DIFF.into(),
+        method(&h, |h, _, p| async move { h.diff(p).await }),
     );
     methods.insert(
         METHOD_TASK_WATCH.into(),
@@ -291,6 +311,7 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
         needs: Vec::new(),
         council: false,
         chef_pick: false,
+        base_branch: None,
         importance: parse_opt(p.importance.as_deref())?,
         mode: parse_opt(p.mode.as_deref())?,
         permissions,
@@ -303,7 +324,41 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
 }
 
 impl Handlers {
-    async fn list(&self, params: Value) -> Result<Value, RpcError> {
+    /// The unmerged tasks as last seen; starts a new look at `tasks` when that is old.
+    fn unmerged(self: &Arc<Self>, tasks: &[openchef_core::Task]) -> HashSet<TaskId> {
+        let mut seen = self.unmerged.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
+            seen.looked = Some(tokio::time::Instant::now());
+            let day_ago = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+            let done: Vec<openchef_core::Task> = tasks
+                .iter()
+                .filter(|t| {
+                    t.status == openchef_core::TaskStatus::Done
+                        && t.workspace == openchef_core::Workspace::Git
+                        && t.branch.is_some()
+                        && t.updated_at > day_ago
+                })
+                .take(LOOK_AT)
+                .cloned()
+                .collect();
+            let h = Arc::clone(self);
+            let _look = tokio::spawn(async move {
+                let mut left = HashSet::new();
+                for t in done {
+                    if h.service.merged_into(&t).await.is_none() {
+                        left.insert(t.id);
+                    }
+                }
+                h.unmerged
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .tasks = left;
+            });
+        }
+        seen.tasks.clone()
+    }
+
+    async fn list(self: &Arc<Self>, params: Value) -> Result<Value, RpcError> {
         let p: ListParams = decode(params)?;
         let tasks = self
             .service
@@ -313,7 +368,12 @@ impl Handlers {
             })
             .await
             .map_err(|e| rpc_err(&e))?;
-        encode(&tasks.iter().map(TaskWire::from).collect::<Vec<_>>())
+        let unmerged = self.unmerged(&tasks);
+        let wire = |t: &openchef_core::Task| TaskWire {
+            unmerged: unmerged.contains(&t.id),
+            ..TaskWire::from(t)
+        };
+        encode(&tasks.iter().map(wire).collect::<Vec<_>>())
     }
 
     async fn get(&self, params: Value) -> Result<Value, RpcError> {
@@ -355,6 +415,16 @@ impl Handlers {
             .await
             .map_err(|e| rpc_err(&e))?;
         encode(&r)
+    }
+
+    async fn diff(&self, params: Value) -> Result<Value, RpcError> {
+        let p: TaskParams = decode_required(params)?;
+        let patch = self
+            .service
+            .diff(&task_id(&p.id)?)
+            .await
+            .map_err(|e| rpc_err(&e))?;
+        encode(&openchef_api::TaskDiff { task: p.id, patch })
     }
 
     async fn cancel(&self, params: Value) -> Result<Value, RpcError> {
@@ -405,11 +475,18 @@ impl Handlers {
             Some(Merged::Nothing) => ("nothing", None, Vec::new()),
             None => ("in_place", None, Vec::new()),
         };
+        let hooks_skipped = if commit.is_some() {
+            self.service.commit_hooks(&t).await
+        } else {
+            Vec::new()
+        };
         encode(&MergeResult {
             task: TaskWire::from(&t),
             outcome: outcome.to_owned(),
+            into: t.base_branch,
             commit,
             conflicts,
+            hooks_skipped,
         })
     }
 

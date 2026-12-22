@@ -73,6 +73,21 @@ pub fn daemon_options(
     }
 }
 
+/// Hands Chef the messages the last daemon stopped on (D-122).
+async fn answer_what_was_left(service: &Service, chef: &Chef) {
+    match crate::chat::unanswered(service).await {
+        Ok(left) => chef.unanswered(left).await,
+        // The daemon works without them.
+        Err(e) => log(&format!("read unanswered messages: {e}")),
+    }
+}
+
+fn log(line: &str) {
+    use std::io::Write as _;
+    // The daemon log is best effort.
+    let _logged = writeln!(std::io::stderr(), "{line}");
+}
+
 async fn services(
     paths: Paths,
     version: String,
@@ -89,7 +104,7 @@ async fn services(
     };
     // Holds the machine awake while an unattended task is active (§21.1).
     let awake = KeepAwake::start(store_count(store.clone()), system_hold());
-    let (service, router, chef, chat, away) =
+    let (service, router, chef, chat, away, failures) =
         match build(&cfg, &paths, &version, &store, &quota, tokens, &awake) {
             Ok(s) => s,
             Err(e) => {
@@ -99,14 +114,9 @@ async fn services(
         };
     match service.start().await {
         Ok(0) => {}
-        Ok(killed) => {
-            use std::io::Write as _;
-            // The daemon log is best effort.
-            let _logged = writeln!(
-                std::io::stderr(),
-                "killed processes left by a previous daemon: {killed}"
-            );
-        }
+        Ok(killed) => log(&format!(
+            "killed processes left by a previous daemon: {killed}"
+        )),
         Err(e) => {
             quota.stop().await;
             return Err(close_after(store, e.to_string()).await);
@@ -125,6 +135,8 @@ async fn services(
         service.clone(),
         &cfg.workspace.roots,
     ));
+    // One catalog: `/model` and Chef's `list_models` share its listings (#563).
+    let catalog = crate::catalog::Catalog::shared(&cfg);
     let hands = crate::chef::Hands {
         finder: Some(Arc::clone(&finder)),
         chat: Some(chat.clone()),
@@ -132,9 +144,10 @@ async fn services(
         service: Arc::new(std::sync::OnceLock::from(service.clone())),
         notify: desktop_notifier(),
         agents: cfg.agents.keys().cloned().collect(),
-        catalog: Some(crate::catalog::Catalog::shared(&cfg)),
+        catalog: Some(Arc::clone(&catalog)),
         config_file: Some(paths.config.clone()),
         away: Some(Arc::clone(&away)),
+        copies: Some(chef_copies(&paths.shadow)),
     };
     methods.extend(crate::chef::chef_methods(
         chef.clone(),
@@ -143,6 +156,7 @@ async fn services(
     ));
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::system_check_methods());
+    methods.extend(crate::clis::system_methods(failures));
     let on_said: crate::chat::OnSaid = {
         let chef = chef.clone();
         Arc::new(move |said| {
@@ -151,12 +165,14 @@ async fn services(
         })
     };
     methods.extend(crate::chat::chat_methods(chat, on_said));
+    answer_what_was_left(&service, &chef).await;
     methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
     methods.extend(crate::settings::settings_methods(
         router,
         chef.clone(),
         cfg.clone(),
+        catalog,
         paths.config.clone(),
     ));
     let on_stop: OnStop = {
@@ -305,13 +321,23 @@ fn chef_tools(
     classes: &openchef_permissions::Classes,
     queue: &LateQueue,
     away: &Arc<crate::away::Away>,
+    shadow: &std::path::Path,
 ) -> crate::chef::ChefTools {
     crate::chef::ChefTools::new(
         policies.clone(),
         classes.clone(),
         Arc::new(queue.clone()),
         Arc::clone(away),
+        chef_copies(shadow),
     )
+}
+
+/// Chef's copies of the folders it changes (D-126), in OpenChef's shadow folder.
+fn chef_copies(shadow: &std::path::Path) -> Arc<crate::chef::Copies> {
+    Arc::new(crate::chef::Copies::new(
+        shadow.join("chef"),
+        std::env::home_dir(),
+    ))
 }
 
 /// Chef over the daemon's agents (D-046); the service is connected through `cell`
@@ -415,7 +441,7 @@ fn build(
         (
             exe.clone(),
             tokens.chef(),
-            chef_tools(&policies, &classes, &queue, &away),
+            chef_tools(&policies, &classes, &queue, &away, &paths.shadow),
         ),
         (&cell, &chat_cell),
     );
@@ -456,14 +482,7 @@ fn build(
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
     });
-    let tap = QuotaTap {
-        quota: quota.clone(),
-        pool_of: cfg
-            .agents
-            .iter()
-            .map(|(name, a)| (name.clone(), a.pool.clone()))
-            .collect(),
-    };
+    let failures = crate::clis::Failures::default();
     let service = Service::new(Deps {
         engine,
         event_dir: paths.sessions.clone(),
@@ -479,10 +498,11 @@ fn build(
         )),
         notify: desktop_notifier(),
         tap: Some(Arc::new(Tee(vec![
-            Arc::new(tap),
+            Arc::new(quota_tap(quota, cfg)),
             Arc::new(ChefTap(chef.clone())),
             Arc::new(crate::chef::CapacityTap(Arc::clone(&router))),
             Arc::new(awake.tap()),
+            Arc::new(crate::clis::FailureTap::new(failures.clone(), cfg)),
         ]))),
         sandbox_check: Some(Arc::new(|| {
             openchef_sandbox::check()
@@ -497,7 +517,19 @@ fn build(
     // One stream for the chat methods and Chef's own lines (D-062).
     let chat = crate::chat::Chat::new(service.clone());
     let _first_chat = chat_cell.set(chat.clone());
-    Ok((service, router, chef, chat, away))
+    Ok((service, router, chef, chat, away, failures))
+}
+
+/// Records the quota signals of every agent's turns against its pool.
+fn quota_tap(quota: &Quota, cfg: &Config) -> QuotaTap {
+    QuotaTap {
+        quota: quota.clone(),
+        pool_of: cfg
+            .agents
+            .iter()
+            .map(|(name, a)| (name.clone(), a.pool.clone()))
+            .collect(),
+    }
 }
 
 /// What [`build`] makes: the service and the parts the daemon's methods share.
@@ -507,6 +539,7 @@ type Built = (
     Chef,
     crate::chat::Chat,
     Arc<crate::away::Away>,
+    crate::clis::Failures,
 );
 
 /// What every session spec is built from.

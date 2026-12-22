@@ -103,6 +103,100 @@ async fn an_unknown_conversation_is_not_found() {
     s.close().await.unwrap();
 }
 
+/// #629: only Chef's latest question about a task is open, until the user writes in its
+/// conversation.
+#[tokio::test]
+async fn a_question_about_a_task_is_open_until_the_user_writes_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let a = s.create_conversation(Path::new("/p"), "a").await.unwrap();
+    let b = s.create_conversation(Path::new("/p"), "b").await.unwrap();
+    let ask = |c: i64, text: &'static str| {
+        s.add_message_with(
+            c,
+            Role::Chef,
+            text,
+            vec!["t-1".into()],
+            vec!["yes".into(), "no".into()],
+        )
+    };
+    let first = ask(a.id, "first?").await.unwrap();
+    s.add_message(a.id, Role::Chef, "still waiting", vec!["t-1".into()])
+        .await
+        .unwrap();
+    s.add_message(b.id, Role::User, "hello", vec![])
+        .await
+        .unwrap();
+    assert_eq!(s.open_question("t-1").await.unwrap(), Some(first));
+    assert_eq!(s.open_question("t-10").await.unwrap(), None);
+    // Asked again elsewhere and answered there: the older question is settled too.
+    let second = ask(b.id, "second?").await.unwrap();
+    assert_eq!(s.open_question("t-1").await.unwrap(), Some(second));
+    s.add_message(b.id, Role::User, "yes", vec![])
+        .await
+        .unwrap();
+    assert_eq!(s.open_question("t-1").await.unwrap(), None);
+    // Questions without answers to pick from count; a link's or a command's `?` does not.
+    for (text, asks) in [
+        ("Which colour? And which font?\nBoth are free.", true),
+        ("Hangi testi kullanayım?", true),
+        ("See http://localhost:3000/a?b=1, all done.", false),
+        ("Done: `ls a?` shows it.", false),
+    ] {
+        s.add_message(b.id, Role::User, "go on", vec![])
+            .await
+            .unwrap();
+        s.add_message(b.id, Role::Chef, text, vec!["t-1".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            s.open_question("t-1").await.unwrap().is_some(),
+            asks,
+            "{text}"
+        );
+    }
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn messages_chef_has_not_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let mut ids = Vec::new();
+    for folder in ["/p/a", "/p/b"] {
+        let c = s.create_conversation(Path::new(folder), "t").await.unwrap();
+        ids.push(c.id);
+        s.add_message(c.id, Role::User, "first", vec![])
+            .await
+            .unwrap();
+    }
+    s.add_message(ids[0], Role::Chef, "done", vec![])
+        .await
+        .unwrap();
+    let late = s
+        .add_message(ids[0], Role::User, "and this", vec![])
+        .await
+        .unwrap();
+    // OpenChef's own line ("no agent has quota, I answer then") is no answer.
+    let line = s
+        .add_message(ids[0], Role::Chef, "I continue at 15:00", vec![])
+        .await
+        .unwrap();
+    s.mark_line(line.id).await.unwrap();
+    let left = s
+        .unanswered(time::OffsetDateTime::UNIX_EPOCH)
+        .await
+        .unwrap();
+    let texts: Vec<_> = left
+        .iter()
+        .map(|(c, m)| (c.folder.to_str().unwrap(), m.text.as_str()))
+        .collect();
+    assert_eq!(texts, [("/p/b", "first"), ("/p/a", "and this")]);
+    let after = late.at + time::Duration::seconds(1);
+    assert_eq!(s.unanswered(after).await.unwrap(), []);
+    s.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_task_is_presented_by_chefs_latest_message_about_it() {
     let dir = tempfile::tempdir().unwrap();

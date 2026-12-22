@@ -901,12 +901,20 @@ fn validate_models(
                     None
                 }
                 Some(m) => {
+                    // #563: an agent with no model runs any model its CLI pins; the
+                    // daemon checks the CLI lists it. Not for ACP agents, whose models
+                    // are each agent's own, nor for Chef's row.
                     let configured = agents.values().any(|a| {
-                        a.model.as_deref() == Some(m)
-                            && match target {
-                                Target::Chef => true,
-                                Target::Runtime(r) => a.runtime == r.as_str(),
+                        let named = a.model.as_deref() == Some(m);
+                        match target {
+                            Target::Chef => named,
+                            Target::Runtime(Runtime::Acp) => {
+                                named && a.runtime == Runtime::Acp.as_str()
                             }
+                            Target::Runtime(r) => {
+                                a.runtime == r.as_str() && (named || a.model.is_none())
+                            }
+                        }
                     });
                     if !configured {
                         p.add(format!("{key}.model: no agent of {target} has model {m:?}"));

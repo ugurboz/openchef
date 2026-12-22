@@ -7,6 +7,8 @@ use crate::{CONTROL_DIR, Error};
 
 /// The task id trailer.
 pub const TRAILER_TASK: &str = "OpenChef-Task";
+/// The task whose change a commit takes back (D-116).
+pub const TRAILER_TAKEN_BACK: &str = "OpenChef-Taken-Back";
 /// The step number trailer.
 pub const TRAILER_STEP: &str = "OpenChef-Step";
 /// The agent trailer.

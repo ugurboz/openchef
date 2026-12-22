@@ -13,7 +13,7 @@ This page is generated from `openchef --help` and the help of every subcommand.
 ```text
 Orchestrate AI coding agents across your subscriptions.
 
-OpenChef plans work, hands each step to the best available coding agent (Claude Code, Codex, Antigravity), verifies the result itself, and fails over to another subscription when one runs out of quota.
+OpenChef plans work, hands each step to the best available coding agent (Claude Code, Codex, Antigravity, OpenCode, Cursor CLI, or an ACP agent such as Qwen Code), verifies the result itself, and fails over to another subscription when one runs out of quota.
 
 Usage: openchef [OPTIONS] [COMMAND]
 
@@ -27,8 +27,9 @@ Commands:
   logs       Show a task's events; -f follows them live
   cancel     Cancel a task and stop its agent
   retry      Retry a task that needs attention or waits for quota
-  merge      Bring a done task's branch into your current branch
+  merge      Bring a done task's branch into the branch it began on
   undo       Put a folder back as it was before a task
+  diff       Show what a task changed, as a patch
   report     Show what a task did: steps, failovers, approvals, deferred items, assumptions
   approvals  List requests and questions waiting for you
   deferred   List what was deferred while you were away, then approve or reject each
@@ -404,9 +405,9 @@ Options:
 ## `openchef merge`
 
 ```text
-Bring a done task's branch into your current branch.
+Bring a done task's branch into the branch it began on.
 
-Fast-forwards your branch to the task's branch when it can, else makes a merge commit. Refuses a detached HEAD or uncommitted changes to tracked files; a conflict is aborted and its files listed, leaving your branch as it was.
+The branch you had open when the work began, also when another one is open now (your files then stay as they are); the open one when that branch is gone. Fast-forwards when it can, else makes a merge commit. Refuses staged changes and uncommitted changes to the files the task changed; a conflict is aborted and its files listed, leaving your branch as it was.
 
 Usage: openchef merge [OPTIONS] <TASK>
 
@@ -433,6 +434,30 @@ Put a folder back as it was before a task.
 For tasks run in a folder that is not a git repository: files the task changed are restored, with the permissions they had, and files it added removed. Files .gitignore ignores and OpenChef's default excludes (dependencies, caches, build output) are not tracked, so they are left as they are. Owners, timestamps, Windows ACLs, alternate data streams and hard links are not restored. Refuses while the task runs, or when the folder changed since the task.
 
 Usage: openchef undo [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>
+          The task id
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print the task as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef diff`
+
+```text
+Show what a task changed, as a patch.
+
+The commits of its finished steps, whether or not they are merged. Nothing is printed when the task changed no file.
+
+Usage: openchef diff [OPTIONS] <TASK>
 
 Arguments:
   <TASK>

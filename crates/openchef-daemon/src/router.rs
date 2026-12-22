@@ -296,11 +296,24 @@ impl QuotaRouter {
 
     /// The pin of agent `a`'s cell, if any.
     fn pin_of(&self, a: &Agent, models: &openchef_config::Models) -> Option<openchef_config::Pin> {
-        let runtime = a.runtime.parse().ok()?;
         let column = self.column(a, models)?;
-        models
-            .pin(column, openchef_config::Target::Runtime(runtime))
-            .cloned()
+        let row = |r| {
+            models
+                .pin(column, openchef_config::Target::Runtime(r))
+                .cloned()
+        };
+        if let Ok(runtime) = a.runtime.parse() {
+            return row(runtime);
+        }
+        // An ACP agent runs under its registry id. The row is every ACP agent's, and a
+        // model is one agent's own: it binds only the agent that names it.
+        let cfg = self.config();
+        let own = cfg.agents.get(&a.name)?;
+        (own.runtime == openchef_config::Runtime::Acp).then_some(())?;
+        row(own.runtime).map(|p| openchef_config::Pin {
+            model: p.model.filter(|m| a.model.as_ref() == Some(m)),
+            ..p
+        })
     }
 
     /// Chef's agent now (D-046): the strongest admitted agent its `/model` pin allows
@@ -530,11 +543,22 @@ impl QuotaRouter {
                 let chosen = self.agents.iter().find(|a| {
                     let of_row = match target {
                         Target::Chef => !self.confined_only(a),
-                        Target::Runtime(r) => a.runtime == r.as_str(),
+                        // An ACP agent runs under its registry id (`qwen-code`).
+                        Target::Runtime(r) => {
+                            a.runtime == r.as_str()
+                                || (*r == openchef_config::Runtime::Acp
+                                    && self
+                                        .config()
+                                        .agents
+                                        .get(&a.name)
+                                        .is_some_and(|c| c.runtime == *r))
+                        }
                     };
-                    let model_ok = pin
-                        .and_then(|p| p.model.as_deref())
-                        .is_none_or(|m| a.model.as_deref() == Some(m));
+                    // A runtime's agent with no model takes its row's pin (#563).
+                    let model_ok = pin.and_then(|p| p.model.as_deref()).is_none_or(|m| {
+                        a.model.as_deref() == Some(m)
+                            || (a.model.is_none() && *target != Target::Chef)
+                    });
                     // D-097: a model pin is the user's consent to that model on any
                     // work, whatever its agent's tier; Chef's too, as `chef_among` starts it.
                     let consented = pin.and_then(|p| p.model.as_deref()).is_some();
@@ -567,7 +591,10 @@ impl QuotaRouter {
                 out.push(openchef_api::PreviewWire {
                     column: column.to_string(),
                     target: target.to_string(),
-                    model: a.model.clone().unwrap_or_default(),
+                    model: pin
+                        .and_then(|p| p.model.clone())
+                        .or_else(|| a.model.clone())
+                        .unwrap_or_default(),
                     effort: effort.level.to_string(),
                 });
             }
@@ -583,11 +610,12 @@ impl QuotaRouter {
             .is_some_and(|p| p.billing == openchef_config::Billing::Api && !p.use_while_away)
     }
 
-    /// Whether a model pin rules agent `a` out: its cell pins another model.
+    /// Whether a model pin rules agent `a` out: its cell pins another model. An agent
+    /// with no model runs any model its CLI pins (#563), as it runs Chef's pick (D-092).
     fn pinned_away(&self, a: &Agent, models: &openchef_config::Models) -> bool {
         self.pin_of(a, models)
             .and_then(|p| p.model)
-            .is_some_and(|m| a.model.as_deref() != Some(m.as_str()))
+            .is_some_and(|m| a.model.as_deref().is_some_and(|own| own != m))
     }
 
     /// `for_chef`: Chef's own pick, which may use the reserve kept for it.
@@ -1362,6 +1390,8 @@ mod tests {
     fn the_users_model_pin_wins_over_tiers_and_chefs_agent_pin() {
         use openchef_config::{Column, Pin, Runtime, Target};
         let mut cfg = config(Strategy::Ordered);
+        // Named, so the haiku pin rules it out (#563: one with no model would run haiku).
+        cfg.agents.get_mut("opus").unwrap().model = Some("opus".into());
         cfg.agents.insert(
             "haiku".into(),
             AgentConfig {
@@ -1404,6 +1434,82 @@ mod tests {
             ("opus", Some("haiku")),
             "#500: Chef's agent pin does not get around the user's model pin"
         );
+    }
+
+    /// The `acp` row's effort binds an ACP agent; its model only the agent that names it.
+    #[test]
+    fn the_acp_rows_pin_binds_an_acp_agent() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "qwen-code".into(),
+            AgentConfig {
+                acp: Some(openchef_config::AcpCommand {
+                    id: "qwen-code".into(),
+                    command: "/bin/qwen".into(),
+                    args: vec!["--acp".into()],
+                    confined_only: false,
+                }),
+                ..agent(Runtime::Acp, "chatgpt")
+            },
+        );
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Acp)),
+                Pin {
+                    model: Some("another-agents".into()),
+                    effort: Some(openchef_core::Effort::Low),
+                },
+            );
+        }
+        let a = r.agent_named("qwen-code").unwrap();
+        let pin = r.pin_of(&a, &models).unwrap();
+        assert_eq!(
+            (pin.model, pin.effort),
+            (None, Some(openchef_core::Effort::Low))
+        );
+    }
+
+    /// #563: a model the user pins from the CLI's own list runs on the CLI's agent
+    /// that names no model; an agent that names another model stays out.
+    #[test]
+    fn an_agent_without_a_model_runs_its_clis_pin() {
+        use openchef_config::{Column, Pin, Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "gpt5".into(),
+            AgentConfig {
+                model: Some("gpt-5".into()),
+                ..agent(Runtime::Codex, "chatgpt")
+            },
+        );
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let mut models = openchef_config::Models::default();
+        for col in Column::ALL {
+            models.pins.insert(
+                (*col, Target::Runtime(Runtime::Codex)),
+                Pin {
+                    model: Some("gpt-6-luna".into()),
+                    effort: None,
+                },
+            );
+        }
+        r.set_models(models);
+        let (task, step) = work(Importance::Normal, None);
+        let routed = r.route_runtime(&task, &step, "codex").unwrap();
+        assert_eq!(
+            (routed.name.as_str(), routed.model.as_deref()),
+            ("gpt", Some("gpt-6-luna"))
+        );
+        let models = r.models();
+        let named = r.agent_named("gpt5").unwrap();
+        assert!(r.pinned_away(&named, &models), "gpt5 names gpt-5");
+        assert!(!r.pinned_away(&r.agent_named("gpt").unwrap(), &models));
     }
 
     /// D-093: a paid pool is a fallback, and while the user is away it is not used
@@ -2220,6 +2326,31 @@ mod tests {
         );
     }
 
+    /// An ACP agent runs under its registry id: its row is not "none eligible".
+    #[test]
+    fn preview_finds_an_acp_agent() {
+        use openchef_config::{Runtime, Target};
+        let mut cfg = config(Strategy::Ordered);
+        cfg.agents.insert(
+            "qwen-code".into(),
+            AgentConfig {
+                acp: Some(openchef_config::AcpCommand {
+                    id: "qwen-code".into(),
+                    command: "/bin/qwen".into(),
+                    args: vec!["--acp".into()],
+                    confined_only: false,
+                }),
+                ..agent(Runtime::Acp, "chatgpt")
+            },
+        );
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let p = r.preview(
+            &openchef_config::Models::default(),
+            &[Target::Runtime(Runtime::Acp)],
+        );
+        assert!(p.iter().all(|c| c.effort != "none eligible"), "{p:?}");
+    }
+
     #[test]
     fn preview_shows_what_each_cell_resolves_to() {
         use openchef_config::{Column, Pin, Target};
@@ -2292,7 +2423,20 @@ mod tests {
         let p = r.preview(&models, &targets);
         let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
         assert_eq!(cell("economy", "claude").model, "haiku");
-        assert_eq!(cell("economy", "codex").effort, "none eligible");
+        // #563: codex's only agent names no model, so it runs the one its row pins.
+        assert_eq!(cell("economy", "codex").model, "gpt-0");
+        assert_ne!(cell("economy", "codex").effort, "none eligible");
+        models.pins.insert(
+            (Column::Economy, Target::Runtime(Runtime::Claude)),
+            pin("sonnet"),
+        );
+        let p = r.preview(&models, &targets);
+        let cell = |c: &str, t: &str| p.iter().find(|x| x.column == c && x.target == t).unwrap();
+        assert_eq!(
+            cell("economy", "claude").effort,
+            "none eligible",
+            "every claude agent names another model"
+        );
 
         // Chef pinned to a fast model runs it too (`chef_among` has no tier rule), so
         // the preview must not call it none eligible.

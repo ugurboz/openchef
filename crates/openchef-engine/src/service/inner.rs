@@ -48,14 +48,68 @@ impl Inner {
         if r.merge.is_some() && self.changed_nothing(&task).await {
             r.merge = Some(report::Merge::Nothing);
         } else if let Some(report::Merge::Branch { branch, .. }) = &r.merge
-            && let Some(into) = merged_into(&task, branch).await
+            && let Some((into, with)) = self.landed(&task).await
         {
             r.merge = Some(report::Merge::Merged {
                 branch: branch.clone(),
                 into,
+                with,
             });
         }
+        if matches!(
+            r.merge,
+            Some(report::Merge::Branch { .. } | report::Merge::Merged { .. })
+        ) {
+            r.hooks_skipped = commit_hooks(&task).await;
+        }
         Ok(r)
+    }
+
+    /// The branch that holds `t`'s change and, when another task brought it in after a
+    /// merge conflict, that task: `t`'s own branch is never merged then.
+    pub(super) async fn landed(&self, t: &Task) -> Option<(String, Option<TaskId>)> {
+        if let Some(into) = merged_into(t, t.branch.as_deref()?).await {
+            return Some((into, None));
+        }
+        // That task's merge can conflict as well, and so on.
+        let mut left = self.store.combined_by(&t.id).await.ok()?;
+        while let Some(by) = left.pop() {
+            if let Some(branch) = by.branch.as_deref()
+                && let Some(into) = merged_into(&by, branch).await
+            {
+                return Some((into, Some(by.id)));
+            }
+            left.extend(self.store.combined_by(&by.id).await.ok()?);
+        }
+        None
+    }
+
+    /// What a task changed, from where it began to its last finished step.
+    pub(super) async fn diff(&self, id: &TaskId) -> Result<String, Error> {
+        /// A longer patch is for an editor, not for a box in the terminal.
+        const LIMIT: usize = 200_000;
+        let t = self.store.task(id).await?;
+        let untracked = || Error::Invalid(format!("OpenChef keeps no changes for task {id}"));
+        let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+        let base = t.base_commit.as_deref().ok_or_else(untracked)?;
+        let mut patch = match (t.workspace, t.branch.as_deref()) {
+            (Workspace::Git, Some(branch)) => {
+                let repo = Repo::open(&t.repo_root).await.map_err(git)?;
+                repo.diff_between(base, branch, LIMIT).await.map_err(git)?
+            }
+            (Workspace::Folder, _) => {
+                match crate::engine::open_shadow(&self.engine.cfg, &t.id, &t.repo_root)? {
+                    Some(Tracked::Shadow(wt)) => wt.diff_from(base, LIMIT).await.map_err(git)?,
+                    Some(Tracked::Untracked { .. }) | None => return Err(untracked()),
+                }
+            }
+            (Workspace::Git | Workspace::Plain, _) => return Err(untracked()),
+        };
+        // Cut between characters: at most three bytes short of the limit.
+        if patch.len() + 3 >= LIMIT {
+            patch.push_str("\n… the rest is not shown: the change is too long\n");
+        }
+        Ok(patch)
     }
 
     /// Whether a task surely changed no file: a step commit is made even for a step
@@ -457,18 +511,24 @@ pub(super) fn leftovers_killed(
 /// cannot be read: the report then shows how to merge.
 pub(super) async fn merged_into(t: &Task, branch: &str) -> Option<String> {
     let repo = Repo::open(&t.repo_root).await.ok()?;
-    let squashed = async {
-        let base = t.base_commit.as_deref()?;
-        repo.holds_task(base, t.id.as_str()).await.ok()
-    };
-    if !repo.contains(branch).await.ok()? && squashed.await != Some(true) {
-        return None;
+    let mut places: Vec<String> = t.base_branch.iter().cloned().collect();
+    let open = repo
+        .current_branch()
+        .await
+        .unwrap_or_else(|| "HEAD".to_owned());
+    if !places.contains(&open) {
+        places.push(open);
     }
-    Some(
-        repo.current_branch()
-            .await
-            .unwrap_or_else(|| "HEAD".to_owned()),
-    )
+    for at in places {
+        let squashed = match t.base_commit.as_deref() {
+            Some(base) => repo.holds_task(&at, base, t.id.as_str()).await,
+            None => Ok(false),
+        };
+        if repo.contains(&at, branch).await.unwrap_or(false) || squashed.unwrap_or(false) {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// `v` without surrounding blanks; `None` when nothing is left.
@@ -476,6 +536,18 @@ pub(super) fn trimmed(v: Option<&str>) -> Option<String> {
     v.map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
+}
+
+/// The commit and merge hooks of a git task's repository, which none of its commits
+/// ran (#575); empty for a folder task or when the repository cannot be read.
+pub(super) async fn commit_hooks(t: &Task) -> Vec<String> {
+    if t.workspace != Workspace::Git {
+        return Vec::new();
+    }
+    match Repo::open(&t.repo_root).await {
+        Ok(repo) => repo.commit_hooks().await,
+        Err(_) => Vec::new(),
+    }
 }
 
 #[cfg(test)]

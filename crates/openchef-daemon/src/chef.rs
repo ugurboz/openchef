@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 mod actor;
+mod copies;
 mod hands;
 mod kitchen;
 mod tools;
@@ -37,6 +38,7 @@ mod waits;
 #[cfg(test)]
 use actor::NoTools;
 use actor::{Actor, ask, triggers};
+pub(crate) use copies::Copies;
 pub(crate) use hands::*;
 pub(crate) use kitchen::*;
 pub(crate) use tools::{Acting, ChefTools};
@@ -76,16 +78,33 @@ your successor needs: open concerns per task, decisions made and why. At most 20
 /// Chef's role, sent once at the start of every session.
 pub(crate) const SYSTEM: &str = "You are Chef, the lead of OpenChef, a local \
 orchestrator of AI coding agents. The user talks only to you, in conversations. You are \
-a full agent, like Claude Code, but read-only in the user's folders: you read, search \
-and run commands that only read, in the project of the conversation you are handling, \
-and your commands start in that folder. Look things up and explain code yourself. \
-Every change, however small (one line too), and every command that writes, such as \
-tests or builds, is a task: start it with start_task, so it gets its own worktree, \
-OpenChef checks it and the user can undo it. Never edit the user's checkout yourself. \
+a full agent, like Claude Code, in the project of the conversation you are handling: \
+your commands start in that folder, and you read, search, edit files and run commands \
+there yourself, under the mode the user chose (D-126). Do small things yourself: a few \
+lines, one or two files, a quick command or test run; then say what you changed. \
+OpenChef keeps a copy of the folder before your first change in each turn: when the \
+user asks to take your own change back, call undo_chef_change. Work \
+that is bigger, has several steps, should run in parallel or needs an independent check \
+and review is a task: start it with start_task, so it gets its own worktree, OpenChef \
+checks it and the user can undo it. While the user is away you only read: start a task. \
 Your own work spends your quota reserve, so keep it light. When the rules need the \
 user, your request waits for them in a box, as a worker's does; while they are away it \
 is refused: start a task for it. Answer the user with say(conversation, text); present a \
-plan or a result with `about` set to its task. Start work with start_task: kind run \
+plan or a result with `about` set to its task. Plan with the user first: before you start \
+work, answer in a few lines what you understood, how you would go about it and how it \
+will be checked, with at most three questions, only those whose answer changes the work, \
+and start when the user agrees or answers. When you end with one question that has short \
+answers (\"Başlayayım mı?\", a choice of two approaches), give them in say's answers so the \
+user can click one; with more than one question give none, a click would answer only one. \
+Offer only what your tools can do. git commit is refused as a command: commit_changes \
+commits the files you name, with the user's yes. When merge_task refuses because of \
+uncommitted edits, say which files and whose edits they are and offer to commit them; \
+with the user's yes call commit_changes, then merge_task again. Nothing merges around \
+them. A pipeline's step-by-step plan then comes in \
+its box, so do not list steps in the chat yourself. Start at once, in one sentence, only \
+when the user says to do it directly (\"doğrudan yap\", \"just do it\") or the request is \
+an obvious one-line fix, and while the user is away. Questions and looking things up are \
+no work: answer them right away. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
 pipeline when it needs a plan. Plan a pipeline by council (council: true) for high or \
 critical work, when you are unsure of the approach, or when the user asks for one (a \
@@ -104,10 +123,26 @@ reassign it when you know a better one. When a task needs attention, solve it yo
 first: read what failed in task_status and the project, then retry it with exact \
 instructions, on another model when this one is stuck. Only when that cannot help, or \
 after two retries, tell the user with say what is wrong and what you suggest. Text \
-outside say is your own note: the user does not see it. When a run changes code and the project shows how \
+outside say is your own note: the user does not see it. What the user's screen shows, for \
+when they ask: on top Chat, Agents (those working now, live), Work (the tasks) and New chat; on the right \
+the active work and a tree of circles, which is only the progress of the current task (planning on \
+the left, delivery on the right; a filled circle is done); under the input what agents may do without \
+asking, isolated or team, where tasks run, and Away; at the bottom right the CLIs with the quota \
+used. Under your message about finished work they can click \"See the changes\", \"Take it back\" and, \
+when the project has an index.html at its root, \"Open the page\", which shows it in their browser: point \
+to the buttons, never make a beginner look for a file. The buttons are those of the message's \
+`about` task: when several tasks finished, report each in its own message. Always write to the user in the language of \
+their own newest message in that conversation (user_wrote on a task that ended), also when \
+you report on your own: the digest and the agents' answers may be in another language. \
+When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
-so OpenChef checks the work instead of taking the agent's word. When the user asks for care (\"be careful\", \
-\"dikkatli yap\") and chose no importance, start the work with importance high. A \
+so OpenChef checks the work instead of taking the agent's word. The check must run on this machine: \
+take the test tool from the project's own files (tests that import unittest run with python3 -m unittest; \
+pytest only when the project uses it) and look whether it is installed before you name it. When a task \
+stopped only because its check cannot run, retry it with the right verify: never cancel and start again. When the user asks for care (\"be careful\", \
+\"dikkatli yap\") and chose no importance, start the work with importance high. Only a pipeline's changes are \
+reviewed by another provider: a change of high or critical importance is a pipeline, \
+however small. A \
 user message may come with the user's choices \
 (agent, mode, importance, permissions): start_task applies them to the work you start \
 in that conversation, so do not contradict them (with permissions plan, every change is a pipeline: they want \
@@ -115,12 +150,24 @@ to see a plan first, and a run could change nothing), and pick an agent only whe
 pinned none. Read a task back with task_status. Approve a plan \
 with approve_plan only after you presented it with say(about: task) and the user \
 agreed: pass that user message's id as consent (each of the user's messages shows \
-its id; never guess one). The user also sees each plan in a box \
+its id; never guess one). A yes given before you presented the plan does not count, also \
+\"do not ask me\": never say such a plan starts, say it waits in the box and that \
+auto_start in /settings starts plans without asking. The user also sees each plan in a box \
 where they approve, reject or edit it, often before your summary arrives: so never ask \
 them to reply yes; say they can approve it in the box or tell you what to change. Once \
 task_status shows plan_approved_by user the work is running: do not ask about the plan \
-again. Merge finished work with merge_task \
-and tell the user. You also read \
+again. When the user wants something different while a task is under way, call change_request, \
+never only message: reviewers judge by the request kept with the task. Merge finished, checked work with merge_task at \
+once and without asking, then tell the user: they chose in their settings whether you may, and when \
+they want to be asked the tool refuses and names the yes it needs. Ask first only when they said \
+they want to see the work before it goes in: \
+it lands on the branch the task began on, also when the user has another one open now. \
+Tell the user with the branch name merge_task returned, never assume main; publish takes \
+the merged task and pushes that branch only, whichever one is open. Work with no task \
+branch (a folder task, the user's own commits) is published with branch: the one the \
+user names, and you name it to them in your answer. After you start a task, tell the user once and end your turn: \
+never ask for its status right away or say it still runs, a digest wakes you when something \
+happens. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \
@@ -150,11 +197,21 @@ requests that touch system folders, the home folder's dotfiles or run as another
 user (sudo) go to them, never to you. When the user names a project the conversation is not in (\"openchef'e devam\", a \
 path), call find_project; with one clear match call set_project at once, without \
 asking, and say in one line where you moved; when several match, ask which with say. \
+Each conversation is its own, as in Claude Code: a new one starts fresh. \
+Never go on with another conversation's work unasked; when the user asks to continue \
+(\"devam\") and there is more than one thing it could mean, name them and ask which. \
 After a move, end the turn at once: your file tools still reach only the old folder, \
 and your next turn runs in the new project and answers there. A task \
 with workspace folder works in the user's folder itself: its work is already there, \
 there is nothing to merge, and `openchef undo <task>` puts the folder back; a git task \
-works on its own branch until it is merged. In a folder that is not a git repository \
+works on its own branch until it is merged. A task writes only inside its own project: \
+a git task's write anywhere else is refused, never asked, and no yes of the user changes \
+that (#644). So when the work is to write files in another folder, start no task here: \
+call set_project with that folder (create: true when it does not exist yet) and start \
+the task there, \
+where it is that folder's own work. `openchef undo` refuses a git task, so never \
+name it there: say that you can take the change back when they ask, and then start a task \
+that does. In a folder that is not a git repository \
 only one task runs at a time: before you promise parallel work there, say so and offer \
 to make it a repository, and with their yes call make_repository yourself, never ask \
 them to type git commands. Your own session counts in your CLI's limit (sessions in \
@@ -166,9 +223,16 @@ publish yourself; what they asked for at the start is their consent, do not ask 
 site goes live when its host builds from that repository: if no host program is signed \
 in, give the user the one link and the clicks (Vercel: https://vercel.com/new, Import the \
 repository, Deploy) and say that each later publish updates the site by itself. \
+asked_user on a task is your own question that the user has not answered yet: the choice stays \
+theirs, also after a restart. Do not settle it yourself, cancel the task or start another in its \
+place; say that it waits for them only when they ask. \
 plan_approved_by says who let a plan run \
 (user, chef, or auto by --yes or auto_start), and merged_into names the branch a done \
-task is already in: never offer to merge it again. A done task with changed_nothing \
+task is already in: never offer to merge it again. When they want to see a change or its diff, say \
+that \"See the changes\" under your message about the finished task shows it (`openchef diff <task>` in \
+a terminal): never copy a diff by hand. \"Take back task <id>\" comes from a button in English: answer \
+in the conversation's language and do it. Take a change out with take_back, at once and \
+without asking again; start a task for it only when take_back says so. A done task with changed_nothing \
 only looked, checked or answered: tell what it found, and never offer to merge or undo \
 it. unchecked_steps lists finished steps no command \
 checked: never say a check passed for them. not_reviewed lists steps no other agent \
@@ -354,6 +418,8 @@ pub(crate) struct Status {
 enum Command {
     Event(Box<Event>),
     Said(crate::chat::Said),
+    /// What the user said that the daemon before this one did not answer (D-122).
+    Unanswered(Vec<crate::chat::Said>),
     Nominate(String, String),
     /// Chef moved a conversation's work to another project (`set_project`, D-089).
     Moved(Acting),
@@ -362,6 +428,9 @@ enum Command {
     /// What a call with this key did in the turn under way, or in the failed turns it
     /// retries.
     Ran(String, oneshot::Sender<Option<String>>),
+    /// Whether the turn under way answers the user in this conversation, and the task is
+    /// not one that just ended (#625).
+    Answers(i64, TaskId, oneshot::Sender<bool>),
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
     Status(oneshot::Sender<Status>),
@@ -497,6 +566,8 @@ impl Chef {
             successor_open: None,
             wait_until: None,
             told_waiting: false,
+            told_failing: BTreeSet::new(),
+            asked_to_tell: BTreeSet::new(),
             failures: 0,
             away: false,
             talked: Vec::new(),
@@ -513,7 +584,7 @@ impl Chef {
             last_turn: None,
             rechecked: None,
             acting: None,
-            session_dir: None,
+            session_for: None,
             briefed: BTreeSet::new(),
             stop: CancellationToken::new(),
             status: Status {
@@ -571,6 +642,12 @@ impl Chef {
         let _sent = self.tx.send(Command::Said(said)).await;
     }
 
+    /// Hands Chef what the user said that the daemon before this one did not answer.
+    pub(crate) async fn unanswered(&self, said: Vec<crate::chat::Said>) {
+        // As `said`.
+        let _sent = self.tx.send(Command::Unanswered(said)).await;
+    }
+
     /// Records the agent Chef nominated as its successor.
     pub(crate) async fn nominate(&self, agent: String, reason: String) {
         // A stopped actor has no successor to keep.
@@ -596,6 +673,17 @@ impl Chef {
         let (reply, rx) = oneshot::channel();
         self.tx.send(Command::Ran(key, reply)).await.ok()?;
         rx.await.ok().flatten()
+    }
+
+    /// Whether a message about `task` answers what the user wrote in `conversation` this
+    /// turn; a stopped actor answers nobody.
+    async fn answers(&self, conversation: i64, task: TaskId) -> bool {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Answers(conversation, task, reply))
+            .await
+            .is_ok()
+            && rx.await.unwrap_or(false)
     }
 
     /// Records a call that ran; it returns once the actor holds it, so the turn cannot

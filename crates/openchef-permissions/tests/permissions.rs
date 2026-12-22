@@ -835,6 +835,109 @@ fn powershell_scripts_that_do_more_still_ask() {
     assert_eq!(v.decision, Decision::Ask, "cmd: {}", v.reason);
 }
 
+/// #586: Codex's script, quoted with `\"` for the outer shell, is judged command by
+/// command: the whole script is no path, so it asks instead of being refused unchecked.
+/// OpenChef's own files named with `\` inside a script stay refused.
+#[test]
+fn powershell_scripts_are_no_path() {
+    let e = evaluator(policy(PermissionMode::AcceptEdits, &[], &[], &[]));
+    for (script, want) in [
+        (
+            r#"-Command "Add-Content -LiteralPath notes.txt -Value 'third line'; findstr /C:\"third line\" notes.txt""#,
+            Decision::Ask,
+        ),
+        (
+            r#"-Command "findstr /C:\"third line\" notes.txt""#,
+            Decision::Ask,
+        ),
+        (
+            r#"-Command "Get-Content ~\\.openchef\\token""#,
+            Decision::Deny,
+        ),
+        (
+            r#"-Command "Get-Content \"~\.openchef\token\"""#,
+            Decision::Deny,
+        ),
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+        assert!(!v.reason.contains("could not check"), "{c:?}: {}", v.reason);
+    }
+}
+
+/// #586: a path a command names that OpenChef cannot check is asked, not refused; a
+/// file tool's path is still refused, and so are OpenChef's own files and denied paths.
+#[test]
+fn unresolvable_paths_of_commands_ask() {
+    // Too long a name for any file system: in a folder that exists, resolving it fails
+    // rather than finding nothing.
+    let long = "x".repeat(300);
+    let ws = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(ws.path().join("secret")).unwrap();
+    let p = policy(
+        PermissionMode::AcceptEdits,
+        &[],
+        &[],
+        &[&format!("Read(./secret/{long})")],
+    );
+    let private = vec![home.path().join(".openchef")];
+    std::fs::create_dir(&private[0]).unwrap();
+    let e = Evaluator::new(p, ws.path(), home.path(), private).unwrap();
+    for c in [format!("cat {long}"), format!("echo hi > {long}")] {
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Ask, "{c}: {}", v.reason);
+        assert!(v.reason.contains("could not check"), "{c}: {}", v.reason);
+    }
+    for c in [
+        format!("cat ~/.openchef/{long}"),
+        format!("cat secret/{long}"),
+    ] {
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Deny, "{c}: {}", v.reason);
+    }
+    for tool in ["Read", "Write"] {
+        let v = e.evaluate(&file(tool, &long));
+        assert_eq!(v.decision, Decision::Deny, "{tool}: {}", v.reason);
+        assert!(v.reason.contains("could not check"), "{tool}: {}", v.reason);
+    }
+}
+
+/// #438 (D-084): PowerShell's `Set-Location` and its aliases are followed as `cd` is.
+#[test]
+fn powershell_set_location_is_followed() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    for script in [
+        "-Command 'cd src; Get-ChildItem'",
+        "-Command 'Set-Location src; Get-Content main.rs'",
+        "-Command 'sl -Path src; Get-ChildItem -Force'",
+        "-Command 'Set-Location -LiteralPath src\\lib; Get-Content a.rs'",
+        "-Command 'chdir ./src; cd lib; Get-ChildItem'",
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+    for script in [
+        // Leaving the workspace, or a failed Set-Location, still asks.
+        "-Command 'Set-Location ..; Get-Content secret'",
+        "-Command 'cd src; Get-Content ../../x'",
+        // History, options and run-time folders are not followed.
+        "-Command 'Set-Location +; Get-ChildItem'",
+        "-Command 'Set-Location -; Get-ChildItem'",
+        "-Command 'Set-Location -Pa src; Get-ChildItem'",
+        "-Command 'Set-Location $env:TEMP; Get-ChildItem'",
+        "-Command 'Set-Location env:; Get-ChildItem'",
+        // Git elsewhere reads that folder's own config (D-084).
+        "-Command 'Set-Location src; git diff'",
+    ] {
+        let c = format!("{POWERSHELL} {script}");
+        let v = e.evaluate(&bash(&c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {}", v.reason);
+    }
+}
+
 #[test]
 fn bare_bash_rule_allows_every_command() {
     // D-056: a bare `Bash` allow rule allows any command, run-time ones too, as in
@@ -1028,6 +1131,55 @@ fn command_v_is_a_lookup_and_command_still_wraps() {
     ] {
         let v = e.evaluate(&bash(c));
         assert_eq!(v.decision, want, "{c:?}: {}", v.reason);
+    }
+}
+
+/// A bracket test only looks, and a program known only at run time is asked about: neither
+/// is a git command, so the git invariants do not refuse the line. Found live: every
+/// `if [ -f x ]; then …` an agent ran was refused as `git commit`.
+#[test]
+fn bracket_tests_and_unknown_programs_are_not_git() {
+    let e = evaluator(policy(PermissionMode::AcceptEdits, &[], &[], &[]));
+    for (c, want) in [
+        ("[ -f a ] && ls", Decision::Allow),
+        ("if [ -f a ]; then echo b; else exit 1; fi", Decision::Allow),
+        ("ls || true", Decision::Allow),
+        ("[ -f a ] && python3 a.py", Decision::Ask),
+        ("[ \"$x\" = 1 ] && ls", Decision::Ask),
+        ("[ab] x", Decision::Ask),
+        ("\"$PY\" a.py", Decision::Ask),
+        ("$HOME/.venv/bin/python a.py", Decision::Ask),
+        ("[ -f a ] && git push", Decision::Deny),
+        ("[ -f a ] > .git/config", Decision::Deny),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {v:?}");
+    }
+}
+
+/// The read-only session a reviewer gets runs the filters agents read files with. Found
+/// live: Codex's `nl -ba a.py | sed -n …` was refused, so it reviewed without reading.
+#[test]
+fn a_reviewer_reads_with_filters() {
+    let e = evaluator(policy(PermissionMode::Plan, &[], &[], &[]));
+    for (c, want) in [
+        (
+            "rg --files -g 'README*' && git diff -- a.py && nl -ba a.py | sed -n '1,115p'",
+            Decision::Allow,
+        ),
+        (
+            "cut -d: -f1 a.txt | sort -k2 -nr | uniq -c",
+            Decision::Allow,
+        ),
+        ("cat a.txt | tr -d x", Decision::Allow),
+        ("sort -o b.txt a.txt", Decision::Deny),
+        ("sort --output=b.txt a.txt", Decision::Deny),
+        ("sort --compress-program=./x a.txt", Decision::Deny),
+        ("uniq a.txt b.txt", Decision::Deny),
+        ("nl a.txt > b.txt", Decision::Deny),
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, want, "{c:?}: {v:?}");
     }
 }
 

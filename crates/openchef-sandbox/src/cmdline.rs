@@ -1,7 +1,8 @@
 //! Windows command lines: the helper receives the command as parsed arguments and must
-//! hand `CreateProcessW` one string. It quotes them with the rules `std::process`
-//! uses, so a command line is the same with and without the sandbox, and it looks the
-//! program up itself, so `CreateProcessW` never searches the current directory.
+//! hand `CreateProcessW` one string. It builds it as `openchef-procs` does, so a command
+//! line is the same with and without the sandbox: quoted with the rules `std::process`
+//! uses, and verbatim for `cmd.exe`. It looks the program up itself, so
+//! `CreateProcessW` never searches the current directory.
 
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt as _;
@@ -43,6 +44,7 @@ fn push_arg(out: &mut Vec<u16>, arg: &OsStr, always_quote: bool) {
 
 /// The command line for `program` and `args`, NUL-terminated for `CreateProcessW`.
 /// The program is always quoted, like `std` does, so a path with spaces stays one word.
+/// Arguments to `cmd.exe` stay as the caller quoted them.
 ///
 /// # Errors
 ///
@@ -56,9 +58,14 @@ pub(crate) fn command_line(program: &Path, args: &[OsString]) -> Result<Vec<u16>
     }
     let mut out = Vec::new();
     push_arg(&mut out, program.as_os_str(), true);
+    let verbatim = openchef_procs::is_cmd_exe(program);
     for a in args {
         out.push(SPACE);
-        push_arg(&mut out, a, false);
+        if verbatim {
+            out.extend(a.encode_wide());
+        } else {
+            push_arg(&mut out, a, false);
+        }
     }
     if out.contains(&0) {
         return Err(Error::Helper(

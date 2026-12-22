@@ -28,6 +28,8 @@ mod sys;
 
 pub use awake::{AwakeCheck, AwakeGuard, check as awake_check, keep_awake};
 pub use error::Error;
+#[cfg(windows)]
+pub use process::is_cmd_exe;
 pub use process::{Confine, DEFAULT_GRACE, Exit, Identity, Process, Spec, Stderr, StdinWriter};
 
 /// The start token of a running process: an opaque, platform-specific value derived from
