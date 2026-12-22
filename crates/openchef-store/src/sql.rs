@@ -14,6 +14,17 @@ use crate::Error;
 const TIME_FORMAT: &[BorrowedFormatItem<'static>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:9]Z");
 
+/// SQL that compares the folder in `column` by path, not by spelling: on Windows git
+/// writes a repository's root as `C:/x`, and the same folder was `C:\x` before it
+/// became one.
+pub(crate) fn folder_key(column: &str) -> String {
+    if cfg!(windows) {
+        format!(r"replace({column}, '\', '/')")
+    } else {
+        column.to_owned()
+    }
+}
+
 /// Formats `t` in UTC.
 pub(crate) fn format_time(t: OffsetDateTime) -> String {
     // The format has only numeric components, so formatting cannot fail for years 0–9999.

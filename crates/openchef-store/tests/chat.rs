@@ -91,6 +91,29 @@ async fn conversations_list_per_folder_last_spoken_first() {
     s.close().await.unwrap();
 }
 
+/// A Windows folder that becomes a repository is spelled git's way from then on; its
+/// conversations stay, and it is remembered once.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_folder_keeps_its_conversations_when_it_becomes_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir).await;
+    let mut ids = Vec::new();
+    for folder in [r"C:\p\a", "C:/p/a"] {
+        let c = s.create_conversation(Path::new(folder), "t").await.unwrap();
+        s.add_message(c.id, Role::User, "hi", vec![]).await.unwrap();
+        ids.insert(0, c.id);
+    }
+    for folder in [r"C:\p\a", "C:/p/a"] {
+        let found = s.conversations(Path::new(folder), 10).await.unwrap();
+        assert_eq!(found.iter().map(|c| c.id).collect::<Vec<_>>(), ids);
+    }
+    let folders = s.folders(10).await.unwrap();
+    assert_eq!(folders.len(), 1, "{folders:?}");
+    assert_eq!(folders[0].path.to_str(), Some("C:/p/a"));
+    s.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn an_unknown_conversation_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
