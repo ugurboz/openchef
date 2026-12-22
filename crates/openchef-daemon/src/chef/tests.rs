@@ -3893,11 +3893,17 @@ async fn set_project_starts_a_new_conversation_there() {
         )
         .await;
     assert!(!made.refused && new.is_dir(), "{made:?}");
+    // A path with no drive is not absolute on Windows (#656).
+    let system = if cfg!(windows) {
+        r"C:\Windows\openchef-made"
+    } else {
+        "/usr/openchef-made"
+    };
     let system = d
         .hands
         .act(
             "set_project",
-            serde_json::json!({ "conversation": here.id, "path": "/usr/openchef-made",
+            serde_json::json!({ "conversation": here.id, "path": system,
                 "create": true, "reason": "x" }),
         )
         .await;
