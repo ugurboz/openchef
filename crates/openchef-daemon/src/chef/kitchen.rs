@@ -26,6 +26,18 @@ pub(crate) struct DaemonKitchen {
     pub(crate) tools: Arc<ChefTools>,
 }
 
+impl DaemonKitchen {
+    fn line(&self, conversation: i64, text: String, more: bool) {
+        let Some(chat) = self.chat.get().cloned() else {
+            return;
+        };
+        drop(tokio::spawn(async move {
+            // The line is best effort: a conversation deleted meanwhile has no reader.
+            let _said = chat.line(conversation, &text, more).await;
+        }));
+    }
+}
+
 impl Kitchen for DaemonKitchen {
     fn heard(&self, acting: Acting) {
         self.tools.heard(acting);
@@ -228,13 +240,11 @@ impl Kitchen for DaemonKitchen {
     }
 
     fn announce(&self, conversation: i64, text: String) {
-        let Some(chat) = self.chat.get().cloned() else {
-            return;
-        };
-        drop(tokio::spawn(async move {
-            // The line is best effort: a conversation deleted meanwhile has no reader.
-            let _said = chat.line(conversation, &text).await;
-        }));
+        self.line(conversation, text, false);
+    }
+
+    fn announce_takeover(&self, conversation: i64, text: String) {
+        self.line(conversation, text, true);
     }
 
     fn announce_task(&self, task: TaskId, otherwise: Vec<i64>, text: String) {
@@ -250,7 +260,7 @@ impl Kitchen for DaemonKitchen {
                 .and_then(|d| d.task.conversation);
             for c in own.map_or(otherwise, |c| vec![c]) {
                 // Best effort, as `announce`: a deleted conversation has no reader.
-                let _said = chat.line(c, &text).await;
+                let _said = chat.line(c, &text, false).await;
             }
         }));
     }
