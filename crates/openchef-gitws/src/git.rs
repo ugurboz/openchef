@@ -23,9 +23,9 @@ pub(crate) struct Git {
 /// Where hooks are looked up for a task worktree: a path that can hold no hook, so
 /// even the `post-commit` hook `commit --no-verify` still runs is never found.
 #[cfg(unix)]
-const NO_HOOKS: &str = "/dev/null";
+pub(crate) const NO_HOOKS: &str = "/dev/null";
 #[cfg(not(unix))]
-const NO_HOOKS: &str = "NUL";
+pub(crate) const NO_HOOKS: &str = "NUL";
 
 /// Drops variables that would redirect git (`GIT_DIR`, `GIT_WORK_TREE`,
 /// `GIT_INDEX_FILE`, …) and makes output stable and non-interactive.

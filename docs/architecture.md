@@ -636,9 +636,11 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   repository, so they never appear in the user's `git status`.
 - The user's working tree and current branch are **never** written by OpenChef's tasks
   except through `openchef merge`, which refuses to touch a file with uncommitted changes (a folder task,
-  D-049, works in place). Chef itself is a full agent (D-089) but read-only in the
-  user's folders (D-100): its requests are evaluated in plan mode, so every change goes
-  through a task.
+  D-049, works in place). Chef itself is a full agent (D-089) that makes
+  small changes in the user's checkout directly, under the user's permission mode, after
+  a copy of the folder is kept (D-126); bigger work goes through a task. While the user
+  is away it only reads. It commits only the files it names, with the user's yes
+  (`commit_changes`, D-127).
 - Step commits stage only the paths the agent changed (`git status --porcelain -z` in the
   worktree, minus ignored and `.openchef/` paths). Commits carry trailers
   `OpenChef-Task`, `OpenChef-Step`, `OpenChef-Agent`, `OpenChef-Pool`.

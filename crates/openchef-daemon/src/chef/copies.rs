@@ -75,7 +75,8 @@ impl Copies {
             )
             .await
             .map_err(|e| e.to_string())?;
-        std::fs::write(last(&git_dir), &sha).map_err(|e| e.to_string())?;
+        let kept = format!("{sha}\n{}", project_head(folder).await);
+        std::fs::write(last(&git_dir), kept).map_err(|e| e.to_string())?;
         self.kept
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -88,11 +89,21 @@ impl Copies {
     ///
     /// # Errors
     ///
-    /// When Chef changed nothing there to take back, or git fails.
+    /// When Chef changed nothing there to take back, when the project got commits since
+    /// (a merged task: the copy would take its files out again), or git fails.
     pub(crate) async fn take_back(&self, folder: &Path) -> Result<String, String> {
         let git_dir = self.git_dir(folder);
         let none = || format!("Chef changed nothing in {} to take back", folder.display());
-        let before = std::fs::read_to_string(last(&git_dir)).map_err(|_| none())?;
+        let kept = std::fs::read_to_string(last(&git_dir)).map_err(|_| none())?;
+        let (before, head) = kept.split_once('\n').unwrap_or((&kept, ""));
+        if head != project_head(folder).await {
+            return Err(format!(
+                "{} got commits since your change (a merge, or your change committed), and \
+                 the copy from before it would take their files out too: edit your change \
+                 back in the files yourself",
+                folder.display()
+            ));
+        }
         let Some(Tracked::Shadow(wt)) =
             openchef_gitws::open_folder(folder, &git_dir, BRANCH).map_err(|e| e.to_string())?
         else {
@@ -139,7 +150,16 @@ impl Copies {
     }
 }
 
-/// The file holding the commit of the last copy kept.
+/// The commit the user's checkout of `folder` is on; empty where there is none.
+async fn project_head(folder: &Path) -> String {
+    match openchef_gitws::Repo::open(folder).await {
+        Ok(repo) => repo.head().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+/// The file holding the shadow commit of the last copy kept, then the commit the
+/// project was on.
 fn last(git_dir: &Path) -> PathBuf {
     git_dir.join("chef-last")
 }
@@ -173,6 +193,30 @@ mod tests {
         assert!(!folder.join("b.txt").exists(), "what Chef added goes");
         assert!(recover.contains("checkout"), "{recover}");
         assert!(copies.take_back(&folder).await.is_err(), "taken back once");
+    }
+
+    /// A merge between Chef's change and the take back: the copy knows nothing of it, so
+    /// restoring would take the merged work out of the folder.
+    #[tokio::test]
+    async fn a_copy_older_than_the_projects_commits_is_not_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "one\n").unwrap();
+        openchef_gitws::create_repository(&folder).await.unwrap();
+        let copies = Copies::new(dir.path().join("shadow"), None);
+        copies.keep(&folder).await.unwrap();
+        std::fs::write(folder.join("a.txt"), "two\n").unwrap();
+        std::fs::write(folder.join("merged.txt"), "a task's\n").unwrap();
+        let repo = openchef_gitws::Repo::open(&folder).await.unwrap();
+        repo.commit_files(&["merged.txt".to_owned()], "Merge")
+            .await
+            .unwrap();
+        let err = copies.take_back(&folder).await.unwrap_err();
+        assert!(err.contains("got commits since"), "{err}");
+        assert!(folder.join("merged.txt").exists());
+        let now = std::fs::read_to_string(folder.join("a.txt")).unwrap();
+        assert_eq!(now, "two\n", "nothing changed");
     }
 
     #[tokio::test]

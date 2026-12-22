@@ -16,10 +16,13 @@ where each choice and its reason are written down.
   data out.
 - Chef, the supervising agent, reads text that other agents wrote. Treat it as an
   agent that can be talked into things. Its powers are limited for that reason.
-- Chef also reads and runs read-only commands itself, in the project of the
-  conversation it is handling; its commands start in that folder (D-089). It changes
-  nothing there: an edit or a command that writes is refused with a hint to start a
-  task (D-100). It moves a conversation
+- Chef also reads, edits files and runs commands itself, in the project of the
+  conversation it is handling; its commands start in that folder (D-089). It writes
+  your open checkout directly, for small changes, under the permission mode you chose
+  (D-126). Such a change gets no worktree, check or review. Before Chef's first change
+  in a turn OpenChef keeps a copy of the folder, so that turn can be taken back; a
+  folder it cannot copy gets no direct change. While you are away Chef changes nothing
+  itself: it starts a task. It moves a conversation
   to the project you name (`set_project`); its tools then act there. It meets a worker's rules there: the invariants below, your
   deny, ask and allow rules and your permission mode. What those rules would ask you
   about comes to you as a request box from Chef, in that conversation, and waits for
@@ -33,6 +36,9 @@ where each choice and its reason are written down.
   `make_repository` runs `git init` and a first commit in a folder that is not a
   repository, only on your newest message in that conversation, never while a task works
   there. It leaves out build output, `.env` files and keys (D-103).
+  `commit_changes` commits the files Chef names, and nothing else, on the branch you
+  have open, only on your newest message in that conversation; your hooks do not run
+  (D-127).
   `take_back` undoes a finished task's change with a new commit, or puts a plain folder
   back, only on your newest message and never over your uncommitted edits (D-116).
   Chef runs on the host, never in the sandbox.

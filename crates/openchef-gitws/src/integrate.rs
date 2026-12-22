@@ -504,6 +504,48 @@ impl Repo {
         }
     }
 
+    /// Commits exactly `files` (paths from the repository's root, untracked and deleted
+    /// ones too) as they are in the user's checkout, on the branch that is open (D-127).
+    /// Every other change, staged or not, stays as it is, and no hook runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] without files, on a detached `HEAD`, or when a file has
+    /// nothing to commit; git failures (a merge under way, an ignored file).
+    pub async fn commit_files(&self, files: &[String], message: &str) -> Result<String, Error> {
+        if files.is_empty() {
+            return Err(Error::Invalid("name the files to commit".into()));
+        }
+        // `HEAD` names no branch: the commit would be lost on the next switch.
+        self.git
+            .line(&self.root, &["symbolic-ref", "--quiet", "HEAD"])
+            .await
+            .map_err(|_| Error::Invalid("HEAD is detached; check out a branch first".into()))?;
+        for f in files {
+            // A path is a file's name, never a pattern that takes in more.
+            let args = ["--literal-pathspecs", "status", "--porcelain", "--", f];
+            if self.git.line(&self.root, &args).await?.is_empty() {
+                return Err(Error::Invalid(format!("{f} has no change to commit")));
+            }
+        }
+        let names = files.iter().map(String::as_str);
+        // Makes new files known, without their content, so `--only` takes them.
+        let mut add = vec!["--literal-pathspecs", "add", "--intent-to-add", "--"];
+        add.extend(names.clone());
+        self.git.run(&self.root, None, &add).await?;
+        let no_hooks = format!("core.hooksPath={}", crate::git::NO_HOOKS);
+        let mut args = self.identity().await;
+        // Nobody is at a terminal to unlock a signing key.
+        args.extend(["-c", "commit.gpgsign=false", "-c", &no_hooks]);
+        args.extend(["--literal-pathspecs", "commit", "--quiet", "--only"]);
+        args.extend(["--file=-", "--"]);
+        args.extend(names);
+        self.git
+            .run(&self.root, Some(message.as_bytes()), &args)
+            .await?;
+        self.head().await
+    }
+
     /// The project's hooks git would run on a commit or a merge. OpenChef runs none
     /// of them (they run arbitrary shell), so the user hears which were skipped.
     /// Follows `core.hooksPath` (husky and the like); a hook git would not run (not
