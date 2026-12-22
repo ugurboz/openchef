@@ -913,7 +913,7 @@ impl Hands {
             s.chef_action(&id, me, TOOL, &format!("{why}; {yes}; {outcome}"))
                 .await,
         );
-        Ok(outcome)
+        Ok(said_unchecked(outcome, &unchecked_steps(&detail)))
     }
 }
 
@@ -1736,6 +1736,19 @@ pub(super) async fn change_step(
             .await,
     );
     Ok(format!("task {id}: {} steps", steps.len()))
+}
+
+/// A merge's `outcome` with what the user must hear when no command checked the work:
+/// it comes in all the same, but never silently.
+fn said_unchecked(outcome: String, unchecked: &[u32]) -> String {
+    if unchecked.is_empty() {
+        return outcome;
+    }
+    let steps: Vec<String> = unchecked.iter().map(u32::to_string).collect();
+    format!(
+        "{outcome}; tell the user plainly: no command checked this work (step {})",
+        steps.join(", ")
+    )
 }
 
 /// `merge_task`'s answer for a merge that went in, with the project's hooks that did

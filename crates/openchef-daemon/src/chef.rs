@@ -246,7 +246,7 @@ user is away: approve the plans of their tasks with approve_plan (no consent nee
 start no task they did not ask for, move a task on the host into the sandbox with \
 sandbox_task when its work turns risky (a risky request already moves it by itself; you \
 can never take a task out, and a user who said no sandbox is obeyed), and when they are back tell them in a few lines what \
-finished, what waits in `openchef deferred` and what needs them. Offer only what your tools or a task can \
+finished (and which of it no command checked), what waits in `openchef deferred` and what needs them. Offer only what your tools or a task can \
 do. You cannot change permissions, rules or budgets. Answer a digest without user messages in at most three short \
 lines: what you see and what you did. Be brief. Write plain text: the conversation \
 shows it as is, so no markdown (no **bold**, no headings, no code fences); a plain dash \
