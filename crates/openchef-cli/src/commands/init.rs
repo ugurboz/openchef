@@ -256,6 +256,26 @@ fn signed_in_acp(deps: &Deps, config: &mut Config) -> Vec<(String, String)> {
     skipped
 }
 
+/// Why `init` cannot set anything up. A CLI that is installed but, say, signed out is one
+/// step away: it is named with that step, instead of asking the user to install one.
+fn nothing_usable(skipped: &[RuntimeStatus], acp: &[(String, String)]) -> String {
+    let near: Vec<String> = skipped
+        .iter()
+        .filter(|s| s.found)
+        .map(|s| format!("  {}: {}", s.runtime, state(s)))
+        .chain(acp.iter().map(|(name, why)| format!("  {name}: {why}")))
+        .collect();
+    if near.is_empty() {
+        return "no usable agent CLI found: install and log in to at least one of claude, \
+                codex, agy, opencode or cursor-agent, then run `openchef init` again"
+            .to_owned();
+    }
+    format!(
+        "no usable agent CLI yet. Installed, but not ready:\n{}\nMake one of them ready, then run `openchef init` again",
+        near.join("\n")
+    )
+}
+
 /// The CLIs `init` set up, ACP agents (D-095) by their names.
 fn set_up(runtimes: &[Runtime], config: &Config) -> String {
     let acp = config.agents.iter().filter(|(_, a)| a.acp.is_some());
@@ -297,9 +317,7 @@ pub(crate) fn run(
     // Every other agent of the ACP registry installed here joins too (D-095).
     let acp_skipped = signed_in_acp(deps, &mut config);
     if usable.is_empty() && !config.agents.values().any(|a| a.acp.is_some()) {
-        bail!(
-            "no usable agent CLI found: install and log in to at least one of claude, codex, agy, opencode or cursor-agent, then run `openchef doctor`"
-        );
+        bail!(nothing_usable(&skipped, &acp_skipped));
     }
     // No question: each CLI is asked with its own command, which reads no login (D-128).
     let probes = args.quota_probes != Some(OnOff::Off);
