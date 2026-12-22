@@ -203,6 +203,10 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     let banner = match &app.link {
         Link::Up => None,
         Link::Connecting => Some(("connecting to the daemon…".to_owned(), Color::Yellow)),
+        // The notice below offers to start it (#606).
+        Link::Down(why) if *why == openchef_api::Error::NotRunning.to_string() => {
+            Some(("The daemon is not running".to_owned(), Color::Red))
+        }
         Link::Down(why) => Some((
             format!("daemon unreachable: {}; retrying", first_line(why, 100)),
             Color::Red,

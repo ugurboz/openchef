@@ -753,10 +753,23 @@ fn one_row_lines_cut_with_an_ellipsis() {
     assert!(status.contains("… CLIs ›"), "{status}");
 
     app.update(Msg::Disconnected(
-        "api: the OpenChef daemon is not running (start it with: openchef daemon start)".into(),
+        "api: client and daemon versions differ (1 and 2); restart the daemon (openchef daemon stop)"
+            .into(),
     ));
     let shown = rows(&app);
     assert!(shown[0].trim_end().ends_with('…'), "{}", shown[0]);
+}
+
+/// #238: the header of a stopped daemon only says so; the notice offers to start it.
+#[test]
+fn a_stopped_daemon_has_a_short_header() {
+    let mut app = connected();
+    app.update(Msg::Disconnected(
+        openchef_api::Error::NotRunning.to_string(),
+    ));
+    let shown = screen(&app, 80, 24);
+    let header = shown.lines().next().unwrap_or_default();
+    assert_eq!(header.trim_end(), "The daemon is not running");
 }
 
 /// #483: a daemon that could not start says why in the notice, short enough to read
