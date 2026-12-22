@@ -767,7 +767,7 @@ the task runs outside a worktree; unattended, it also requires `--sandbox`.
 | Level | Claude | Codex | agy |
 |---|---|---|---|
 | **L1** in-stream | `rate_limit_event` | `account/rateLimits/updated` (app-server) | — |
-| **L2** probe | `api/oauth/usage` (undocumented) | `account/rateLimits/read` (app-server); fallback `wham/usage` (undocumented) | `agy usage --json` (agy 1.6; Gemini's limits) |
+| **L2** probe | `claude -p /usage` (no tokens) | `account/rateLimits/read` (app-server) | `agy usage --json` (agy 1.6; Gemini's limits) |
 | **L3** estimate | per-step cost history | per-step cost history | per-step cost history |
 
 All sources are normalized to utilization in `[0,1]` with an absolute reset time, per
@@ -776,22 +776,18 @@ wins across sources.
 
 ### 10.2 L2 probe policy
 
-L2 probes are **on by default**, by maintainer decision, because without them quota-aware
-routing is guesswork for Claude. Because the Claude (and fallback ChatGPT) endpoints are
-undocumented and read the CLI's stored OAuth token, the following are mandatory:
+L2 probes are **on by default**. Each one asks the CLI itself with a command of its own,
+which spends no tokens (D-128):
 
-- Read-only token access (keychain / credential file), never refreshed, never logged,
-  never stored, never sent anywhere except the provider's own host (host allowlist).
-- Strict response validation of the fields used; any shape change disables that probe and
-  surfaces an alert (`openchef doctor`).
-- Backoff on 429, mute after repeated 5xx, minimum 30 s between manual refreshes.
+- OpenChef never reads, keeps or sends a CLI's login, and calls no provider itself. The
+  CLI runs in its sessions' environment, without API keys.
+- Strict validation of the fields used; any shape change disables that probe and surfaces
+  an alert (`openchef doctor`). An answer without limits (signed out, service down) fails
+  that run only.
+- Three failed runs in a row mute the probe for 30 min; at least 30 s between manual
+  refreshes.
 - Kill switches: `openchef quota probes off`, config `quota.probes = false`, and a
-  per-provider switch. `openchef init` explains the probes and asks before enabling them.
-- The README documents the risk plainly: the endpoints may change or be disallowed by the
-  provider's terms at any time, and use is at the user's own risk.
-
-The Codex app-server's rate-limit methods are part of the CLI's own protocol and are
-preferred over the undocumented ChatGPT endpoint.
+  per-provider switch.
 
 ### 10.3 Health and admission
 
@@ -1151,7 +1147,7 @@ dependencies are in `docs/plan/roadmap.md`.
 |---|---|
 | Upstream CLIs change their protocols | Version + shape checks at startup, recorded transcripts, `doctor` reports exact mismatch |
 | Codex app-server stays experimental or changes | Schema pinning; `exec` fallback transport |
-| Providers restrict automated or undocumented use | Only official CLIs drive models; L2 probes documented, switchable, fail closed |
+| Providers restrict automated or undocumented use | Only official, unmodified CLIs drive models and tell their usage; OpenChef touches no login (D-128) |
 | Windows behaviour differs (sandboxes, process trees) | Spike before commitment (S3); Windows in CI from R0; a Windows maintainer |
 | "Chef" trademark confusion | Positioned as an AI agent orchestrator; no visual or naming overlap with Chef/Progress |
 | Scope creep | Non-goals in §1.2; new features need an amendment to this document |

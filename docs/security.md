@@ -21,7 +21,9 @@ where each choice and its reason are written down.
   your open checkout directly, for small changes, under the permission mode you chose
   (D-126). Such a change gets no worktree, check or review. Before Chef's first change
   in a turn OpenChef keeps a copy of the folder, so that turn can be taken back; a
-  folder it cannot copy gets no direct change. While you are away Chef changes nothing
+  folder it cannot copy gets no direct change. Files that run commands by themselves
+  (`.husky`, `.vscode`, `.envrc`, `.mcp.json` and the like) it edits only after you say
+  yes, unless a rule of yours allows edits. While you are away Chef changes nothing
   itself: it starts a task. It moves a conversation
   to the project you name (`set_project`); its tools then act there. It meets a worker's rules there: the invariants below, your
   deny, ask and allow rules and your permission mode. What those rules would ask you
@@ -222,15 +224,12 @@ Agents run as your user, so they could connect to the daemon's socket like any c
 
 ## Usage probes
 
-To route work by how much quota is left, OpenChef can ask the providers for your
-usage (architecture §10.2):
+To route work by how much quota is left, OpenChef asks each CLI with its own command:
+`claude -p /usage`, Codex's app-server, `agy usage`. They spend no tokens.
 
-- The probes read the logins that Claude Code and Codex stored on your machine. They
-  only read them: they never refresh, store or send them anywhere but the provider.
-- They call usage endpoints that are **undocumented**, which may change or be
-  disallowed at any time. A response with an unexpected shape switches that probe off.
-- `openchef init` explains this and asks before turning them on. Turn them off at any
-  time with `openchef quota probes off`, or `quota.probes = false` in `config.toml`.
+- OpenChef never reads the login a CLI stored, and calls no provider itself (D-128).
+- Turn them off at any time with `openchef quota probes off`, or `quota.probes = false` in
+  `config.toml`.
 
 ## Reporting a vulnerability
 

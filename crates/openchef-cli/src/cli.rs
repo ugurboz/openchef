@@ -124,8 +124,8 @@ pub(crate) enum Command {
     ///
     /// Shows what OpenChef knows about each pool's rate-limit windows, from the agents'
     /// own streams and from usage probes. --refresh probes now (at most every 30
-    /// seconds). Probes read the CLIs' stored logins and call undocumented provider
-    /// endpoints; `openchef quota probes off` stops them.
+    /// seconds). A probe asks the CLI itself, which spends no tokens; `openchef quota
+    /// probes off` stops them.
     Quota(QuotaArgs),
     /// The projects OpenChef knows, or the ones a text names.
     ///
@@ -179,7 +179,7 @@ pub(crate) struct InitArgs {
     /// Subscription tier per runtime, e.g. claude=max (repeatable).
     #[arg(long = "plan", value_name = "RUNTIME=TIER")]
     pub(crate) plans: Vec<String>,
-    /// Read your CLIs' logins to check plan usage (asked when omitted).
+    /// Ask your CLIs how much of each plan is left (on when omitted).
     #[arg(long, value_enum, value_name = "ON|OFF")]
     pub(crate) quota_probes: Option<OnOff>,
     /// Whether agents ask before doing more than reading (asked when omitted).

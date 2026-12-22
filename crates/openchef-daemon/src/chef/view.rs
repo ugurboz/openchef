@@ -28,17 +28,6 @@ pub(crate) fn task_view(
         .filter(|f| f.status == "open")
         .map(finding_line)
         .collect();
-    // Same rule as the report (#358): done, but no command ever checked it.
-    let unchecked: Vec<u32> = d
-        .steps
-        .iter()
-        .filter(|s| {
-            s.status == openchef_core::StepStatus::Verified
-                && s.verify.is_none()
-                && t.verify.is_none()
-        })
-        .map(|s| s.index)
-        .collect();
     serde_json::json!({
         "task": t.id.to_string(),
         "conversation": t.conversation,
@@ -52,11 +41,24 @@ pub(crate) fn task_view(
         "running": running,
         "last_tools": tools,
         "open_findings": open,
-        "unchecked_steps": unchecked,
+        "unchecked_steps": unchecked_steps(d),
         "debate_turns": format!("{}/{}", d.debate_turns.0, d.debate_turns.1),
         "plan_approved_by": plan_approved_by(d),
         "merged_into": merged_into,
     })
+}
+
+/// The finished steps no command ever checked: the same rule as the report (#358).
+pub(super) fn unchecked_steps(d: &openchef_engine::service::Detail) -> Vec<u32> {
+    d.steps
+        .iter()
+        .filter(|s| {
+            s.status == openchef_core::StepStatus::Verified
+                && s.verify.is_none()
+                && d.task.verify.is_none()
+        })
+        .map(|s| s.index)
+        .collect()
 }
 
 /// An open finding as Chef reads it: its severity, id, place and what the reviewer said

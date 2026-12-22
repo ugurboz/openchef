@@ -3115,3 +3115,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   edits its change back.
 - **Cost:** a file with both Chef's and the user's edits is committed whole; Chef has to
   say so first.
+
+## D-128 — Usage is asked of the CLIs, and OpenChef touches no login
+*2026-12-23 · lead · replaces D-025's probes and the consent question*
+
+- **Context:** the Claude and ChatGPT probes read the OAuth token a CLI had stored and
+  called undocumented endpoints with it, on by default. Read before the release:
+  Anthropic does not let third-party developers collect, store or intermediate Claude.ai
+  credentials or session tokens
+  ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)), and
+  Google forbids using Antigravity's credentials in other software while it allows running
+  its unmodified CLI from another tool ([terms](https://antigravity.google/terms)). A user
+  could lose an account over a percentage on a screen.
+- **Decision:** each CLI is asked with its own command: `claude -p /usage`, Codex's
+  `account/rateLimits/read`, `agy usage --json`. None spends tokens. All code that read
+  logins is gone, and with it the HTTP client. `init` asks nothing about probes any more:
+  the risk it explained no longer exists. The switches stay.
+- **Cost:** Claude's answer is text for people. A changed text turns the probe off
+  (§10.2); the limits then come from the agents' own streams, which Chef's sessions send
+  all the time. A probe starts a process: 1 to 2 s for Claude and Codex.

@@ -242,6 +242,15 @@ fn init_skips_unusable_runtimes() {
     );
 }
 
+/// D-095: an ACP agent that joins the configuration is named with the other CLIs.
+#[test]
+fn init_names_the_acp_agents_it_set_up() {
+    let env = fake_env(&["claude", "qwen"], &["claude"]);
+    let (code, out, err) = run_with(&env, &["init"]);
+    assert_eq!(code, exit::OK, "{out}{err}");
+    assert!(out.contains("Runtimes: claude, qwen-code\n"), "{out}");
+}
+
 #[test]
 fn init_refuses_overwrite_unless_forced() {
     let env = fake_env(&["claude"], &["claude"]);
@@ -370,7 +379,7 @@ fn init_errors() {
 }
 
 #[test]
-fn init_records_probe_consent() {
+fn init_records_the_probe_switch() {
     for (args, want) in [
         (&[][..], true),
         (&["--quota-probes", "off"][..], false),

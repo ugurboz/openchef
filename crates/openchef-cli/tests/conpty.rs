@@ -137,6 +137,18 @@ impl Term {
         }
     }
 
+    /// Presses and releases the left button on the first `label` the screen shows.
+    fn click(&mut self, label: &str) {
+        let s = self.contents();
+        let (row, before) = s
+            .lines()
+            .enumerate()
+            .find_map(|(y, l)| Some((y + 1, l.split_once(label)?.0)))
+            .unwrap();
+        let col = before.chars().count() + 1;
+        self.send(&format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m"));
+    }
+
     fn exits_ok(self) {
         let deadline = Instant::now() + WAIT;
         loop {
@@ -222,8 +234,6 @@ fn first_run_yes_reads_the_init_answers() {
     let mut t = Term::spawn_on_path(home.path(), cwd.path(), Some(bin.path()));
     t.wait_for("Create it now? [Y/n]");
     t.send("y\r");
-    t.wait_for("Enable usage probes? [Y/n]");
-    t.send("n\r");
     t.wait_for("Choose [1]:");
     t.send("\r");
     t.wait_for("Use these limits? [Y/n]");
@@ -232,7 +242,7 @@ fn first_run_yes_reads_the_init_answers() {
     t.send("\r");
     t.wait_for("Chef's reserve in %");
     t.send("\r");
-    wait_for_file(&home.path().join("config.toml"), "probes = false");
+    wait_for_file(&home.path().join("config.toml"), "probes = true");
 }
 
 /// Waits until the file at `path` holds `needle`.
@@ -364,4 +374,65 @@ fn a_paste_with_shifted_keys_at_line_ends() {
     t.send("\x03");
     t.send("\x03");
     t.exits_ok();
+}
+
+/// `openchef daemon <verb>` in `home`: its exit code (`status` gives 3 when stopped).
+fn daemon(home: &Path, verb: &str) -> Option<i32> {
+    Command::new(env!("CARGO_BIN_EXE_openchef"))
+        .args(["daemon", verb])
+        .env("OPENCHEF_HOME", home)
+        .output()
+        .unwrap()
+        .status
+        .code()
+}
+
+/// The daemon in `home` runs, or the test fails after [`WAIT`].
+fn wait_until_running(home: &Path) {
+    let deadline = Instant::now() + WAIT;
+    while daemon(home, "status") != Some(0) {
+        assert!(Instant::now() < deadline, "the daemon never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// #606: a daemon stopped with the TUI open stays stopped until the user clicks
+/// **Start it** or types `/start`, and `ctrl+c` twice leaves while it is stopped.
+#[test]
+fn a_stopped_daemon_starts_only_when_asked() {
+    let home = configured_home();
+    let _daemon = Daemon(home.path().to_owned());
+    let cwd = tempfile::tempdir().unwrap();
+    let mut t = Term::spawn(home.path(), cwd.path());
+    // Connected: before that, a stop finds no daemon and the TUI starts one after it.
+    t.wait_for("Chef idle");
+
+    assert_eq!(daemon(home.path(), "stop"), Some(0));
+    t.wait_for("Start it");
+    // Several redials pass; none of them may start it.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(daemon(home.path(), "status"), Some(3), "it stays stopped");
+
+    t.click("Start it");
+    wait_until_running(home.path());
+    t.wait_for("Chef idle");
+
+    assert_eq!(daemon(home.path(), "stop"), Some(0));
+    t.wait_for("Start it");
+    t.typed("/start");
+    t.send("\r");
+    wait_until_running(home.path());
+    t.wait_for("Chef idle");
+
+    assert_eq!(daemon(home.path(), "stop"), Some(0));
+    t.wait_for("Start it");
+    t.send("\x03");
+    t.wait_for("press ctrl+c again to exit");
+    t.send("\x03");
+    t.exits_ok();
+    assert_eq!(
+        daemon(home.path(), "status"),
+        Some(3),
+        "leaving starts none"
+    );
 }

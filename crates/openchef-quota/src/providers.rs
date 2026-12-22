@@ -1,157 +1,208 @@
-//! The Claude and `ChatGPT` probes: endpoints, response parsing and the CLIs' stored
-//! logins (§10.1, §10.2).
-//!
-//! Logins are only read: OpenChef never refreshes, stores, logs or forwards tokens, and
-//! no error message here contains one.
+//! The usage probes: each CLI is asked for its account's limits with a command of its own
+//! (§10.1, §10.2, D-128). The CLI uses its own login; OpenChef never reads, keeps or sends
+//! one, and calls no provider itself.
 
-use std::fmt;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 
 use openchef_runtime::BoxFuture;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::{Date, OffsetDateTime, Time};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio_util::sync::CancellationToken;
 
 use crate::Error;
-use crate::probe::{Fetcher, HttpsFetcher, Prober};
+use crate::probe::{Fetcher, Prober};
 use crate::state::{Observation, Source, Window, canonical, clamp};
-
-/// Claude's subscription usage endpoint (undocumented; §10.2 risk policy).
-pub const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-/// The beta flag the Claude endpoint requires.
-const CLAUDE_BETA: &str = "oauth-2025-04-20";
-/// The `ChatGPT` plan usage endpoint (undocumented; the Codex app-server's
-/// `account/rateLimits/read` is preferred where a session is running).
-pub const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 
 const FIVE_HOURS: Duration = Duration::from_hours(5);
 const SEVEN_DAYS: Duration = Duration::from_hours(7 * 24);
-/// `agy usage` starts its language server first: 7 to 11 s here.
-const AGY_TIMEOUT: Duration = Duration::from_secs(40);
+/// Claude Code and Codex answer in 1 to 6 s here; `agy usage` starts its language server
+/// first: 7 to 11 s.
+const TIMEOUT: Duration = Duration::from_secs(40);
 
-/// A bearer token. Its `Debug` hides the value so it cannot end up in a log line.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Token(String);
+/// Claude Code's `/usage`, printed without a model call (no tokens); no hooks, plugins,
+/// MCP servers or transcript of the user's.
+const CLAUDE_ARGS: &[&str] = &[
+    "-p",
+    "/usage",
+    "--output-format",
+    "json",
+    "--restricted",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+];
 
-impl Token {
-    /// Wraps a token read from a CLI's login.
-    #[must_use]
-    pub const fn new(token: String) -> Self {
-        Self(token)
-    }
+/// The app-server calls that read Codex's limits, one JSON-RPC message a line; the last
+/// one's id is [`CODEX_ANSWER`].
+const CODEX_CALLS: &str = concat!(
+    r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"openchef","title":"OpenChef","version":""#,
+    env!("CARGO_PKG_VERSION"),
+    r#""}}}"#,
+    "\n",
+    r#"{"method":"initialized"}"#,
+    "\n",
+    r#"{"id":2,"method":"account/rateLimits/read"}"#,
+    "\n",
+);
+const CODEX_ANSWER: u64 = 2;
 
-    /// The token itself, for the provider's `Authorization` header only.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
+/// Claude Code's limits, asked with its own `/usage` command in `env` (without API keys,
+/// which would show an API account instead of the plan).
+pub fn claude_probe(pool: impl Into<String>, env: Vec<(String, String)>) -> Prober {
+    let ask = Ask {
+        env: Some(env),
+        ..Ask::new("claude", CLAUDE_ARGS)
+    };
+    Prober::new(pool, "claude", Box::new(ask), parse_claude)
 }
 
-impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Token(<redacted>)")
-    }
+/// Codex's limits, asked of its app-server (`account/rateLimits/read`) in `env`.
+pub fn codex_probe(pool: impl Into<String>, env: Vec<(String, String)>) -> Prober {
+    let ask = Ask {
+        env: Some(env),
+        calls: Some((CODEX_CALLS, CODEX_ANSWER)),
+        ..Ask::new("codex", &["app-server"])
+    };
+    Prober::new(pool, "codex", Box::new(ask), parse_codex)
 }
 
-/// A CLI's stored login.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Login {
-    /// The OAuth access token.
-    pub token: Token,
-    /// The account id, where the provider needs one (`ChatGPT`).
-    pub account: Option<String>,
-}
-
-/// Reads a CLI's stored login. Implementations only read; they never refresh.
-pub trait Credentials: Send + Sync {
-    /// The current login, or [`Error::NoCredentials`] when there is none usable.
-    fn read(&self) -> BoxFuture<'_, Result<Login, Error>>;
-}
-
-/// Claude's subscription usage probe with Claude Code's OAuth login.
-pub fn claude_probe(
-    pool: impl Into<String>,
-    credentials: Box<dyn Credentials>,
-) -> Result<Prober, Error> {
-    let fetcher = HttpsFetcher::new(CLAUDE_USAGE_URL, credentials, claude_headers)?;
-    Ok(Prober::new(pool, "claude", Box::new(fetcher), parse_claude))
-}
-
-fn claude_headers(login: &Login) -> Result<HeaderMap, Error> {
-    let mut h = HeaderMap::new();
-    h.insert(AUTHORIZATION, bearer(&login.token)?);
-    h.insert(
-        HeaderName::from_static("anthropic-beta"),
-        HeaderValue::from_static(CLAUDE_BETA),
-    );
-    Ok(h)
-}
-
-/// The `ChatGPT` plan usage probe with Codex's stored login: the fallback where no Codex
-/// app-server session reports rate limits (§10.2).
-pub fn chatgpt_probe(
-    pool: impl Into<String>,
-    credentials: Box<dyn Credentials>,
-) -> Result<Prober, Error> {
-    let fetcher = HttpsFetcher::new(CHATGPT_USAGE_URL, credentials, chatgpt_headers)?;
-    Ok(Prober::new(
-        pool,
-        "chatgpt",
-        Box::new(fetcher),
-        parse_chatgpt,
-    ))
-}
-
-fn chatgpt_headers(login: &Login) -> Result<HeaderMap, Error> {
-    let mut h = HeaderMap::new();
-    h.insert(AUTHORIZATION, bearer(&login.token)?);
-    if let Some(account) = login.account.as_deref().filter(|a| !a.is_empty()) {
-        let v = HeaderValue::from_str(account)
-            .map_err(|_| no_credentials("the ChatGPT account id is not a valid header value"))?;
-        h.insert(HeaderName::from_static("chatgpt-account-id"), v);
-    }
-    Ok(h)
-}
-
-/// agy's account quota, asked of agy itself (`agy usage --json`): its login stays its own.
-/// An agy without the command refuses the arguments, and the pool stays unknown.
+/// agy's limits (`agy usage --json`). An agy without the command refuses the arguments,
+/// and the pool stays unknown.
 pub fn agy_probe(pool: impl Into<String>) -> Prober {
-    Prober::new(pool, "agy", Box::new(AgyUsage), parse_agy)
+    let ask = Ask::new("agy", &["usage", "--json"]);
+    Prober::new(pool, "agy", Box::new(ask), parse_agy)
 }
 
-/// Runs `agy usage --json`.
-struct AgyUsage;
+/// One CLI run that prints the account's usage.
+struct Ask {
+    program: OsString,
+    args: Vec<OsString>,
+    /// The whole environment; `None` is the daemon's.
+    env: Option<Vec<(String, String)>>,
+    /// JSON-RPC messages for its input, and the id of the answer to wait for.
+    calls: Option<(&'static str, u64)>,
+}
 
-impl Fetcher for AgyUsage {
-    fn fetch(&self, cancel: CancellationToken) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
-        let failed = |reason: String| Error::Request {
-            host: "agy usage".to_owned(),
-            reason,
+impl Ask {
+    fn new(program: &str, args: &[&str]) -> Self {
+        Self {
+            program: program.into(),
+            args: args.iter().map(OsString::from).collect(),
+            env: None,
+            calls: None,
+        }
+    }
+
+    fn name(&self) -> String {
+        Path::new(&self.program)
+            .file_name()
+            .unwrap_or(&self.program)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    async fn run(&self) -> Result<Vec<u8>, String> {
+        let program = openchef_runtime::resolve_program(Path::new(&self.program))
+            .map_err(|e| e.to_string())?;
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(&self.args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(env) = &self.env {
+            cmd.env_clear().envs(env.iter().cloned());
+        }
+        // Claude Code prints resets in the local zone: ask for UTC.
+        cmd.env("TZ", "UTC").current_dir(std::env::temp_dir());
+        let Some((calls, answer)) = self.calls else {
+            let out = cmd.stdin(Stdio::null()).output().await;
+            let out = out.map_err(|e| e.to_string())?;
+            return if out.status.success() {
+                Ok(out.stdout)
+            } else {
+                Err(out.status.to_string())
+            };
         };
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err("its input or output is missing".to_owned());
+        };
+        stdin
+            .write_all(calls.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut lines = BufReader::new(stdout).lines();
+        while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+            let id = serde_json::from_str::<RpcId>(&line).ok().and_then(|m| m.id);
+            if id == Some(answer) {
+                // `stdin` is open until here: the server ends when it closes.
+                return Ok(line.into_bytes());
+            }
+        }
+        Err("it ended without an answer".to_owned())
+    }
+}
+
+#[derive(Deserialize)]
+struct RpcId {
+    id: Option<u64>,
+}
+
+impl Fetcher for Ask {
+    fn fetch(&self, cancel: CancellationToken) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         Box::pin(async move {
-            let program = openchef_runtime::resolve_program(Path::new("agy"))
-                .map_err(|e| failed(e.to_string()))?;
-            let out = tokio::process::Command::new(program)
-                .args(["usage", "--json"])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output();
+            let cli = self.name();
             let out = tokio::select! {
-                () = cancel.cancelled() => return Err(Error::Cancelled { host: "agy usage".to_owned() }),
-                out = tokio::time::timeout(AGY_TIMEOUT, out) => out,
+                () = cancel.cancelled() => return Err(Error::Cancelled { cli }),
+                out = tokio::time::timeout(TIMEOUT, self.run()) => out,
             };
             match out {
-                Ok(Ok(o)) if o.status.success() => Ok(o.stdout),
-                Ok(Ok(o)) => Err(failed(o.status.to_string())),
-                Ok(Err(e)) => Err(failed(e.to_string())),
-                Err(_) => Err(failed(format!("no answer in {AGY_TIMEOUT:?}"))),
+                Ok(Ok(body)) => Ok(body),
+                Ok(Err(reason)) => Err(Error::Request { cli, reason }),
+                Err(_) => Err(Error::Request {
+                    cli,
+                    reason: format!("no answer in {TIMEOUT:?}"),
+                }),
             }
         })
+    }
+}
+
+fn observed(at: OffsetDateTime, windows: Vec<Window>, exhausted: bool) -> Observation {
+    Observation {
+        pool: String::new(),
+        source: Source::Probe,
+        at,
+        windows,
+        exhausted,
+    }
+}
+
+fn shape(probe: &str, reason: impl Into<String>) -> Error {
+    Error::ShapeChanged {
+        probe: probe.to_owned(),
+        reason: reason.into(),
+    }
+}
+
+/// The CLI answered, but not with limits (signed out, its service down): this run fails,
+/// the next one may work.
+fn no_limits(cli: &str, said: &str) -> Error {
+    let said = said.lines().next().unwrap_or_default();
+    Error::Request {
+        cli: cli.to_owned(),
+        reason: format!(
+            "it showed no limits: {}",
+            said.chars().take(120).collect::<String>()
+        ),
     }
 }
 
@@ -236,146 +287,146 @@ pub fn parse_agy(body: &[u8], at: OffsetDateTime) -> Result<Observation, Error> 
     })
 }
 
-/// The `Authorization` value, marked sensitive so HTTP-level debugging never prints it.
-fn bearer(token: &Token) -> Result<HeaderValue, Error> {
-    let mut v = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
-        .map_err(|_| no_credentials("the stored token is not a valid header value"))?;
-    v.set_sensitive(true);
-    Ok(v)
-}
-
-fn no_credentials(reason: &str) -> Error {
-    Error::NoCredentials {
-        reason: reason.to_owned(),
-    }
-}
-
-fn shape(probe: &str, reason: impl Into<String>) -> Error {
-    Error::ShapeChanged {
-        probe: probe.to_owned(),
-        reason: reason.into(),
-    }
-}
-
 #[derive(Deserialize)]
-struct ClaudeUsage {
-    five_hour: Option<ClaudeWindow>,
-    seven_day: Option<ClaudeWindow>,
+struct ClaudeAnswer {
+    result: String,
 }
 
-#[derive(Deserialize)]
-struct ClaudeWindow {
-    utilization: Option<f64>,
-    resets_at: Option<String>,
-}
-
-/// Reads Claude's `five_hour` and `seven_day` windows: utilization as a percentage,
-/// resets as RFC 3339 (phase-0 findings §1). Every other field is ignored; no window
-/// object, or one without utilization, is a shape change.
+/// Reads the plan's two windows from Claude Code's `/usage` text (2.1.352):
+/// `Current session: 43% used · … · resets Dec 23 at 12:50am (UTC)`, and the same for
+/// `Current week (all models)`. A reset that cannot be read is left out.
 pub fn parse_claude(body: &[u8], at: OffsetDateTime) -> Result<Observation, Error> {
-    let raw: ClaudeUsage =
+    let raw: ClaudeAnswer =
         serde_json::from_slice(body).map_err(|e| shape("claude", format!("decode: {e}")))?;
-    if raw.five_hour.is_none() && raw.seven_day.is_none() {
-        return Err(shape("claude", "neither five_hour nor seven_day present"));
-    }
     let mut windows = Vec::new();
-    for (name, duration, w) in [
-        ("five_hour", FIVE_HOURS, raw.five_hour),
-        ("weekly", SEVEN_DAYS, raw.seven_day),
+    for (label, name, duration) in [
+        ("Current session:", "five_hour", FIVE_HOURS),
+        ("Current week (all models):", "weekly", SEVEN_DAYS),
     ] {
+        let Some(line) = raw
+            .result
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(label))
+        else {
+            continue;
+        };
+        let used = line
+            .split_once("% used")
+            .and_then(|(n, _)| n.trim().parse::<f64>().ok())
+            .ok_or_else(|| shape("claude", format!("{label} has no percentage")))?;
+        windows.push(Window {
+            name: name.to_owned(),
+            utilization: clamp(used / 100.0),
+            resets_at: line
+                .split_once("resets ")
+                .and_then(|(_, when)| claude_reset(when, at)),
+            duration: Some(duration),
+        });
+    }
+    if windows.is_empty() {
+        return Err(no_limits("claude", &raw.result));
+    }
+    Ok(observed(at, windows, false))
+}
+
+/// `Dec 23 at 12:50am (UTC)` or `Dec 28 at 9pm (UTC)` as the first such time after `at`
+/// (less an hour, for a reset that just passed); `None` in another form or zone.
+fn claude_reset(when: &str, at: OffsetDateTime) -> Option<OffsetDateTime> {
+    let (day, clock) = when
+        .trim()
+        .strip_suffix("(UTC)")?
+        .trim()
+        .split_once(" at ")?;
+    let clock = if clock.contains(':') {
+        clock.to_owned()
+    } else {
+        let (hour, half) = clock.split_at_checked(clock.len().checked_sub(2)?)?;
+        format!("{hour}:00{half}")
+    };
+    let clock = Time::parse(
+        &clock,
+        format_description!("[hour repr:12 padding:none]:[minute][period case:lower]"),
+    )
+    .ok()?;
+    let form = format_description!("[month repr:short] [day padding:none] [year]");
+    // The text names no year: around new year the reset lies in the next one.
+    [at.year(), at.year() + 1].into_iter().find_map(|year| {
+        let day = Date::parse(&format!("{day} {year}"), form).ok()?;
+        let reset = day.with_time(clock).assume_utc();
+        (reset > at - time::Duration::HOUR).then_some(reset)
+    })
+}
+
+#[derive(Deserialize)]
+struct CodexAnswer {
+    result: Option<CodexUsage>,
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexUsage {
+    rate_limits: Option<CodexLimits>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexLimits {
+    primary: Option<CodexWindow>,
+    secondary: Option<CodexWindow>,
+    rate_limit_reached_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexWindow {
+    used_percent: Option<f64>,
+    window_duration_mins: Option<u64>,
+    resets_at: Option<i64>,
+}
+
+/// Reads the app-server's `account/rateLimits/read` answer: `primary` and, on paid plans,
+/// `secondary`, each with `usedPercent`, `windowDurationMins` and `resetsAt` (epoch
+/// seconds).
+pub fn parse_codex(body: &[u8], at: OffsetDateTime) -> Result<Observation, Error> {
+    let raw: CodexAnswer =
+        serde_json::from_slice(body).map_err(|e| shape("codex", format!("decode: {e}")))?;
+    if let Some(e) = raw.error {
+        return Err(no_limits("codex", &e.to_string()));
+    }
+    let limits = raw
+        .result
+        .and_then(|r| r.rate_limits)
+        .ok_or_else(|| shape("codex", "rateLimits missing"))?;
+    let mut windows = Vec::new();
+    for (name, w) in [("primary", limits.primary), ("secondary", limits.secondary)] {
         if let Some(w) = w {
-            windows.push(claude_window(name, duration, &w)?);
+            windows.push(codex_window(name, &w)?);
         }
     }
-    Ok(Observation {
-        pool: String::new(),
-        source: Source::Probe,
-        at,
-        windows,
-        exhausted: false,
-    })
-}
-
-fn claude_window(name: &str, duration: Duration, w: &ClaudeWindow) -> Result<Window, Error> {
-    let utilization = w
-        .utilization
-        .ok_or_else(|| shape("claude", format!("{name}.utilization missing")))?;
-    let resets_at = match w.resets_at.as_deref() {
-        None | Some("") => None,
-        Some(s) => Some(
-            OffsetDateTime::parse(s, &Rfc3339)
-                .map_err(|e| shape("claude", format!("{name}.resets_at: {e}")))?,
-        ),
-    };
-    Ok(Window {
-        name: name.to_owned(),
-        utilization: clamp(utilization / 100.0),
-        resets_at,
-        duration: Some(duration),
-    })
-}
-
-#[derive(Deserialize)]
-struct ChatgptUsage {
-    rate_limit: Option<ChatgptRateLimit>,
-}
-
-#[derive(Deserialize)]
-struct ChatgptRateLimit {
-    limit_reached: Option<bool>,
-    primary_window: Option<ChatgptWindow>,
-    secondary_window: Option<ChatgptWindow>,
-}
-
-#[derive(Deserialize)]
-struct ChatgptWindow {
-    used_percent: Option<f64>,
-    limit_window_seconds: Option<i64>,
-    reset_at: Option<i64>,
-}
-
-/// Reads the `ChatGPT` response's `rate_limit.{limit_reached, primary_window, secondary_window}`; each
-/// window has `used_percent`, `limit_window_seconds` and `reset_at` (epoch seconds).
-pub fn parse_chatgpt(body: &[u8], at: OffsetDateTime) -> Result<Observation, Error> {
-    let raw: ChatgptUsage =
-        serde_json::from_slice(body).map_err(|e| shape("chatgpt", format!("decode: {e}")))?;
-    let Some(rl) = raw.rate_limit else {
-        return Err(shape("chatgpt", "rate_limit missing"));
-    };
-    let (Some(limit_reached), Some(primary)) = (rl.limit_reached, rl.primary_window) else {
-        return Err(shape(
-            "chatgpt",
-            "rate_limit.limit_reached or primary_window missing",
-        ));
-    };
-    let mut windows = vec![chatgpt_window("primary", &primary)?];
-    // Free plans have no secondary window.
-    if let Some(secondary) = rl.secondary_window {
-        windows.push(chatgpt_window("secondary", &secondary)?);
+    if windows.is_empty() {
+        return Err(shape("codex", "no window present"));
     }
-    Ok(Observation {
-        pool: String::new(),
-        source: Source::Probe,
+    Ok(observed(
         at,
         windows,
-        exhausted: limit_reached,
-    })
+        limits.rate_limit_reached_type.is_some(),
+    ))
 }
 
-fn chatgpt_window(name: &str, w: &ChatgptWindow) -> Result<Window, Error> {
-    let (Some(used), Some(reset)) = (w.used_percent, w.reset_at) else {
-        return Err(shape(
-            "chatgpt",
-            format!("{name}_window.used_percent or reset_at missing"),
-        ));
-    };
-    let resets_at = OffsetDateTime::from_unix_timestamp(reset)
-        .map_err(|e| shape("chatgpt", format!("{name}_window.reset_at: {e}")))?;
+fn codex_window(name: &str, w: &CodexWindow) -> Result<Window, Error> {
+    let used = w
+        .used_percent
+        .ok_or_else(|| shape("codex", format!("{name}.usedPercent missing")))?;
+    let resets_at = w
+        .resets_at
+        .map(OffsetDateTime::from_unix_timestamp)
+        .transpose()
+        .map_err(|e| shape("codex", format!("{name}.resetsAt: {e}")))?;
     let duration = w
-        .limit_window_seconds
-        .and_then(|s| u64::try_from(s).ok())
-        .filter(|&s| s > 0)
-        .map(Duration::from_secs);
+        .window_duration_mins
+        .filter(|&m| m > 0)
+        .map(Duration::from_mins);
     // Name by length where known: the 5 h window is "five_hour" however it is listed.
     let name = duration
         .and_then(crate::state::name_by_length)
@@ -383,200 +434,73 @@ fn chatgpt_window(name: &str, w: &ChatgptWindow) -> Result<Window, Error> {
     Ok(Window {
         name,
         utilization: clamp(used / 100.0),
-        resets_at: Some(resets_at),
+        resets_at,
         duration,
     })
 }
 
-/// The directory a CLI keeps its login in: `$<var>` if set, else `<home>/<fallback>`.
-fn config_dir(
-    home: &Path,
-    env: impl Fn(&str) -> Option<String>,
-    var: &str,
-    fallback: &str,
-) -> PathBuf {
-    env(var)
-        .filter(|d| !d.is_empty())
-        .map_or_else(|| home.join(fallback), PathBuf::from)
-}
+#[cfg(all(test, unix))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
 
-/// Claude Code's OAuth login: the macOS keychain item `Claude Code-credentials`,
-/// otherwise `<dir>/.credentials.json`. An expired token is reported as missing; it is
-/// never refreshed.
-#[derive(Debug, Clone)]
-pub struct ClaudeCredentials {
-    dir: PathBuf,
-    keychain: bool,
-    now: fn() -> OffsetDateTime,
-}
+    use std::os::unix::fs::PermissionsExt as _;
 
-/// Claude Code's login for `home`, in `<CLAUDE_CONFIG_DIR or ~/.claude>`; `env` looks up
-/// environment variables (`|k| std::env::var(k).ok()` in production).
-pub fn claude_credentials(home: &Path, env: impl Fn(&str) -> Option<String>) -> ClaudeCredentials {
-    ClaudeCredentials {
-        keychain: cfg!(target_os = "macos"),
-        ..ClaudeCredentials::from_dir(&config_dir(home, env, "CLAUDE_CONFIG_DIR", ".claude"))
-    }
-}
+    use tokio_util::sync::CancellationToken;
 
-impl ClaudeCredentials {
-    /// Only the credentials file in `dir`, never the keychain.
-    #[must_use]
-    pub fn from_dir(dir: &Path) -> Self {
-        Self {
-            dir: dir.to_path_buf(),
-            keychain: false,
-            now: OffsetDateTime::now_utc,
-        }
+    use super::{Ask, CODEX_ANSWER, CODEX_CALLS};
+    use crate::Error;
+    use crate::probe::Fetcher as _;
+
+    fn script(dir: &std::path::Path, body: &str) -> String {
+        let path = dir.join("cli");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
     }
 
-    /// Uses `now` to judge expiry instead of the system clock.
-    #[must_use]
-    pub const fn with_clock(mut self, now: fn() -> OffsetDateTime) -> Self {
-        self.now = now;
-        self
+    #[tokio::test]
+    async fn a_cli_is_asked_in_the_given_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = script(dir.path(), r#"echo "$1 $TZ ${HOME-none} $PLAN""#);
+        let ask = Ask {
+            env: Some(vec![("PLAN".into(), "pro".into())]),
+            ..Ask::new(&cli, &["/usage"])
+        };
+        let out = ask.fetch(CancellationToken::new()).await.unwrap();
+        assert_eq!(out, b"/usage UTC none pro\n");
+        let cli = script(dir.path(), "exit 3");
+        let failed = Ask::new(&cli, &[]).fetch(CancellationToken::new()).await;
+        assert!(
+            matches!(&failed, Err(Error::Request { cli, reason }) if cli == "cli" && reason.contains('3')),
+            "{failed:?}"
+        );
     }
 
-    async fn read_login(&self) -> Result<Login, Error> {
-        if self.keychain
-            && let Some(raw) = keychain_item().await
-        {
-            return claude_token(&raw, (self.now)());
-        }
-        let raw = read_secret(&self.dir.join(".credentials.json")).await?;
-        claude_token(&raw, (self.now)())
+    /// The app-server ends when its input closes: it stays open until the answer.
+    #[tokio::test]
+    async fn an_app_server_is_waited_for_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = script(
+            dir.path(),
+            r#"read a; read b; read c
+echo '{"id":1,"result":{}}'; echo '{"method":"note"}'; echo not json
+case "$c" in *rateLimits/read*) echo '{"id":2,"result":{"ok":true}}';; esac
+read closed; exit 0"#,
+        );
+        let ask = |script: &str| Ask {
+            calls: Some((CODEX_CALLS, CODEX_ANSWER)),
+            ..Ask::new(script, &["app-server"])
+        };
+        let out = ask(&cli).fetch(CancellationToken::new()).await.unwrap();
+        assert_eq!(out, br#"{"id":2,"result":{"ok":true}}"#);
+        let silent = script(dir.path(), "read a; exit 0");
+        assert!(ask(&silent).fetch(CancellationToken::new()).await.is_err());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let stopped = ask(&cli).fetch(cancel).await;
+        assert!(
+            matches!(stopped, Err(Error::Cancelled { .. })),
+            "{stopped:?}"
+        );
     }
-}
-
-impl Credentials for ClaudeCredentials {
-    fn read(&self) -> BoxFuture<'_, Result<Login, Error>> {
-        Box::pin(self.read_login())
-    }
-}
-
-/// The keychain item, or `None` when it cannot be read (not macOS, no item, locked
-/// keychain, timeout): the file is the fallback either way.
-async fn keychain_item() -> Option<Vec<u8>> {
-    // Arguments, never a shell: nothing here is interpolated.
-    let out = tokio::process::Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(crate::probe::PROBE_TIMEOUT, out).await {
-        Ok(Ok(out)) if out.status.success() => Some(out.stdout),
-        Ok(Ok(_) | Err(_)) | Err(_) => None,
-    }
-}
-
-#[derive(Deserialize)]
-struct ClaudeLogin {
-    #[serde(rename = "claudeAiOauth")]
-    oauth: Option<ClaudeOauth>,
-}
-
-#[derive(Deserialize)]
-struct ClaudeOauth {
-    #[serde(rename = "accessToken", default)]
-    access_token: String,
-    /// Epoch milliseconds.
-    #[serde(rename = "expiresAt", default)]
-    expires_at: i64,
-}
-
-fn claude_token(raw: &[u8], now: OffsetDateTime) -> Result<Login, Error> {
-    let oauth = serde_json::from_slice::<ClaudeLogin>(trim(raw))
-        .ok()
-        .and_then(|c| c.oauth)
-        .filter(|o| !o.access_token.is_empty())
-        .ok_or_else(|| no_credentials("Claude Code login has no OAuth token"))?;
-    if oauth.expires_at > 0 {
-        let expires =
-            OffsetDateTime::from_unix_timestamp_nanos(i128::from(oauth.expires_at) * 1_000_000)
-                .map_err(|_| no_credentials("Claude Code login has an invalid expiry"))?;
-        if now > expires {
-            return Err(no_credentials(
-                "Claude Code login expired (run claude once to refresh it)",
-            ));
-        }
-    }
-    Ok(Login {
-        token: Token::new(oauth.access_token),
-        account: None,
-    })
-}
-
-/// Codex's `ChatGPT` login from `<dir>/auth.json`.
-#[derive(Debug, Clone)]
-pub struct CodexCredentials {
-    dir: PathBuf,
-}
-
-/// Codex's login for `home`, in `<CODEX_HOME or ~/.codex>`; `env` looks up environment
-/// variables.
-pub fn codex_credentials(home: &Path, env: impl Fn(&str) -> Option<String>) -> CodexCredentials {
-    CodexCredentials {
-        dir: config_dir(home, env, "CODEX_HOME", ".codex"),
-    }
-}
-
-#[derive(Deserialize)]
-struct CodexLogin {
-    tokens: Option<CodexTokens>,
-}
-
-#[derive(Deserialize)]
-struct CodexTokens {
-    #[serde(default)]
-    access_token: String,
-    #[serde(default)]
-    account_id: String,
-}
-
-impl CodexCredentials {
-    async fn read_login(&self) -> Result<Login, Error> {
-        let raw = read_secret(&self.dir.join("auth.json")).await?;
-        let tokens = serde_json::from_slice::<CodexLogin>(&raw)
-            .ok()
-            .and_then(|c| c.tokens)
-            .filter(|t| !t.access_token.is_empty())
-            .ok_or_else(|| {
-                no_credentials("Codex has no ChatGPT login (API-key logins have no plan usage)")
-            })?;
-        Ok(Login {
-            token: Token::new(tokens.access_token),
-            account: Some(tokens.account_id).filter(|a| !a.is_empty()),
-        })
-    }
-}
-
-impl Credentials for CodexCredentials {
-    fn read(&self) -> BoxFuture<'_, Result<Login, Error>> {
-        Box::pin(self.read_login())
-    }
-}
-
-/// Reads a CLI's documented credential file, read-only. A missing file is "no
-/// login"; the error never contains the file's content.
-async fn read_secret(path: &Path) -> Result<Vec<u8>, Error> {
-    match tokio::fs::read(path).await {
-        Ok(b) => Ok(trim(&b).to_vec()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Error::NoCredentials {
-            reason: format!("{} not found", path.display()),
-        }),
-        Err(e) => Err(Error::ReadCredentials {
-            path: path.to_path_buf(),
-            reason: e.to_string(),
-        }),
-    }
-}
-
-fn trim(b: &[u8]) -> &[u8] {
-    b.trim_ascii()
 }

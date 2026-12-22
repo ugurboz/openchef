@@ -752,7 +752,7 @@ impl Runner {
 
     /// Runs every probe once and returns each failure by pool. On the schedule
     /// (`skip_fresh`), a pool observed within the interval is skipped: the agents' own
-    /// streams are preferred over undocumented endpoints (§10.2).
+    /// streams are preferred over probes (§10.2).
     async fn probe_all(&mut self, skip_fresh: bool) -> BTreeMap<String, String> {
         let mut failures = BTreeMap::new();
         for i in 0..self.probers.len() {
@@ -776,11 +776,7 @@ impl Runner {
                         openchef_quota::Error::ShapeChanged { .. } => {
                             log(&format!("probe of {pool} disabled: {e}"));
                         }
-                        openchef_quota::Error::NoCredentials { .. }
-                        | openchef_quota::Error::ReadCredentials { .. }
-                        | openchef_quota::Error::Status { .. }
-                        | openchef_quota::Error::Request { .. }
-                        | openchef_quota::Error::InvalidUrl { .. }
+                        openchef_quota::Error::Request { .. }
                         | openchef_quota::Error::Cancelled { .. } => {
                             log(&format!("probe of {pool} failed: {e}"));
                         }
@@ -872,32 +868,25 @@ impl openchef_engine::Sink for QuotaTap {
     }
 }
 
-/// The L2 probes the configuration allows (§10.2): one per subscription pool whose
-/// provider has a probe and is not switched off.
-pub fn probes_for(cfg: &openchef_config::Config, home: &std::path::Path) -> Vec<Prober> {
+/// The L2 probes the configuration allows (§10.2): one per subscription pool whose CLI
+/// tells its usage and is not switched off. A CLI is asked in its sessions' environment.
+pub fn probes_for(cfg: &openchef_config::Config) -> Vec<Prober> {
     use openchef_config::{Billing, Provider};
-    let env = |k: &str| std::env::var(k).ok();
+    let vars: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
     let mut out = Vec::new();
     for (name, pool) in &cfg.pools {
         if pool.billing != Billing::Subscription || !cfg.quota.probes_enabled(pool.provider) {
             continue;
         }
-        let probe = match pool.provider {
-            Provider::Anthropic => openchef_quota::claude_probe(
-                name.clone(),
-                Box::new(openchef_quota::claude_credentials(home, env)),
-            ),
-            Provider::OpenAi => openchef_quota::chatgpt_probe(
-                name.clone(),
-                Box::new(openchef_quota::codex_credentials(home, env)),
-            ),
-            // no usage endpoint known (§10.1)
-            Provider::OpenCode | Provider::Cursor | Provider::Acp => continue,
-            Provider::Google => Ok(openchef_quota::agy_probe(name.clone())),
-        };
-        match probe {
-            Ok(p) => out.push(p),
-            Err(e) => log(&format!("no probe for {name}: {e}")),
+        let env = crate::env::session_env(&vars, Some(pool));
+        match pool.provider {
+            Provider::Anthropic => out.push(openchef_quota::claude_probe(name.clone(), env)),
+            Provider::OpenAi => out.push(openchef_quota::codex_probe(name.clone(), env)),
+            Provider::Google => out.push(openchef_quota::agy_probe(name.clone())),
+            // Their CLIs have no command that prints limits (§10.1).
+            Provider::OpenCode | Provider::Cursor | Provider::Acp => {}
         }
     }
     out
@@ -1045,8 +1034,7 @@ mod tests {
         assert_eq!(reserves, [Some(0.15), None]);
     }
 
-    const USAGE: &str = r#"{"five_hour": {"utilization": 70.0, "resets_at": "2026-11-26T14:00:00+00:00"},
-        "seven_day": {"utilization": 10.0, "resets_at": "2026-11-30T09:00:00+00:00"}}"#;
+    const USAGE: &str = r#"{"result": "Current session: 70% used · resets Nov 26 at 2pm (UTC)\nCurrent week (all models): 10% used · resets Nov 30 at 9am (UTC)"}"#;
 
     /// Answers every request with `body`, counting calls.
     struct FakeFetcher {
@@ -1070,7 +1058,7 @@ mod tests {
             Box::pin(async move {
                 cancel.cancelled().await;
                 Err(Error::Cancelled {
-                    host: "example.invalid".into(),
+                    cli: "claude".into(),
                 })
             })
         }
@@ -1276,7 +1264,7 @@ mod tests {
         let db = store(&dir).await;
         let (c, _) = clock(datetime!(2026-11-26 12:00 UTC));
         let calls = Arc::new(AtomicUsize::new(0));
-        let probe = claude_probe(r#"{"five_hour": {"used": 3}}"#, &calls);
+        let probe = claude_probe(r#"{"result": "Current session: most of it"}"#, &calls);
         let q = start(settings(&db, &c, vec![probe])).await;
         wait_for(|| calls.load(Ordering::SeqCst) == 1).await;
         let r = q.report(false).await.unwrap_or_else(|e| panic!("{e}"));
@@ -1512,9 +1500,8 @@ mod tests {
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
         };
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let names = |cfg: &Config| -> Vec<(String, String)> {
-            super::probes_for(cfg, dir.path())
+            super::probes_for(cfg)
                 .iter()
                 .map(|p| (p.pool().to_owned(), p.name().to_owned()))
                 .collect()
@@ -1522,11 +1509,11 @@ mod tests {
         assert_eq!(
             names(&cfg),
             [
-                ("chatgpt".to_owned(), "chatgpt".to_owned()),
+                ("chatgpt".to_owned(), "codex".to_owned()),
                 ("claude-max".to_owned(), "claude".to_owned()),
                 ("gemini".to_owned(), "agy".to_owned())
             ],
-            "one probe per subscription pool with a known endpoint"
+            "one probe per subscription pool whose CLI tells its usage"
         );
         cfg.quota.providers.insert(Provider::OpenAi, false);
         assert_eq!(names(&cfg).len(), 2, "a provider switched off");
