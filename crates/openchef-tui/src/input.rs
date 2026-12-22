@@ -237,6 +237,8 @@ pub enum Command {
     Cd(String),
     /// `/chef`: Chef's state (D-046); Chef cannot be switched off (D-062).
     Chef,
+    /// `/start`: starts the daemon when it is not running (#606).
+    Start,
 }
 
 /// How `/council <topic>` reaches Chef (D-101); Chef's role names it.
@@ -307,6 +309,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
     ("/chef", "", "Chef, the lead: its state and agent"),
+    ("/start", "", "start the daemon when it is not running"),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),
@@ -438,6 +441,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
         "chef" if arg.is_empty() => Ok(Command::Chef),
         "chef" => Err("/chef takes no argument: Chef cannot be switched off".to_owned()),
+        "start" => Ok(Command::Start),
         "quit" | "exit" => Ok(Command::Quit),
         other => Err(format!("unknown command /{other}; /help lists them")),
     }

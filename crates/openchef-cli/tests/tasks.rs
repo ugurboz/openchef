@@ -2036,7 +2036,7 @@ fn tui_lists_and_follows_a_task() {
         std::fs::write(d.join("tui.txt"), "x").map_err(|e| e.to_string())
     })]);
     let socket = paths.socket.clone();
-    let connect: openchef_tui::Connect = Arc::new(move || {
+    let connect: openchef_tui::Connect = Arc::new(move |_: openchef_tui::Dial| {
         let socket = socket.clone();
         Box::pin(async move {
             openchef_api::Client::dial(&socket, "tui-test")
@@ -2148,7 +2148,7 @@ fn tui_approves_a_plan() {
     assert_eq!(code, exit::OK, "{err}{out}");
     let id = task_id_from(&out);
     let socket = paths.socket.clone();
-    let connect: openchef_tui::Connect = Arc::new(move || {
+    let connect: openchef_tui::Connect = Arc::new(move |_: openchef_tui::Dial| {
         let socket = socket.clone();
         Box::pin(async move {
             openchef_api::Client::dial(&socket, "tui-test")

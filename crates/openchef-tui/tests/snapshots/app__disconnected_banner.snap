@@ -4,7 +4,7 @@ expression: "screen(&app, 90, 8)"
 ---
 daemon unreachable: connection refused; retrying
  Tasks
- start the daemon again with: openchef daemon start
+ The daemon is not running · Start it
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                   ↑  │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯

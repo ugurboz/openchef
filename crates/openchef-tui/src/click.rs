@@ -81,6 +81,8 @@ pub enum Target {
     OpenPage(usize, usize),
     /// Asks Chef to take that task's change back.
     TakeBack(usize, usize),
+    /// Starts the daemon that is not running (`/start`, #606).
+    StartDaemon,
     /// Keeps it going.
     KeepGoing,
 }
@@ -227,6 +229,7 @@ impl App {
                 }
             }
             Target::Send => return self.submit(),
+            Target::StartDaemon => return self.start_daemon(),
             Target::Step(i, forward) => return self.step_row(i, forward),
             Target::Model(i) => return self.take_model(i),
             Target::Stop => self.stop_asked = true,
