@@ -51,9 +51,10 @@ with your own logins, as one kitchen under one lead, **Chef**:
   reviewed by an agent from a different provider before it is merged.
 
 Chef is a full agent itself, like Claude Code: it finds the project you name, looks
-things up and explains code there, but it never changes your folder itself. Every
-change, a one-line fix too, goes to the other agents as a task, which OpenChef checks
-and you can undo.
+things up, explains code and makes small changes in your folder itself, under your
+permission mode. It can take its last change back when you ask. Anything bigger goes to
+the other agents as a task, which OpenChef checks and you can undo. While you are away,
+Chef changes nothing itself.
 
 At your desk, Chef brings every risky request to you, its own included. When you are
 away, it moves the task into the sandbox and keeps building there.
