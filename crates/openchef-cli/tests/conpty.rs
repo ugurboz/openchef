@@ -406,7 +406,8 @@ fn a_stopped_daemon_starts_only_when_asked() {
     let _daemon = Daemon(home.path().to_owned());
     let cwd = tempfile::tempdir().unwrap();
     let mut t = Term::spawn(home.path(), cwd.path());
-    t.wait_for("nothing running");
+    // Connected: before that, a stop finds no daemon and the TUI starts one after it.
+    t.wait_for("Chef idle");
 
     assert_eq!(daemon(home.path(), "stop"), Some(0));
     t.wait_for("Start it");
@@ -416,14 +417,14 @@ fn a_stopped_daemon_starts_only_when_asked() {
 
     t.click("Start it");
     wait_until_running(home.path());
-    t.wait_gone("Start it");
+    t.wait_for("Chef idle");
 
     assert_eq!(daemon(home.path(), "stop"), Some(0));
     t.wait_for("Start it");
     t.typed("/start");
     t.send("\r");
     wait_until_running(home.path());
-    t.wait_gone("Start it");
+    t.wait_for("Chef idle");
 
     assert_eq!(daemon(home.path(), "stop"), Some(0));
     t.wait_for("Start it");
