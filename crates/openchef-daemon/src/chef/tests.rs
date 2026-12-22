@@ -3771,7 +3771,7 @@ async fn a_merge_of_unchecked_work_is_said() {
             ..settings(60, 60)
         })
         .await;
-    for (verify, unchecked) in [(None, true), (Some("git --version"), false)] {
+    for (verify, unchecked) in [(None, true), (Some("exit 0"), false)] {
         let dir = tempfile::tempdir().unwrap();
         d.fake.push([Turn::editing("added", |dir| {
             std::fs::write(dir.join("note.txt"), "x\n").map_err(|e| e.to_string())
