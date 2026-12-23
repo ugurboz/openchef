@@ -62,8 +62,10 @@ These cannot be turned off by any mode, rule or setting (architecture §9.2):
 Your `deny` rules come right after the invariants and win over everything else.
 
 A known limit: Claude Code is driven in `acceptEdits` mode, where it does not ask
-OpenChef about every file edit. There, "no writes outside the workspace" relies on
-Claude Code's own working-directory boundary (D-007, D-008). `bypassPermissions` is
+OpenChef about every file edit, nor about simple file commands such as `rm a.txt` or
+`touch` inside the workspace. There, "no writes outside the workspace" relies on
+Claude Code's own working-directory boundary (D-007, D-008). The invariants and your
+`deny` rules are given to Claude Code too, and it applies them to those commands. `bypassPermissions` is
 allowed only in a worktree or the sandbox for that reason.
 
 **Known gap on Windows:** Codex's own sandbox does not keep the writes of an approved
