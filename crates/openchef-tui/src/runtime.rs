@@ -1248,7 +1248,7 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         .map_err(|e| Error::Terminal(format!("runtime: {e}")))?;
     // Before raw mode: a console the TUI cannot read keys from is refused at once.
     let legacy = console_check()?;
-    rt.block_on(async {
+    let left = rt.block_on(async {
         let guard = TerminalGuard::enter()?;
         let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
         let mut terminal =
@@ -1315,7 +1315,11 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
         drop(input);
         drop(guard);
         result.map(drop)
-    })
+    });
+    // A check of the CLIs may still run (`Detected::here`); dropping the runtime would
+    // wait for it, seconds after the user left.
+    rt.shutdown_background();
+    left
 }
 
 /// What the daemon said when it refused a call, without the transport's prefix
