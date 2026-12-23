@@ -615,6 +615,15 @@ impl Hands {
                  message of the user elsewhere still needs its own answer",
                 msg.id
             )
+        } else if let (Some(id), Some(own)) = (&about, own.filter(|o| *o != conversation)) {
+            // Two requests that read alike arrive together: Chef took the other one's task
+            // for the work asked for here and never started it (#684).
+            format!(
+                "said (message {}). {id} is work of conversation {own}, not of this one: if the \
+                 user asked for work of their own here, it has not started. Start it with \
+                 start_task and correct what you said",
+                msg.id
+            )
         } else {
             format!("said (message {})", msg.id)
         })
