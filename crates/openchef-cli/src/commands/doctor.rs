@@ -84,10 +84,7 @@ pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
                 .collect();
         }
     };
-    let checked = found
-        .into_iter()
-        .map(|f| rt.block_on(AcpAgent::check(f, ACP_PROBE_WAIT)))
-        .collect();
+    let checked = rt.block_on(openchef_daemon::check_acp(found, ACP_PROBE_WAIT));
     rt.shutdown_background();
     checked
 }
