@@ -4,6 +4,7 @@
 use openchef_core::PermissionMode;
 use serde_json::{Value, json};
 
+use super::protocol::POWERSHELL_TOOL;
 use crate::{INVARIANT_DENY_RULES, McpServer, SessionSpec};
 
 /// Tools every session gets. Subagents (`Task`) and tools that act outside the turn
@@ -28,6 +29,8 @@ pub(crate) struct Launch<'a> {
     pub(crate) resume: bool,
     pub(crate) schema: Option<&'a Value>,
     pub(crate) mcp_config: Option<&'a str>,
+    /// Commands run with the `PowerShell` tool; `Bash` is not offered (D-129).
+    pub(crate) powershell: bool,
 }
 
 /// D-008: `--restricted` refuses `bypassPermissions`, and Claude's own plan mode switches
@@ -63,16 +66,32 @@ fn dedupe<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
 
 /// The `--settings` payload: native deny rules (spec + invariants), native ask rules,
 /// and an allow rule for OpenChef's own `ask_user` so it works even in `dontAsk` (D-007).
-pub(crate) fn settings_json(spec: &SessionSpec) -> String {
-    let deny = dedupe(
+///
+/// With `powershell` (D-129) each deny rule for `Bash` also names the `PowerShell` tool, and
+/// every call of that tool asks: `acceptEdits` alone would let `Remove-Item` and
+/// `Set-Content` run without OpenChef seeing them. `dontAsk` refuses what asks, so there
+/// Claude decides by itself, as it does for `Bash`.
+pub(crate) fn settings_json(spec: &SessionSpec, powershell: bool) -> String {
+    let mut deny = dedupe(
         INVARIANT_DENY_RULES
             .iter()
             .copied()
             .chain(spec.deny_rules.iter().map(String::as_str)),
     );
+    let mut ask = dedupe(spec.ask_rules.iter().map(String::as_str));
+    let for_powershell: Vec<String> = deny
+        .iter()
+        .filter_map(|r| r.strip_prefix("Bash"))
+        .filter(|rest| powershell && (rest.is_empty() || rest.starts_with('(')))
+        .map(|rest| format!("{POWERSHELL_TOOL}{rest}"))
+        .collect();
+    deny.extend(for_powershell.iter().map(String::as_str));
+    if powershell && spec.mode != PermissionMode::DontAsk {
+        ask.push(POWERSHELL_TOOL);
+    }
     let mut perms = json!({ "deny": deny });
-    if !spec.ask_rules.is_empty() {
-        perms["ask"] = json!(dedupe(spec.ask_rules.iter().map(String::as_str)));
+    if !ask.is_empty() {
+        perms["ask"] = json!(ask);
     }
     if let Some(m) = &spec.ask_user {
         perms["allow"] = json!([ask_user_tool(m)]);
@@ -93,7 +112,12 @@ pub(crate) fn mcp_config_json(m: &McpServer) -> String {
 
 /// The full argument list after the program name.
 pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String> {
-    let (mode, tools) = mode_and_tools(spec);
+    let (mode, mut tools) = mode_and_tools(spec);
+    if launch.powershell {
+        for t in tools.iter_mut().filter(|t| **t == "Bash") {
+            *t = POWERSHELL_TOOL;
+        }
+    }
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -127,7 +151,10 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
         // Claude accepts low|medium|high|xhigh|max, a superset of the normalized scale.
         args.extend(["--effort".to_owned(), effort.to_string()]);
     }
-    args.extend(["--settings".to_owned(), settings_json(spec)]);
+    args.extend([
+        "--settings".to_owned(),
+        settings_json(spec, launch.powershell),
+    ]);
     if let Some(path) = launch.mcp_config {
         args.extend(["--mcp-config".to_owned(), path.to_owned()]);
     }
@@ -144,7 +171,7 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -276,6 +303,7 @@ mod tests {
                 resume: true,
                 schema: Some(&schema),
                 mcp_config: Some("/t/mcp.json"),
+                ..Launch::default()
             },
         );
         assert_eq!(flag(&r, "--resume").as_deref(), Some("sid"));
@@ -307,7 +335,7 @@ mod tests {
             }),
             ..spec()
         };
-        let v: Value = serde_json::from_str(&settings_json(&s)).unwrap();
+        let v: Value = serde_json::from_str(&settings_json(&s, false)).unwrap();
         let deny: Vec<&str> = v["permissions"]["deny"]
             .as_array()
             .unwrap()
@@ -332,10 +360,61 @@ mod tests {
             serde_json::from_str(&mcp_config_json(s.ask_user.as_ref().unwrap())).unwrap();
         assert_eq!(mcp["mcpServers"]["openchef"]["command"], "openchef");
         assert_eq!(mcp["mcpServers"]["openchef"]["env"]["A"], "1");
-        let plain: Value = serde_json::from_str(&settings_json(&spec())).unwrap();
+        let plain: Value = serde_json::from_str(&settings_json(&spec(), false)).unwrap();
         assert!(
             plain["permissions"].get("ask").is_none()
                 && plain["permissions"].get("allow").is_none()
+        );
+    }
+
+    /// D-129: a confined session on Windows has `PowerShell` and no `Bash`, every call of
+    /// it asks, and each deny rule for commands names it too.
+    #[test]
+    fn powershell_takes_the_place_of_bash() {
+        let s = SessionSpec {
+            mode: PermissionMode::AcceptEdits,
+            deny_rules: vec!["Bash".into(), "Bash(rm:*)".into(), "Read(./.env)".into()],
+            ask_rules: vec!["Bash(npm publish:*)".into()],
+            ..spec()
+        };
+        let launch = Launch {
+            session_id: "sid",
+            powershell: true,
+            ..Launch::default()
+        };
+        let rules = |s: &SessionSpec| {
+            let args = build_args(s, &launch);
+            let v: Value = serde_json::from_str(&flag(&args, "--settings").unwrap()).unwrap();
+            v["permissions"].clone()
+        };
+        let tools = flag(&build_args(&s, &launch), "--tools").unwrap();
+        assert!(tools.starts_with("PowerShell,Read,"), "{tools}");
+        assert!(!tools.contains("Bash"), "{tools}");
+        let perms = rules(&s);
+        let deny = perms["deny"].as_array().unwrap();
+        for rule in [
+            "PowerShell",
+            "PowerShell(rm:*)",
+            "PowerShell(git push:*)",
+            "Bash(git push:*)",
+        ] {
+            assert!(deny.contains(&json!(rule)), "{rule} missing: {deny:?}");
+        }
+        assert_eq!(perms["ask"], json!(["Bash(npm publish:*)", "PowerShell"]));
+        // `dontAsk` refuses what asks: the rule would take every command away.
+        let quiet = SessionSpec {
+            mode: PermissionMode::DontAsk,
+            ..spec()
+        };
+        assert!(rules(&quiet).get("ask").is_none());
+        // Plan mode has no shell at all.
+        let plan = SessionSpec {
+            mode: PermissionMode::Plan,
+            ..spec()
+        };
+        assert_eq!(
+            flag(&build_args(&plan, &launch), "--tools").as_deref(),
+            Some("Read,Glob,Grep")
         );
     }
 }

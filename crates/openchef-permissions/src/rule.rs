@@ -145,13 +145,30 @@ impl Rule {
             .next()
             .map(|w| program_name(w.trim_end_matches(":*")));
         match command_words(&s.args) {
-            Some(words) => self.matches_command(&Simple {
-                args: words,
-                ..s.clone()
-            }),
+            Some(words) => {
+                let s = Simple {
+                    args: words,
+                    ..s.clone()
+                };
+                self.matches_command(&s) || self.folded().is_some_and(|r| r.matches_command(&s))
+            }
             // A program known only at run time (`"$PY" a.py`) is asked about instead.
             None => !s.args.is_empty() && want_program.as_deref() == Some("git"),
         }
+    }
+
+    /// The rule with its program in lower case, as [`program_name`] gives the command's:
+    /// `Bash(Remove-Item:*)` also covers `remove-item x`. `None` where case matters.
+    fn folded(&self) -> Option<Self> {
+        let end = self
+            .specifier
+            .find(|c: char| c == ':' || c.is_whitespace())
+            .unwrap_or(self.specifier.len());
+        let (program, rest) = self.specifier.split_at(end);
+        FOLD_CASE.then(|| Self {
+            specifier: format!("{}{rest}", program.to_lowercase()),
+            ..self.clone()
+        })
     }
 
     /// Whether a file rule matches the absolute path `p`. Patterns follow Claude Code:

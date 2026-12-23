@@ -835,6 +835,72 @@ fn powershell_scripts_that_do_more_still_ask() {
     assert_eq!(v.decision, Decision::Ask, "cmd: {}", v.reason);
 }
 
+/// D-129: a script of Claude's `PowerShell` tool as its adapter hands it on.
+fn from_claude(script: &str) -> String {
+    format!(
+        "powershell.exe -Command '{}'",
+        script.replace('\'', r"'\''")
+    )
+}
+
+/// D-129: rules, invariants and reads hold for the scripts of a confined Claude.
+#[test]
+fn claudes_powershell_scripts_meet_the_rules() {
+    let deny = ["Bash(rm:*)", "Bash(Clear-Content:*)", "Read(./.env)"];
+    for mode in [
+        PermissionMode::AcceptEdits,
+        PermissionMode::BypassPermissions,
+    ] {
+        let e = evaluator(policy(mode, &[], &[], &deny));
+        for script in [
+            "rm -Recurse src",
+            "Get-Content a.txt; rm 'it''s.txt'",
+            "Get-ChildItem\nrm src",
+            "Clear-Content a.txt",
+            "Get-Content '.env'",
+            "Get-Content 'a.txt', '.env'",
+            "Get-Content '~\\.openchef\\token'",
+            "git push origin main",
+            "git status; git push",
+            "git commit -m 'it''s done'",
+        ] {
+            let v = e.evaluate(&bash(&from_claude(script)));
+            assert_eq!(
+                v.decision,
+                Decision::Deny,
+                "{mode} {script:?}: {}",
+                v.reason
+            );
+        }
+    }
+    let e = evaluator(policy(PermissionMode::AcceptEdits, &[], &[], &deny));
+    // Where file names ignore case, so do the rules.
+    #[cfg(any(target_os = "macos", windows))]
+    for script in ["clear-content a.txt", "RM src", "GIT.exe push origin"] {
+        let v = e.evaluate(&bash(&from_claude(script)));
+        assert_eq!(v.decision, Decision::Deny, "{script:?}: {}", v.reason);
+    }
+    for (script, want) in [
+        (
+            "Get-Content 'it''s.txt'\nGet-ChildItem \"src\"",
+            Decision::Allow,
+        ),
+        (
+            "Get-Content a.txt | Select-String -Pattern 'def'",
+            Decision::Allow,
+        ),
+        ("Remove-Item src", Decision::Ask),
+        ("Get-Content \"$HOME\\.openchef\\token\"", Decision::Ask),
+        ("Set-Content .git/config x", Decision::Ask),
+        ("Get-Content $(Get-Content name.txt)", Decision::Ask),
+        ("Get-Content a.txt\u{a0}../outside.txt", Decision::Ask),
+        ("", Decision::Ask),
+    ] {
+        let v = e.evaluate(&bash(&from_claude(script)));
+        assert_eq!(v.decision, want, "{script:?}: {}", v.reason);
+    }
+}
+
 /// #586: Codex's script, quoted with `\"` for the outer shell, is judged command by
 /// command: the whole script is no path, so it asks instead of being refused unchecked.
 /// OpenChef's own files named with `\` inside a script stay refused.

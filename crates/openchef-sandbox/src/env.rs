@@ -15,11 +15,13 @@ pub const CACHE_VARS: [(&str, &str); 6] = [
 ];
 
 /// The variables to set on a confined process: `TMPDIR` (and `TMP`/`TEMP`) to `temp`,
-/// tool caches under `cache`. Both directories must be writable in the policy.
+/// zsh's `TMPPREFIX` (here documents, by default `/tmp/zsh…`) into it, tool caches under `cache`. Both directories must be writable in the policy.
 #[must_use]
 pub fn sandbox_env(temp: &Path, cache: &Path) -> Vec<(String, String)> {
+    let zsh = temp.join("zsh").to_string_lossy().into_owned();
     let temp = temp.to_string_lossy().into_owned();
     let mut out = vec![
+        ("TMPPREFIX".to_owned(), zsh),
         ("TMPDIR".to_owned(), temp.clone()),
         ("TMP".to_owned(), temp.clone()),
         ("TEMP".to_owned(), temp),
