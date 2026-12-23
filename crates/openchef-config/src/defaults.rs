@@ -160,6 +160,7 @@ pub fn default_config(runtimes: &[Runtime], plan_tiers: &BTreeMap<Runtime, PlanT
         chef: crate::model::Chef::default(),
         sandbox: crate::model::Sandbox::default(),
         retention: crate::model::Retention::default(),
+        clis_off: std::collections::BTreeSet::new(),
     }
 }
 

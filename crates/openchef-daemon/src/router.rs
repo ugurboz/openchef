@@ -210,6 +210,17 @@ impl QuotaRouter {
         (chef.as_deref() == Some(pool)).then_some(self.config().chef.reserve)
     }
 
+    /// Whether the user turned `cli` (a runtime, or an ACP agent's id) off (D-131).
+    pub(crate) fn turned_off(&self, cli: &str) -> bool {
+        self.config().clis_off.contains(cli)
+    }
+
+    /// Whether every agent on `pool` runs on a CLI the user turned off.
+    pub(crate) fn pool_off(&self, pool: &str) -> bool {
+        let mut on_pool = self.agents.iter().filter(|a| a.pool == pool).peekable();
+        on_pool.peek().is_some() && on_pool.all(|a| self.turned_off(&a.runtime))
+    }
+
     /// How much room Chef's `pool` has left: its health and the tightest window's free
     /// share (1 when nothing is known).
     pub(crate) fn room(&self, pool: &str) -> (Health, f64) {
@@ -675,7 +686,9 @@ impl QuotaRouter {
         // Chef is never refused for capacity: it must always be able to work (D-062).
         let (busy, cap) = (self.busy(&a.pool), self.capacity(&a.pool));
         let full = !for_chef && busy >= cap;
-        let refusal = if exclude.contains(&a.pool) {
+        let refusal = if self.turned_off(&a.runtime) {
+            Some(TURNED_OFF.to_owned())
+        } else if exclude.contains(&a.pool) {
             Some("ran out on this step".to_owned())
         } else if full {
             Some(format!("{} is full ({busy}/{cap} sessions)", a.pool))
@@ -714,7 +727,10 @@ impl QuotaRouter {
         // instant may both take the last slot; a per-pool lease would close it.
         // Chef's reserve opens again when the tightest window resets: the task waits
         // for quota then rather than needing the user (live check, 2026-12-13).
-        let reset = if full {
+        // Only the user turns a CLI on again: no reset to wait for.
+        let reset = if self.turned_off(&a.runtime) {
+            None
+        } else if full {
             Some(now + FULL_RETRY)
         } else if reserved {
             reset.or_else(|| reset_in.map(|d| now + d))
@@ -762,6 +778,9 @@ impl QuotaRouter {
         }
     }
 }
+
+/// Why an agent of a CLI the user turned off gets no work.
+pub(crate) const TURNED_OFF: &str = "its CLI is turned off (turn it on in /clis)";
 
 /// Whether quota alone stops these candidates: some exist and none may work now.
 fn quota_bound(cands: &[Candidate]) -> bool {
@@ -1232,6 +1251,7 @@ mod tests {
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
+            clis_off: std::collections::BTreeSet::new(),
         }
     }
 
@@ -2009,6 +2029,56 @@ mod tests {
             (r.spare_factor("claude-max") - 0.625).abs() < 1e-9,
             "45 % left, spare_below 60 %: (45 - 20) / (60 - 20)"
         );
+    }
+
+    /// D-131: a CLI the user turned off gets no step, no review, no pin and no Chef, and
+    /// nothing waits for a reset that would not help; turned on again it works as before.
+    #[test]
+    fn a_turned_off_cli_gets_no_work() {
+        let cfg = config(Strategy::Ordered);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.10, H4);
+        q.set("chatgpt", 0.10, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let off = |names: &[&str]| {
+            r.set_config(Config {
+                clis_off: names.iter().map(|n| (*n).to_owned()).collect(),
+                ..cfg.clone()
+            });
+        };
+        let step = |pin| route(&r, Importance::Normal, pin, &[]);
+        assert_eq!(step(None).unwrap().name, "opus");
+        assert_eq!(r.chef().unwrap().name, "opus");
+
+        off(&["claude"]);
+        assert_eq!(step(None).unwrap().name, "gpt");
+        assert_eq!(r.chef().unwrap().name, "gpt");
+        assert!(r.pool_off("claude-max") && !r.pool_off("chatgpt"));
+        assert!(r.chef_successor("chatgpt", Some("opus")).is_err());
+        let (task, one) = work(Importance::Normal, None);
+        let refused = r.admit_named(&task, "opus").unwrap_err();
+        assert!(refused.contains("turned off"), "{refused}");
+        let review = r.route_independent(&task, &one, &openchef_engine::Avoid::runtimes(["codex"]));
+        assert!(review.is_err(), "no review either");
+        let pinned = step(Some("opus")).unwrap_err();
+        assert!(pinned.reason.contains("/clis"), "{}", pinned.reason);
+        assert_eq!(pinned.resume_at, None, "a reset does not turn it on");
+        r.set_chef_runtime(Some("claude".into())).unwrap();
+        assert_eq!(
+            r.chef().unwrap().name,
+            "gpt",
+            "nor by the user's Chef choice"
+        );
+        r.set_chef_runtime(None).unwrap();
+
+        off(&["claude", "codex"]);
+        let none = r.chef().unwrap_err();
+        assert!(none.reason.contains(super::TURNED_OFF), "{}", none.reason);
+        assert_eq!(step(None).unwrap_err().resume_at, None);
+
+        off(&[]);
+        assert_eq!(step(None).unwrap().name, "opus");
+        assert_eq!(r.chef().unwrap().name, "opus");
     }
 
     /// #245: a task that ends frees the slots of its attempts, also those whose

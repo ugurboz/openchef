@@ -247,6 +247,9 @@ pub struct Config {
     pub sandbox: Sandbox,
     /// How long a finished task's heavy parts are kept (`[retention]`, #252).
     pub retention: Retention,
+    /// The CLIs the user turned off (`[clis] off`, D-131), as [`Agent::runtime_name`]
+    /// names them: their agents get no new work and are never Chef.
+    pub clis_off: std::collections::BTreeSet<String>,
 }
 
 /// `[retention]` (#252): what OpenChef keeps of a finished task, and for how long.

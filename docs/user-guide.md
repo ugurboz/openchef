@@ -166,6 +166,11 @@ sign-in is checked when they first run. When a task's turn failed because the CL
 no longer works, or its plan does not include the model, the screen says so in the CLI's
 own words, even if the CLI still reports itself signed in, until a turn on it works.
 
+`space` there, or a click on **[turn off]**, turns the selected CLI off: it gets no new
+step, review or council plan and is never Chef, and what runs on it finishes. Chef moves to
+another CLI before its next turn. A task you pinned to that CLI waits for you. It stays off
+until you turn it on again (`[clis] off` in `config.toml`).
+
 ### 4. The result
 
 With the default `[chef] merge = "auto"`, Chef merges finished, verified work into your

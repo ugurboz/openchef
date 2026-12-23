@@ -137,6 +137,15 @@ pub struct PoolLimitWire {
     pub max_concurrent: u32,
 }
 
+/// One CLI the user can turn on and off (D-131).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliSwitchWire {
+    /// The CLI: a runtime, or an ACP agent's id.
+    pub cli: String,
+    /// Whether it gets new work.
+    pub on: bool,
+}
+
 /// `config/get`'s result and `config/set`'s parameters and answer. `config/set` only
 /// writes the file; `config/reload` then applies every value here without a restart.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +174,10 @@ pub struct ConfigWire {
     /// read-only; only `/sandbox` changes it, after a confirmation.
     #[serde(default)]
     pub sandbox: bool,
+    /// Every CLI an agent runs on, in name order (`[clis] off`). `config/set` leaves a
+    /// CLI that is not listed as it is.
+    #[serde(default)]
+    pub clis: Vec<CliSwitchWire>,
 }
 
 /// `config/reload`'s answer: the keys that changed, as dotted `config.toml` paths
@@ -197,6 +210,17 @@ impl Client {
     /// When the call fails or the configuration refuses a value (nothing is written).
     pub async fn set_config(&self, values: &ConfigWire) -> Result<ConfigWire, Error> {
         self.call(METHOD_CONFIG_SET, values).await
+    }
+
+    /// Turns one CLI on or off in `config.toml` (D-131), leaving every other value as it
+    /// is there.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails or no agent runs on the CLI (nothing is written).
+    pub async fn switch_cli(&self, switch: &CliSwitchWire) -> Result<ConfigWire, Error> {
+        self.call(METHOD_CONFIG_SET, &serde_json::json!({ "clis": [switch] }))
+            .await
     }
 
     /// Re-reads `config.toml` and applies what can change live.

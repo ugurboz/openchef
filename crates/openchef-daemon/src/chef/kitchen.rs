@@ -200,6 +200,9 @@ impl Kitchen for DaemonKitchen {
                             if !pins.is_empty() {
                                 v["user_model_pins"] = serde_json::json!(pins);
                             }
+                            if router.pool_off(&p.state.pool) {
+                                v["turned_off"] = serde_json::json!(true);
+                            }
                             // D-065: how much workers still lean on Chef's own pool.
                             let spare = router.spare_factor(&p.state.pool);
                             if spare < 1.0 {
@@ -223,6 +226,10 @@ impl Kitchen for DaemonKitchen {
 
     fn room(&self, pool: &str) -> (Health, f64) {
         self.router.room(pool)
+    }
+
+    fn turned_off(&self, agent: &Agent) -> bool {
+        self.router.turned_off(&agent.runtime)
     }
 
     fn successor(

@@ -240,6 +240,32 @@ impl App {
         }
     }
 
+    /// Whether `cli` gets work; `None` when no agent runs on it or the daemon has not
+    /// said.
+    pub(crate) fn cli_on(&self, cli: &str) -> Option<bool> {
+        let s = self.cli_switches.iter().find(|s| s.cli == cli)?;
+        Some(s.on)
+    }
+
+    /// Turns the CLI in `row` on or off (D-131); it applies at once and is saved.
+    pub(crate) fn switch_cli(&mut self, row: usize) -> Vec<Cmd> {
+        let cli = self
+            .clis
+            .as_ref()
+            .and_then(|found| clis(found).nth(row).map(str::to_owned));
+        let Some(cli) = cli else {
+            return Vec::new();
+        };
+        self.cli_at = row;
+        let Some(on) = self.cli_on(&cli) else {
+            self.notice = Some(format!(
+                "{cli} is not set up in OpenChef: `openchef init --force` adds it"
+            ));
+            return Vec::new();
+        };
+        vec![Cmd::SwitchCli(openchef_api::CliSwitchWire { cli, on: !on })]
+    }
+
     /// How many installed CLIs cannot work now: the bottom line asks for a look.
     #[must_use]
     pub fn clis_needing_a_look(&self) -> usize {
@@ -247,43 +273,46 @@ impl App {
             let native = d
                 .native
                 .iter()
-                .filter(|s| s.found && self.standing(s, &d.failed).mark == "!")
+                .filter(|s| s.found && self.cli_on(s.runtime.as_str()) != Some(false))
+                .filter(|s| self.standing(s, &d.failed).mark == "!")
                 .count();
             let checked = d.unchecked.is_none();
             let acp = d
                 .acp
                 .iter()
+                .filter(|a| self.cli_on(&a.id) != Some(false))
                 .filter(|a| self.acp_standing(a, checked, &d.failed).mark == "!")
                 .count();
             native + acp
         })
     }
 
-    /// Moves the CLIs screen by `by` CLIs (#645), never past the last one.
+    /// Moves the selection by `by` CLIs (#645), never past the last one.
     pub(crate) fn scroll_clis(&mut self, up: bool, by: usize) {
         let last = self.clis_count.get().saturating_sub(1);
-        self.clis_scroll = if up {
-            self.clis_scroll.saturating_sub(by)
+        self.cli_at = if up {
+            self.cli_at.saturating_sub(by)
         } else {
-            (self.clis_scroll + by).min(last)
+            (self.cli_at + by).min(last)
         };
     }
 
     /// Opens the screen and checks every CLI again.
     pub(crate) fn open_clis(&mut self) -> Vec<Cmd> {
         self.clis_open = true;
-        self.clis_scroll = 0;
+        self.cli_at = 0;
         self.clis = None;
         self.cli_row = None;
         if self.link != crate::app::Link::Up {
             // Without the daemon the screen still works: the CLIs are checked here.
             return vec![Cmd::ClisHere(NO_DAEMON.to_owned()), Cmd::Quota];
         }
-        vec![Cmd::Clis, Cmd::Quota]
+        vec![Cmd::Clis, Cmd::Quota, Cmd::GetConfig]
     }
 
-    /// A row's details open or close.
+    /// A row is selected, and its details open or close.
     pub(crate) fn toggle_cli(&mut self, row: usize) {
+        self.cli_at = row;
         self.cli_row = if self.cli_row == Some(row) {
             None
         } else {
@@ -360,9 +389,32 @@ fn confined() -> Standing {
     }
 }
 
+/// A CLI the user turned off (D-131).
+fn off() -> Standing {
+    Standing {
+        mark: "○",
+        style: dim(),
+        summary: "Turned off: it gets no work and is never Chef".to_owned(),
+        fix: None,
+    }
+}
+
+/// The CLIs of [`rows`], in order, as the configuration names them.
+fn clis(found: &Detected) -> impl Iterator<Item = &str> {
+    let native = found.native.iter().map(|s| s.runtime.as_str());
+    native.chain(found.acp.iter().map(|a| a.id.as_str()))
+}
+
 /// One row per CLI: its name, version, quota pool and how it stands.
 fn rows(app: &App, found: &Detected) -> Vec<(String, Option<String>, Option<String>, Standing)> {
     let checked = found.unchecked.is_none();
+    let unless_off = |cli: &str, st: Standing| {
+        if app.cli_on(cli) == Some(false) {
+            off()
+        } else {
+            st
+        }
+    };
     found
         .native
         .iter()
@@ -371,7 +423,7 @@ fn rows(app: &App, found: &Detected) -> Vec<(String, Option<String>, Option<Stri
                 name(s.runtime).to_owned(),
                 s.version.clone(),
                 pool(s.runtime).map(str::to_owned),
-                app.standing(s, &found.failed),
+                unless_off(s.runtime.as_str(), app.standing(s, &found.failed)),
             )
         })
         .chain(found.acp.iter().map(|a| {
@@ -379,7 +431,7 @@ fn rows(app: &App, found: &Detected) -> Vec<(String, Option<String>, Option<Stri
                 a.name.clone(),
                 a.version.clone(),
                 Some(a.id.clone()),
-                app.acp_standing(a, checked, &found.failed),
+                unless_off(&a.id, app.acp_standing(a, checked, &found.failed)),
             )
         }))
         .collect()
@@ -396,7 +448,10 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
                 Span::styled(" CLIs", Style::new().add_modifier(Modifier::BOLD)),
                 None,
             ),
-            (Span::styled("  the agents OpenChef can use", dim()), None),
+            (
+                Span::styled("  ↑↓ choose · space on/off · enter why", dim()),
+                None,
+            ),
             (Span::raw("   "), None),
             (
                 Span::styled("Check again", Style::new().fg(ACCENT)),
@@ -427,59 +482,120 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         );
         y += 2;
     }
-    let all = rows(app, found);
+    let all: Vec<(Vec<Line<'static>>, Option<Target>)> = rows(app, found)
+        .into_iter()
+        .zip(clis(found))
+        .enumerate()
+        .map(|(i, (row, cli))| {
+            let switch = app.cli_on(cli).map(|_| Target::CliSwitch(i));
+            (entry(app, i, row, app.cli_on(cli), width), switch)
+        })
+        .collect();
     app.clis_count.set(all.len());
-    let more = Paragraph::new(Line::styled(" ↑ more · wheel or ↑↓", dim()));
-    (app.clis_scroll > 0).then(|| f.render_widget(more, Rect::new(x, y - 1, width, 1)));
-    for (i, (title, version, pool_name, st)) in all.into_iter().enumerate().skip(app.clis_scroll) {
-        let open = app.cli_row == Some(i) && st.fix.is_some();
-        let mut lines = vec![Line::from(vec![
-            Span::styled(format!(" {} ", st.mark), st.style),
-            Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(
-                version.map_or_else(String::new, |v| format!("  {v}")),
-                dim(),
-            ),
-            Span::styled(
-                match (&st.fix, open) {
-                    (Some(_), false) => "   Why? ▾",
-                    (Some(_), true) => "   Less ▴",
-                    (None, _) => "",
-                },
-                Style::new().fg(ACCENT),
-            ),
-        ])];
-        let quota = used(app, pool_name.as_deref());
-
-        lines.push(Line::styled(
-            format!("   {}{quota}", st.summary),
-            if st.mark == "!" { st.style } else { dim() },
-        ));
-        if open && let Some(fix) = &st.fix {
-            for l in textwrap(fix, usize::from(width).saturating_sub(6)) {
-                lines.push(Line::raw(format!("   {l}")));
-            }
-        }
-        lines.push(Line::raw(""));
+    let at = app.cli_at.min(all.len().saturating_sub(1));
+    let first = first_shown(&all, at, area.bottom().saturating_sub(y));
+    let more = Paragraph::new(Line::styled(" ↑ more", dim()));
+    (first > 0).then(|| f.render_widget(more, Rect::new(x, y - 1, width, 1)));
+    for (i, (lines, switch)) in all.into_iter().enumerate().skip(first) {
         let high = u16::try_from(lines.len()).unwrap_or(u16::MAX);
         let room = area.bottom().saturating_sub(y);
-        if high > room {
-            // Cut off: the last row of the screen says the rest is below.
-            let below = Paragraph::new(Line::styled(" ↓ more · wheel or ↑↓", dim()));
-            let last = Rect::new(x, area.bottom().saturating_sub(1), width, 1);
-            if room > 1 {
-                let at = Rect::new(x, y, width, room - 1);
-                app.hits.borrow_mut().push((at, Target::Cli(i)));
-                f.render_widget(Paragraph::new(lines), at);
+        // Cut off: the last row of the screen says the rest is below.
+        let shown = if high > room {
+            room.saturating_sub(1)
+        } else {
+            high
+        };
+        if shown > 0 {
+            let here = Rect::new(x, y, width, shown);
+            app.hits.borrow_mut().push((here, Target::Cli(i)));
+            if let (Some(t), Some(title)) = (switch, lines.first()) {
+                let end = u16::try_from(title.width()).unwrap_or(width).min(width);
+                let wide = u16::try_from(SWITCH_W).unwrap_or(0).min(end);
+                let button = Rect::new(x + end - wide, y, wide, 1);
+                app.hits.borrow_mut().push((button, t));
             }
+            f.render_widget(Paragraph::new(lines), here);
+        }
+        if high > room {
+            let below = Paragraph::new(Line::styled(" ↓ more", dim()));
+            let last = Rect::new(x, area.bottom().saturating_sub(1), width, 1);
             f.render_widget(below, last);
             break;
         }
-        let at = Rect::new(x, y, width, high.min(room));
-        app.hits.borrow_mut().push((at, Target::Cli(i)));
-        f.render_widget(Paragraph::new(lines), at);
         y = y.saturating_add(high);
     }
+}
+
+/// The width of a row's `[turn off]` button, `[turn on]` padded to it.
+const SWITCH_W: usize = 10;
+
+/// The first row to draw so that row `at` is whole in `room` lines.
+fn first_shown(all: &[(Vec<Line<'static>>, Option<Target>)], at: usize, room: u16) -> usize {
+    let mut used = 0;
+    let mut first = at;
+    for (i, (lines, _)) in all.iter().enumerate().take(at + 1).rev() {
+        used += lines.len();
+        if used > usize::from(room) {
+            break;
+        }
+        first = i;
+    }
+    first
+}
+
+/// One CLI's lines: its name and switch, how it stands, and why when opened.
+fn entry(
+    app: &App,
+    i: usize,
+    (title, version, pool_name, st): (String, Option<String>, Option<String>, Standing),
+    on: Option<bool>,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let open = app.cli_row == Some(i) && st.fix.is_some();
+    let here = if app.cli_at == i { "›" } else { " " };
+    let accent = Style::new().fg(ACCENT);
+    let mut head = vec![
+        Span::styled(here, accent),
+        Span::styled(format!("{} ", st.mark), st.style),
+        Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            version.map_or_else(String::new, |v| format!("  {v}")),
+            dim(),
+        ),
+        Span::styled(
+            match (&st.fix, open) {
+                (Some(_), false) => "   Why? ▾",
+                (Some(_), true) => "   Less ▴",
+                (None, _) => "",
+            },
+            accent,
+        ),
+    ];
+    // Last on the line: the click area is counted from its end.
+    if let Some(on) = on {
+        let (text, style) = if on {
+            ("[turn off]", dim())
+        } else {
+            ("[turn on]", accent)
+        };
+        head.push(Span::raw("   "));
+        head.push(Span::styled(format!("{text:<SWITCH_W$}"), style));
+    }
+    let quota = used(app, pool_name.as_deref());
+    let mut lines = vec![
+        Line::from(head),
+        Line::styled(
+            format!("   {}{quota}", st.summary),
+            if st.mark == "!" { st.style } else { dim() },
+        ),
+    ];
+    if open && let Some(fix) = &st.fix {
+        for l in textwrap(fix, usize::from(width).saturating_sub(6)) {
+            lines.push(Line::raw(format!("   {l}")));
+        }
+    }
+    lines.push(Line::raw(""));
+    lines
 }
 
 /// How much of `pool`'s quota is used, as " · 40% used", or nothing when unknown.

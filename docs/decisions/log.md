@@ -3185,3 +3185,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   Chef's choice now ranks before the tier.
 - **Consequences:** the API keeps `persist: false`; the TUI no longer sends it. An answer
   that does not hold the newest choices is ignored: the one to the last change follows.
+
+## D-131 — The user turns a CLI on and off in `/clis`
+*2026-12-23 · lead · user's request ("I do not want agy used now")*
+
+- **Context:** the only ways to rest a subscription were to delete its agents from
+  `config.toml` or to pin every task.
+- **Options:** (a) a switch per pool; (b) per agent; (c) per CLI, as `[clis] off`.
+- **Challenge:** (c) turns off every pool of a CLI at once, also OpenCode's own providers.
+  That is what the user names ("agy"), and it is what `/clis` lists; (a) and (b) need a new
+  screen and more choices.
+- **Decision:** (c). `space` or a click in `/clis` writes `[clis] off` and applies at once.
+  The router refuses the CLI's agents in the one place every choice passes: steps, reviews,
+  council, pins, Chef and its successor. What runs finishes.
+- **Consequences:** a task the user pinned to the CLI needs attention with the reason, and
+  does not wait for a quota reset. Chef's own pick moves to another CLI (D-108). Chef leaves
+  its CLI before its next turn, after a last summary for its successor; with no CLI left it
+  says why and answers once one is on. The quota of a CLI that is off is still read.

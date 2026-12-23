@@ -33,6 +33,17 @@ impl App {
             return Vec::new();
         }
         if self.clis_open && self.modal.is_none() && self.popup.is_none() {
+            // Typed text still goes to the input.
+            if self.input.text().is_empty() {
+                match k.code {
+                    KeyCode::Char(' ') => return self.switch_cli(self.cli_at),
+                    KeyCode::Enter => {
+                        self.toggle_cli(self.cli_at);
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+            }
             let by = match k.code {
                 KeyCode::Up | KeyCode::Down => Some(1),
                 KeyCode::PageUp | KeyCode::PageDown => Some(3),
