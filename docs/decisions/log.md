@@ -3078,3 +3078,34 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Cost:** Claude's answer is text for people. A changed text turns the probe off
   (§10.2); the limits then come from the agents' own streams, which Chef's sessions send
   all the time. A probe starts a process: 1 to 2 s for Claude and Codex.
+
+## D-129 — A confined Claude on Windows runs its commands with PowerShell
+*2026-12-23 · lead · #680 · extends D-072, D-051*
+
+- **Context:** Claude's `Bash` tool runs Git Bash, which cannot start in an AppContainer
+  (#505). OpenChef offered no other shell, so a Claude task in the sandbox, and with it
+  `away`, could not run any command on Windows.
+- **Options:** (a) Claude's `PowerShell` tool in place of `Bash`; (b) refuse Claude in the
+  sandbox on Windows, as agy; (c) document the gap.
+- **Decision:** (a), only for a confined session on Windows. The adapter turns every
+  `PowerShell` call into a `Bash` call of `powershell.exe -Command '<script>'` before
+  anything else sees it, so D-072 judges the script: deny rules, invariants, risk classes
+  and approvals have one way in. `'` is quoted as `'\''`, which carries any script over
+  unchanged; Claude gets its own script back.
+- **Every call asks OpenChef:** the session has an `ask` rule for the whole tool. Without
+  it `acceptEdits` lets Claude run `Remove-Item` and `Set-Content` by itself. In `dontAsk`,
+  where asking means refusing, Claude decides by itself, as for `Bash`.
+- **Deny rules reach Claude too:** each `Bash(…)` deny rule is also passed as
+  `PowerShell(…)`. Claude knows the aliases (`rm`, `del` for `Remove-Item`) and reads
+  scripts that D-072 does not split. `CLAUDE_CODE_USE_POWERSHELL_TOOL=1` is needed: a
+  deny rule for any `Bash` command otherwise turns the tool off.
+- **Exit codes:** Claude starts PowerShell through a launcher of its own, and in an
+  AppContainer that launcher ends every command with 5, so an agent could not tell a
+  passing test from a failing one. `CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER=1` gives
+  the command's own code back (measured on Windows 11 with 2.1.357). The variable is not
+  documented: when a later Claude Code drops it, the 5 comes back.
+- **An older Claude Code:** when the session's tool list has no `PowerShell`, the turn stops
+  at once with the advice to run `claude update`.
+- **Also:** a deny or ask rule whose program has capitals (`Bash(Remove-Item:*)`) covers
+  the command in any case where file names ignore case, and white space such as U+00A0,
+  which PowerShell takes as a separator, makes a script known only at run time.

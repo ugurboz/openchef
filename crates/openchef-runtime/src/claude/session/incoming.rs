@@ -4,11 +4,15 @@ use serde_json::Value;
 
 use super::{Actor, TurnState};
 use crate::claude::protocol::{
-    ControlResponse, Envelope, ResultMessage, STRUCTURED_OUTPUT_TOOL, blocks, context_of,
-    quota_signal, signature, text_delta, tool_result_text,
+    ControlResponse, Envelope, POWERSHELL_TOOL, ResultMessage, STRUCTURED_OUTPUT_TOOL, blocks,
+    context_of, normalized, quota_signal, signature, text_delta, tool_result_text,
 };
 use crate::rawlog::Dir;
-use crate::{EventBody, ToolCall, ToolResult};
+use crate::{EventBody, Failure, FailureKind, ToolCall, ToolResult};
+
+/// Why a confined session without the `PowerShell` tool stops.
+const NO_POWERSHELL: &str = "in the sandbox on Windows Claude Code runs commands with its \
+    PowerShell tool, and this version does not have it; run `claude update`, then try again";
 
 impl Actor {
     pub(super) fn active(&mut self, generation: u64) -> Option<&mut TurnState> {
@@ -60,8 +64,25 @@ impl Actor {
                 }
             }
             "result" => self.on_result(generation, line),
+            "system" if env.subtype == "init" => self.on_init(generation, &env.tools),
             _ => {}
         }
+    }
+
+    /// Stops a session that was to get the `PowerShell` tool and has none (D-129): an older
+    /// Claude Code would spend quota without being able to run a command.
+    fn on_init(&mut self, generation: u64, tools: &Value) {
+        let missing = tools
+            .as_array()
+            .is_some_and(|t| !t.iter().any(|t| t == POWERSHELL_TOOL));
+        if !missing || !self.powershell() || self.active(generation).is_none() {
+            return;
+        }
+        self.kill(generation);
+        self.end_turn(EventBody::TurnFailed(Failure::new(
+            FailureKind::Unknown,
+            NO_POWERSHELL,
+        )));
     }
 
     pub(super) fn on_assistant(&mut self, generation: u64, message: &Value) {
@@ -82,11 +103,12 @@ impl Actor {
             if t.skip.contains(&b.id) || !t.tools.insert(b.id.clone()) {
                 continue; // repeated, as with partial messages
             }
-            let signature = signature(&b.name, &b.input);
+            let (name, input) = normalized(&b.name, &b.input);
+            let signature = signature(&name, &input);
             t.tx.emit(EventBody::ToolCall(ToolCall {
                 id: b.id,
-                name: b.name,
-                input: b.input,
+                name,
+                input,
                 signature,
             }));
         }

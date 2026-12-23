@@ -825,3 +825,84 @@ async fn back_to_back_turns() {
     }
     s.close().await.unwrap();
 }
+
+/// A confined session that runs its commands with the `PowerShell` tool, on any system.
+fn powershell_harness() -> Harness {
+    let mut h = harness("1");
+    h.runtime = ClaudeRuntime::new(ClaudeOptions {
+        binary: env!("CARGO_BIN_EXE_fake-claude").into(),
+        interrupt_wait: INTERRUPT_WAIT,
+        close_wait: CLOSE_WAIT,
+        confined_powershell: true,
+        ..ClaudeOptions::default()
+    });
+    h.spec.confine = Some(Arc::new(Ok));
+    h
+}
+
+/// D-129: a `PowerShell` call reaches the approver as Codex's commands do, and Claude gets
+/// its own script back unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn powershell_calls_are_judged_as_bash() {
+    let script = "Get-Content 'a b.txt'\nWrite-Output \"x; $(y) | z\"";
+    let want =
+        "powershell.exe -Command 'Get-Content '\\''a b.txt'\\''\nWrite-Output \"x; $(y) | z\"'";
+    let h = powershell_harness();
+    let mut s = h.open().await;
+    let events = turn(&mut s, &format!("powershell:{script}")).await;
+    must_complete(terminal(&events), "decided allow");
+    {
+        let r = h.approver.0.lock().unwrap();
+        let [a] = r.approvals.as_slice() else {
+            panic!("{:?}", r.approvals)
+        };
+        assert_eq!((a.tool.as_str(), a.kind), ("Bash", RequestKind::Command));
+        assert_eq!(a.command.as_deref(), Some(want));
+        assert_eq!(a.input["command"], want);
+    }
+    let call = events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::ToolCall(c) => Some(c.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(call.name, "Bash");
+    assert_eq!(call.input["command"], want);
+
+    let replies = h.control_responses();
+    let last = &replies.last().unwrap()["response"]["response"];
+    assert_eq!(last["updatedInput"]["command"], script);
+    s.close().await.unwrap();
+}
+
+/// D-129: an older Claude Code without the tool stops at once, with what to do; every other
+/// session keeps its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_session_without_powershell_stops() {
+    let h = powershell_harness();
+    let mut s = h.open().await;
+    let events = turn(&mut s, "init:PowerShell,Read").await;
+    must_complete(terminal(&events), "Hello");
+    let events = turn(&mut s, "init:Read,Edit").await;
+    let f = must_fail(terminal(&events), FailureKind::Unknown);
+    assert!(f.message.contains("claude update"), "{}", f.message);
+    s.close().await.unwrap();
+
+    // A read-only session has no shell to miss.
+    let mut plan = powershell_harness();
+    plan.spec.mode = PermissionMode::Plan;
+    let mut s = plan.open().await;
+    let events = turn(&mut s, "init:Read,Glob,Grep").await;
+    must_complete(terminal(&events), "Hello");
+    s.close().await.unwrap();
+
+    let mut free = powershell_harness();
+    free.spec.confine = None;
+    let mut s = free.open().await;
+    let events = turn(&mut s, "init:Bash,Read").await;
+    must_complete(terminal(&events), "Hello");
+    s.close().await.unwrap();
+    let tools = flag(&free.launches()[0], "--tools").unwrap();
+    assert!(tools.starts_with("Bash,"), "unconfined keeps Bash: {tools}");
+}

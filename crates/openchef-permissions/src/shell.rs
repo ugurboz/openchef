@@ -919,3 +919,29 @@ fn unescape(e: &str) -> &str {
 fn is_fd(s: &str) -> bool {
     s == "-" || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::{powershell, split};
+
+    proptest! {
+        /// D-129: quoted for the outer shell, a script reaches the PowerShell splitter as
+        /// it was; one that cannot be split is a single command known only at run time.
+        #[test]
+        fn a_quoted_script_arrives_unchanged(
+            script in r#"([a-zA-Z.$(){}|;&'"\\`#@*?<>~%,=\- \t\r\n]|é|\u{a0}|’){0,60}"#
+        ) {
+            let quoted = script.replace('\'', r"'\''");
+            let got = split(&format!("powershell.exe -Command '{quoted}'"));
+            match powershell::split(&script).filter(|_| script != "-") {
+                Some(want) => prop_assert_eq!(got.ok(), Some(want)),
+                None => prop_assert!(
+                    got.as_ref().map_or(true, |c| c.len() == 1 && c[0].dynamic),
+                    "{:?}", got
+                ),
+            }
+        }
+    }
+}

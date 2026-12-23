@@ -197,9 +197,21 @@ impl Fake {
                 let raw = std::fs::read_to_string(&self.transcript).unwrap_or_default();
                 self.result("success", false, &format!("recalled {raw}"), json!({}));
             }
-            "perm" | "askuser" => {
+            // The tools of the session, as Claude names them when a turn starts.
+            "init" => {
+                let tools: Vec<&str> = arg.split(',').collect();
+                self.send(&json!({"type": "system", "subtype": "init", "tools": tools}));
+                self.result("success", false, "Hello", json!({}));
+            }
+            "perm" | "askuser" | "powershell" => {
+                if kind == "powershell" {
+                    self.send(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
+                        {"type": "tool_use", "id": "ps1", "name": "PowerShell", "input": {"command": arg}}]}}));
+                }
                 let (tool, input) = if kind == "askuser" {
                     ("mcp__openchef__ask_user", json!({"question": "colour?"}))
+                } else if kind == "powershell" {
+                    ("PowerShell", json!({"command": arg}))
                 } else {
                     ("Bash", json!({"command": "rm -rf build"}))
                 };
