@@ -88,6 +88,9 @@ struct Refusal {
     reset: Option<OffsetDateTime>,
 }
 
+/// How [`QuotaRouter::chef`] ranks: a model the user chose for Chef, then the tier.
+type ChefRank = (bool, openchef_core::Tier);
+
 impl QuotaRouter {
     pub(crate) fn new(cfg: &Config, quota: Arc<dyn QuotaSource>) -> Self {
         Self {
@@ -273,6 +276,46 @@ impl QuotaRouter {
         ))
     }
 
+    /// Whether agent `a` belongs to the `/model` row `target`.
+    fn of_row(&self, a: &Agent, target: openchef_config::Target) -> bool {
+        use openchef_config::{Runtime, Target};
+        match target {
+            Target::Chef => !self.confined_only(a),
+            // An ACP agent runs under its registry id (`qwen-code`).
+            Target::Runtime(r) => {
+                a.runtime == r.as_str()
+                    || (r == Runtime::Acp
+                        && self
+                            .config()
+                            .agents
+                            .get(&a.name)
+                            .is_some_and(|c| c.runtime == r))
+            }
+        }
+    }
+
+    /// The column each `/model` row runs in now; empty for a row without an agent.
+    // shortcut: a CLI with pools on different plans shows its first agent's column, mark
+    // each cell when somebody configures that.
+    pub(crate) fn active_columns(
+        &self,
+        models: &openchef_config::Models,
+        targets: &[openchef_config::Target],
+    ) -> Vec<String> {
+        targets
+            .iter()
+            .map(|t| {
+                let chef = (*t == openchef_config::Target::Chef)
+                    .then(|| self.chef().ok())
+                    .flatten();
+                chef.as_ref()
+                    .or_else(|| self.agents.iter().find(|a| self.of_row(a, *t)))
+                    .and_then(|a| self.column(a, models))
+                    .map_or_else(String::new, |c| c.to_string())
+            })
+            .collect()
+    }
+
     /// The models the user pinned with `/model` for the CLIs on `pool`, as
     /// `runtime: model` (D-097): Chef sees them, and they win over its choice.
     pub(crate) fn user_pins(&self, pool: &str) -> Vec<String> {
@@ -393,7 +436,9 @@ impl QuotaRouter {
         let view = self.quota.view();
         let now = self.quota.now();
         let mut refused = Vec::new();
-        let mut best: Option<(openchef_core::Tier, Agent, Option<openchef_config::Pin>)> = None;
+        // The model the user chose for Chef first, whatever its tier: another CLI's pool may
+        // run in a column without that pin.
+        let mut best: Option<(ChefRank, Agent, Option<openchef_config::Pin>)> = None;
         for a in &self.agents {
             if runtime.is_some_and(|r| a.runtime != r) || self.confined_only(a) {
                 continue;
@@ -411,10 +456,11 @@ impl QuotaRouter {
             }
             let (c, r) = self.candidate(a, &view, now, &[], true);
             refused.extend(r);
-            if c.excluded || best.as_ref().is_some_and(|(t, _, _)| *t >= c.tier) {
+            let rank = (pin.as_ref().is_some_and(|p| p.model.is_some()), c.tier);
+            if c.excluded || best.as_ref().is_some_and(|(b, _, _)| *b >= rank) {
                 continue;
             }
-            best = Some((c.tier, a.clone(), pin));
+            best = Some((rank, a.clone(), pin));
         }
         let Some((_, a, pin)) = best else {
             if self.agents.iter().all(|a| self.confined_only(a)) {
@@ -541,19 +587,7 @@ impl QuotaRouter {
                 };
                 let allowed = openchef_router::allowed_tiers(importance);
                 let chosen = self.agents.iter().find(|a| {
-                    let of_row = match target {
-                        Target::Chef => !self.confined_only(a),
-                        // An ACP agent runs under its registry id (`qwen-code`).
-                        Target::Runtime(r) => {
-                            a.runtime == r.as_str()
-                                || (*r == openchef_config::Runtime::Acp
-                                    && self
-                                        .config()
-                                        .agents
-                                        .get(&a.name)
-                                        .is_some_and(|c| c.runtime == *r))
-                        }
-                    };
+                    let of_row = self.of_row(a, *target);
                     // A runtime's agent with no model takes its row's pin (#563).
                     let model_ok = pin.and_then(|p| p.model.as_deref()).is_none_or(|m| {
                         a.model.as_deref() == Some(m)
@@ -1775,6 +1809,20 @@ mod tests {
         );
         q.set("claude-max", 1.0, H4);
         assert!(r.chef().is_err(), "the pinned model's pool is exhausted");
+
+        // A pin in one column only: gpt is stronger, but its pool runs in another column.
+        q.set("claude-max", 0.10, H4);
+        let mut models = openchef_config::Models::default();
+        models.pins.insert(
+            (Column::Balanced, Target::Chef),
+            Pin {
+                model: Some("sonnet".into()),
+                effort: None,
+            },
+        );
+        r.set_models(models);
+        let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(chef.name, "sonnet", "the user's model beats a higher tier");
     }
 
     #[test]
@@ -2372,6 +2420,17 @@ mod tests {
         ];
         let p = r.preview(&models, &targets);
         assert_eq!(p.len(), 9, "three columns by three rows");
+        // Each row's column in use: the plan's own for `auto`, else the profile's.
+        let plan = |a: &str| {
+            let pool = &cfg.pools[&cfg.agents[a].pool];
+            openchef_config::column(pool.effort_profile, pool.plan_tier).to_string()
+        };
+        assert_eq!(r.active_columns(&models, &targets)[1], plan("opus"));
+        let all = openchef_config::Models {
+            profile: Some(openchef_config::EffortProfile::Minimal),
+            ..models.clone()
+        };
+        assert_eq!(r.active_columns(&all, &targets), ["economy"; 3]);
         let cell = |c: &str, t: &str| {
             p.iter()
                 .find(|x| x.column == c && x.target == t)

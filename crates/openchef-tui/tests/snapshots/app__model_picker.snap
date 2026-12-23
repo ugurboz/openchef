@@ -4,21 +4,21 @@ expression: "screen(&app, 120, 24)"
 ---
  ◉ OpenChef · repo ▾                             Chat    Agents    Work                                      + New chat
                                                                                     │ Active
-┌ /model — model and effort per profile and CLI ──────────────────────────────────┐ │
-│                                                                                 │ │ ● add rate limiting
-│    profile     auto   minimal   economy   balanced   quality    per pool        │ │
-│    selection   auto   weighted   ordered                                        │ │
-│                                                                                 │ │
-│               economy             balanced            quality                   │ │
-│               model     effort    model     effort    model     effort          │ │
-│    chef       opus      medium    opus      high      opus      max             │ │
-│    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      │ │
-│  › claude     sonnet    low       sonnet    medium    opus      high            │ │
-│    codex      default   low       default   medium    default   high            │ │
-│                                                                                 │ │
-│    dim = auto, OpenChef chooses   bright = your pin                             │ │
-│    ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close   │ │
-└─────────────────────────────────────────────────────────────────────────────────┘ │
+  ┌ /model — model and effort per profile and CLI ───────────────────────────────┐  │
+  │                                                                              │  │ ● add rate limiting
+  │    profile     auto   minimal   economy   balanced   quality    by plan      │  │
+  │    selection   auto   weighted   ordered                                     │  │
+  │                                                                              │  │
+  │               economy             balanced            quality                │  │
+  │               model     effort    model     effort    model     effort       │  │
+  │    chef     ● opus      medium    opus      high      opus      max          │  │
+  │    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   │  │
+  │  › claude   ● sonnet    low       sonnet    medium    opus      high         │  │
+  │    codex    ● default   low       default   medium    default   high         │  │
+  │                                                                              │  │
+  │    ● = in use now   dim = auto, OpenChef chooses   bright = your pin         │  │
+  │    ↑↓ row · ←→ column · enter model · e effort · esc close · saves at once   │  │
+  └──────────────────────────────────────────────────────────────────────────────┘  │
                                                                                     │
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮

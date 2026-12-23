@@ -3165,3 +3165,23 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Also:** a deny or ask rule whose program has capitals (`Bash(Remove-Item:*)`) covers
   the command in any case where file names ignore case, and white space such as U+00A0,
   which PowerShell takes as a separator, makes a script known only at run time.
+
+## D-130 — `/model` applies every change at once and shows the column in use
+*2026-12-23 · lead · from the user's first hour with v0.1.0 · changes D-045*
+
+- **Context:** the user could not change a model. Enter on a cell applied the unchanged
+  matrix ("applied until the daemon stops") instead of opening the models, which only `m`
+  did. They stood in `balanced` while every pool ran in `economy` (`auto` on entry
+  plans), and nothing said so. ← on `profile` and `selection` went forward, like →.
+- **Options:** (a) better help texts; (b) enter opens the models, every change is applied
+  and saved by itself, as in `/quick`; (c) one model list as in Claude Code, no matrix.
+- **Challenge:** (b) drops the try-out until the daemon stops. Nobody asked for it, and
+  picking the old value again undoes a change as fast. (c) loses the profiles.
+- **Decision:** (b). `settings/get` also names the column each row runs in (`active`):
+  `●` marks it, the cursor starts there, and a pin in another column says that it waits.
+  ← goes back, → forward. `m` stays as a second key for enter.
+- **Chef's pin wins:** a model chosen for Chef lost to a stronger agent whose pool runs in
+  another column, where the pin does not apply (an ACP agent has no plan, so `balanced`).
+  Chef's choice now ranks before the tier.
+- **Consequences:** the API keeps `persist: false`; the TUI no longer sends it. An answer
+  that does not hold the newest choices is ignored: the one to the last change follows.

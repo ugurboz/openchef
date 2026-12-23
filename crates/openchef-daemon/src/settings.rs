@@ -109,6 +109,7 @@ fn to_wire(
         models: targets.iter().map(|t| pinnable(*t)).collect(),
         listed: listings(&targets, cfg, catalog),
         targets: targets.iter().map(ToString::to_string).collect(),
+        active: router.active_columns(models, &targets),
         preview: router.preview(models, &targets),
     }
 }

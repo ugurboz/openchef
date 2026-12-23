@@ -66,6 +66,10 @@ pub struct SettingsWire {
     /// Empty for a row whose agents all name theirs, and for `chef`.
     #[serde(default)]
     pub listed: Vec<ListingWire>,
+    /// The column each row runs in now, by row, in row order (read only): its pool's
+    /// profile, or the plan's own column for `auto`. A pin elsewhere has no effect yet.
+    #[serde(default)]
+    pub active: Vec<String>,
     /// Every cell's resolution now (read only; ignored by `settings/set`).
     #[serde(default)]
     pub preview: Vec<PreviewWire>,
@@ -89,7 +93,7 @@ pub struct ListingWire {
 /// `settings/set`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetSettingsParams {
-    /// The new matrix (`targets`, `models`, `listed` and `preview` are ignored).
+    /// The new matrix (`targets`, `models`, `listed`, `active` and `preview` are ignored).
     pub settings: SettingsWire,
     /// Also write `config.toml` (its `[models]` tables; the rest is kept as it is).
     #[serde(default)]
