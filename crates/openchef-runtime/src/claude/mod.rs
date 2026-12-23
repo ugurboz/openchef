@@ -33,6 +33,9 @@ pub struct ClaudeOptions {
     pub interrupt_wait: Duration,
     /// D-010: how long close waits for an in-flight turn.
     pub close_wait: Duration,
+    /// D-129: a confined session gets Claude's `PowerShell` tool in place of `Bash`,
+    /// because Git Bash cannot start in an `AppContainer`. Default: on Windows.
+    pub confined_powershell: bool,
 }
 
 impl Default for ClaudeOptions {
@@ -43,6 +46,7 @@ impl Default for ClaudeOptions {
             init_timeout: Duration::from_secs(15),
             interrupt_wait: Duration::from_secs(10),
             close_wait: Duration::from_secs(3),
+            confined_powershell: cfg!(windows),
         }
     }
 }

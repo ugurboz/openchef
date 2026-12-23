@@ -18,8 +18,34 @@ use crate::{
 /// call event.
 pub(crate) const STRUCTURED_OUTPUT_TOOL: &str = "StructuredOutput";
 
+/// Claude's PowerShell tool, which a confined session on Windows gets in place of `Bash`
+/// (D-129).
+pub(crate) const POWERSHELL_TOOL: &str = "PowerShell";
+
+/// A tool call in OpenChef's words. A `PowerShell` call becomes a `Bash` call of
+/// `powershell.exe -Command '<script>'`, as Codex's commands are (D-072), so deny rules,
+/// risk classes and approvals judge the script. Nothing outside this adapter sees the
+/// tool's own name, which the evaluator would take for an unknown tool.
+pub(crate) fn normalized(name: &str, input: &Value) -> (String, Value) {
+    if name != POWERSHELL_TOOL {
+        return (name.to_owned(), input.clone());
+    }
+    let mut input = input.clone();
+    // A call without a script keeps none: the evaluator asks for an empty command.
+    if let Some(script) = input["command"].as_str() {
+        let quoted = script.replace('\'', r"'\''");
+        input["command"] = json!(format!("powershell.exe -Command '{quoted}'"));
+    }
+    ("Bash".to_owned(), input)
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct Envelope {
+    #[serde(default)]
+    pub(crate) subtype: String,
+    /// The session's tools, in the `init` message.
+    #[serde(default)]
+    pub(crate) tools: Value,
     #[serde(default, rename = "type")]
     pub(crate) kind: String,
     #[serde(default)]
@@ -338,7 +364,8 @@ pub(crate) struct CanUseTool {
 impl CanUseTool {
     /// The normalized request.
     pub(crate) fn approval_request(&self, session: SessionRef, raw: &Value) -> ApprovalRequest {
-        let kind = match self.tool_name.as_str() {
+        let (tool, input) = normalized(&self.tool_name, &self.input);
+        let kind = match tool.as_str() {
             "Bash" => RequestKind::Command,
             "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => RequestKind::FileChange,
             "ExitPlanMode" | "EnterPlanMode" => RequestKind::ModeChange,
@@ -347,9 +374,9 @@ impl CanUseTool {
         let mut paths: Vec<String> = Vec::new();
         for p in [
             self.blocked_path.as_str(),
-            self.input["file_path"].as_str().unwrap_or(""),
-            self.input["notebook_path"].as_str().unwrap_or(""),
-            self.input["path"].as_str().unwrap_or(""),
+            input["file_path"].as_str().unwrap_or(""),
+            input["notebook_path"].as_str().unwrap_or(""),
+            input["path"].as_str().unwrap_or(""),
         ] {
             if !p.is_empty() && !paths.iter().any(|x| x == p) {
                 paths.push(p.to_owned());
@@ -358,12 +385,12 @@ impl CanUseTool {
         ApprovalRequest {
             session,
             kind,
-            tool: self.tool_name.clone(),
+            tool,
             command: (kind == RequestKind::Command)
-                .then(|| self.input["command"].as_str().unwrap_or("").to_owned()),
+                .then(|| input["command"].as_str().unwrap_or("").to_owned()),
             paths,
             description: self.description.clone(),
-            input: self.input.clone(),
+            input,
             raw: raw.clone(),
         }
     }

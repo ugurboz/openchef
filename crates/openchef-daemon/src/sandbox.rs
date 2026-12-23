@@ -636,6 +636,17 @@ mod tests {
             String::from_utf8_lossy(&ok.stderr)
         );
         assert!(ws.join("out.txt").exists());
+        // zsh, macOS' default shell, keeps here documents in files named by TMPPREFIX, not
+        // in TMPDIR: agents write files this way.
+        if std::path::Path::new("/bin/zsh").exists() {
+            let here = sh("/bin/zsh -c 'cat <<EOF\nhere\nEOF'");
+            assert_eq!(
+                String::from_utf8_lossy(&here.stdout),
+                "here\n",
+                "{}",
+                String::from_utf8_lossy(&here.stderr)
+            );
+        }
         for denied in [
             format!("cat '{}'", home.join("secret.txt").display()),
             format!("cat '{}'", paths.state.display()),

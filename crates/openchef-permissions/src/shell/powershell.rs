@@ -125,7 +125,8 @@ fn tokens(script: &str) -> Option<Vec<Token>> {
                 }
             }
             '$' | '`' | '@' | '<' | '>' | '[' | ']' | '#' | '%' | '(' | '{' => return None,
-            c if smart(c) => return None,
+            // PowerShell also separates words at other white space, such as U+00A0.
+            c if smart(c) || c.is_whitespace() || c.is_control() => return None,
             c => word.get_or_insert_with(String::new).push(c),
         }
     }
