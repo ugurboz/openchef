@@ -3476,3 +3476,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** (a) and (b). `esc` still puts a plan away until `/plan`. `/approvals` opens
   the waiting plan when no request waits, and `openchef approvals` names it.
 - **Consequences:** a request still waits behind its count and its card after a letter.
+
+## D-144 — Routine PowerShell habits, and PowerShell words that mislead the rules
+*2026-12-23 · İbo · #683 · extends D-072, D-129*
+
+- **Context:** in the live check of #681 a confined Claude on Windows sent five kinds of
+  harmless calls to Chef, each at the price of a turn. Measuring how Windows PowerShell 5.1
+  passes words also showed two ways around D-072.
+- **Decision, what is routine now:** `Format-Table` (`ft`) and `findstr` read, as
+  `Sort-Object` and `grep` do. `Set-Content` is judged as a write to the files it names,
+  as `cp` is: routine for an unattended task inside the worktree, asked otherwise.
+  `$LASTEXITCODE` may stand in what `Write-Output` and `echo` print.
+- **Not included:** `$LASTEXITCODE` anywhere else, because it is empty before the first
+  program ran and could shape a path (`.$LASTEXITCODE./x`); `findstr` with `/F`, `/G`,
+  `/D`, `/S`, an option written with `-`, or a wildcard; `cmd /c`.
+- **Words that mislead:** a script with one of these is known only at run time now.
+  - `Get-Content a.txt,'-encoding',../x` names three files, but the tables took
+    `-encoding` for a parameter and `../x` for its value. A quoted word or an array
+    element that starts with `-` is never a parameter.
+  - `rg 'x" --pre=evil "y'` reaches `rg` with the option `--pre=evil`: 5.1 does not escape
+    a `"` inside a word. It also drops empty words, and a word with white space that ends
+    in `\` swallows the next one.
+- **Consequences:** a cmdlet's quoted value that starts with `-` asks (`-Pattern '-foo'`),
+  except the `-Value` of `Set-Content`. A text given to `Set-Content` without `-Value` is
+  checked as a path too, so one that looks like a path outside asks.

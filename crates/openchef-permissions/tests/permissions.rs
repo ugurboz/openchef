@@ -889,6 +889,19 @@ fn claudes_powershell_scripts_meet_the_rules() {
             "Get-Content a.txt | Select-String -Pattern 'def'",
             Decision::Allow,
         ),
+        // #683 (D-144): reads and the exit code pass; a write still asks here.
+        (
+            "Get-ChildItem | Format-Table Name, Length -AutoSize; findstr /n def a.txt",
+            Decision::Allow,
+        ),
+        (
+            "git status; Write-Output \"EXIT=$LASTEXITCODE\"",
+            Decision::Allow,
+        ),
+        ("Set-Content -Path a.txt -Value x", Decision::Ask),
+        ("Get-Content a.txt,'-encoding',../secret.txt", Decision::Ask),
+        ("rg 'x\" --pre=evil \"y' src", Decision::Ask),
+        ("findstr x ../secret.txt", Decision::Ask),
         ("Remove-Item src", Decision::Ask),
         ("Get-Content \"$HOME\\.openchef\\token\"", Decision::Ask),
         ("Set-Content .git/config x", Decision::Ask),
@@ -914,7 +927,7 @@ fn powershell_scripts_are_no_path() {
         ),
         (
             r#"-Command "findstr /C:\"third line\" notes.txt""#,
-            Decision::Ask,
+            Decision::Allow,
         ),
         (
             r#"-Command "Get-Content ~\\.openchef\\token""#,

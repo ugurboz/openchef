@@ -972,6 +972,41 @@ static PIPELINE_SHAPERS: Spec = Spec {
     single_dash_long: true,
 };
 
+static FORMAT_TABLE: Spec = Spec {
+    long: &[
+        ("property", T),
+        ("autosize", N),
+        ("wrap", N),
+        ("hidetableheaders", N),
+        ("groupby", T),
+    ],
+    short: &[],
+    words: Words::Text,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
+/// `Set-Content` (D-144). Every word outside a parameter counts as a written path, the
+/// text of `Set-Content a.txt 'text'` too: `a.txt,b.txt` arrives as two words as well.
+/// shortcut: such a text that looks like a path outside asks; tell arrays from words in
+/// the splitter if agents hit this.
+static SET_CONTENT: Spec = Spec {
+    long: &[
+        ("path", Write),
+        ("literalpath", Write),
+        ("value", T),
+        ("encoding", T),
+        ("nonewline", N),
+        ("force", N),
+        ("erroraction", T),
+        ("ea", T),
+    ],
+    short: &[],
+    words: Words::Write,
+    dashdash: DashDash::EndOfOptions,
+    single_dash_long: true,
+};
+
 /// The table for `program` after its subcommand `sub` (the first word), if the command
 /// is one of the built-in routine ones.
 pub(super) fn spec(program: &str, sub: Option<&str>) -> Option<&'static Spec> {
@@ -1013,6 +1048,8 @@ pub(super) fn spec(program: &str, sub: Option<&str>) -> Option<&'static Spec> {
         ("Get-Location", _) => &GET_LOCATION,
         ("Write-Output", _) => &WRITE_OUTPUT,
         ("Select-Object" | "Measure-Object" | "Sort-Object", _) => &PIPELINE_SHAPERS,
+        ("Format-Table", _) => &FORMAT_TABLE,
+        ("Set-Content", _) => &SET_CONTENT,
         _ => return None,
     };
     Some(spec)
