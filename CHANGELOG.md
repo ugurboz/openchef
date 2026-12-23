@@ -14,6 +14,8 @@
   a change in another column says that it waits.
 - `←` goes back on the `profile` and `selection` rows of `/model`.
 - A model you chose for Chef is no longer passed over for a stronger agent of another CLI.
+- **A handoff at a limit says what failed.** The agent that takes over gets the last failed
+  check and its output, so it does not repeat what did not work.
 - **An update applies when you open OpenChef.** The background daemon of the old version is
   replaced when nothing works on it; before, it kept running until you stopped it.
 - `openchef init` and `openchef doctor` check your CLIs at the same time, so one slow CLI no
