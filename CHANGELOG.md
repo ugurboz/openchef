@@ -21,6 +21,10 @@
 - `openchef init` and `openchef doctor` check your CLIs at the same time, so one slow CLI no
   longer holds up the others.
 
+**Updating on Windows:** run `openchef daemon stop` before the install command. Windows does
+not replace a program that is running
+([#693](https://github.com/ugurboz/openchef/issues/693)).
+
 ## 0.1.0 (beta)
 
 The first release of OpenChef: one lead agent, Chef, that runs the coding agents you
