@@ -90,6 +90,17 @@ overrule_window = 2     # seconds you have to stop a request Chef allowed (0 = o
 
 `/settings` in the TUI changes these and saves them; `/chef` shows what Chef is doing.
 
+## CLIs
+
+```toml
+[clis]
+off = ["agy"]           # CLIs that get no work for now
+```
+
+`/clis` in the TUI turns each CLI on and off with `space`. A CLI that is off gets no new
+work and is never Chef. The names are the ones your agents run on: `claude`, `codex`, `agy`,
+`cursor`, `opencode`, or an ACP agent's id such as `qwen-code`.
+
 ## Sandbox
 
 ```toml

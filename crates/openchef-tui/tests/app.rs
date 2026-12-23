@@ -67,6 +67,7 @@ fn connected() -> App {
             Cmd::Quota,
             Cmd::Chef,
             Cmd::Away,
+            Cmd::GetConfig,
             Cmd::WatchApprovals(String::new()),
             Cmd::Clis,
             Cmd::ChatList {
@@ -203,6 +204,7 @@ fn ticks_refresh_only_while_connected_and_reconnects_watch_again() {
             Cmd::Quota,
             Cmd::Chef,
             Cmd::Away,
+            Cmd::GetConfig,
             Cmd::WatchApprovals(String::new()),
             Cmd::Clis,
             Cmd::Watch(A.into()),
@@ -4347,7 +4349,10 @@ fn the_clis_screen_says_why_a_cli_cannot_work() {
     })));
     assert_eq!(app.clis_needing_a_look(), 1, "not installed is no problem");
     let (column, row) = spot(&app, "1 CLI needs a look");
-    assert_eq!(app.update(Msg::Click(column, row)), [Cmd::Clis, Cmd::Quota]);
+    assert_eq!(
+        app.update(Msg::Click(column, row)),
+        [Cmd::Clis, Cmd::Quota, Cmd::GetConfig]
+    );
     assert!(app.clis_open && app.clis.is_none(), "it checks again");
     app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
         native: vec![
@@ -4416,6 +4421,7 @@ fn the_clis_screen_scrolls_on_a_short_terminal() {
     );
     app.update(Msg::Scroll(false));
     app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
     let moved = screen(&app, 80, 16);
     assert!(
         moved.contains("Qwen Code") && moved.contains("↑ more"),
@@ -4434,6 +4440,91 @@ fn the_clis_screen_scrolls_on_a_short_terminal() {
         top.contains("Claude Code") && !top.contains("↑ more"),
         "{top}"
     );
+}
+
+/// D-131 (user, 2026-12-23: "I do not want agy used now"): space or a click turns a CLI
+/// off, the screen says so, a problem of a CLI that is off needs no look, and one no
+/// agent runs on has no switch.
+#[test]
+fn a_cli_is_turned_off_and_on_in_the_clis_screen() {
+    let found = || {
+        Msg::Clis(Box::new(openchef_tui::clis::Detected {
+            native: vec![openchef_config::RuntimeStatus {
+                runtime: openchef_config::Runtime::Agy,
+                binary: "agy".into(),
+                found: true,
+                path: None,
+                version: Some("1.0.0".to_owned()),
+                login: openchef_config::Login::LoggedIn,
+                login_detail: None,
+                problem: None,
+                confined_only: false,
+            }],
+            acp: vec![qwen(false)],
+            unchecked: None,
+            failed: Vec::new(),
+        }))
+    };
+    let config = |agy: bool, qwen: Option<bool>| {
+        let mut c = office_config();
+        let mut add = |cli: &str, on| {
+            c.clis.push(openchef_api::CliSwitchWire {
+                cli: cli.to_owned(),
+                on,
+            });
+        };
+        add("agy", agy);
+        if let Some(on) = qwen {
+            add("qwen-code", on);
+        }
+        c
+    };
+    let saved = |c| Msg::ConfigSaved {
+        config: Box::new(c),
+        reload: Ok(openchef_api::ReloadWire::default()),
+    };
+    let switch = |cli: &str, on| {
+        [Cmd::SwitchCli(openchef_api::CliSwitchWire {
+            cli: cli.to_owned(),
+            on,
+        })]
+    };
+    let mut app = connected();
+    typed(&mut app, "/clis");
+    app.update(found());
+    app.update(Msg::Config(Box::new(config(true, None))));
+    assert_eq!(app.clis_needing_a_look(), 1, "Qwen Code is not signed in");
+    assert_eq!(app.update(key(KeyCode::Char(' '))), switch("agy", false));
+    app.update(saved(config(false, None)));
+    let said = app.notice.clone().unwrap_or_default();
+    assert!(said.starts_with("agy is off"), "{said}");
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains("Turned off: it gets no work") && shown.contains("[turn on]"),
+        "{shown}"
+    );
+    assert!(!shown.contains("[turn off]"), "Qwen has no agent: {shown}");
+    let (column, row) = spot(&app, "[turn on]");
+    assert_eq!(app.update(Msg::Click(column, row)), switch("agy", true));
+    app.update(saved(config(true, None)));
+    assert_eq!(app.notice.as_deref(), Some("agy is on again"));
+
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.update(key(KeyCode::Char(' '))), []);
+    let said = app.notice.clone().unwrap_or_default();
+    assert!(said.contains("not set up"), "{said}");
+    app.update(key(KeyCode::Enter));
+    assert!(screen(&app, 80, 24).contains("Less ▴"), "enter says why");
+    app.update(Msg::Config(Box::new(config(true, Some(false)))));
+    assert_eq!(app.clis_needing_a_look(), 0, "it is off");
+
+    app.update(key(KeyCode::Char('h')));
+    assert_eq!(
+        app.update(key(KeyCode::Char(' '))),
+        [],
+        "a text keeps space"
+    );
+    assert_eq!(app.input.text(), "h ");
 }
 
 /// Qwen Code as the daemon's handshake found it (#575).
@@ -4459,7 +4550,10 @@ fn qwen(signed_in: bool) -> openchef_config::AcpAgent {
 fn the_clis_screen_says_an_acp_agent_is_not_signed_in() {
     let mut app = connected();
     app.update(key(KeyCode::Esc));
-    assert_eq!(typed(&mut app, "/clis"), [Cmd::Clis, Cmd::Quota]);
+    assert_eq!(
+        typed(&mut app, "/clis"),
+        [Cmd::Clis, Cmd::Quota, Cmd::GetConfig]
+    );
     app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
         native: Vec::new(),
         acp: vec![qwen(false)],
@@ -5254,7 +5348,10 @@ fn the_welcome_line_wraps_on_a_narrow_screen() {
 #[test]
 fn the_clis_screen_has_a_command_and_a_label() {
     let mut app = connected();
-    assert_eq!(typed(&mut app, "/clis"), [Cmd::Clis, Cmd::Quota]);
+    assert_eq!(
+        typed(&mut app, "/clis"),
+        [Cmd::Clis, Cmd::Quota, Cmd::GetConfig]
+    );
     assert!(app.clis_open);
     app.clis_open = false;
     let (column, row) = spot(&app, "CLIs ›");

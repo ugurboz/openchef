@@ -13,6 +13,8 @@ pub(crate) struct Progress {
     /// Feedback turns on this step, across attempts.
     pub(crate) retries: u32,
     last_failure: Option<u64>,
+    /// The step's last verification when it failed: an agent that takes over is told.
+    pub(crate) failed_check: Option<Outcome>,
     states: Vec<String>,
     /// Blocking findings settled `fixed` in this step: id and file.
     fixed: Vec<(String, Option<String>)>,
@@ -24,12 +26,13 @@ pub(crate) struct Progress {
 
 impl Progress {
     /// Forgets the signals (a failover resets the worktree); the retries, Chef's
-    /// restarts and the pools tried stay.
+    /// restarts, the pools tried and the last failed check stay.
     pub(crate) fn restart(&mut self) {
         *self = Self {
             retries: self.retries,
             chef_restarts: self.chef_restarts,
             exclude: std::mem::take(&mut self.exclude),
+            failed_check: self.failed_check.take(),
             ..Self::default()
         };
     }
@@ -48,8 +51,9 @@ impl Progress {
     }
 
     /// A passing verification ends a run of failures.
-    pub(crate) const fn passed(&mut self) {
+    pub(crate) fn passed(&mut self) {
         self.last_failure = None;
+        self.failed_check = None;
     }
 
     /// Records the worktree's state; why when it returns to a state before the previous
@@ -207,6 +211,18 @@ mod tests {
         p.retries = 2;
         p.restart();
         assert!(p.retries == 2 && p.failed(&failed("missing y", 1), wt).is_none());
+    }
+
+    #[test]
+    fn a_failed_check_outlives_a_failover_until_one_passes() {
+        let mut p = Progress {
+            failed_check: Some(failed("missing x", 1)),
+            ..Progress::default()
+        };
+        p.restart();
+        assert_eq!(p.failed_check, Some(failed("missing x", 1)));
+        p.passed();
+        assert_eq!(p.failed_check, None);
     }
 
     #[test]

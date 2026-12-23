@@ -92,6 +92,22 @@ pub struct InitializeResult {
     pub pid: u32,
 }
 
+impl InitializeResult {
+    /// Whether the daemon is of an earlier release than `version`: an update replaced the
+    /// program while it ran (D-132). A version that is no release (tests) is never older.
+    #[must_use]
+    pub fn older_than(&self, version: &str) -> bool {
+        let release = |v: &str| -> Option<Vec<u64>> {
+            let (numbers, _) = v.split_once('-').unwrap_or((v, ""));
+            numbers.split('.').map(|n| n.parse().ok()).collect()
+        };
+        match (release(&self.daemon_version), release(version)) {
+            (Some(daemon), Some(own)) => daemon < own,
+            (None, _) | (_, None) => false,
+        }
+    }
+}
+
 /// The result of `daemon/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -191,5 +207,24 @@ mod tests {
         let i: Result<InitializeResult, _> =
             serde_json::from_str(r#"{"version":"openchef.v1","daemonVersion":"x","pid":1}"#);
         assert!(i.is_ok());
+    }
+
+    #[test]
+    fn an_older_daemon_is_known_by_its_release() {
+        let older = |daemon: &str, own: &str| {
+            let info = InitializeResult {
+                version: "openchef.v1".into(),
+                daemon_version: daemon.into(),
+                pid: 1,
+            };
+            info.older_than(own)
+        };
+        assert!(older("0.1.0", "0.1.1") && older("0.1.9", "0.1.10") && older("0.9.9", "1.0.0"));
+        assert!(!older("0.1.1", "0.1.1") && !older("0.2.0", "0.1.1"));
+        assert!(
+            !older("0.1.1-rc.1", "0.1.1"),
+            "a rehearsal of the same release"
+        );
+        assert!(!older("test", "0.1.1") && !older("0.1.0", "test"));
     }
 }

@@ -244,6 +244,8 @@ pub enum Cmd {
     GetConfig,
     /// Write the `/settings` values into `config.toml`.
     SetConfig(Box<openchef_api::ConfigWire>),
+    /// Turns one CLI on or off (D-131).
+    SwitchCli(openchef_api::CliSwitchWire),
     /// Ask whether this machine can sandbox.
     SandboxCheck,
     /// Save the sandbox mode for new tasks (`[sandbox] default`, D-067).
@@ -504,9 +506,11 @@ pub struct App {
     pub clis: Option<crate::clis::Detected>,
     /// The CLIs screen is open.
     pub clis_open: bool,
-    /// The first CLI the screen shows (#645): a short terminal scrolls it.
-    pub clis_scroll: usize,
-    /// How many CLIs the last frame had, to stop the scroll at the last one.
+    /// The selected CLI there; a short terminal scrolls to it (#645).
+    pub cli_at: usize,
+    /// Which CLIs are on (`[clis] off`, D-131), as the daemon last said.
+    pub cli_switches: Vec<openchef_api::CliSwitchWire>,
+    /// How many CLIs the last frame had, to stop at the last one.
     pub clis_count: std::cell::Cell<usize>,
     /// This folder's latest conversations, for the home screen.
     pub earlier: Vec<openchef_api::ConversationWire>,
@@ -681,7 +685,8 @@ impl Default for App {
             hits: crate::click::Hits::default(),
             clis: None,
             clis_open: false,
-            clis_scroll: 0,
+            cli_at: 0,
+            cli_switches: Vec::new(),
             clis_count: std::cell::Cell::new(0),
             earlier: Vec::new(),
             earlier_asked: 0,
@@ -799,6 +804,7 @@ impl App {
             Cmd::Quota,
             Cmd::Chef,
             Cmd::Away,
+            Cmd::GetConfig,
             Cmd::WatchApprovals(self.cwd.clone()),
         ];
         if self.clis.is_none() {

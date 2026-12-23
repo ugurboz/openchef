@@ -126,7 +126,9 @@ fn chef_choice(app: &App, chosen: &str, now: &str) -> String {
         .and_then(|c| c.runtimes.iter().find(|r| r.runtime == chosen));
     match quota {
         Some(r) if !r.ready => {
-            let why = if r.health == "exhausted" {
+            let why = if app.cli_on(chosen) == Some(false) {
+                "⊘ turned off in /clis"
+            } else if r.health == "exhausted" {
                 "⊘ out of quota"
             } else {
                 "⊘ cannot run now"

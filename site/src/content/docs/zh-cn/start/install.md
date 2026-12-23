@@ -36,6 +36,12 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ugurboz/openchef/releas
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ugurboz/openchef/releases/latest/download/openchef-installer.ps1 | iex"
 ```
 
+升级时重新运行该命令即可，但请先停止后台 daemon：Windows 无法替换正在运行的程序，脚本会报错退出。
+
+```powershell
+openchef daemon stop
+```
+
 ## 手动下载
 
 每个 [GitHub 发布版本](https://github.com/ugurboz/openchef/releases) 都提供各平台的归档包、对应的 `.sha256` 校验文件以及 CycloneDX SBOM 清单。

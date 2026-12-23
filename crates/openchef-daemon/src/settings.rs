@@ -232,6 +232,17 @@ fn config_wire(cfg: &Config) -> ConfigWire {
         merge: cfg.chef.merge.as_str().to_owned(),
         overrule_window: cfg.chef.overrule_window,
         sandbox: cfg.sandbox.default,
+        clis: cfg
+            .agents
+            .values()
+            .map(openchef_config::Agent::runtime_name)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|cli| openchef_api::CliSwitchWire {
+                on: !cfg.clis_off.contains(&cli),
+                cli,
+            })
+            .collect(),
     }
 }
 
@@ -281,6 +292,18 @@ fn config_changes(
     if w.sandbox != cfg.sandbox.default {
         changes.push(("sandbox".into(), "default", toml::Value::Boolean(w.sandbox)));
     }
+    let mut off = cfg.clis_off.clone();
+    for c in &w.clis {
+        if c.on {
+            off.remove(&c.cli);
+        } else {
+            off.insert(c.cli.clone());
+        }
+    }
+    if off != cfg.clis_off {
+        let off = off.into_iter().map(toml::Value::String).collect();
+        changes.push(("clis".into(), "off", toml::Value::Array(off)));
+    }
     Ok(changes)
 }
 
@@ -323,7 +346,7 @@ fn load_config(path: &std::path::Path) -> Result<ConfigWire, RpcError> {
 }
 
 /// The configuration in force with the file's values that can change live (D-071):
-/// every pool's `max_concurrent`, `[chef]` but `decide_within`, `[models]` and
+/// every pool's `max_concurrent`, `[chef]` but `decide_within`, `[models]`, `[clis]` and
 /// `[sandbox]` (read at each task start anyway, D-067).
 fn live_config(in_force: &Config, file: &Config) -> Config {
     let mut next = in_force.clone();
@@ -338,6 +361,8 @@ fn live_config(in_force: &Config, file: &Config) -> Config {
     };
     next.models = file.models.clone();
     next.sandbox = file.sandbox;
+    // A CLI only the file knows has no agent here until a restart.
+    next.clis_off.clone_from(&file.clis_off);
     next
 }
 
@@ -398,7 +423,12 @@ pub(crate) async fn reload(
         router.set_models(next.models.clone());
     }
     chef.configure((&next.chef).into()).await;
+    let switched = next.clis_off != in_force.clis_off;
     router.set_config(next);
+    if switched {
+        // Chef may have to leave its CLI, or may work again.
+        chef.recheck().await;
+    }
     Ok(answer)
 }
 
@@ -677,6 +707,33 @@ mod tests {
         assert_eq!(cfg.chef.merge.as_str(), "ask");
         assert!(cfg.sandbox.default, "[sandbox] default is written");
         assert_eq!(cfg.chef.overrule_window, 5, "D-068's window is written");
+    }
+
+    /// D-131: a switch is written as `[clis] off`, changes that CLI alone, and a CLI no
+    /// agent runs on is refused.
+    #[test]
+    fn switching_a_cli_writes_only_that() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let clis = load_config(&path).unwrap().clis;
+        assert!(!clis.is_empty() && clis.iter().all(|c| c.on), "{clis:?}");
+        let cli = clis[0].cli.clone();
+        let set = |cli: &str, on: bool| {
+            save_config(
+                &path,
+                &serde_json::json!({"clis": [{"cli": cli, "on": on}]}),
+            )
+        };
+        let saved = set(&cli, false).unwrap();
+        assert!(!saved.clis[0].on && saved.clis[1..].iter().all(|c| c.on));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# keep this comment\n"), "{text}");
+        assert!(text.contains(&format!("off = [\"{cli}\"]")), "{text}");
+        let err = set("nope", false).unwrap_err();
+        assert!(err.message.contains("no agent runs on"), "{}", err.message);
+        assert!(set(&cli, true).unwrap().clis.iter().all(|c| c.on));
+        assert!(Config::load(&path).unwrap().clis_off.is_empty());
     }
 
     /// #328 review: a client that leaves fields out keeps them as the file has them;

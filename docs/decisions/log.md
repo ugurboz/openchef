@@ -3185,3 +3185,38 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   Chef's choice now ranks before the tier.
 - **Consequences:** the API keeps `persist: false`; the TUI no longer sends it. An answer
   that does not hold the newest choices is ignored: the one to the last change follows.
+
+## D-131 — The user turns a CLI on and off in `/clis`
+*2026-12-23 · lead · user's request ("I do not want agy used now")*
+
+- **Context:** the only ways to rest a subscription were to delete its agents from
+  `config.toml` or to pin every task.
+- **Options:** (a) a switch per pool; (b) per agent; (c) per CLI, as `[clis] off`.
+- **Challenge:** (c) turns off every pool of a CLI at once, also OpenCode's own providers.
+  That is what the user names ("agy"), and it is what `/clis` lists; (a) and (b) need a new
+  screen and more choices.
+- **Decision:** (c). `space` or a click in `/clis` writes `[clis] off` and applies at once.
+  The router refuses the CLI's agents in the one place every choice passes: steps, reviews,
+  council, pins, Chef and its successor. What runs finishes.
+- **Consequences:** a task the user pinned to the CLI needs attention with the reason, and
+  does not wait for a quota reset. Chef's own pick moves to another CLI (D-108). Chef leaves
+  its CLI before its next turn, after a last summary for its successor; with no CLI left it
+  says why and answers once one is on. The quota of a CLI that is off is still read.
+
+## D-132 — An update replaces the daemon that still runs
+*2026-12-23 · lead · found while testing the first update, 0.1.0 to 0.1.1*
+
+- **Context:** the daemon outlives the terminal, so after an update the new program talked
+  to the old daemon. New screens showed wrong things (`/clis` said a CLI was not set up),
+  and fixes in the daemon did not apply. `brew` also deletes the old program that daemon
+  starts its helpers from.
+- **Options:** (a) tell the user to run `openchef daemon stop`; (b) replace the daemon when
+  OpenChef opens; (c) let the daemon notice that its program changed and restart itself.
+- **Challenge:** (b) can cut a turn short. (c) needs the old daemon to know how, and 0.1.0
+  does not.
+- **Decision:** (b), only for a daemon of an earlier release on which no task and no Chef
+  turn works. Otherwise it stays and the TUI says so. Commands that start work do the same;
+  commands that only read leave it alone.
+- **Consequences:** an older program never replaces a newer daemon, so two installed
+  versions do not take turns. Tasks that wait (quota, approval, attention) continue on the
+  new daemon as after any restart.

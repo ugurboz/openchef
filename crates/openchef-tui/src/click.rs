@@ -43,6 +43,8 @@ pub enum Target {
     Clis,
     /// Checks every CLI again.
     CheckClis,
+    /// Turns the CLI in this row on or off (D-131).
+    CliSwitch(usize),
     /// Closes the CLIs screen.
     CloseClis,
     /// Opens or closes a CLI's details.
@@ -205,6 +207,7 @@ impl App {
             Target::Clis | Target::CheckClis => return self.open_clis(),
             Target::CloseClis => self.clis_open = false,
             Target::Cli(i) => self.toggle_cli(i),
+            Target::CliSwitch(i) => return self.switch_cli(i),
             Target::Agent(i) => {
                 if self.board && self.cell == i {
                     self.zoom = true;

@@ -42,6 +42,13 @@ Linux sistemlerde onun yerine statik (musl) derlemeyi kurar. Güncellemek için 
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ugurboz/openchef/releases/latest/download/openchef-installer.ps1 | iex"
 ```
 
+Güncellemek için aynı komutu yeniden çalıştırın, ama önce arka plandaki daemon'u durdurun:
+Windows çalışan bir programı değiştirmez ve betik hata vererek biter.
+
+```powershell
+openchef daemon stop
+```
+
 ## Elle indirme
 
 Her [GitHub sürümünde](https://github.com/ugurboz/openchef/releases) platform başına bir
