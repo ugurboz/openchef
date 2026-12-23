@@ -2311,7 +2311,8 @@ async fn chef_speaks_about_a_task_in_its_own_conversation() {
     d.close().await;
 }
 
-/// #625: what the user asks about a task in another conversation is answered there; news
+/// #625, #684: what the user asks about a task in another conversation is answered there,
+/// and Chef hears whose task it is; news
 /// that the task ended still goes to its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_answers_where_the_user_asked_about_a_task() {
@@ -2347,6 +2348,11 @@ async fn chef_answers_where_the_user_asked_about_a_task() {
     let here = say("Half way.").await;
     assert!(
         !here.refused && here.text.starts_with("said (message"),
+        "{here:?}"
+    );
+    // #684: Chef hears that this is not the work asked for here.
+    assert!(
+        here.text.contains(&format!("work of conversation {own}")),
         "{here:?}"
     );
     let mut ev = Event::new(
