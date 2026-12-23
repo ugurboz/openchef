@@ -287,6 +287,27 @@ fn set_up(runtimes: &[Runtime], config: &Config) -> String {
     names.join(", ")
 }
 
+/// The CLIs OpenChef can use and those it cannot. Asking each one takes seconds, so a
+/// person at a terminal is told what they wait for.
+fn look(
+    out: &mut dyn Write,
+    deps: &Deps,
+    dry_run: bool,
+) -> anyhow::Result<(Vec<RuntimeStatus>, Vec<RuntimeStatus>)> {
+    if deps.interactive && !dry_run {
+        writeln!(
+            out,
+            "Looking for the AI coding tools on this computer (a few seconds)…"
+        )?;
+        out.flush()?;
+    }
+    Ok(deps
+        .detector
+        .detect()
+        .into_iter()
+        .partition(RuntimeStatus::usable))
+}
+
 pub(crate) fn run(
     out: &mut dyn Write,
     deps: &Deps,
@@ -301,11 +322,7 @@ pub(crate) fn run(
             paths.config.display()
         );
     }
-    let (usable, skipped): (Vec<RuntimeStatus>, Vec<RuntimeStatus>) = deps
-        .detector
-        .detect()
-        .into_iter()
-        .partition(RuntimeStatus::usable);
+    let (usable, skipped) = look(out, deps, args.dry_run)?;
     let runtimes: Vec<Runtime> = usable.iter().map(|s| s.runtime).collect();
     // --plan wins over the plan a CLI names itself.
     for s in &usable {
@@ -393,7 +410,10 @@ pub(crate) fn run(
         out,
         "Away:     tell Chef you are leaving or run `openchef away on`: new tasks start in the sandbox (rules in [unattended])"
     )?;
-    writeln!(out, "Next:     openchef doctor")?;
+    writeln!(
+        out,
+        "Next:     run `openchef` in your project's folder and tell Chef what you want (`openchef doctor` checks this setup)"
+    )?;
     Ok(exit::OK)
 }
 
