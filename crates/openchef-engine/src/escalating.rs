@@ -206,6 +206,7 @@ impl Run<'_> {
         o: &crate::verify::Outcome,
         p: &mut crate::breakers::Progress,
     ) -> Result<Option<Stagnation>, Error> {
+        p.failed_check = Some(o.clone());
         if self.task.kind != openchef_core::Kind::Pipeline {
             return Ok(None);
         }
