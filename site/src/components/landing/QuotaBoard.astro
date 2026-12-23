@@ -1,0 +1,53 @@
+---
+// The one live element: drag each subscription's use and pick the step's importance; the
+// script (scripts/landing.ts) asks pickCook who takes it. Without script the starting
+// state is already filled in.
+import { pickCook, type Cook } from '../../lib/route.ts';
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const start: Record<Cook, number> = { claude: 93, codex: 31, antigravity: 18 };
+const { who } = pickCook(start);
+const rows: { k: Cook; sub: string }[] = [
+  { k: 'claude', sub: s.claudeSub },
+  { k: 'codex', sub: 'ChatGPT' },
+  { k: 'antigravity', sub: 'Google AI' },
+];
+const verdict = who
+  ? s.vPick
+      .replace('{who}', who)
+      .replace('{model}', s.mod_routine)
+      .replace('{why}', s.whyReserve.replace('{who}', who))
+  : s.vWait;
+---
+<div class="live rv">
+  <div>
+    <h3>{s.liveTitle}</h3>
+    <p>{s.liveText}</p>
+    <p class="seglabel" id="imp-label">{s.impLabel}</p>
+    <fieldset class="seg" id="imp" aria-labelledby="imp-label">
+      <label><input type="radio" name="imp" value="routine" checked /><span>{s.impR}</span></label>
+      <label><input type="radio" name="imp" value="important" /><span>{s.impI}</span></label>
+      <label><input type="radio" name="imp" value="critical" /><span>{s.impC}</span></label>
+    </fieldset>
+  </div>
+  <div class="board" data-ui>
+    <div class="bhead"><span>{s.boardHead}</span><span class="m">{s.boardHint}</span></div>
+    {rows.map(({ k, sub }) => (
+      <div class:list={['brow', { pick: k === who, out: k === 'claude' && start.claude >= 80 }]} data-k={k}>
+        <div class="who"><b>{k}</b><small>{sub}</small></div>
+        <div class="track">
+          <div class="fill" style={`width:${start[k]}%`}></div>
+          {k === 'claude' && <div class="resv"></div>}
+          <input type="range" min="0" max="100" value={start[k]} aria-label={s.usedLabel.replace('{who}', k)} />
+        </div>
+        <output>{start[k]} %</output>
+        <span class="tag">{s.tagNext}</span>
+      </div>
+    ))}
+    <div class="verdict" id="verdict" aria-live="polite" set:html={verdict} />
+  </div>
+</div>
+<p class="note">{s.liveNote}</p>

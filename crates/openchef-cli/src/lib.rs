@@ -5,6 +5,7 @@
 mod cli;
 mod commands;
 mod output;
+mod reference;
 mod render;
 
 use std::ffi::OsString;
@@ -16,6 +17,7 @@ use clap::Parser as _;
 use openchef_config::{Detector, Paths};
 
 pub use commands::version::BuildInfo;
+pub use reference::reference_markdown;
 
 /// Starts a background daemon when a command needs one.
 pub type StartDaemon = Arc<dyn Fn(&Paths) -> anyhow::Result<()> + Send + Sync>;

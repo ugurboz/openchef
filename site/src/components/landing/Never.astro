@@ -1,0 +1,27 @@
+---
+import QuotaBoard from './QuotaBoard.astro';
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+---
+<section class="alt" id="never">
+  <div class="wrap">
+    <div class="split rv">
+      <div>
+        <h2>{s.neverTitle}</h2>
+        <p class="sub">{s.handText}</p>
+      </div>
+      <div class="spend">
+        <h3>{s.spendTitle}</h3>
+        <ul class="does"><li>{s.sp1}</li><li>{s.sp2}</li><li>{s.sp3}</li><li>{s.sp4}</li></ul>
+      </div>
+    </div>
+    <div class="compare rv">
+      <div class="before"><h3>{s.beforeT}</h3><ul><li>{s.b1}</li><li>{s.b2}</li><li>{s.b3}</li><li>{s.b4}</li></ul></div>
+      <div class="after"><h3>{s.afterT}</h3><ul><li>{s.a1}</li><li>{s.a2}</li><li>{s.a3}</li><li>{s.a4}</li></ul></div>
+    </div>
+    <QuotaBoard s={s} />
+  </div>
+</section>

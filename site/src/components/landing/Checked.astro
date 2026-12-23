@@ -1,0 +1,41 @@
+---
+import type { Strings } from '../../i18n/index.ts';
+interface Props {
+  s: Strings;
+}
+const { s } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const steps: [string, string, boolean?][] = [
+  ['0:00', s.s1],
+  ['0:10', s.s2],
+  ['0:32', s.s3],
+  ['2:31', s.s4],
+  ['3:11', s.s5, true],
+  ['3:22', s.s6],
+  ['3:24', s.s7],
+];
+---
+<section class="alt" id="checked">
+  <div class="wrap">
+    <div class="rv">
+      <h2>{s.checkedTitle}</h2>
+      <p class="sub">{s.howText}</p>
+    </div>
+    <ol class="steps rv">
+      {steps.map(([time, text, warn]) => <li class={warn ? 'warn' : undefined}><b>{time}</b>{text}</li>)}
+    </ol>
+    <div class="shots rv">
+      <figure>
+        <img src={`${base}landing/tui-done.png`} width="2148" height="1320" loading="lazy" decoding="async"
+          alt="The finished run in the OpenChef terminal UI: the change, the passing test and the review" />
+        <figcaption>{s.shotCap}</figcaption>
+      </figure>
+      <figure>
+        <video controls preload="none" playsinline poster={`${base}landing/demo-poster.jpg`} aria-label={s.watch}>
+          <source src={`${base}landing/demo.mp4`} type="video/mp4" />
+        </video>
+        <figcaption>{s.videoCap}</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>

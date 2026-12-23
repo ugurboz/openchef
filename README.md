@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Yes, Chef.</b><br>
-  Approve the plan and go to sleep. OpenChef runs the Claude Code, Codex and Antigravity you already have as one team, until the work is done.
+  When Claude Code hits its limit, Codex carries on. OpenChef runs the coding agents you already pay for as one team, under one lead.
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://github.com/ugurboz/openchef/actions/workflows/ci.yml"><img src="https://github.com/ugurboz/openchef/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-f2b33d" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/status-work%20in%20progress-e3b55b" alt="Status: work in progress">
+  <img src="https://img.shields.io/badge/status-beta-e3b55b" alt="Status: beta">
   <img src="https://img.shields.io/badge/rust-1.100-8d877d" alt="Rust 1.100">
   <a href="#contributing"><img src="https://img.shields.io/badge/PRs-welcome-8fb573" alt="PRs welcome"></a>
   <a href="https://github.com/ugurboz/openchef/discussions"><img src="https://img.shields.io/badge/discussions-join-8fb573" alt="Discussions"></a>
@@ -27,131 +27,54 @@
   <b>English</b> · <a href="README.tr.md">Türkçe</a> · <a href="https://openchef-agent.vercel.app">Website</a>
 </p>
 
-> [!WARNING]
-> **Not released yet.** We are working towards **v0.1**: there are no install packages,
-> things change every week and there are rough edges. Try it on projects you have backed
-> up, and tell us what breaks.
+You already have Claude Code, Codex or Antigravity, each with its own limits, and each
+stops when its limit is reached. OpenChef puts them in one terminal. You talk to one lead
+agent, **Chef**; it plans the work, gives each step to the agent that fits and has quota
+left, checks the result and merges it.
 
----
-
-OpenChef is **not another coding agent**, and it asks for **no API key, account or new
-subscription**. It drives the Claude Code, Codex and Antigravity you already installed,
-with your own logins, as one kitchen under one lead, **Chef**:
-
-- **It works until the job is done.** Approve the plan at night; in the morning the
-  project is built, tested and merged. Chef stands in for you: it thinks the work
-  through, runs the other agents and gives the approvals you would give.
-- **Every token is well spent.** Chef spends your limits better than you could by hand:
-  the strongest model for hard steps, the cheapest for easy ones, the work on the
-  subscription with the most room left.
-- **It never stops.** When one subscription runs out, the next carries on from the last
-  checked step with the plan and a short handover note, not by re-reading the project.
-  When all are out, Chef waits for the reset and resumes.
-- **Only checked work lands.** Every step of a task is tested by OpenChef itself and
-  reviewed by an agent from a different provider before it is merged.
-
-Chef is a full agent itself, like Claude Code: it finds the project you name, looks
-things up, explains code and makes small changes in your folder itself, under your
-permission mode. It can take its last change back when you ask. Anything bigger goes to
-the other agents as a task, which OpenChef checks and you can undo. While you are away,
-Chef changes nothing itself.
-
-At your desk, Chef brings every risky request to you, its own included. When you are
-away, it moves the task into the sandbox and keeps building there.
-
-<p align="center">
-  <img src="docs/assets/tui-agents.png" width="900" alt="The OpenChef terminal UI: Codex implements a step while Antigravity reviews it; Chef on Claude Opus; quotas, tasks and the stage tree on the right">
-  <br><sub>Codex implements a step while Antigravity (Gemini) reviews it, and Chef runs on Claude Opus. Quotas, tasks and the stage tree are on the right. A real run, not a mock-up.</sub>
-</p>
-
-## Why OpenChef
-
-- **Every subscription, fully used.** Claude Pro/Max, ChatGPT Plus/Pro and Google AI Pro
-  each come with limits. OpenChef routes work by importance and remaining quota, fails
-  over when a limit hits and resumes after the reset. You decide how many sessions each
-  CLI may run at once; `init` suggests it from your plan.
-- **Your cooks, your way.** Steps one after another (everyday work), side by side (big
-  plans, merged through one queue), or checking each other (important work); switch with
-  `ctrl+t` or `/mode`, or just tell Chef to be careful.
-- **A lead that never goes silent.** Chef keeps the last 20 % of its own CLI's quota for
-  itself, steps down to a lower effort and then a cheaper model as that runs low, and
-  hands over to another agent when it runs out, so there is always someone to answer you.
-- **Agents check each other.** A council critiques the plan, another provider reviews
-  every step, and a third settles disagreements. Debate depth follows the importance you
-  set, so small tasks stay cheap.
-- **Verification decides, not the agent.** A step is done when its command passes
-  (`cargo test`, `pytest`, `npm test` …) and its change is committed, not when an agent
+- **It does not stop at a limit.** When one subscription runs out, the next agent carries
+  on from the last finished step. When all are out, Chef waits for the reset.
+- **No agent grades its own work.** OpenChef runs your tests itself, and an agent from
+  another provider reviews anything beyond small jobs. When nothing checked a change, Chef
   says so.
-- **Your files stay yours.** In a git project every task works in its own worktree and
-  branch. In any other folder OpenChef keeps every change in a private shadow repository,
-  so `openchef undo` puts things back.
-- **Walk away.** Tell Chef you are leaving (or `/away`): Chef settles routine requests,
-  a host task that turns risky moves into the sandbox and carries on there, and a report
-  tells you what happened while you were gone.
+- **You can walk away.** Say you are leaving: Chef answers the routine requests, risky work
+  moves into a sandbox, and what needs you waits with a report.
+- **Your project stays yours.** Tasks work in their own git worktree. Chef makes small
+  changes in your folder itself, asks before it runs a command, and can take its last
+  change back.
 
-## What works today
+It asks for no API key, no account and no new subscription, sends no telemetry, and never
+touches your logins: it runs the official CLIs you installed.
 
-| Area | |
-|---|---|
-| Agents | Claude Code, Codex, Antigravity (agy): live sessions, resume, interrupts |
-| More agents | OpenCode, Cursor CLI, and the ACP registry's agents such as Qwen Code |
-| Chef | the lead, always on: per-project conversations, starts and merges work with your recorded consent, settles routine requests, steers stuck agents, keeps a quota reserve and hands over when its quota ends |
-| Workflow | you tell Chef; it runs a small request as one step and a larger one as a plan (plan → approve → implement → review → integrate) |
-| Modes | **isolated** (steps one after another) and **team** (independent steps in parallel, merged through a queue) |
-| Quota | per-pool windows and resets, routing by importance, failover, waiting for resets, sessions at once per CLI |
-| Review | plan council, cross-provider review and fix rounds, arbitration, circuit breakers |
-| Permissions | Claude Code's modes and rule syntax, `acceptEdits` by default; read-only commands never ask, "don't ask again" is remembered per project, Chef settles routine requests and the rest come to you |
-| Away | `/away` or `openchef away on`: risk classes, a risky host task moves into the sandbox, deferred requests (`openchef deferred`), keep-awake, `openchef report` |
-| Sandbox | `/sandbox`: the OS confines agents and checks (Seatbelt on macOS, Landlock on Linux, AppContainer on Windows, being finished) |
-| Folders | any folder, not only git repositories; `openchef undo` |
-| Projects | remembers where you worked and finds a project by name from anywhere |
-| Interfaces | a terminal UI (`openchef`) with a chat with Chef, a quick settings panel (`ctrl+s`) and `/settings`; `openchef chat` and a scriptable CLI; all clients of a local daemon |
+> [!NOTE]
+> **This is a beta.** Try it on projects you have in git, and
+> [tell us what breaks](https://github.com/ugurboz/openchef/issues/new).
 
-**Platforms:** macOS and Linux. Windows runs, is tested on CI and has terminal parity
-(console glyphs, pastes, `AltGr`); its sandbox is still being finished.
+## Install
 
-**In progress:** the Windows sandbox and the first release (Homebrew, prebuilt binaries).
-See the [roadmap](#roadmap).
-
-## Quick start
-
-There are no release packages yet, so build from source.
-
-**You need:** [Rust](https://rustup.rs) (the pinned toolchain installs itself), `git`, and
-at least one agent CLI installed and logged in: `claude`, `codex` or `agy`.
+**You need** `git` and at least one of these, installed and signed in: `claude`, `codex`,
+`agy`, `opencode`, `cursor-agent`, or another agent that speaks ACP (Qwen Code and others).
 
 ```sh
-git clone https://github.com/ugurboz/openchef
-cd openchef
-cargo install --path crates/openchef-cli --locked
+brew install ugurboz/tap/openchef
+```
 
-openchef init      # finds your CLIs, asks sessions per CLI and Chef's reserve, writes ~/.openchef/config.toml
-openchef doctor    # checks CLIs, logins, configuration and the sandbox
+Other ways (shell installer, Windows, from source): the
+[install guide](https://openchef-agent.vercel.app/start/install/).
+
+```sh
+openchef init      # finds your CLIs and writes ~/.openchef/config.toml
+openchef doctor    # checks CLIs, logins and the sandbox
 openchef           # opens the terminal UI
 ```
 
-In the TUI, tell Chef what you want and press Enter. Chef runs a small request at once and
-plans a larger one, showing you the plan before anything changes. `/help` lists every
-command; `ctrl+s` opens the quick settings (away, sandbox, Chef's model, mode, importance),
-`/away` says you are leaving, `shift+tab` cycles the permission mode, `ctrl+t` switches
-isolated/team, `/chef` shows what Chef is doing.
-
-From the shell:
-
-```sh
-openchef status                     # tasks and their steps
-openchef merge <task>               # bring a finished task into the branch it began on
-openchef away on                    # you leave: routine requests pass, new tasks sandboxed
-openchef deferred                   # what waited for you while you were away
-openchef report <task>              # what a task did
-openchef projects myapp             # find a project by name
-```
-
-A first task from request to merged result, step by step: [user guide](docs/user-guide.md#a-first-task-from-request-to-merged-result).
+Go to a project, run `openchef`, and say what you want: *"add a --verbose flag, with a
+test"*. A small job starts at once; for a larger one Chef shows you the plan first.
+`/help` lists the commands. The [user guide](docs/user-guide.md) walks through a first task.
 
 <p align="center">
-  <img src="docs/assets/tui-done.png" width="900" alt="A finished pipeline in the TUI: implementation, verification, cross-provider review and the completed stage tree">
-  <br><sub>A finished pipeline: Codex's change, the passing verification and Gemini's review, all in the task's events.</sub>
+  <img src="docs/assets/tui-agents.png" width="900" alt="The OpenChef terminal UI: Codex implements a step while Antigravity reviews it; Chef on Claude Opus; quotas, tasks and the stage tree on the right">
+  <br><sub>Codex implements a step while Antigravity (Gemini) reviews it; Chef runs on Claude Opus. A real run.</sub>
 </p>
 
 ## How it works
@@ -159,49 +82,41 @@ A first task from request to merged result, step by step: [user guide](docs/user
 ```mermaid
 flowchart LR
     you([You]) <-->|conversation| chef{{Chef}}
-    chef --> plan[Plan + council]
-    plan -->|your yes| impl[Implement in a worktree]
-    impl --> verify{Verify}
-    verify -->|fails| impl
-    verify -->|passes| review[Cross-provider review]
+    chef --> plan[Plan]
+    plan -->|your yes| impl[An agent works in a worktree]
+    impl --> verify{Your tests}
+    verify -->|fail| impl
+    verify -->|pass| review[Another provider reviews]
     review -->|findings| impl
     review -->|clean| merge[Merge]
     merge -->|report| chef
 ```
 
-A small daemon owns the state (SQLite), the agent sessions and the quota picture; the TUI
-and the CLI talk to it over a local socket. In a git project agents never touch your
-working tree: each task gets a worktree and a branch, and the result comes home through a
-merge. Every decision has a written reason in [`docs/decisions/log.md`](docs/decisions/log.md).
+A small daemon on your machine keeps the state (SQLite), the agent sessions and the quota
+picture, so closing the terminal stops nothing. How much review a task gets follows its
+importance: none for small jobs, a second and third opinion on the plan for critical ones.
+More in [how OpenChef works](https://openchef-agent.vercel.app/concepts/how-it-works/) and
+the [architecture](docs/architecture.md).
 
-## Roadmap
+## What to know before you rely on it
 
-**v0.1 (in progress)**
-- [x] Agents, pipeline, quota routing and failover, cross-provider review
-- [x] Terminal UI, permissions, unattended mode, report
-- [x] macOS and Linux sandbox, any-folder tasks, project memory
-- [x] The office, core: conversations with Chef, Chef's tools and recorded consent, Chef never switches off, sessions per CLI
-- [x] Windows terminal parity
-- [x] The office in the TUI: chat with Chef, `/settings`, the quick panel, `openchef chat`
-- [x] Away: one switch, Chef stands in, risky host tasks move into the sandbox
-- [x] The overnight end-to-end run (sandbox defaults)
-- [x] [Website](https://openchef-agent.vercel.app) in English, Turkish, Chinese and Spanish
-- [ ] Windows sandbox
-- [ ] Release: Homebrew tap, prebuilt binaries
+- **Agents run with your rights.** Outside sandbox mode they can do what you can; the
+  permission mode (the same modes and rules as Claude Code) decides what they do without
+  asking. In a project without tests nothing but a reviewer can check their work.
+- **The sandbox confines files, not the network.** An agent in it can still send data out.
+  Switch with `/sandbox`; `openchef doctor` says whether your machine supports it.
+- **Platforms:** macOS and Linux. Windows works and is tested on every change; in its
+  sandbox Codex cannot ask you questions yet
+  ([#407](https://github.com/ugurboz/openchef/issues/407)).
+- **The providers' rules apply.** OpenChef drives their unmodified CLIs under your own
+  account. Their limits are meant for one person's ordinary use, and their terms can
+  change: read them before you run it around the clock.
+- The full picture: [`docs/security.md`](docs/security.md).
 
-**v0.2**
-- [ ] **Docker backend:** with Docker installed, sandboxed tasks run in a container
-  automatically for stronger isolation on long unattended runs. Without Docker nothing
-  changes: OpenChef never requires it.
-- [ ] winget and Scoop packages for Windows
+## What is next
 
-**Later**
-- A built-in lightweight VM per task (Virtualization.framework, KVM, Windows hypervisor)
-- Network allowlists and keeping real credentials out of the confined environment
-- OpenCode as a fourth runtime, so you can also bring your own API keys through it
-- A desktop / menu-bar companion
-
-Details and task cards: [`docs/plan/roadmap.md`](docs/plan/roadmap.md).
+A Docker backend for stronger isolation, winget and Scoop packages, and Chef remembering
+what it learned about a project. See the [roadmap](docs/plan/roadmap.md).
 
 ## Contributing
 
@@ -228,32 +143,6 @@ not.
 - **Bugs:** [GitHub Issues](https://github.com/ugurboz/openchef/issues).
 - **A security issue or anything you would rather not post in public:**
   write to **iletisim.ugurboz@gmail.com**.
-
-## Safety notes
-
-- OpenChef runs the agent CLIs on your machine with your logins. Outside sandbox mode they
-  can do what you can; the permission mode and your rules decide what they may do without
-  asking.
-- Sandbox mode confines files, not the network: an agent can still send data out. The v0.2
-  Docker backend and later network allowlists address this.
-- OpenChef never touches your logins. To see how much of a plan is left it asks each CLI
-  with the CLI's own command; `openchef quota probes off` stops that.
-- What OpenChef protects and what it does not, before you run it overnight:
-  [`docs/security.md`](docs/security.md).
-
-### Normal and sandbox mode
-
-New tasks run in **normal mode** by default: the agents work on your machine as you
-would, within the permission mode and your rules. Chef stands in for you: it decides
-every request, whether you are there or away, in the project and in your other
-folders. What reaches the operating system (system folders, your dotfiles such as
-`~/.ssh`, `sudo`) stays yours, and your own deny and ask rules bind Chef. In **sandbox mode** the agents and
-every verification command run in OpenChef's OS sandbox: they write only in the task's
-worktree and cannot read your private files, and Chef decides their requests within
-those bounds. Switch with `/sandbox` in the TUI, which explains the difference and asks
-before it changes anything; it applies to new tasks only. While you are away new tasks
-start in the sandbox unless you say otherwise. `openchef doctor` says whether this
-machine supports the sandbox.
 
 ## Documentation
 
