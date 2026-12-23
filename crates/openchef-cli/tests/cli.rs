@@ -282,6 +282,22 @@ fn init_refuses_overwrite_before_asking() {
     assert_eq!(out, "", "nothing asked");
 }
 
+/// Asking each CLI takes seconds: at a terminal init first says what it waits for. The
+/// previewed file stays only the file.
+#[test]
+fn init_says_that_it_looks_for_the_clis() {
+    let looking = "Looking for the AI coding tools";
+    let mut env = fake_env(&[], &[]);
+    assert!(!run_with(&env, &["init"]).1.contains(looking));
+    env.deps.interactive = true;
+    assert!(run_with(&env, &["init"]).1.starts_with(looking));
+    let mut env = fake_env(&["claude"], &["claude"]);
+    env.deps.interactive = true;
+    let (code, out, _) = run_with(&env, &["init", "--dry-run"]);
+    assert_eq!(code, exit::OK);
+    assert!(!out.contains(looking), "{out}");
+}
+
 /// D-056: init asks how agents ask; "never" allows every tool in the user's settings,
 /// "ask" (the default without a terminal) leaves them alone.
 #[test]
@@ -290,6 +306,7 @@ fn init_offers_never_asking() {
     let (code, out, _) = run_with(&env, &["init"]);
     assert_eq!(code, exit::OK);
     assert!(out.contains("Approvals: ask"), "{out}");
+    assert!(out.contains("run `openchef` in your project"), "{out}");
     assert!(
         out.contains("never ask again"),
         "it says how to stop, not a file that is not there: {out}"
