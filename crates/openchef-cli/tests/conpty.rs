@@ -243,6 +243,8 @@ fn first_run_yes_reads_the_init_answers() {
     t.wait_for("Chef's reserve in %");
     t.send("\r");
     wait_for_file(&home.path().join("config.toml"), "probes = true");
+    // The TUI starts the daemon next: a stop before that finds none and leaves it running.
+    wait_until_running(home.path());
 }
 
 /// Waits until the file at `path` holds `needle`.
