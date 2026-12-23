@@ -159,7 +159,7 @@ pub(crate) async fn renewed(
     if !c.daemon.older_than(env!("CARGO_PKG_VERSION")) || works(&c).await {
         return Ok(c);
     }
-    let _pid = stopped(c).await?;
+    let _pid = stopped(c, paths).await?;
     start_with(start, paths).await?;
     Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
 }
@@ -222,15 +222,24 @@ async fn stop(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<
         }
         Err(e) => return Err(e.into()),
     };
-    stop_through(out, json, c).await
+    stop_through(out, paths, json, c).await
 }
 
-/// Asks the daemon on `c` to stop and waits until it has; answers its pid.
-async fn stopped(c: Client) -> anyhow::Result<u32> {
+/// Asks the daemon on `c` to stop and waits until it has and another may start; answers
+/// its pid.
+async fn stopped(c: Client, paths: &Paths) -> anyhow::Result<u32> {
     let pid = c.daemon.pid;
     let closed = c.closed();
     c.stop().await?;
-    let stopped = tokio::time::timeout(STOP_WAIT, closed.cancelled()).await;
+    let stopped = tokio::time::timeout(STOP_WAIT, async {
+        closed.cancelled().await;
+        // It closes its connections shortly before it lets go of the lock. Windows
+        // cannot name the holder of a held lock, which is an error here.
+        while !matches!(openchef_daemon::Lock::holder(&paths.lock), Ok(None)) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
     c.close();
     if stopped.is_err() {
         anyhow::bail!("daemon (pid {pid}) did not stop within {STOP_WAIT:?}");
@@ -238,8 +247,13 @@ async fn stopped(c: Client) -> anyhow::Result<u32> {
     Ok(pid)
 }
 
-async fn stop_through(out: &mut dyn Write, json: bool, c: Client) -> anyhow::Result<i32> {
-    let pid = stopped(c).await?;
+async fn stop_through(
+    out: &mut dyn Write,
+    paths: &Paths,
+    json: bool,
+    c: Client,
+) -> anyhow::Result<i32> {
+    let pid = stopped(c, paths).await?;
     report(
         out,
         json,
@@ -259,7 +273,7 @@ async fn stop_refusing(
     refused: &openchef_api::Error,
 ) -> anyhow::Result<i32> {
     if let Ok(c) = Client::dial_without_token(&paths.socket, CLIENT_NAME).await {
-        return stop_through(out, json, c).await;
+        return stop_through(out, paths, json, c).await;
     }
     let pid = match openchef_daemon::Lock::holder(&paths.lock) {
         Ok(Some(pid)) => pid,

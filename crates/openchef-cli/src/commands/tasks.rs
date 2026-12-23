@@ -756,10 +756,12 @@ mod tests {
             let new = daemon(now);
             let ends = [shutdown, new.shutdown.clone()];
             let new = Arc::new(std::sync::Mutex::new(Some(new)));
+            let started = Arc::new(std::sync::Mutex::new(None));
+            let handle = Arc::clone(&started);
             let mut deps = Deps::system();
             deps.start_daemon = Some(Arc::new(move |p: &Paths| {
                 let options = new.lock().unwrap().take().unwrap();
-                drop(tokio::spawn(openchef_daemon::run(options)));
+                *handle.lock().unwrap() = Some(tokio::spawn(openchef_daemon::run(options)));
                 let p = p.clone();
                 tokio::task::block_in_place(|| {
                     tokio::runtime::Handle::current().block_on(answers(&p));
@@ -770,10 +772,16 @@ mod tests {
             let case = format!("{version} {task} {chef} {dial:?}");
             let expected = if renews { now } else { version };
             assert_eq!(client.daemon.daemon_version, expected, "{case}");
-            assert_eq!(old.is_finished(), renews, "{case}");
+            assert_eq!(started.lock().unwrap().is_some(), renews, "{case}");
+            assert!(renews || !old.is_finished(), "{case}");
             client.close();
             for end in ends {
                 end.cancel();
+            }
+            // Before the home goes: on Windows a daemon stops through its socket file.
+            let new = started.lock().unwrap().take();
+            for daemon in [Some(old), new].into_iter().flatten() {
+                daemon.await.unwrap().unwrap();
             }
         }
     }
