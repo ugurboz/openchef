@@ -571,8 +571,35 @@ async fn quota_fails_over_with_patch() {
         "{:?}",
         h.sink.notices()
     );
+    assert!(
+        !handoff[0].contains("last verification of this step"),
+        "nothing was verified before the handoff: {handoff:?}"
+    );
     assert_eq!(*h.exhausted.lock().unwrap(), ["claude-max"]);
     h.no_live_sessions().await;
+}
+
+/// The agent that takes over starts from what failed, not from zero.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_agent_hears_the_last_failed_verification() {
+    let h = harness().await;
+    h.claude.push([
+        Turn::completed("forgot"),
+        Turn::failing(FailureKind::QuotaExhausted, "limit reached"),
+    ]);
+    h.codex.push([Turn::editing("", write_done)]);
+    let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    let handoff = h.codex.turns();
+    assert!(
+        handoff.len() == 1
+            && handoff[0].contains("taking over this step from another agent (opus)")
+            && handoff[0].contains("exit code 1")
+            && handoff[0].contains("missing done.txt")
+            && handoff[0].contains("Step 1 of 1"),
+        "{handoff:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

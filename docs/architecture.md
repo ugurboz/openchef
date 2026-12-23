@@ -383,8 +383,9 @@ for each step not yet verified:
 - **Verification** runs in the workspace with a minimal environment and a timeout; output
   is truncated (head and tail kept) before it is fed back.
 - **Handoff prompt** contains the step, the last verified commit, the path of the saved
-  patch (`.openchef/patches/step-N-<agent>.patch`, excluded from git) and an optional
-  summary written by a cheap helper agent from a different pool.
+  patch (`.openchef/patches/step-N-<agent>.patch`, excluded from git) and, when the step's
+  last verification failed, its result and output. OpenChef writes all of it from its own
+  records; no agent summarizes another's work.
 
 ### 7.3 Routing
 
