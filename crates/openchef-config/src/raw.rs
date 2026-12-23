@@ -1,7 +1,7 @@
 //! The file format: unknown-key detection with positions, loosely typed decoding, and
 //! validation into the typed [`Config`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -42,6 +42,28 @@ struct RawConfig {
     sandbox: RawSandbox,
     #[serde(default, skip_serializing_if = "RawRetention::is_empty")]
     retention: RawRetention,
+    #[serde(default, skip_serializing_if = "RawClis::is_empty")]
+    clis: RawClis,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct RawClis {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    off: Vec<String>,
+}
+
+impl From<&BTreeSet<String>> for RawClis {
+    fn from(off: &BTreeSet<String>) -> Self {
+        Self {
+            off: off.iter().cloned().collect(),
+        }
+    }
+}
+
+impl RawClis {
+    const fn is_empty(&self) -> bool {
+        self.off.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -422,6 +444,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
     ("sandbox", Schema::Keys(&[("default", Schema::Leaf)])),
     ("retention", Schema::Keys(&[("days", Schema::Leaf)])),
+    ("clis", Schema::Keys(&[("off", Schema::Leaf)])),
     (
         "chef",
         Schema::Keys(&[
@@ -564,6 +587,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
         .map_or_else(crate::model::Retention::default, |days| {
             crate::model::Retention { days }
         });
+    let clis_off = validate_clis(&raw.clis, &agents, &mut p);
     if p.0.is_empty() {
         Ok(Config {
             pools,
@@ -578,10 +602,28 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             chef,
             sandbox,
             retention,
+            clis_off,
         })
     } else {
         Err(p.0)
     }
+}
+
+/// `[clis] off` names CLIs an agent runs on: a typo would leave the CLI on unnoticed.
+fn validate_clis(
+    raw: &RawClis,
+    agents: &BTreeMap<String, Agent>,
+    p: &mut Problems,
+) -> BTreeSet<String> {
+    let known: BTreeSet<String> = agents.values().map(Agent::runtime_name).collect();
+    for name in raw.off.iter().filter(|n| !known.contains(*n)) {
+        let known: Vec<&str> = known.iter().map(String::as_str).collect();
+        p.add(format!(
+            "clis.off: no agent runs on {name:?} (one of: {})",
+            known.join(", ")
+        ));
+    }
+    raw.off.iter().cloned().collect()
 }
 
 /// `[unattended]` rules must parse as permission rules (§9.1), so a typo shows when
@@ -1275,6 +1317,7 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
             default: config.sandbox.default.then_some(true),
         },
         retention: RawRetention::from(config.retention),
+        clis: RawClis::from(&config.clis_off),
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),
             glyphs: (config.tui.glyphs != GlyphChoice::default())

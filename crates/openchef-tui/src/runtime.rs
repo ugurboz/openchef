@@ -294,6 +294,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Projects(_)
         | Cmd::GetConfig
         | Cmd::SetConfig(_)
+        | Cmd::SwitchCli(_)
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
         | Cmd::SetAway(_)
@@ -380,6 +381,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::Projects(_)
         | Cmd::GetConfig
         | Cmd::SetConfig(_)
+        | Cmd::SwitchCli(_)
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
         | Cmd::Away
@@ -480,9 +482,19 @@ async fn connection(
         backoff = Duration::from_millis(250);
         // Quitting must not wait for a slow daemon's answer (#206).
         client.cancel_calls_with(stop.clone());
-        if msgs.send(Msg::Connected).await.is_err() {
-            client.close();
-            return;
+        let old = client.daemon.older_than(env!("CARGO_PKG_VERSION"));
+        let mut hello = vec![Msg::Connected];
+        if old {
+            hello.push(Msg::Failed(format!(
+                "OpenChef was updated, but its {} daemon still works. When it is done, close and open openchef: the update then applies.",
+                client.daemon.daemon_version
+            )));
+        }
+        for m in hello {
+            if msgs.send(m).await.is_err() {
+                client.close();
+                return;
+            }
         }
         // The refresh being run, one call per turn of the loop.
         let mut refresh = VecDeque::new();
@@ -562,6 +574,20 @@ fn notification(method: &str, params: serde_json::Value) -> Option<Msg> {
                 })
         }
         _ => None,
+    }
+}
+
+/// The answer to a `config/set`: a saved file is applied at once.
+async fn config_set(
+    client: &Client,
+    saved: Result<openchef_api::ConfigWire, openchef_api::Error>,
+) -> Msg {
+    match saved {
+        Ok(config) => Msg::ConfigSaved {
+            config: Box::new(config),
+            reload: client.reload_config().await.map_err(|e| e.to_string()),
+        },
+        Err(e) => Msg::Failed(friendly(&e)),
     }
 }
 
@@ -719,13 +745,8 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(c) => Msg::Config(Box::new(c)),
             Err(e) => Msg::ConfigFailed(said(&e)),
         },
-        Cmd::SetConfig(c) => match client.set_config(&c).await {
-            Ok(config) => Msg::ConfigSaved {
-                config: Box::new(config),
-                reload: client.reload_config().await.map_err(|e| e.to_string()),
-            },
-            Err(e) => failed(&e),
-        },
+        Cmd::SetConfig(c) => config_set(client, client.set_config(&c).await).await,
+        Cmd::SwitchCli(s) => config_set(client, client.switch_cli(&s).await).await,
         Cmd::SandboxCheck => match client.sandbox_check().await {
             Ok(w) => Msg::SandboxCheck(Box::new(w)),
             Err(e) => failed(&e),

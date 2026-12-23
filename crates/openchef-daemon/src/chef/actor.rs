@@ -205,7 +205,11 @@ impl Actor {
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
-                    Some(Command::Recheck) => self.rechecked = None,
+                    Some(Command::Recheck) => {
+                        self.rechecked = None;
+                        // A Chef waiting for an agent looks again now.
+                        self.wait_until = self.wait_until.map(|_| Instant::now());
+                    }
                     Some(Command::Ran(key, reply)) => {
                         drop(reply.send(self.acted.get(&key).cloned()));
                     }
@@ -600,7 +604,11 @@ impl Actor {
         if let Some(why) = self.leave.take() {
             return Some(why);
         }
-        let pool = self.agent.as_ref()?.pool.clone();
+        let agent = self.agent.as_ref()?;
+        if self.kitchen.turned_off(agent) {
+            return Some(format!("you turned {} off", agent.runtime));
+        }
+        let pool = agent.pool.clone();
         let (health, free) = self.kitchen.room(&pool);
         (health == Health::Exhausted || free <= 0.0).then(|| format!("{pool} ran out of quota"))
     }
@@ -644,7 +652,11 @@ impl Actor {
             Err((reason, at)) => {
                 // Nobody else qualifies: a failed session is opened again on the same
                 // agent while its pool has quota; only an empty pool makes Chef wait.
-                let own = self.agent.as_ref().map(|a| self.kitchen.room(&a.pool));
+                let own = self
+                    .agent
+                    .as_ref()
+                    .filter(|a| !self.kitchen.turned_off(a))
+                    .map(|a| self.kitchen.room(&a.pool));
                 if own.is_some_and(|(h, free)| h != Health::Exhausted && free > 0.0) {
                     return true;
                 }
@@ -668,6 +680,12 @@ impl Actor {
             self.told_waiting = true;
             if reason == crate::router::NEVER_CHEF {
                 self.tell(&format!("I cannot answer: {reason}."));
+                return;
+            }
+            if at.is_none() && reason.contains(crate::router::TURNED_OFF) {
+                self.tell(&format!(
+                    "I cannot answer: {reason}. I answer as soon as a CLI that can be Chef is on."
+                ));
                 return;
             }
             let when = at.map_or_else(

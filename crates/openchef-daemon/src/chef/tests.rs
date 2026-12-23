@@ -31,6 +31,8 @@ struct TestKitchen {
     told: Arc<Mutex<Vec<(i64, String)>>>,
     /// A pool that ran out, whatever `room` says for the others.
     empty: Arc<Mutex<Option<String>>>,
+    /// The agent whose CLI the user turned off.
+    off: Arc<Mutex<Option<String>>>,
     /// Chef's moves: kind, from, to.
     moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
     /// What Chef's sessions reported for quota tracking, by pool.
@@ -136,6 +138,10 @@ impl Kitchen for TestKitchen {
         *self.room.lock().unwrap()
     }
 
+    fn turned_off(&self, agent: &Agent) -> bool {
+        self.off.lock().unwrap().as_deref() == Some(agent.name.as_str())
+    }
+
     fn release(&self) {}
 
     fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
@@ -163,6 +169,7 @@ struct Rig {
     heir: Arc<Mutex<Result<Agent, String>>>,
     told: Arc<Mutex<Vec<(i64, String)>>>,
     empty: Arc<Mutex<Option<String>>>,
+    off: Arc<Mutex<Option<String>>>,
     moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
     metered: Arc<Mutex<Vec<(String, openchef_runtime::EventBody)>>>,
     specs: Arc<Mutex<Vec<Option<std::path::PathBuf>>>>,
@@ -184,6 +191,7 @@ fn rig(settings: Settings) -> Rig {
     let heir = Arc::new(Mutex::new(Err("no successor configured".to_owned())));
     let told = Arc::new(Mutex::new(Vec::new()));
     let empty = Arc::new(Mutex::new(None));
+    let off = Arc::new(Mutex::new(None));
     let moves = Arc::new(Mutex::new(Vec::new()));
     let metered = Arc::new(Mutex::new(Vec::new()));
     let specs = Arc::new(Mutex::new(Vec::new()));
@@ -199,6 +207,7 @@ fn rig(settings: Settings) -> Rig {
         heir: Arc::clone(&heir),
         told: Arc::clone(&told),
         empty: Arc::clone(&empty),
+        off: Arc::clone(&off),
         moves: Arc::clone(&moves),
         metered: Arc::clone(&metered),
     };
@@ -212,6 +221,7 @@ fn rig(settings: Settings) -> Rig {
         heir,
         told,
         empty,
+        off,
         moves,
         metered,
         specs,
@@ -636,6 +646,58 @@ async fn an_empty_pool_hands_chef_to_its_successor() {
     assert_eq!(
         *r.moves.lock().unwrap(),
         [(ChefMoveKind::Successor, "chef".into(), "gem".into())]
+    );
+    r.chef.stop().await;
+}
+
+/// D-131: Chef leaves a CLI the user turns off before its next turn. With no other CLI it
+/// says so, never that quota is missing, and answers as soon as one is on again.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_leaves_a_cli_that_is_turned_off() {
+    let r = rig(settings(60, 60));
+    let said = |text: &str| crate::chat::Said {
+        id: 41,
+        conversation: 7,
+        folder: "/p".into(),
+        text: text.into(),
+        choices: crate::chat::Choices::default(),
+        name: None,
+    };
+    r.fake.push([
+        Turn::completed("first"),
+        Turn::completed("second"),
+        Turn::completed("third"),
+        Turn::completed("fourth"),
+    ]);
+    r.chef.said(said("hello")).await;
+    r.until("first turn", |s| s.turns == 1).await;
+
+    let nobody = format!(
+        "no other agent can be Chef now (gem: {})",
+        crate::router::TURNED_OFF
+    );
+    *r.heir.lock().unwrap() = Err(nobody);
+    *r.off.lock().unwrap() = Some("chef".into());
+    r.chef.said(said("still there?")).await;
+    r.until("it waits", |s| s.state.starts_with("waiting"))
+        .await;
+    let told = r.told.lock().unwrap().clone();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].1.contains("turned off") && !told[0].1.contains("quota"),
+        "{told:?}"
+    );
+
+    *r.heir.lock().unwrap() = Ok(chef_agent("gem", "gemini"));
+    r.chef.recheck().await;
+    let s = r.until("second turn", |s| s.turns >= 2).await;
+    assert_eq!(s.agent.unwrap().name, "gem");
+    let told = r.told.lock().unwrap().clone();
+    assert!(
+        told[1]
+            .1
+            .contains("took over as Chef: you turned claude off"),
+        "{told:?}"
     );
     r.chef.stop().await;
 }

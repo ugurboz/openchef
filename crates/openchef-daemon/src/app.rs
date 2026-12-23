@@ -812,6 +812,7 @@ mod tests {
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
+            clis_off: std::collections::BTreeSet::new(),
         };
         let got = agents(&cfg);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();

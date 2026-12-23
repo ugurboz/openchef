@@ -61,9 +61,16 @@ pub(crate) fn step_prompt(t: &Task, s: &Step, total: usize) -> String {
 
 pub(crate) fn retry_prompt(t: &Task, s: &Step, total: usize, res: &Outcome) -> String {
     format!(
-        "Verification {}. Fix the problem and finish the step.\n\n{}\nOutput of {}:\n```\n{}\n```\n",
+        "Verification {}. Fix the problem and finish the step.\n\n{}{}",
         res.summary(),
         restate(t, s, total),
+        check_output(s, res)
+    )
+}
+
+fn check_output(s: &Step, res: &Outcome) -> String {
+    format!(
+        "\nOutput of {}:\n```\n{}\n```\n",
         s.verify.as_deref().unwrap_or(""),
         res.output.trim_end_matches('\n')
     )
@@ -155,6 +162,8 @@ pub(crate) fn recovery_prompt(s: &Step, interrupted: &str) -> String {
     )
 }
 
+/// `failed`: the step's last verification, when it failed. The program's own record, so
+/// the next agent does not repeat what did not work.
 pub(crate) fn handoff_prompt(
     t: &Task,
     s: &Step,
@@ -162,7 +171,16 @@ pub(crate) fn handoff_prompt(
     from: &str,
     last_commit: &str,
     patch: Option<&str>,
+    failed: Option<&Outcome>,
 ) -> String {
+    let check = failed.map_or_else(String::new, |o| {
+        format!(
+            "\nBefore you took over, the last verification of this step {}. Do not repeat what led \
+             to it.\n{}",
+            o.summary(),
+            check_output(s, o)
+        )
+    });
     if t.workspace != Workspace::Git {
         // A folder task is never reset (D-049): the unfinished work is where it was left.
         let mut b = format!(
@@ -172,6 +190,7 @@ pub(crate) fn handoff_prompt(
         );
         b.push_str("\n\n");
         b.push_str(&restate(t, s, total));
+        b.push_str(&check);
         return b;
     }
     let mut b = format!(
@@ -187,6 +206,7 @@ pub(crate) fn handoff_prompt(
     }
     b.push_str("\n\n");
     b.push_str(&restate(t, s, total));
+    b.push_str(&check);
     b
 }
 

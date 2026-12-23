@@ -135,6 +135,7 @@ impl App {
     /// The file's values: shown in the open screen.
     pub(crate) fn got_config(&mut self, c: ConfigWire) -> Vec<Cmd> {
         self.sandbox = c.sandbox;
+        self.cli_switches.clone_from(&c.clis);
         if let Some(Modal::Settings { values, .. }) = self.modal.as_mut() {
             *values = Some(Box::new(c));
         }
@@ -184,7 +185,20 @@ impl App {
         c: ConfigWire,
         reload: Result<ReloadWire, String>,
     ) -> Vec<Cmd> {
+        let switched = c.clis.iter().find(|now| {
+            self.cli_switches
+                .iter()
+                .any(|was| was.cli == now.cli && was.on != now.on)
+        });
         self.notice = Some(match reload {
+            Ok(r) if r.restart.is_empty() && switched.is_some_and(|s| !s.on) => {
+                let cli = switched.map_or("", |s| s.cli.as_str());
+                format!("{cli} is off: it gets no new work; what runs on it finishes")
+            }
+            Ok(r) if r.restart.is_empty() && switched.is_some() => {
+                let cli = switched.map_or("", |s| s.cli.as_str());
+                format!("{cli} is on again")
+            }
             Ok(r) if r.restart.is_empty() => "settings: saved and applied".into(),
             Ok(r) => format!(
                 "settings: saved · {} apply after openchef daemon stop",

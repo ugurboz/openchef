@@ -118,7 +118,8 @@ CLI. Choose by the work and the quota: a strong model for hard work, a fast one 
 small work, never an older model unless the user names it (then use exactly the model \
 they named). A model the user pinned with /model (user_model_pins in the digest's \
 quota) always wins on that CLI, also over an agent you pin: never pin an agent to get \
-around it. When a task's CLI runs out, OpenChef moves its step to another CLI by itself; \
+around it. A pool marked turned_off belongs to a CLI the user turned off in /clis: give \
+it no work, and when the user asks for it, say that it is off. When a task's CLI runs out, OpenChef moves its step to another CLI by itself; \
 reassign it when you know a better one. When a task needs attention, solve it yourself \
 first: read what failed in task_status and the project, then retry it with exact \
 instructions, on another model when this one is stuck. Only when that cannot help, or \
@@ -284,6 +285,10 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn chef_pool(&self, pool: Option<String>);
     /// How much room `pool` has: its health and the tightest window's free share.
     fn room(&self, pool: &str) -> (Health, f64);
+    /// Whether the user turned `agent`'s CLI off (D-131).
+    fn turned_off(&self, _agent: &Agent) -> bool {
+        false
+    }
     /// Hands every request waiting for Chef to the user: Chef cannot work (D-046).
     fn release(&self);
     /// Who takes over from Chef's agent on `leaving_pool` (D-062): `preferred` when it

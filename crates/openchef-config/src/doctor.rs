@@ -184,11 +184,23 @@ impl Detector {
         found
     }
 
-    /// Inspects every supported runtime. It never fails as a whole; problems are
-    /// reported per runtime.
+    /// Inspects every supported runtime, all at once: a slow CLI costs its own time only.
+    /// It never fails as a whole; problems are reported per runtime.
     #[must_use]
     pub fn detect(&self) -> Vec<RuntimeStatus> {
-        Runtime::NATIVE.iter().map(|&rt| self.inspect(rt)).collect()
+        thread::scope(|s| {
+            let checks: Vec<_> = Runtime::NATIVE
+                .iter()
+                .map(|&rt| s.spawn(move || self.inspect(rt)))
+                .collect();
+            checks
+                .into_iter()
+                .map(|c| {
+                    c.join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        })
     }
 
     fn inspect(&self, runtime: Runtime) -> RuntimeStatus {

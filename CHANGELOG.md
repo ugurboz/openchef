@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.1 (beta)
+
+**New**
+
+- **Turn a CLI on and off.** In `/clis`, press `space` or click `[turn off]` to rest a CLI:
+  it gets no new work and is never Chef until you turn it on again.
+
+**Fixed**
+
+- **`/model` changes the model.** Choosing a model uses and saves it at once; before, it
+  needed a second key and was lost when the daemon stopped. `●` marks the column in use, and
+  a change in another column says that it waits.
+- `←` goes back on the `profile` and `selection` rows of `/model`.
+- A model you chose for Chef is no longer passed over for a stronger agent of another CLI.
+- **A handoff at a limit says what failed.** The agent that takes over gets the last failed
+  check and its output, so it does not repeat what did not work.
+- **An update applies when you open OpenChef.** The background daemon of the old version is
+  replaced when nothing works on it; before, it kept running until you stopped it.
+- `openchef init` and `openchef doctor` check your CLIs at the same time, so one slow CLI no
+  longer holds up the others.
+
 ## 0.1.0 (beta)
 
 The first release of OpenChef: one lead agent, Chef, that runs the coding agents you

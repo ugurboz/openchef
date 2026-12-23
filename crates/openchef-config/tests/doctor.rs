@@ -66,6 +66,48 @@ fn by_runtime(statuses: Vec<RuntimeStatus>) -> BTreeMap<Runtime, RuntimeStatus> 
     statuses.into_iter().map(|s| (s.runtime, s)).collect()
 }
 
+/// Answers a version check only once every CLI's has started.
+#[derive(Default)]
+struct Together(std::sync::Mutex<usize>, std::sync::Condvar);
+
+impl Runner for Together {
+    fn run(&self, _: &Path, args: &[&str], _: Duration) -> Result<CommandOutput, String> {
+        if args != ["--version"] {
+            return Ok(CommandOutput::default());
+        }
+        let mut started = self.0.lock().unwrap();
+        *started += 1;
+        self.1.notify_all();
+        let (_started, late) = self
+            .1
+            .wait_timeout_while(started, Duration::from_secs(10), |n| {
+                *n < Runtime::NATIVE.len()
+            })
+            .unwrap();
+        if late.timed_out() {
+            return Err("ran alone".into());
+        }
+        Ok(CommandOutput::default())
+    }
+}
+
+/// `init` took 17 s on a computer with slow CLIs (#238): they are checked at once, and
+/// answered in their usual order.
+#[test]
+fn every_cli_is_checked_at_the_same_time() {
+    let d = Detector::new(
+        |bin| Some(PathBuf::from(bin)),
+        Together::default(),
+        Duration::from_secs(1),
+    );
+    let got = d.detect();
+    let order: Vec<Runtime> = got.iter().map(|s| s.runtime).collect();
+    assert_eq!(order, Runtime::NATIVE);
+    for s in got {
+        assert!(!s.problem.unwrap_or_default().contains("ran alone"));
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines, reason = "one case per runtime")]
 fn detect_all_installed_and_logged_in() {

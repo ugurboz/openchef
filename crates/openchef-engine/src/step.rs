@@ -168,7 +168,8 @@ impl Run<'_> {
                     if let Some(r) = resets_at {
                         earliest_reset = Some(earliest_reset.map_or(r, |e| e.min(r)));
                     }
-                    (kind, msg) = self.hand_off(i, &from, &pool, patch.as_deref());
+                    let failed = progress.failed_check.as_ref();
+                    (kind, msg) = self.hand_off(i, &from, &pool, patch.as_deref(), failed);
                 }
             }
         }
@@ -181,6 +182,7 @@ impl Run<'_> {
         from: &str,
         pool: &str,
         patch: Option<&str>,
+        failed: Option<&Outcome>,
     ) -> (TurnKind, String) {
         self.notice(
             self.steps[i].index,
@@ -194,6 +196,7 @@ impl Run<'_> {
             from,
             &self.last_verified(i),
             patch,
+            failed,
         );
         (TurnKind::Handoff, msg)
     }

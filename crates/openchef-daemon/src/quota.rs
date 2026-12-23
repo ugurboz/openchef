@@ -1499,6 +1499,7 @@ mod tests {
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
+            clis_off: std::collections::BTreeSet::new(),
         };
         let names = |cfg: &Config| -> Vec<(String, String)> {
             super::probes_for(cfg)
