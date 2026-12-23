@@ -137,6 +137,50 @@ pub(crate) async fn launch(paths: &Paths) -> anyhow::Result<openchef_api::Initia
     Ok(start_detached(&detached).await?)
 }
 
+/// Starts the daemon the way `deps` says: this executable's, unless a test replaces it.
+pub(crate) async fn start_with(
+    start: Option<&crate::StartDaemon>,
+    paths: &Paths,
+) -> anyhow::Result<()> {
+    match start {
+        Some(start) => start(paths),
+        None => launch(paths).await.map(drop),
+    }
+}
+
+/// `c`, or a connection to a new daemon when the one on `c` is from before an update and
+/// nothing works on it (D-132). While something does, the old one stays: a restart would
+/// cut a turn short.
+pub(crate) async fn renewed(
+    c: Client,
+    start: Option<&crate::StartDaemon>,
+    paths: &Paths,
+) -> anyhow::Result<Client> {
+    if !c.daemon.older_than(env!("CARGO_PKG_VERSION")) || works(&c).await {
+        return Ok(c);
+    }
+    let _pid = stopped(c).await?;
+    start_with(start, paths).await?;
+    Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
+}
+
+/// Whether a task or Chef works now; a daemon that does not say counts as working.
+async fn works(c: &Client) -> bool {
+    let list = openchef_api::ListParams {
+        active: true,
+        limit: None,
+    };
+    let (Ok(tasks), Ok(chef)) = (c.list(&list).await, c.chef().await) else {
+        return true;
+    };
+    let busy = |status: &str| {
+        status
+            .parse::<openchef_core::TaskStatus>()
+            .map_or(true, openchef_core::TaskStatus::is_active)
+    };
+    chef.state == "thinking" || tasks.iter().any(|t| busy(&t.status))
+}
+
 async fn start(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<i32> {
     match Client::dial(&paths.socket, CLIENT_NAME).await {
         Ok(c) => {
@@ -181,8 +225,8 @@ async fn stop(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<
     stop_through(out, json, c).await
 }
 
-/// Asks the daemon on `c` to stop and waits until it has.
-async fn stop_through(out: &mut dyn Write, json: bool, c: Client) -> anyhow::Result<i32> {
+/// Asks the daemon on `c` to stop and waits until it has; answers its pid.
+async fn stopped(c: Client) -> anyhow::Result<u32> {
     let pid = c.daemon.pid;
     let closed = c.closed();
     c.stop().await?;
@@ -191,6 +235,11 @@ async fn stop_through(out: &mut dyn Write, json: bool, c: Client) -> anyhow::Res
     if stopped.is_err() {
         anyhow::bail!("daemon (pid {pid}) did not stop within {STOP_WAIT:?}");
     }
+    Ok(pid)
+}
+
+async fn stop_through(out: &mut dyn Write, json: bool, c: Client) -> anyhow::Result<i32> {
+    let pid = stopped(c).await?;
     report(
         out,
         json,

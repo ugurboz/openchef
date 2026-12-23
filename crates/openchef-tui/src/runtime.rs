@@ -482,9 +482,19 @@ async fn connection(
         backoff = Duration::from_millis(250);
         // Quitting must not wait for a slow daemon's answer (#206).
         client.cancel_calls_with(stop.clone());
-        if msgs.send(Msg::Connected).await.is_err() {
-            client.close();
-            return;
+        let old = client.daemon.older_than(env!("CARGO_PKG_VERSION"));
+        let mut hello = vec![Msg::Connected];
+        if old {
+            hello.push(Msg::Failed(format!(
+                "OpenChef was updated, but its {} daemon still works. When it is done, close and open openchef: the update then applies.",
+                client.daemon.daemon_version
+            )));
+        }
+        for m in hello {
+            if msgs.send(m).await.is_err() {
+                client.close();
+                return;
+            }
         }
         // The refresh being run, one call per turn of the loop.
         let mut refresh = VecDeque::new();

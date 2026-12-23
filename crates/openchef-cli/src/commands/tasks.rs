@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::cli::{LogsArgs, StatusArgs, TaskArgs};
-use crate::commands::daemon::{CLIENT_NAME, client_runtime, launch, report};
+use crate::commands::daemon::{CLIENT_NAME, client_runtime, renewed, report, start_with};
 use crate::output::table;
 use crate::render::{Renderer, since};
 use crate::{Deps, exit};
@@ -35,17 +35,20 @@ fn api(e: &openchef_api::Error) -> anyhow::Error {
 }
 
 /// Dials the daemon. With `deps` (commands that start work) a daemon that is not
-/// running is started first.
+/// running is started first, and an idle one from before an update is replaced (D-132).
 pub(crate) async fn connect(deps: Option<&Deps>, paths: &Paths) -> anyhow::Result<Client> {
-    match Client::dial(&paths.socket, CLIENT_NAME).await {
-        Err(openchef_api::Error::NotRunning) if deps.is_some() => {}
-        other => return other.map_err(Into::into),
+    let dialled = Client::dial(&paths.socket, CLIENT_NAME).await;
+    let Some(deps) = deps else {
+        return Ok(dialled?);
+    };
+    let start = deps.start_daemon.as_ref();
+    match dialled {
+        Err(openchef_api::Error::NotRunning) => {
+            start_with(start, paths).await?;
+            Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
+        }
+        other => renewed(other?, start, paths).await,
     }
-    match deps.and_then(|d| d.start_daemon.clone()) {
-        Some(start) => start(paths)?,
-        None => drop(launch(paths).await?),
-    }
-    Ok(Client::dial(&paths.socket, CLIENT_NAME).await?)
 }
 
 /// Renders a task's past and live events until it finishes or parks, the daemon goes,
@@ -524,19 +527,17 @@ pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
     std::sync::Arc::new(move |dial: openchef_tui::Dial| {
         let (start, paths, failed) = (start.clone(), paths.clone(), failed.clone());
         Box::pin(async move {
+            let keep = |e: &anyhow::Error| {
+                let why = format!("{}{}", openchef_tui::NOT_STARTED, not_started(&paths, e));
+                if let Ok(mut f) = failed.lock() {
+                    *f = Some(why.clone());
+                }
+                why
+            };
             let dialled = match Client::dial(&paths.socket, CLIENT_NAME).await {
                 Err(openchef_api::Error::NotRunning) if dial == openchef_tui::Dial::Start => {
-                    let started = match start {
-                        Some(start) => start(&paths),
-                        None => launch(&paths).await.map(drop),
-                    };
-                    if let Err(e) = started {
-                        let why =
-                            format!("{}{}", openchef_tui::NOT_STARTED, not_started(&paths, &e));
-                        if let Ok(mut f) = failed.lock() {
-                            *f = Some(why.clone());
-                        }
-                        return Err(why);
+                    if let Err(e) = start_with(start.as_ref(), &paths).await {
+                        return Err(keep(&e));
                     }
                     Client::dial(&paths.socket, CLIENT_NAME).await
                 }
@@ -546,7 +547,12 @@ pub(crate) fn tui_connect(deps: &Deps, paths: &Paths) -> openchef_tui::Connect {
                 }
                 other => other,
             };
-            let client = dialled.map_err(|e| friendly(&e))?;
+            let mut client = dialled.map_err(|e| friendly(&e))?;
+            if dial == openchef_tui::Dial::Start {
+                client = renewed(client, start.as_ref(), &paths)
+                    .await
+                    .map_err(|e| keep(&e))?;
+            }
             // A daemon that runs again, started here or by hand, has left that failure.
             if let Ok(mut f) = failed.lock() {
                 *f = None;
@@ -698,6 +704,111 @@ mod tests {
             2,
             "started when the user asks"
         );
+    }
+
+    /// D-132: an idle daemon from before an update is stopped and started anew when the TUI
+    /// opens; one that works, or of this version, stays, and so does any on a redial.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_idle_daemon_is_replaced() {
+        let now = env!("CARGO_PKG_VERSION");
+        let idle = "idle";
+        for (version, task, chef, dial, renews) in [
+            (
+                "0.0.9",
+                "waiting_quota",
+                idle,
+                openchef_tui::Dial::Start,
+                true,
+            ),
+            ("0.0.9", "running", idle, openchef_tui::Dial::Start, false),
+            (
+                "0.0.9",
+                "waiting_quota",
+                "thinking",
+                openchef_tui::Dial::Start,
+                false,
+            ),
+            (
+                "0.0.9",
+                "waiting_quota",
+                idle,
+                openchef_tui::Dial::Again,
+                false,
+            ),
+            (now, "waiting_quota", idle, openchef_tui::Dial::Start, false),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let paths = Paths::in_home(home.path()).unwrap();
+            paths.ensure_dirs().unwrap();
+            let daemon = |version: &str| openchef_daemon::Options {
+                paths: paths.clone(),
+                version: version.to_owned(),
+                methods: works_on(task, chef),
+                on_stop: None,
+                init: None,
+                shutdown: tokio_util::sync::CancellationToken::new(),
+            };
+            let stop = daemon(version);
+            let shutdown = stop.shutdown.clone();
+            let old = tokio::spawn(openchef_daemon::run(stop));
+            answers(&paths).await;
+
+            let new = daemon(now);
+            let ends = [shutdown, new.shutdown.clone()];
+            let new = Arc::new(std::sync::Mutex::new(Some(new)));
+            let mut deps = Deps::system();
+            deps.start_daemon = Some(Arc::new(move |p: &Paths| {
+                let options = new.lock().unwrap().take().unwrap();
+                drop(tokio::spawn(openchef_daemon::run(options)));
+                let p = p.clone();
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(answers(&p));
+                });
+                Ok(())
+            }));
+            let client = tui_connect(&deps, &paths)(dial).await.unwrap();
+            let case = format!("{version} {task} {chef} {dial:?}");
+            let expected = if renews { now } else { version };
+            assert_eq!(client.daemon.daemon_version, expected, "{case}");
+            assert_eq!(old.is_finished(), renews, "{case}");
+            client.close();
+            for end in ends {
+                end.cancel();
+            }
+        }
+    }
+
+    /// `task/list` with one task in `task` and Chef in the state `chef`.
+    fn works_on(
+        task: &'static str,
+        chef: &'static str,
+    ) -> std::collections::HashMap<String, openchef_daemon::Method> {
+        let answer = |v: serde_json::Value| -> openchef_daemon::Method {
+            Arc::new(move |_conn, _params, _cancel| {
+                let v = v.clone();
+                Box::pin(async move { Ok(v) })
+            })
+        };
+        let tasks = serde_json::json!([{"id": "3p06wmvcf0", "kind": "run", "status": task,
+            "prompt": "p", "repo": "/r", "permissionMode": "acceptEdits",
+            "createdAt": "2026-12-14T21:00:00Z", "updatedAt": "2026-12-14T21:00:00Z"}]);
+        let status = serde_json::json!({"state": chef, "turns": 0, "rotations": 0});
+        std::collections::HashMap::from([
+            (openchef_api::METHOD_TASK_LIST.to_owned(), answer(tasks)),
+            (openchef_api::METHOD_CHEF_STATUS.to_owned(), answer(status)),
+        ])
+    }
+
+    /// Waits until a daemon answers.
+    async fn answers(paths: &Paths) {
+        for _ in 0..200 {
+            if let Ok(c) = Client::dial(&paths.socket, "test").await {
+                c.close();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("no daemon answers");
     }
 
     /// #483: a start that failed over an invalid `config.toml` says which problem, and
