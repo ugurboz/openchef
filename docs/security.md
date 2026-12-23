@@ -117,6 +117,10 @@ D-036):
   owner. Codex's stdio MCP servers do not start, so OpenChef's `ask_user` is missing
   for Codex in the sandbox (#407), and Python 3.13+ `tempfile.mkdtemp` (pip, pytest's
   `tmp_path`) fails with `PermissionError` (#432). Run such tasks without the sandbox.
+- **Claude Code's commands on Windows:** Git Bash cannot start in an AppContainer, so a
+  sandboxed Claude gets its PowerShell tool in place of Bash (D-129). Each call is judged
+  as the command `powershell.exe -Command '…'`, by the same rules as every other command.
+  A Claude Code without that tool is stopped, with the advice to update it.
 - The sandbox does not replace the permission rules: the invariants and your deny
   rules still decide first.
 
