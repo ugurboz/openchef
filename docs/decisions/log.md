@@ -3099,6 +3099,11 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   `PowerShell(â€¦)`. Claude knows the aliases (`rm`, `del` for `Remove-Item`) and reads
   scripts that D-072 does not split. `CLAUDE_CODE_USE_POWERSHELL_TOOL=1` is needed: a
   deny rule for any `Bash` command otherwise turns the tool off.
+- **Exit codes:** Claude starts PowerShell through a launcher of its own, and in an
+  AppContainer that launcher ends every command with 5, so an agent could not tell a
+  passing test from a failing one. `CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER=1` gives
+  the command's own code back (measured on Windows 11 with 2.1.357). The variable is not
+  documented: when a later Claude Code drops it, the 5 comes back.
 - **An older Claude Code:** when the session's tool list has no `PowerShell`, the turn stops
   at once with the advice to run `claude update`.
 - **Also:** a deny or ask rule whose program has capitals (`Bash(Remove-Item:*)`) covers

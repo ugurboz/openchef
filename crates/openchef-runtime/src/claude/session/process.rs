@@ -320,13 +320,16 @@ pub(super) fn read_lines(stdout: impl Read, log: &RawLog, mut deliver: impl FnMu
 
 /// The CLI's environment: the spec's, plus the MCP tool timeout Claude reads from
 /// `MCP_TOOL_TIMEOUT` (milliseconds) when OpenChef's server needs a longer one, and the
-/// switch for the `PowerShell` tool. Without the switch, Claude turns that tool off as soon
+/// switches for the `PowerShell` tool. Without the first, Claude turns that tool off as soon
 /// as a rule denies any `Bash` command, and OpenChef's invariants do (D-129).
 pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, String)> {
     let timeout = spec.ask_user.as_ref().and_then(|m| m.tool_timeout);
     let ours = [
         timeout.map(|t| ("MCP_TOOL_TIMEOUT", t.as_millis().to_string())),
         powershell.then(|| ("CLAUDE_CODE_USE_POWERSHELL_TOOL", "1".to_owned())),
+        // Claude's shell launcher ends with 5 (access denied) in an `AppContainer`, whatever
+        // the command returned (#680).
+        powershell.then(|| ("CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER", "1".to_owned())),
     ];
     let mut env = spec.env.clone();
     for (key, value) in ours.into_iter().flatten() {
@@ -334,4 +337,27 @@ pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, 
         env.push((key.to_owned(), value));
     }
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::args::tests::spec;
+    use super::process_env;
+
+    /// D-129: only a session with the `PowerShell` tool gets its switches, and they win
+    /// over the user's own values.
+    #[test]
+    fn powershell_switches() {
+        let mut s = spec();
+        s.env = vec![("CLAUDE_CODE_USE_POWERSHELL_TOOL".into(), "0".into())];
+        assert_eq!(process_env(&s, false), s.env);
+        let on = |k: &str| (k.to_owned(), "1".to_owned());
+        assert_eq!(
+            process_env(&s, true),
+            [
+                on("CLAUDE_CODE_USE_POWERSHELL_TOOL"),
+                on("CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER"),
+            ]
+        );
+    }
 }
