@@ -2442,6 +2442,7 @@ fn settings() -> openchef_api::SettingsWire {
         "targets": ["chef", "claude", "codex"],
         "models": [["opus", "sonnet"], ["opus", "sonnet"], []],
         "pins": [{"column": "quality", "target": "claude", "model": "opus", "effort": "high"}],
+        "active": ["economy", "economy", "economy"],
         "preview": [
             {"column": "economy", "target": "chef", "model": "opus", "effort": "medium"},
             {"column": "economy", "target": "claude", "model": "sonnet", "effort": "low"},
@@ -2457,63 +2458,105 @@ fn settings() -> openchef_api::SettingsWire {
     .unwrap()
 }
 
-/// R6.7d: `/model` reads the matrix, edits cells with m/e, applies or saves.
+/// The matrix a change sends: every one applies at once and stays (D-130).
+fn kept(cmds: &[Cmd]) -> openchef_api::SettingsWire {
+    let [
+        Cmd::SetSettings {
+            settings,
+            persist: true,
+        },
+    ] = cmds
+    else {
+        panic!("{cmds:?}");
+    };
+    (**settings).clone()
+}
+
+fn pin_of(s: &openchef_api::SettingsWire, column: &str, target: &str) -> (String, String) {
+    let p = s
+        .pins
+        .iter()
+        .find(|p| p.column == column && p.target == target);
+    let part = |v: Option<&String>| v.cloned().unwrap_or_else(|| "auto".to_owned());
+    (
+        part(p.and_then(|p| p.model.as_ref())),
+        part(p.and_then(|p| p.effort.as_ref())),
+    )
+}
+
+/// R6.7d, D-130: enter on a cell opens its models, enter there uses one; every change is
+/// saved by itself, and an answer to an older change does not undo a newer one.
 #[test]
-fn the_model_picker_edits_and_applies_the_matrix() {
+fn the_model_picker_changes_a_model_at_once() {
     let mut app = connected();
     app.update(key(KeyCode::Char('/')));
     assert_eq!(typed(&mut app, "model"), [Cmd::GetSettings]);
     app.update(Msg::Settings(Box::new(settings())));
     app.update(key(KeyCode::Down)); // chef → claude
-    app.update(key(KeyCode::Char('m'))); // economy · claude: the list, on auto
+    assert_eq!(app.update(key(KeyCode::Enter)), [], "opens the list");
     app.update(Msg::Scroll(false)); // opus: the wheel moves the list too (#645)
     app.update(key(KeyCode::Down)); // sonnet
+    let first = kept(&app.update(key(KeyCode::Enter)));
+    let auto = "auto".to_owned();
     assert_eq!(
-        app.update(key(KeyCode::Enter)),
-        [],
-        "takes it, applies nothing"
+        pin_of(&first, "economy", "claude"),
+        ("sonnet".to_owned(), auto)
     );
-    app.update(key(KeyCode::Char('e'))); // auto → low
-    app.update(key(KeyCode::Up));
-    app.update(key(KeyCode::Up));
-    app.update(key(KeyCode::Up)); // profile row
-    app.update(key(KeyCode::Right)); // auto → minimal
-    app.update(key(KeyCode::Right)); // → economy
-    let cmds = app.update(key(KeyCode::Enter));
-    let [
-        Cmd::SetSettings {
-            settings,
-            persist: false,
-        },
-    ] = cmds.as_slice()
-    else {
-        panic!("{cmds:?}");
-    };
-    assert_eq!(settings.profile.as_deref(), Some("economy"));
-    let pin = settings
-        .pins
-        .iter()
-        .find(|p| p.column == "economy" && p.target == "claude")
-        .unwrap();
-    assert_eq!(
-        (pin.model.as_deref(), pin.effort.as_deref()),
-        (Some("sonnet"), Some("low"))
-    );
-    let cmds = app.update(Msg::Key(KeyEvent::new(
-        KeyCode::Char('s'),
-        KeyModifiers::CONTROL,
-    )));
-    assert!(matches!(
-        cmds.as_slice(),
-        [Cmd::SetSettings { persist: true, .. }]
-    ));
-    // R6.6: `s` alone saves too, for terminals that keep ctrl+s.
-    assert!(matches!(
-        app.update(key(KeyCode::Char('s'))).as_slice(),
-        [Cmd::SetSettings { persist: true, .. }]
-    ));
+    assert_eq!(app.notice.as_deref(), Some("claude: model sonnet saved"));
+
+    let second = kept(&app.update(key(KeyCode::Char('e')))); // auto → low
+    app.update(Msg::Settings(Box::new(first)));
+    let third = kept(&app.update(key(KeyCode::Char('e')))); // low → medium
+    let cell = |s: &_| pin_of(s, "economy", "claude");
+    assert_eq!(cell(&second), ("sonnet".to_owned(), "low".to_owned()));
+    assert_eq!(cell(&third), ("sonnet".to_owned(), "medium".to_owned()));
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_none());
+}
+
+/// ← goes back and → forward on the choice rows, around the ends (user, 2026-12-23).
+#[test]
+fn the_model_pickers_choices_go_both_ways() {
+    let mut app = connected();
+    typed(&mut app, "/model");
+    app.update(Msg::Settings(Box::new(settings())));
+    app.update(key(KeyCode::Up)); // selection
+    let mut strategy = |code| kept(&app.update(key(code))).strategy;
+    assert_eq!(strategy(KeyCode::Right).as_deref(), Some("weighted"));
+    assert_eq!(strategy(KeyCode::Left), None, "back to auto");
+    assert_eq!(strategy(KeyCode::Left).as_deref(), Some("ordered"));
+    app.update(key(KeyCode::Up)); // profile
+    let mut profile = |code| kept(&app.update(key(code))).profile;
+    assert_eq!(profile(KeyCode::Right).as_deref(), Some("minimal"));
+    assert_eq!(profile(KeyCode::Right).as_deref(), Some("economy"));
+    assert_eq!(profile(KeyCode::Left).as_deref(), Some("minimal"));
+}
+
+/// A pin in a column nothing runs in looked like a change that did not work (user,
+/// 2026-12-23): the cursor starts in the column in use, `●` marks it, and a change
+/// elsewhere says so.
+#[test]
+fn the_model_picker_shows_the_column_in_use() {
+    let mut app = connected();
+    typed(&mut app, "/model");
+    let mut s = settings();
+    s.active = ["balanced", "economy", ""].map(str::to_owned).to_vec();
+    app.update(Msg::Settings(Box::new(s)));
+    let out = screen(&app, 80, 24);
+    assert!(row_has(&out, " chef ", "medium  ● opus"), "{out}");
+    assert!(row_has(&out, " claude ", "● sonnet    low"), "{out}");
+    assert!(
+        !row_has(&out, " codex ", "●"),
+        "unknown is not marked: {out}"
+    );
+    app.update(key(KeyCode::Char('e')));
+    assert_eq!(app.notice.as_deref(), Some("chef: effort low saved"));
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Char('e')));
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("chef: effort low saved for quality, but chef runs in balanced now (●)")
+    );
 }
 
 fn office_config() -> openchef_api::ConfigWire {
@@ -2689,7 +2732,7 @@ fn the_model_picker_marks_a_pin_no_agent_can_take() {
 
     app.update(key(KeyCode::Char('m'))); // the list, on haiku
     app.update(key(KeyCode::Up));
-    app.update(key(KeyCode::Enter)); // sonnet, not applied yet
+    app.update(key(KeyCode::Enter)); // sonnet
     let out = screen(&app, 80, 24);
     assert!(
         !row_has(&out, " claude ", "⊘"),
@@ -2710,7 +2753,7 @@ fn the_model_picker_offers_the_clis_own_models() {
     .unwrap();
     app.update(Msg::Settings(Box::new(s)));
     app.update(key(KeyCode::Down));
-    app.update(key(KeyCode::Char('e'))); // claude · economy: an edit not applied yet
+    app.update(key(KeyCode::Char('e'))); // claude · economy
     app.update(key(KeyCode::Down)); // codex
     app.update(key(KeyCode::Char('m')));
     assert!(screen(&app, 80, 24).contains("reading the list…"));
@@ -2738,7 +2781,7 @@ fn the_model_picker_offers_the_clis_own_models() {
     );
     app.update(key(KeyCode::Char('m')));
     app.update(key(KeyCode::Down));
-    app.update(key(KeyCode::Enter));
+    let settings = kept(&app.update(key(KeyCode::Enter)));
     let out = screen(&app, 80, 24);
     assert!(
         row_has(&out, " codex ", "gpt-29-a…") && out.contains("economy = gpt-29-a-long-name"),
@@ -2747,19 +2790,13 @@ fn the_model_picker_offers_the_clis_own_models() {
     app.update(key(KeyCode::Char('m')));
     app.update(key(KeyCode::Esc));
     assert!(app.modal.is_some(), "esc leaves the list, not /model");
-    let cmds = app.update(key(KeyCode::Enter));
-    let [Cmd::SetSettings { settings, .. }] = cmds.as_slice() else {
-        panic!("{cmds:?}");
-    };
-    let pin = |t: &str| {
-        let p = settings
-            .pins
-            .iter()
-            .find(|p| p.column == "economy" && p.target == t);
-        p.map(|p| (p.model.clone(), p.effort.clone())).unwrap()
-    };
-    assert_eq!(pin("codex"), (Some("gpt-29-a-long-name".to_owned()), None));
-    assert_eq!(pin("claude"), (None, Some("low".to_owned())));
+    let pin = |t: &str| pin_of(&settings, "economy", t);
+    let auto = "auto".to_owned();
+    assert_eq!(
+        pin("codex"),
+        ("gpt-29-a-long-name".to_owned(), auto.clone())
+    );
+    assert_eq!(pin("claude"), (auto, "low".to_owned()));
 }
 
 /// With all six runtimes set up the matrix fits 80×24, its keys included.
@@ -2777,7 +2814,9 @@ fn the_model_picker_fits_every_cli_at_24_rows() {
     app.update(Msg::Settings(Box::new(s)));
     let out = screen(&app, 80, 24);
     assert!(
-        out.contains("m model · e effort") && out.contains("no agent here runs this model"),
+        out.contains("enter model · e effort")
+            && out.contains("saves at once")
+            && out.contains("no agent here runs this model"),
         "{out}"
     );
 }

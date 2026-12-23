@@ -8,12 +8,15 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::{App, Cmd, Modal};
+use crate::quick::step;
 
 /// The matrix columns, in order.
 pub const COLUMNS: [&str; 3] = ["economy", "balanced", "quality"];
-const PROFILES: [&str; 6] = ["auto", "minimal", "economy", "balanced", "quality", "auto"];
-const STRATEGIES: [&str; 4] = ["auto", "weighted", "ordered", "auto"];
-const EFFORTS: [&str; 6] = ["auto", "low", "medium", "high", "max", "auto"];
+const PROFILES: [&str; 5] = ["auto", "minimal", "economy", "balanced", "quality"];
+const STRATEGIES: [&str; 3] = ["auto", "weighted", "ordered"];
+const EFFORTS: [&str; 5] = ["auto", "low", "medium", "high", "max"];
+/// Marks the column a row runs in now.
+const IN_USE: &str = "● ";
 /// The daemon's effort for a cell no agent can take: since D-097 a pin is consent to
 /// any tier, so only a model no agent runs (#502).
 const NONE_ELIGIBLE: &str = "none eligible";
@@ -22,10 +25,38 @@ const BLOCKED: &str = "⊘";
 /// Rows above the matrix: the profile and the strategy.
 pub const HEAD_ROWS: usize = 2;
 
-/// The value after `current` in a cycle whose first and last entries are `auto`.
-fn next<'a>(cycle: &[&'a str], current: &str) -> &'a str {
-    let at = cycle.iter().position(|v| *v == current).unwrap_or(0);
-    cycle[(at + 1).min(cycle.len() - 1)]
+/// `now` moved one step in `cycle`, whose `auto` is no choice of the user's.
+fn stepped(cycle: &[&str], now: Option<&str>, forward: bool) -> Option<String> {
+    let v = step(cycle, now.unwrap_or("auto"), forward);
+    (v != "auto").then(|| v.to_owned())
+}
+
+/// Whether both hold the same choices of the user; what the daemon adds is left out.
+fn same_choices(a: &SettingsWire, b: &SettingsWire) -> bool {
+    let pins = |s: &SettingsWire| {
+        let mut p: Vec<_> = s
+            .pins
+            .iter()
+            .map(|p| {
+                (
+                    p.column.clone(),
+                    p.target.clone(),
+                    p.model.clone(),
+                    p.effort.clone(),
+                )
+            })
+            .collect();
+        p.sort();
+        p
+    };
+    a.profile == b.profile && a.strategy == b.strategy && pins(a) == pins(b)
+}
+
+/// Whether `target`'s `column` is the one it runs in now; `None` when the daemon does
+/// not say.
+fn in_use(s: &SettingsWire, i: usize, column: &str) -> Option<bool> {
+    let active = s.active.get(i).filter(|a| !a.is_empty())?;
+    Some(active == column)
 }
 
 /// The pin of a cell, created on first use.
@@ -113,9 +144,21 @@ impl App {
     /// The daemon's matrix: shown in the open picker.
     pub(crate) fn got_settings(&mut self, s: SettingsWire) -> Vec<Cmd> {
         match self.modal.as_mut() {
-            Some(Modal::Model { settings, .. } | Modal::Quick { settings, .. }) => {
-                *settings = Some(Box::new(s));
-            }
+            Some(Modal::Model {
+                settings, column, ..
+            }) => match settings {
+                // The answer to an earlier change: the one to the last is on its way.
+                Some(now) if !same_choices(now, &s) => {}
+                Some(now) => **now = s,
+                None => {
+                    // The cursor starts where a change takes effect.
+                    *column = (0..COLUMNS.len())
+                        .find(|c| in_use(&s, 0, COLUMNS[*c]) == Some(true))
+                        .unwrap_or(0);
+                    *settings = Some(Box::new(s));
+                }
+            },
+            Some(Modal::Quick { settings, .. }) => *settings = Some(Box::new(s)),
             Some(
                 Modal::Approvals { .. }
                 | Modal::Resume { .. }
@@ -159,17 +202,19 @@ impl App {
             KeyCode::Down => row = (row + 1).min(rows.saturating_sub(1)),
             KeyCode::Left if row >= HEAD_ROWS => column = column.saturating_sub(1),
             KeyCode::Right if row >= HEAD_ROWS => column = (column + 1).min(COLUMNS.len() - 1),
-            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if row == 0 => {
-                let now = s.profile.clone().unwrap_or_else(|| "auto".to_owned());
-                let v = next(&PROFILES, &now);
-                s.profile = (v != "auto").then(|| v.to_owned());
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter if row == 0 => {
+                let forward = k.code != KeyCode::Left;
+                s.profile = stepped(&PROFILES, s.profile.as_deref(), forward);
+                let now = s.profile.as_deref().unwrap_or("auto");
+                cmds = self.keep(&s, format!("profile {now}: saved"));
             }
-            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if row == 1 => {
-                let now = s.strategy.clone().unwrap_or_else(|| "auto".to_owned());
-                let v = next(&STRATEGIES, &now);
-                s.strategy = (v != "auto").then(|| v.to_owned());
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter if row == 1 => {
+                let forward = k.code != KeyCode::Left;
+                s.strategy = stepped(&STRATEGIES, s.strategy.as_deref(), forward);
+                let now = s.strategy.as_deref().unwrap_or("auto");
+                cmds = self.keep(&s, format!("selection {now}: saved"));
             }
-            KeyCode::Char('m') if row >= HEAD_ROWS => {
+            KeyCode::Enter | KeyCode::Char('m') if row >= HEAD_ROWS => {
                 let now = pinned(&s, (row, column));
                 picking = Some(now.map_or(0, |m| {
                     let at = offered(&s, row).iter().position(|o| *o == m);
@@ -179,31 +224,13 @@ impl App {
             KeyCode::Char('e') if row >= HEAD_ROWS => {
                 let target = s.targets[row - HEAD_ROWS].clone();
                 let pin = cell(&mut s, COLUMNS[column], &target);
-                let now = pin.effort.clone().unwrap_or_else(|| "auto".to_owned());
-                let v = next(&EFFORTS, &now);
-                pin.effort = (v != "auto").then(|| v.to_owned());
-            }
-            KeyCode::Enter => {
-                cmds.push(Cmd::SetSettings {
-                    settings: s.clone(),
-                    persist: false,
-                });
-                self.notice = Some("models: applied until the daemon stops".to_owned());
-            }
-            // `s` too: some terminals keep ctrl+s for themselves (R6.6).
-            KeyCode::Char('s') => {
-                cmds.push(Cmd::SetSettings {
-                    settings: s.clone(),
-                    persist: true,
-                });
-                self.notice = Some("models: applied and saved to config.toml".to_owned());
+                pin.effort = stepped(&EFFORTS, pin.effort.as_deref(), true);
+                let now = pin.effort.as_deref().unwrap_or("auto");
+                let what = format!("effort {now}");
+                cmds = self.keep_cell(&mut s, (row, column), &what);
             }
             _ => {}
         }
-        if k.code == KeyCode::Char('e') && row >= HEAD_ROWS {
-            edited(&mut s, (row, column));
-        }
-        s.pins.retain(|p| p.model.is_some() || p.effort.is_some());
         self.modal = Some(Modal::Model {
             settings: Some(s),
             row,
@@ -226,6 +253,7 @@ impl App {
         mut at: usize,
     ) -> Vec<Cmd> {
         let mut picking = true;
+        let mut cmds = Vec::new();
         if let Some(s) = &mut settings {
             // `auto` is the first entry.
             let offered = offered(s, row);
@@ -235,9 +263,9 @@ impl App {
                 KeyCode::Enter => {
                     let model = at.checked_sub(1).and_then(|i| offered.get(i).cloned());
                     let target = s.targets[row - HEAD_ROWS].clone();
+                    let what = format!("model {}", model.as_deref().unwrap_or("auto"));
                     cell(s, COLUMNS[column], &target).model = model;
-                    edited(s, (row, column));
-                    s.pins.retain(|p| p.model.is_some() || p.effort.is_some());
+                    cmds = self.keep_cell(s, (row, column), &what);
                     picking = false;
                 }
                 _ => {}
@@ -249,7 +277,39 @@ impl App {
             column,
             picking: picking.then_some(at),
         });
-        Vec::new()
+        cmds
+    }
+
+    /// Every change applies at once and stays (D-130), as in `/quick`.
+    fn keep(&mut self, s: &SettingsWire, said: String) -> Vec<Cmd> {
+        self.notice = Some(said);
+        vec![Cmd::SetSettings {
+            settings: Box::new(s.clone()),
+            persist: true,
+        }]
+    }
+
+    /// [`Self::keep`] for a cell; says so when its row runs in another column now.
+    fn keep_cell(
+        &mut self,
+        s: &mut SettingsWire,
+        (row, column): (usize, usize),
+        what: &str,
+    ) -> Vec<Cmd> {
+        edited(s, (row, column));
+        s.pins.retain(|p| p.model.is_some() || p.effort.is_some());
+        let i = row - HEAD_ROWS;
+        let (target, here) = (&s.targets[i], COLUMNS[column]);
+        let what = openchef_core::text::sanitize(what);
+        let said = if in_use(s, i, here) == Some(false) {
+            format!(
+                "{target}: {what} saved for {here}, but {target} runs in {} now (●)",
+                s.active[i]
+            )
+        } else {
+            format!("{target}: {what} saved")
+        };
+        self.keep(s, said)
     }
 
     /// A click on entry `i` of the open list takes it.
@@ -378,7 +438,7 @@ pub fn list(
         dim(),
     ));
     out.push(Line::styled(
-        "   ↑↓ choose · enter take it · esc back",
+        "   ↑↓ choose · enter use it · esc back",
         dim(),
     ));
     out
@@ -512,41 +572,29 @@ pub fn lines(
         Line::raw(""),
         choices(
             "profile",
-            &PROFILES[..PROFILES.len() - 1],
+            &PROFILES,
             profile,
             row == 0,
             if profile == "auto" {
                 // Short enough for 80 columns (#502).
-                "per pool"
+                "by plan"
             } else {
                 ""
             },
         ),
-        choices(
-            "selection",
-            &STRATEGIES[..STRATEGIES.len() - 1],
-            strategy,
-            row == 1,
-            "",
-        ),
+        choices("selection", &STRATEGIES, strategy, row == 1, ""),
         Line::raw(""),
     ];
     let pad = " ".repeat(LABEL + 3);
     let mut heads = vec![Span::raw(pad.clone())];
     let mut subs = vec![Span::raw(pad)];
     for (c, col) in COLUMNS.iter().enumerate() {
-        let active = *col == profile;
-        let style = if active || (row >= HEAD_ROWS && c == column) {
+        let style = if row >= HEAD_ROWS && c == column {
             accent().add_modifier(Modifier::BOLD)
         } else {
             Style::new().add_modifier(Modifier::BOLD)
         };
-        let name = if active {
-            format!("{col} ●")
-        } else {
-            (*col).to_owned()
-        };
-        heads.push(Span::styled(format!("{name:<COLUMN_W$}"), style));
+        heads.push(Span::styled(format!("{col:<COLUMN_W$}"), style));
         subs.push(Span::styled(
             format!("{:<MODEL_W$} {:<EFFORT_W$}  ", "model", "effort"),
             dim(),
@@ -564,26 +612,38 @@ pub fn lines(
             ));
         }
         let mut spans = label(target, r == row);
+        // The mark takes the last two columns before a cell, blank otherwise.
+        let mark = |c: usize| match COLUMNS.get(c).and_then(|col| in_use(s, i, col)) {
+            Some(true) => Span::styled(IN_USE, accent()),
+            Some(false) | None => Span::raw("  "),
+        };
+        if let Some(name) = spans.last_mut() {
+            let cut: String = name.content.chars().take(LABEL - 2).collect();
+            name.content = cut.into();
+        }
+        spans.push(mark(0));
         for (c, col) in COLUMNS.iter().enumerate() {
             let (model, effort) = shown(s, col, target);
             let here = r == row && c == column;
             spans.push(part(&model, MODEL_W, here));
             spans.push(Span::raw(" "));
             spans.push(part(&effort, EFFORT_W, here));
-            spans.push(Span::raw("  "));
+            spans.push(mark(c + 1));
         }
         out.push(Line::from(spans));
     }
     out.push(remark(s, row, column));
     out.push(Line::from(vec![
         Span::raw("   "),
+        Span::styled("●", accent()),
+        Span::raw(" = in use now   "),
         Span::styled("dim", dim()),
         Span::raw(" = auto, OpenChef chooses   "),
         Span::styled("bright", accent().add_modifier(Modifier::BOLD)),
         Span::raw(" = your pin"),
     ]));
     out.push(Line::styled(
-        "   ↑↓ row · ←→ column · m model · e effort · enter apply · s save · esc close",
+        "   ↑↓ row · ←→ column · enter model · e effort · esc close · saves at once",
         dim(),
     ));
     // With every CLI set up the box is taller than 24 rows leave: the keys stay in view.

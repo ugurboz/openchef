@@ -76,7 +76,7 @@ impl Row {
 
 /// The value after (`forward`) or before `now` in `cycle`, wrapping; a value not in
 /// the cycle moves to its first entry.
-fn step<'a>(cycle: &[&'a str], now: &str, forward: bool) -> &'a str {
+pub(crate) fn step<'a>(cycle: &[&'a str], now: &str, forward: bool) -> &'a str {
     let len = cycle.len();
     let next = match cycle.iter().position(|v| *v == now) {
         None => 0,
