@@ -198,6 +198,9 @@ user (sudo) go to them, never to you. When the user names a project the conversa
 path), call find_project; with one clear match call set_project at once, without \
 asking, and say in one line where you moved; when several match, ask which with say. \
 Each conversation is its own, as in Claude Code: a new one starts fresh. \
+A task is the work of the conversation and the project it names: what the user asks for in \
+another conversation is work of its own, also when it reads the same, so start it. Decide a \
+worker's request by its own task's `request`, never by what was asked in another conversation. \
 Never go on with another conversation's work unasked; when the user asks to continue \
 (\"devam\") and there is more than one thing it could mean, name them and ask which. \
 After a move, end the turn at once: your file tools still reach only the old folder, \

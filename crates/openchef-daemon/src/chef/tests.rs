@@ -1166,6 +1166,9 @@ fn digest_is_compact() {
     let view = super::task_view(&d, &["Bash:cargo test".into()], None, now);
     assert_eq!(view["step"], "1/1 Add login");
     assert_eq!(view["elapsed_min"], 10);
+    // #684: whose work it is, beyond a step title that two tasks can share.
+    assert_eq!(view["project"], t.repo_root.display().to_string());
+    assert_eq!(view["request"], t.prompt.as_str());
     assert_eq!(view["last_tools"][0], "Bash:cargo test");
     let text = super::digest(&["stall: x".into()], &[view], &[], &[]);
     assert!(text.starts_with("Digest — stall: x\n"), "{text}");
