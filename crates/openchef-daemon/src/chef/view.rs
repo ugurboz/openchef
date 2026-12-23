@@ -31,6 +31,9 @@ pub(crate) fn task_view(
     serde_json::json!({
         "task": t.id.to_string(),
         "conversation": t.conversation,
+        // Two tasks can read alike in their step alone (#684).
+        "project": t.repo_root.display().to_string(),
+        "request": openchef_engine::service::cut(&t.prompt, DIGEST_ANSWER),
         "started_by": if started_by_chef(&d.chef) { "chef" } else { "user" },
         "workspace": t.workspace.to_string(),
         "status": t.status.to_string(),
