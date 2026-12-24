@@ -568,12 +568,11 @@ impl Client {
     }
 }
 
-/// The user-facing message of a refusal, or the error as it is.
+/// What the daemon said when it refused a call, without the transport's prefix
+/// (`api: task/undo: json-rpc error -32010: `); any other error as it reads.
 #[must_use]
 pub fn friendly(e: &Error) -> String {
-    if let Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. }) = e
-        && (error.code == CODE_TASK_INVALID || error.code == crate::CODE_APPROVAL_SETTLED)
-    {
+    if let Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. }) = e {
         return error.message.clone();
     }
     e.to_string()
