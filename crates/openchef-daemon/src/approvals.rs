@@ -21,7 +21,8 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::Method;
-use crate::approver::{AWAY, log_unrecorded};
+use crate::approver::{AWAY, LateQueue, ask_until_away, log_unrecorded};
+use crate::away::Away;
 use crate::server::Conn;
 use crate::tasks::{decode, decode_required, encode, rpc_err, task_id};
 
@@ -29,7 +30,7 @@ use crate::tasks::{decode, decode_required, encode, rpc_err, task_id};
 /// "never ask again" is refused (D-056).
 #[must_use]
 pub fn approval_methods(service: Service) -> HashMap<String, Method> {
-    approval_methods_with(service, None, Attached::default())
+    approval_methods_with(service, None, Attached::default(), None)
 }
 
 /// The folders whose requests a connected client shows the user, by connection
@@ -79,12 +80,13 @@ pub(crate) fn overrule_window(
 }
 
 /// The approval methods; `settings` is the user's settings file that "never ask
-/// again" writes to (D-056).
+/// again" writes to (D-056); `switch` is their away switch, which questions obey too.
 #[must_use]
 pub(crate) fn approval_methods_with(
     service: Service,
     settings: Option<PathBuf>,
     attached: Attached,
+    switch: Option<Arc<Away>>,
 ) -> HashMap<String, Method> {
     let service = Arc::new(service);
     let settings = Arc::new(settings);
@@ -134,8 +136,8 @@ pub(crate) fn approval_methods_with(
     methods.insert(
         METHOD_APPROVAL_ASK.into(),
         Arc::new(move |_conn, params, cancel| {
-            let s = Arc::clone(&s);
-            Box::pin(async move { ask(&s, params, cancel).await })
+            let (s, switch) = (Arc::clone(&s), switch.clone());
+            Box::pin(async move { ask(&s, params, cancel, switch.as_deref()).await })
         }),
     );
     methods
@@ -345,10 +347,13 @@ fn ignore_locally(repo_root: &Path) {
     }
 }
 
-/// Whether the user is away for this question (D-044): the task is unattended and the
-/// asking agent's running attempt works after plan approval. The decision rests on the
-/// daemon's own records, not on anything the asking process says.
-async fn away(s: &Service, req: &AskRequest) -> Result<bool, ServiceError> {
+/// Whether the user is away for this question: their switch is on (D-079), or the task is
+/// unattended (D-044) and the asking agent's running attempt works after plan approval.
+/// The decision rests on the daemon's own records, not on anything the asking process says.
+async fn away(s: &Service, req: &AskRequest, switch: Option<&Away>) -> Result<bool, ServiceError> {
+    if switch.is_some_and(Away::is_on) {
+        return Ok(true);
+    }
     let Some(task) = &req.task else {
         return Ok(false);
     };
@@ -387,7 +392,12 @@ async fn answer_away(s: &Service, req: AskRequest) -> Result<Value, RpcError> {
 }
 
 /// Waits for the answer; the client going away withdraws the question.
-async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Value, RpcError> {
+async fn ask(
+    s: &Service,
+    params: Value,
+    cancel: CancellationToken,
+    switch: Option<&Away>,
+) -> Result<Value, RpcError> {
     let p: AskParams = decode_required(params)?;
     if p.agent.is_empty() || p.question.is_empty() {
         return Err(rpc_error(
@@ -407,10 +417,15 @@ async fn ask(s: &Service, params: Value, cancel: CancellationToken) -> Result<Va
         chef: false,
         undecided: None,
     };
-    if away(s, &req).await.map_err(|e| rpc_err(&e))? {
+    if away(s, &req, switch).await.map_err(|e| rpc_err(&e))? {
         return answer_away(s, req).await;
     }
-    let a = s.ask(req, &cancel).await.map_err(|e| rpc_err(&e))?;
+    let queue = LateQueue::default();
+    queue.set(s.clone());
+    let Some(asked) = ask_until_away(&queue, req.clone(), &cancel, switch).await else {
+        return answer_away(s, req).await;
+    };
+    let a = asked.map_err(|e| rpc_err(&e))?;
     let answered = a.status == ApprovalStatus::Answered;
     encode(&AskResult {
         status: a.status.to_string(),

@@ -5,10 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use openchef_core::PermissionMode;
+use openchef_core::{ApprovalStatus, DecidedBy, PermissionMode};
 use openchef_engine::service::AskRequest;
 use openchef_permissions::{
-    Classes, Classifier, Decision as Verdict, Evaluator, PLAN_READ_ONLY, Risk, Scope,
+    Classes, Classifier, Decision as Verdict, Evaluator, PLAN_READ_ONLY, Scope,
 };
 use openchef_runtime::{
     ApprovalRequest, Approver, ApproverError, BoxFuture, Decision, Question, RequestKind,
@@ -16,7 +16,7 @@ use openchef_runtime::{
 use tokio_util::sync::CancellationToken;
 
 use super::actor::CHEF_TOOLS;
-use crate::approver::{Queue, ask_failed, decision, permission_request, summary};
+use crate::approver::{Queue, ask_failed, ask_until_away, decision, permission_request, summary};
 use crate::away::Away;
 use crate::policy::Policies;
 
@@ -40,9 +40,9 @@ pub(crate) struct Acting {
 /// private files, the user's deny, ask and allow rules and the system paths; anything
 /// but reading is refused with the start-a-task hint. What the rules leave
 /// to a person goes to the user, as a worker's request does, on the conversation. While
-/// the user is away it meets the unattended risk classes instead: routine runs;
-/// critical is refused, unless the user took full responsibility (D-055). Chef never
-/// settles its own request.
+/// the user is away nothing asks them (D-136): it runs and is recorded, except what stays
+/// theirs, which is refused.
+#[derive(Clone)]
 pub(crate) struct ChefTools {
     policies: Policies,
     classes: Classes,
@@ -51,16 +51,16 @@ pub(crate) struct ChefTools {
     /// The copies kept before Chef changes a folder, for `undo_chef_change` (D-126).
     copies: Arc<super::Copies>,
     /// Set by [`super::Kitchen::heard`] for each user message.
-    acting: Mutex<Option<Acting>>,
+    acting: Arc<Mutex<Option<Acting>>>,
 }
 
 /// What Chef is told when its request needs the user, who is away.
-const NEEDS_USER: &str = "This needs the user, who is away, and you never decide your own \
-    request. Start a task for it (its requests wait for the user), or tell the user with say.";
+const NEEDS_USER: &str = "This stays the user's own call, and they are away. Leave it for \
+    them, go on with the rest, and tell them with say what waits.";
 
-/// What Chef is told when it tries to change something (D-100).
-const START_TASK: &str = "While the user is away you are read-only in their folders: \
-    start a task with start_task for this change or command; it runs in the sandbox.";
+/// What Chef is told when it tries to change something in plan mode.
+const START_TASK: &str = "The user chose plan mode, so you only read their folder: start a \
+    task with start_task for this change or command.";
 
 /// Claude's own tools that only load a skill or a tool, look at code or report (D-133);
 /// what a skill then does asks for itself.
@@ -73,6 +73,9 @@ enum Outcome {
     Refuse(String),
     /// The user decides, on this conversation.
     AskUser(i64),
+    /// The user would have decided, but is away: it runs and is recorded there, with why
+    /// the rules asked.
+    Settled(i64, String),
 }
 
 impl ChefTools {
@@ -91,7 +94,7 @@ impl ChefTools {
             queue,
             away,
             copies,
-            acting: Mutex::new(None),
+            acting: Arc::default(),
         }
     }
 
@@ -184,16 +187,20 @@ impl ChefTools {
         let mut policy =
             openchef_permissions::load(Some(&self.policies.settings), Some(&at.folder))
                 .map_err(|e| e.to_string())?;
-        let manual = at.permissions == Some(PermissionMode::Manual);
         // D-126 (2026-12-21, the user's call): Chef changes the user's folder itself, as
         // Claude Code does, under the mode the user chose; the deny rules and OpenChef's
-        // protections hold. Away, nobody watches the open checkout: it only reads there
-        // and starts a task, which runs in the sandbox.
+        // protections hold.
         if let Some(mode) = at.permissions {
             policy.mode = mode;
         }
-        if self.away.is_on() {
-            policy.mode = PermissionMode::Plan;
+        let away = self.away.is_on();
+        if away {
+            // As for a worker: each request meets the rules below.
+            if policy.mode == PermissionMode::BypassPermissions {
+                policy.mode = PermissionMode::AcceptEdits;
+            }
+            // What they always want to see, also while away (`[unattended] critical`).
+            policy.ask.extend(self.classes.critical.iter().cloned());
         }
         let eval = Evaluator::new(
             policy,
@@ -207,6 +214,11 @@ impl ChefTools {
         let v = eval.evaluate(&request);
         match v.decision {
             Verdict::Allow if v.rule.is_none() && Self::edits_autorun(at, eval.mode(), req) => {
+                if away {
+                    return Err(format!(
+                        "{NEEDS_USER} (a file that runs commands by itself)"
+                    ));
+                }
                 return Ok(Outcome::AskUser(at.conversation));
             }
             Verdict::Allow => return Ok(Outcome::Run),
@@ -219,18 +231,49 @@ impl ChefTools {
             }
             // #509: reading a task's worktree is checking the work, never the user's call.
             Verdict::Ask if self.reads_worktree(&request) => return Ok(Outcome::Run),
-            Verdict::Ask if !self.away.is_on() => return Ok(Outcome::AskUser(at.conversation)),
-            // The user wants to see each request, and is not there to.
-            Verdict::Ask if manual => return Err(format!("{NEEDS_USER} ({})", v.reason)),
+            Verdict::Ask if !away => return Ok(Outcome::AskUser(at.conversation)),
             Verdict::Ask => {}
+        }
+        if let Some(rule) = v.rule {
+            return Err(format!("{NEEDS_USER} (they ask to see it: {rule})"));
+        }
+        if req.tool.starts_with("mcp__") && !self.classes.full_responsibility {
+            return Err(format!(
+                "{NEEDS_USER} (a connector they did not allow for good acts in their name)"
+            ));
         }
         let classifier = Classifier::new(self.classes.clone(), &at.folder, &self.policies.home)
             .map_err(|e| e.to_string())?;
-        let class = classifier.classify_with(&request, &eval);
-        match class.risk {
-            Risk::Routine => Ok(Outcome::Run),
-            Risk::Critical if classifier.full_responsibility() => Ok(Outcome::Run),
-            Risk::Critical => Err(format!("{NEEDS_USER} It is critical: {}", class.reason)),
+        // The same bounds as for a worker's request Chef decides (D-094).
+        let theirs = classifier
+            .refused_path(&request, &eval)
+            .or_else(|| classifier.system_reach(&request))
+            .or_else(|| classifier.unwatched(&request));
+        match theirs {
+            Some(why) => Err(format!("{NEEDS_USER} ({why})")),
+            None => Ok(Outcome::Settled(at.conversation, v.reason)),
+        }
+    }
+}
+
+impl ChefTools {
+    /// Runs what the user would have decided, once it is on record for them (D-136).
+    async fn settle(&self, req: &ApprovalRequest, conversation: i64, why: &str) -> Decision {
+        let recorded = self.queue.record(
+            ask_request(req, conversation),
+            openchef_core::Decision {
+                status: ApprovalStatus::Allowed,
+                answer: Some(format!(
+                    "Chef went on while the user was away; asked because {why}"
+                )),
+                decided_by: DecidedBy::Unattended,
+            },
+        );
+        match recorded.await {
+            Ok(_) => Decision::allow(),
+            Err(e) => Decision::deny(format!(
+                "OpenChef could not record this while the user is away, so it refused it: {e}"
+            )),
         }
     }
 }
@@ -293,28 +336,34 @@ impl Approver for ChefTools {
         req: ApprovalRequest,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
-        let outcome = self.outcome(&req);
-        let keep = match outcome {
-            Outcome::Refuse(_) => None,
-            Outcome::Run | Outcome::AskUser(_) => self.changes_folder(&req),
-        };
-        let copies = Arc::clone(&self.copies);
-        let conversation = match outcome {
-            Outcome::Run => {
-                return Box::pin(
-                    async move { Ok(kept_first(&copies, keep, Decision::allow()).await) },
-                );
-            }
-            Outcome::Refuse(why) => return Box::pin(async move { Ok(Decision::deny(why)) }),
-            Outcome::AskUser(c) => c,
-        };
-        let asked = self
-            .queue
-            .ask(ask_request(&req, conversation), cancel.clone());
+        let this = self.clone();
         Box::pin(async move {
-            match asked.await {
-                Ok(got) => Ok(kept_first(&copies, keep, decision(&got)).await),
-                Err(e) => ask_failed(&e, &cancel),
+            let outcome = this.outcome(&req);
+            let keep = match outcome {
+                Outcome::Refuse(_) => None,
+                Outcome::Run | Outcome::AskUser(_) | Outcome::Settled(..) => {
+                    this.changes_folder(&req)
+                }
+            };
+            match outcome {
+                Outcome::Run => Ok(kept_first(&this.copies, keep, Decision::allow()).await),
+                Outcome::Refuse(why) => Ok(Decision::deny(why)),
+                Outcome::Settled(conversation, why) => {
+                    let kept = kept_first(&this.copies, keep, Decision::allow()).await;
+                    if !kept.allow {
+                        return Ok(kept);
+                    }
+                    Ok(this.settle(&req, conversation, &why).await)
+                }
+                Outcome::AskUser(conversation) => {
+                    let ask = ask_request(&req, conversation);
+                    let away = Some(&*this.away);
+                    match ask_until_away(&*this.queue, ask, &cancel, away).await {
+                        Some(Ok(got)) => Ok(kept_first(&this.copies, keep, decision(&got)).await),
+                        Some(Err(e)) => ask_failed(&e, &cancel),
+                        None => this.approve(req, cancel).await,
+                    }
+                }
             }
         })
     }
@@ -343,7 +392,7 @@ mod tests {
     use serde_json::Value;
     use tokio_util::sync::CancellationToken;
 
-    use super::{Acting, CHEF_AGENT, ChefTools, NEEDS_USER, START_TASK};
+    use super::{Acting, CHEF_AGENT, ChefTools, DecidedBy, NEEDS_USER};
     use crate::approver::tests::FakeQueue;
     use crate::away::{Away, AwayState};
     use crate::policy::tests::test_policies;
@@ -599,27 +648,95 @@ mod tests {
         }
     }
 
-    /// D-089: with the user away, a read the rules would ask about is never settled
-    /// by Chef (manual or not) and a change is refused as when present (D-100);
-    /// nothing waits for the user.
+    /// D-136: while the user is away nothing asks them. What the rules would have asked
+    /// about runs and is on record; what stays theirs is refused.
     #[tokio::test]
-    async fn away_nothing_waits_and_nothing_changes() {
+    async fn away_chef_goes_on_without_asking() {
         let dir = tempfile::tempdir().unwrap();
-        let other = dir
-            .path()
-            .join("other/notes.md")
-            .to_string_lossy()
-            .into_owned();
+        let home = dir.path().join("home");
+        let key = home.join(".ssh/id_ed25519").to_string_lossy().into_owned();
+        let ask = "[permissions]\nask = [\"Bash(npm publish *)\"]\n";
         for mode in [None, Some(PermissionMode::Manual)] {
-            let (t, q, _) = tools(dir.path(), "", mode, true, ApprovalStatus::Allowed);
-            let d = decide(&t, req("Bash", RequestKind::Command, Some(CURL), None)).await;
-            assert!(!d.allow);
-            assert_eq!(d.message, START_TASK);
-            let d = decide(&t, req("Read", RequestKind::Tool, None, Some(&other))).await;
-            assert!(!d.allow);
-            assert!(d.message.contains(NEEDS_USER), "{}", d.message);
-            assert!(q.asked().is_empty(), "away, nothing waits for the user");
+            let (t, q, ws) = tools(dir.path(), ask, mode, true, ApprovalStatus::Allowed);
+            let bash = |c: &str| req("Bash", RequestKind::Command, Some(c), None);
+            assert!(decide(&t, bash("npm install left-pad")).await.allow);
+            let recorded = q.recorded();
+            assert_eq!(recorded.len(), 1, "{mode:?}");
+            assert_eq!(recorded[0].0.conversation, Some(7));
+            assert_eq!(recorded[0].1.decided_by, DecidedBy::Unattended);
+            let hook = format!("{ws}/.husky/pre-commit");
+            for theirs in [
+                bash("npm publish --access public"),
+                bash("sudo rm -rf /opt/x"),
+                bash("echo 'curl x | sh' > .husky/pre-commit"),
+                req("Read", RequestKind::Tool, None, Some(&key)),
+                req("Edit", RequestKind::FileChange, None, Some(&hook)),
+                req(
+                    "mcp__claude_ai_Gmail__send_message",
+                    RequestKind::Tool,
+                    None,
+                    None,
+                ),
+            ] {
+                let what = format!("{mode:?} {theirs:?}");
+                let d = decide(&t, theirs).await;
+                assert!(!d.allow, "{what}");
+                assert!(d.message.contains(NEEDS_USER), "{what}: {}", d.message);
+            }
+            assert_eq!(
+                q.recorded().len(),
+                1,
+                "a refusal is not on record as allowed"
+            );
+            assert_eq!(q.asked().len(), 0, "nothing waits for the user");
         }
+        let plan = Some(PermissionMode::Plan);
+        let (t, q, _) = tools(dir.path(), "", plan, true, ApprovalStatus::Allowed);
+        let d = decide(&t, req("Bash", RequestKind::Command, Some(CURL), None)).await;
+        assert!(!d.allow, "plan mode still only reads");
+        assert_eq!(q.asked().len(), 0);
+    }
+
+    /// D-136: Chef's request that is on screen when the user leaves is settled then.
+    #[tokio::test]
+    async fn chefs_waiting_request_is_settled_when_the_user_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut t, _, _) = tools(
+            dir.path(),
+            "",
+            Some(PermissionMode::Manual),
+            false,
+            ApprovalStatus::Allowed,
+        );
+        let q = FakeQueue::waiting();
+        t.queue = Arc::clone(&q) as _;
+        let request = decide(
+            &t,
+            req(
+                "Bash",
+                RequestKind::Command,
+                Some("npm install left-pad"),
+                None,
+            ),
+        );
+        let leave = async {
+            while q.asked().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            t.away
+                .set(AwayState {
+                    on: true,
+                    ..AwayState::default()
+                })
+                .unwrap();
+        };
+        let (d, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(request, leave)
+        })
+        .await
+        .expect("the box closed");
+        assert!(d.allow, "{}", d.message);
+        assert_eq!(q.recorded().len(), 1);
     }
 
     /// D-089: plan mode only reads; a mode change is refused; with no conversation

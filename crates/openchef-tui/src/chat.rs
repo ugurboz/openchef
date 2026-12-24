@@ -167,7 +167,9 @@ impl App {
         if m.name.is_some() {
             self.chat.name.clone_from(&m.name);
         }
-        if m.role == "chef" {
+        // Chef may say something and work on: then the wait ends with its turn.
+        let works = self.chef.as_ref().is_some_and(|c| c.state == "thinking");
+        if m.role == "chef" && !m.more && !works {
             self.chat.waiting = None;
         }
         let moved = m.moved_to.clone();
@@ -207,6 +209,20 @@ impl App {
             return "thinking";
         }
         state
+    }
+
+    /// What Chef does now, for the line under the conversation: its last tool call in a
+    /// few words, else its state. While Chef waits for the user's yes, that is it.
+    #[must_use]
+    pub fn chef_doing(&self) -> &str {
+        let asks = |a: &openchef_core::Approval| {
+            a.conversation.is_some() && a.conversation == self.chat.id
+        };
+        if self.waiting_for_user().any(asks) {
+            return "waits for your answer: /approvals";
+        }
+        let doing = self.chef.as_ref().and_then(|c| c.doing.as_deref());
+        doing.unwrap_or_else(|| self.chef_state())
     }
 
     /// `pgup` (`up`) and `pgdn` in the conversation, by the page last drawn.

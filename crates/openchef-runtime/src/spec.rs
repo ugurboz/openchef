@@ -185,6 +185,13 @@ pub trait Session: Send + 'static {
         cancel: CancellationToken,
     ) -> impl Future<Output = Result<TurnEvents, Error>> + Send;
 
+    /// Adds a message to the turn in progress, for a CLI that takes one between two
+    /// steps: `true` means the turn ends only after the agent has read it. `false`: the
+    /// session cannot (or no turn runs), so the message is for the next turn.
+    fn add(&mut self, _text: &str) -> impl Future<Output = Result<bool, Error>> + Send {
+        std::future::ready(Ok(false))
+    }
+
     /// Cancels the turn in progress; the session stays usable.
     fn interrupt(&mut self) -> impl Future<Output = Result<(), Error>> + Send;
 

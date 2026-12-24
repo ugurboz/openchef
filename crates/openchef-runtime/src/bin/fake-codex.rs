@@ -113,6 +113,12 @@ impl Fake {
                 self.thread.lock().unwrap().clone_from(&thread);
                 self.reply(id, json!({"thread": {"id": thread}}));
             }
+            "turn/steer" => {
+                let turn = m["params"]["expectedTurnId"].as_str().unwrap_or("").to_owned();
+                self.reply(id, json!({"turnId": turn}));
+                let text = m["params"]["input"][0]["text"].as_str().unwrap_or("").to_owned();
+                self.complete(&turn, &format!("read {text}"));
+            }
             "turn/interrupt" => {
                 self.reply(id, json!({}));
                 let turn = m["params"]["turnId"].clone();

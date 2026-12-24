@@ -510,6 +510,19 @@ fn history_and_completion_in_the_input_line() {
     );
 }
 
+/// `/chef codex` chooses the CLI Chef runs on, `/chef auto` leaves it to `OpenChef`.
+#[test]
+fn chef_takes_the_cli_it_runs_on() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    let codex = Cmd::SetChef(Some("codex".into()));
+    assert_eq!(typed(&mut app, "/chef codex"), [codex]);
+    assert!(screen(&app, 100, 24).contains("Chef runs on codex from its next turn"));
+    assert_eq!(typed(&mut app, "/chef auto"), [Cmd::SetChef(None)]);
+    assert_eq!(typed(&mut app, "/chef off"), [], "D-062");
+    assert!(screen(&app, 100, 24).contains("Chef cannot be switched off"));
+}
+
 #[test]
 fn typing_a_command_shows_completions() {
     let mut app = connected();
@@ -1063,6 +1076,39 @@ fn chef_allowed_waits_in_a_timed_box() {
     assert!(app.modal.is_none(), "ran: the box is gone");
 }
 
+/// D-136: while the user is away no box opens by itself; `/approvals` still shows what
+/// waits, and the box comes once they are back.
+#[test]
+fn no_box_opens_while_the_user_is_away() {
+    let mut app = connected();
+    let away = |on| openchef_api::AwayWire { on, sandbox: true };
+    app.update(Msg::Away(away(true)));
+    app.update(Msg::Approvals(vec![request(
+        7,
+        "command",
+        "cargo test",
+        &[],
+    )]));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none());
+    typed(&mut app, "/approvals");
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals { index: 0, .. })
+    ));
+    let mut app = connected();
+    app.update(Msg::Away(away(true)));
+    app.update(Msg::Approvals(vec![request(
+        7,
+        "command",
+        "cargo test",
+        &[],
+    )]));
+    app.update(Msg::Away(away(false)));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_some(), "back: the request asks");
+}
+
 /// R6.3 + D-047: a waiting request opens its box by itself only on an empty input left
 /// alone for a moment; its first keys are dropped; a letter steps it aside into the
 /// input; only its digits decide. A question takes a number or typed text.
@@ -1385,7 +1431,7 @@ fn away_sets_the_switch_and_shows_a_badge() {
     let shown = screen(&app, 100, 24);
     assert!(shown.lines().next().unwrap().contains(" AWAY "), "{shown}");
     assert!(
-        shown.contains("Away on: Chef answers routine requests"),
+        shown.contains("Away on: nothing asks you, Chef decides"),
         "{shown}"
     );
     app.update(Msg::Away(off));
@@ -3285,7 +3331,7 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetAway(away_on)]);
     app.update(Msg::AwaySet(away_on));
     assert!(quick_row(&app, "Away").contains("‹ on ›"));
-    assert!(quick_row(&app, "Away").contains("Chef answers routine requests"));
+    assert!(quick_row(&app, "Away").contains("nothing asks you, Chef decides"));
 
     // Sandbox: normal → sandbox at once.
     app.update(key(KeyCode::Down));
@@ -4167,6 +4213,53 @@ fn the_conversation_scrolls() {
     assert_ne!(screen(&app, 80, 24), top, "the top is not overshot");
     typed(&mut app, "and now?");
     assert_eq!(app.chat.back, 0);
+}
+
+/// D-134: the line under the conversation says what Chef does now, also after a first
+/// answer in the same turn, and esc stops it; on an idle Chef esc does nothing.
+#[test]
+fn chef_shows_what_it_does_and_esc_stops_it() {
+    let chef = |state: &str, doing: Option<&str>| {
+        Msg::Chef(Box::new(openchef_api::ChefWire {
+            state: state.into(),
+            doing: doing.map(str::to_owned),
+            ..Default::default()
+        }))
+    };
+    let mut app = long_conversation(2);
+    assert_eq!(app.update(key(KeyCode::Esc)), []);
+    app.now = Some(time::OffsetDateTime::UNIX_EPOCH);
+    typed(&mut app, "go");
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "a long one"),
+        message: said(3, 4, "user", "go"),
+    })));
+    app.now = Some(time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(125));
+    app.update(chef("thinking", Some("editing style.css")));
+    let line = "editing style.css… 2m05s · esc stops";
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains(line), "{shown}");
+    app.update(Msg::ChatMessage(Box::new(said(
+        4,
+        4,
+        "chef",
+        "now I test it",
+    ))));
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains(line), "it works on: {shown}");
+    let mut ask = request(1, "command", "npm test", &[]);
+    ask.task_id = None;
+    ask.conversation = Some(4);
+    app.update(Msg::Approvals(vec![ask]));
+    app.modal = None;
+    let shown = screen(&app, 100, 24);
+    let waits = "waits for your answer: /approvals… 2m05s · esc stops";
+    assert!(shown.contains(waits), "{shown}");
+    app.update(Msg::Approvals(Vec::new()));
+    assert_eq!(app.update(key(KeyCode::Esc)), [Cmd::StopChef]);
+    app.update(chef("idle", None));
+    assert!(!screen(&app, 100, 24).contains("esc stops"));
+    assert_eq!(app.update(key(KeyCode::Esc)), []);
 }
 
 /// From the message on its way to the answer the user sees that Chef works, whatever

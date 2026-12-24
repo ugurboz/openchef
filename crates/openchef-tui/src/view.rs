@@ -358,6 +358,14 @@ fn short_dir_in(cwd: &str, home: Option<&std::path::Path>) -> String {
     }
 }
 
+/// `7s`, `2m05s`.
+fn took(secs: i64) -> String {
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s}s"),
+        (m, s) => format!("{m}m{s:02}s"),
+    }
+}
+
 /// How long an attempt has run: `3m12s`, `1h04m`; empty without a clock.
 fn elapsed(app: &App, started: &str) -> String {
     let start =
@@ -432,7 +440,10 @@ fn conversation(app: &App, f: &mut Frame<'_>, area: Rect) {
                 " chef › ",
                 Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("{}… {secs}s", app.chef_state()), dim()),
+            Span::styled(
+                format!("{}… {} · esc stops", app.chef_doing(), took(secs)),
+                dim(),
+            ),
         ]));
     }
     let height = usize::from(talk.height);

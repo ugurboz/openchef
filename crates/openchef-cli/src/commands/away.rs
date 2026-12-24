@@ -33,8 +33,8 @@ pub(crate) fn run(out: &mut dyn Write, paths: &Paths, args: &AwayArgs) -> anyhow
 pub(crate) fn shown(a: AwayWire) -> String {
     match (a.on, a.sandbox) {
         (false, _) => "away     off · agents ask you".to_owned(),
-        (true, true) => "away     on · Chef settles routine requests, critical ones wait in `openchef deferred`; new tasks start in the sandbox".to_owned(),
-        (true, false) => "away     on · Chef settles routine requests, critical ones wait in `openchef deferred`; new tasks start without the sandbox".to_owned(),
+        (true, true) => "away     on · nothing asks you, Chef decides; what stays yours waits in `openchef deferred`; new tasks start in the sandbox".to_owned(),
+        (true, false) => "away     on · nothing asks you, Chef decides; what stays yours waits in `openchef deferred`; new tasks start without the sandbox".to_owned(),
     }
 }
 

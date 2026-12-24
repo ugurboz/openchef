@@ -771,7 +771,7 @@ Options:
 ```text
 Tell OpenChef you are away, or back (D-079).
 
-While you are away no task waits for you: Chef settles routine requests, critical ones (sending data out, mail, …) wait in `openchef deferred`, and questions are answered "the user is away". It reaches tasks already running. New tasks start in the OS sandbox unless --no-sandbox. Without on/off, shows it.
+While you are away no task waits for you: Chef decides what would have asked you, what stays yours (`sudo`, your own ask rules, …) is refused and kept, and questions are answered "the user is away". It reaches tasks already running. New tasks start in the OS sandbox unless --no-sandbox. Without on/off, shows it.
 
 Usage: openchef away [OPTIONS] [STATE]
 

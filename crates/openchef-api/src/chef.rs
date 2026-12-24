@@ -13,6 +13,9 @@ pub const METHOD_CHEF_STATUS: &str = "chef/status";
 pub struct ChefWire {
     /// `idle`, `thinking`, or why Chef cannot work.
     pub state: String,
+    /// What Chef does in the turn under way: its last tool call in a few words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
     /// The agent of the current session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -81,6 +84,21 @@ impl Client {
     /// When the call fails.
     pub async fn chef(&self) -> Result<ChefWire, Error> {
         self.call(METHOD_CHEF_STATUS, &serde_json::json!({})).await
+    }
+}
+
+/// Stops the turn Chef works on, as esc does in the CLIs; the tasks go on (D-134).
+pub const METHOD_CHEF_INTERRUPT: &str = "chef/interrupt";
+
+impl Client {
+    /// Stops the turn Chef works on; answers Chef's state.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails.
+    pub async fn interrupt_chef(&self) -> Result<ChefWire, Error> {
+        self.call(METHOD_CHEF_INTERRUPT, &serde_json::json!({}))
+            .await
     }
 }
 

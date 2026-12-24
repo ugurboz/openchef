@@ -356,11 +356,23 @@ async fn a_conversation_holds_chefs_own_requests() {
         answer: None,
         decided_by: openchef_core::DecidedBy::User,
     };
-    assert!(
-        s.record_approval(new(None, Some(c.id)), decision.clone(), None)
-            .await
-            .is_err()
+    // D-136: what Chef settled itself while the user was away is on record too; only a
+    // task's request can wait for them.
+    let recorded = s
+        .record_approval(new(None, Some(c.id)), decision.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (recorded.status, recorded.conversation),
+        (ApprovalStatus::Allowed, Some(c.id))
     );
+    let waits = openchef_core::Decision {
+        status: ApprovalStatus::Deferred,
+        decided_by: openchef_core::DecidedBy::Unattended,
+        ..decision.clone()
+    };
+    let r = s.record_approval(new(None, Some(c.id)), waits, None).await;
+    assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
     let settled = s.decide_approval(asked.id, decision).await.unwrap();
     assert_eq!(settled.status, ApprovalStatus::Allowed);
     assert_eq!(settled.conversation, Some(c.id));

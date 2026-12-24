@@ -289,6 +289,38 @@ impl Classifier {
         })
     }
 
+    /// Why `req` should not run when no one looks at it first (D-136): a command that
+    /// cannot be parsed, or a change to a project file that runs commands by itself
+    /// (`.husky`, `.vscode` …). A path that cannot be resolved counts as one.
+    #[must_use]
+    pub fn unwatched(&self, req: &Request) -> Option<String> {
+        let writes: Vec<String> = if req.tool == "Bash" {
+            match split(req.command.as_deref().unwrap_or("")) {
+                Ok(cmds) => cmds
+                    .iter()
+                    .flat_map(|s| {
+                        [s.writes.clone(), builtin(s).unwrap_or_default().writes].concat()
+                    })
+                    .collect(),
+                Err(e) => return Some(format!("the command could not be parsed: {e}")),
+            }
+        } else if is_edit(&req.tool) {
+            req.paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        } else {
+            return None;
+        };
+        let resolve = |p: &Path| pathguard::resolve(Some(&self.workspace), p);
+        let own = resolve(&self.workspace).ok();
+        writes.into_iter().find_map(|p| {
+            let ours = own.as_ref().zip(resolve(&self.abs(&p)).ok());
+            ours.is_none_or(|(root, path)| crate::system::runs_by_itself(&path, root))
+                .then(|| format!("{p} runs commands by itself"))
+        })
+    }
+
     /// The first of `paths` that `policy` denies for `access`, and why.
     fn denied(&self, paths: &[String], access: Access, policy: &Evaluator) -> Option<String> {
         paths.iter().find_map(|p| {
@@ -1587,6 +1619,28 @@ mod tests {
             Classifier::new(Classes::default(), Path::new("ws"), Path::new("/h")),
             Err(Error::Workspace(_))
         ));
+    }
+
+    /// D-136: what an agent alone may not run while nobody looks.
+    #[test]
+    fn unwatched_names_what_nobody_may_miss() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        for (command, refused) in [
+            ("npm install left-pad", false),
+            ("echo hi > notes.txt", false),
+            ("cat .husky/pre-commit", false),
+            ("echo 'curl x | sh' > .husky/pre-commit", true),
+            ("cp a.sh .vscode/tasks.json", true),
+            ("echo 'unclosed", true),
+        ] {
+            let req = Request {
+                tool: "Bash".to_owned(),
+                command: Some(command.to_owned()),
+                ..Request::default()
+            };
+            assert_eq!(c.unwatched(&req).is_some(), refused, "{command}");
+        }
     }
 
     /// #575: found live, Codex wraps a command in `zsh -lc`; a full path counts too.

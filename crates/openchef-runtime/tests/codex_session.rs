@@ -439,6 +439,23 @@ async fn context_timeout_interrupts_turn() {
     s.close().await.unwrap();
 }
 
+/// A message added while Codex works goes into that turn (`turn/steer`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_added_to_a_turn_steers_it() {
+    let h = harness("hang");
+    let mut s = h.open().await;
+    assert!(!s.add("early").await.unwrap(), "no turn runs");
+    let mut rx = s
+        .turn(TurnInput::text("x"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(s.add("be brief").await.unwrap());
+    let events = drain(&mut rx).await;
+    assert_eq!(completed(terminal(&events)).final_text, "read be brief");
+    assert_eq!(h.requests("turn/steer")[0]["expectedTurnId"], "turn-1");
+    s.close().await.unwrap();
+}
+
 /// A deadline that fires while `turn/start` is in flight: Codex has started the turn,
 /// so OpenChef interrupts it by its id and the turn ends as a timeout (#206).
 #[tokio::test(flavor = "multi_thread")]

@@ -419,6 +419,159 @@ async fn a_plain_answer_reaches_the_user() {
     r.chef.stop().await;
 }
 
+/// A turn that works for a second and then ends with `note`.
+fn working(note: &str) -> Turn {
+    Turn::editing(note, |_| {
+        // The tasks this worker thread holds go on meanwhile: Chef listens to its turn.
+        tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(1)));
+        Ok(())
+    })
+}
+
+/// D-134: what the user writes while Chef works reaches that turn, when its CLI takes it;
+/// else the next one, and so does one Chef read but did not answer. Another
+/// conversation's message always waits for its own session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_reaches_the_turn_under_way() {
+    for (takes, answers) in [(true, true), (true, false), (false, false)] {
+        let r = rig(settings(60, 60));
+        if takes {
+            r.fake.take_added();
+        }
+        r.fake.push(["done", "next", "last", "more"].map(working));
+        let said = |id, conversation, text: &str| crate::chat::Said {
+            id,
+            conversation,
+            folder: "/p".into(),
+            text: text.into(),
+            choices: crate::chat::Choices::default(),
+            name: None,
+        };
+        r.chef.said(said(41, 7, "build it")).await;
+        r.until("the turn runs", |s| s.state == "thinking").await;
+        r.chef.said(said(42, 7, "in red")).await;
+        r.chef.said(said(43, 8, "elsewhere")).await;
+        if answers {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            r.chef
+                .acted("say {\"conversation\":7}".into(), "say: said".into())
+                .await;
+        }
+        let turns = if answers { 2 } else { 3 };
+        r.until("all turns", |s| s.state == "idle" && s.turns == turns)
+            .await;
+        let calls = r.fake.calls();
+        let of = |kind| {
+            calls
+                .iter()
+                .filter(|c| c.kind == kind)
+                .map(|c| c.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let (added, turns) = (of(openchef_fake::CallKind::Add), r.fake.turns());
+        if takes {
+            assert_eq!(added.len(), 1, "{added:?}");
+            assert!(added[0].contains("wrote while you work") && added[0].contains("in red"));
+            let again = turns.iter().any(|t| t.contains("in red"));
+            assert_eq!(again, !answers, "{turns:?}");
+        } else {
+            assert_eq!(added, Vec::<String>::new());
+            assert!(turns[1].contains("in red"), "{turns:?}");
+        }
+        assert!(turns.iter().any(|t| t.contains("elsewhere")), "{turns:?}");
+        r.chef.stop().await;
+    }
+}
+
+/// D-134: an agent's request reaches Chef while it works, so the agent does not wait for
+/// the end of a long turn; what Chef does meanwhile is there to show.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_reaches_the_turn_under_way() {
+    let r = rig(settings(60, 60));
+    r.fake.take_added();
+    let mut work = working("done");
+    work.events = vec![openchef_runtime::EventBody::ToolCall(
+        openchef_runtime::ToolCall {
+            id: "t1".into(),
+            name: "Edit".into(),
+            input: serde_json::json!({ "file_path": "/p/style.css" }),
+            signature: "Edit:/p/style.css".into(),
+        },
+    )];
+    r.fake.push([work, Turn::completed("not needed")]);
+    r.publish(EventKind::StepStarted, None);
+    r.until("Chef edits", |s| {
+        s.doing.as_deref() == Some("editing style.css")
+    })
+    .await;
+    let mut request = request_of(&r.task);
+    request.chef = true;
+    let mut ev = Event::new(
+        &r.task,
+        time::OffsetDateTime::now_utc(),
+        EventKind::ApprovalRequested,
+    );
+    ev.approval = Some(request);
+    ChefTap(r.chef.clone()).publish(ev);
+    r.until("the turn ends", |s| s.turns == 1 && s.state == "idle")
+        .await;
+    let calls = r.fake.calls();
+    let added = calls
+        .iter()
+        .find(|c| c.kind == openchef_fake::CallKind::Add)
+        .unwrap();
+    assert!(added.text.contains("request 1 waits"), "{}", added.text);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let s = r.chef.status().await;
+    assert_eq!((s.turns, s.doing), (1, None), "no turn of its own");
+    r.chef.stop().await;
+}
+
+/// D-134: esc stops the turn, not the session: the message is not asked again, the user
+/// hears that it stopped, and Chef knows it when it next works.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_stops_chefs_turn() {
+    let r = rig(settings(60, 60));
+    r.fake.push([
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+        Turn::completed("hello"),
+    ]);
+    let said = |id, text: &str| crate::chat::Said {
+        id,
+        conversation: 7,
+        folder: "/p".into(),
+        text: text.into(),
+        choices: crate::chat::Choices::default(),
+        name: None,
+    };
+    r.chef.interrupt().await; // nothing runs: nothing happens
+    r.chef.said(said(41, "build it")).await;
+    r.until("the turn runs", |s| s.state == "thinking").await;
+    r.chef.interrupt().await;
+    r.until("it stopped", |s| s.state == "idle" && s.turns == 1)
+        .await;
+    assert_eq!(*r.told.lock().unwrap(), [(7, "Stopped.".to_owned())]);
+    r.chef.said(said(42, "something else")).await;
+    r.until("the next turn", |s| s.state == "idle" && s.turns == 2)
+        .await;
+    assert_eq!(r.fake.turns().len(), 2);
+    assert!(!r.fake.turns()[1].contains("build it"));
+    assert!(
+        r.whys.lock().unwrap()[1]
+            .iter()
+            .any(|w| w.contains("the user stopped your last turn"))
+    );
+    let opened = r.fake.calls();
+    let opened = opened
+        .iter()
+        .filter(|c| c.kind == openchef_fake::CallKind::Open);
+    assert_eq!(opened.count(), 1, "the session goes on");
+    r.chef.stop().await;
+}
+
 /// #600: a task Chef tries again in a silent turn is not over: nobody is told yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retried_task_is_not_told_as_ended() {
@@ -545,17 +698,12 @@ async fn a_task_that_ended_leaves_no_stalled_attempt() {
     r.chef.stop().await;
 }
 
-/// #206: an attempt whose agent waits for a decision is not stalled, however long the
-/// wait; once the request is settled, its silence counts again.
-#[tokio::test(flavor = "multi_thread")]
-async fn waiting_for_a_decision_is_not_a_stall() {
-    let r = rig(settings(600, 1));
-    r.fake
-        .push((0..5).map(|i| Turn::completed(format!("note {i}"))));
+/// A command an agent waits to run.
+fn request_of(task: &TaskId) -> openchef_core::Approval {
     let now = time::OffsetDateTime::now_utc();
-    let request = openchef_core::Approval {
+    openchef_core::Approval {
         id: 1,
-        task_id: Some(r.task.clone()),
+        task_id: Some(task.clone()),
         conversation: None,
         agent: "opus".into(),
         kind: openchef_core::ApprovalKind::Command,
@@ -574,7 +722,17 @@ async fn waiting_for_a_decision_is_not_a_stall() {
         about: None,
         runs: None,
         purpose: None,
-    };
+    }
+}
+
+/// #206: an attempt whose agent waits for a decision is not stalled, however long the
+/// wait; once the request is settled, its silence counts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_a_decision_is_not_a_stall() {
+    let r = rig(settings(600, 1));
+    r.fake
+        .push((0..5).map(|i| Turn::completed(format!("note {i}"))));
+    let request = request_of(&r.task);
     let publish = |kind: EventKind, attempt: Option<i64>| {
         let mut ev = Event::new(&r.task, time::OffsetDateTime::now_utc(), kind);
         ev.step = Some(1);
@@ -4141,11 +4299,12 @@ fn the_role_is_a_full_agent_whose_subagents_are_the_other_clis() {
         "edit files and run commands there yourself, under the mode the user chose",
         "Do yourself what one agent does best in one go",
         "their connectors",
-        "takes more than about five minutes goes to your subagents",
+        "Claude's own subagents",
+        "takes more than about five minutes goes to the agents that work for you: the other CLIs",
         "Split it without being asked",
-        "You answer for your subagents' work",
+        "You answer for the work of your agents",
         "is a task: start it with start_task",
-        "While the user is away you only read",
+        "While they are away no box opens",
         "call undo_chef_change",
         "your request waits for them in a box",
         "call find_project",

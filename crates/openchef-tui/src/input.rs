@@ -237,6 +237,9 @@ pub enum Command {
     Cd(String),
     /// `/chef`: Chef's state (D-046); Chef cannot be switched off (D-062).
     Chef,
+    /// `/chef codex`: the CLI Chef runs on from its next turn; `/chef auto` leaves it to
+    /// the router.
+    ChefOn(Option<String>),
     /// `/start`: starts the daemon when it is not running (#606).
     Start,
 }
@@ -303,12 +306,16 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "/away",
         "[off|nosandbox]",
-        "away: Chef answers routine requests, in the sandbox",
+        "away: nothing asks you, Chef decides; tasks run in the sandbox",
     ),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),
     ("/cd", "<path>", "the folder new tasks run in"),
-    ("/chef", "", "Chef, the lead: its state and agent"),
+    (
+        "/chef",
+        "[cli|auto]",
+        "Chef, the lead: its state, or the CLI it runs on",
+    ),
     ("/start", "", "start the daemon when it is not running"),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
@@ -440,7 +447,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "diff" => Ok(Command::Diff((!arg.is_empty()).then(|| arg.to_owned()))),
         "cd" => need("a folder").map(|()| Command::Cd(arg.to_owned())),
         "chef" if arg.is_empty() => Ok(Command::Chef),
-        "chef" => Err("/chef takes no argument: Chef cannot be switched off".to_owned()),
+        "chef" if arg == "off" => Err("Chef cannot be switched off".to_owned()),
+        "chef" => Ok(Command::ChefOn((arg != "auto").then(|| arg.to_owned()))),
         "start" => Ok(Command::Start),
         "quit" | "exit" => Ok(Command::Quit),
         other => Err(format!("unknown command /{other}; /help lists them")),

@@ -158,6 +158,12 @@ pub(super) struct Actor {
     pub(super) briefed: BTreeSet<i64>,
     /// Stops the turn under way (the daemon stopping).
     pub(super) stop: CancellationToken,
+    /// Reaches the turn under way.
+    pub(super) speak: Option<mpsc::UnboundedSender<Word>>,
+    /// What the turn under way does, for the user's screen.
+    pub(super) doing: Doing,
+    /// When Chef last spoke in the turn under way.
+    pub(super) last_say: Option<Instant>,
     pub(super) status: Status,
 }
 
@@ -172,6 +178,7 @@ impl Actor {
                     Some(Command::Event(ev)) => self.event(&ev),
                     Some(Command::Said(said)) => {
                         self.heard_in(said.conversation);
+                        self.reach(&said);
                         self.said.push(said);
                         // The user may have repaired what failed: no pause for them.
                         if self.failures > 0 && !self.told_waiting {
@@ -179,7 +186,18 @@ impl Actor {
                         }
                     }
                     Some(Command::Unanswered(left)) => self.left_unanswered(left),
-                    Some(Command::Status(reply)) => drop(reply.send(self.status.clone())),
+                    Some(Command::Status(reply)) => {
+                        let mut status = self.status.clone();
+                        status.doing.clone_from(
+                            &self.doing.lock().unwrap_or_else(PoisonError::into_inner),
+                        );
+                        drop(reply.send(status));
+                    }
+                    Some(Command::Interrupt(reply)) => {
+                        self.speak(Word::Stop);
+                        // The caller may have gone; Chef stops either way.
+                        let _sent = reply.send(());
+                    }
                     Some(Command::Settings(reply)) => {
                         // The caller may have gone; nothing changed.
                         let _sent = reply.send(self.settings);
@@ -215,7 +233,9 @@ impl Actor {
                     }
                     Some(Command::Answers(conversation, task, reply)) => {
                         let ended = self.telling.contains(&task) || self.untold.contains(&task);
-                        let asked = self.in_flight.iter().any(|m| m.conversation == conversation);
+                        // `said`: written while this turn runs, which it may have read.
+                        let mut asked = self.in_flight.iter().chain(&self.said);
+                        let asked = asked.any(|m| m.conversation == conversation);
                         // The caller may have gone; nothing changed.
                         let _sent = reply.send(asked && !ended);
                     }
@@ -225,6 +245,7 @@ impl Actor {
                             // A task that ended while this turn ran is told now; the
                             // next turn's note would only say so again.
                             if key.starts_with("say ") {
+                                self.last_say = Some(Instant::now());
                                 self.untold.retain(|t| !key.contains(t.as_str()));
                             }
                             self.acted.insert(key, done);
@@ -360,13 +381,16 @@ impl Actor {
                     self.deciding.insert(a.id, waits);
                 }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
-                    self.want(format!(
+                    let why = format!(
                         "request {} waits for your decision: task {} {} {}",
                         a.id,
                         ev.task,
                         a.kind,
                         one_line(&a.summary)
-                    ));
+                    );
+                    // The agent stands still until Chef decides.
+                    self.speak(Word::Request(why.clone()));
+                    self.want(why);
                 }
             }
             EventKind::ApprovalDecided => {
@@ -417,6 +441,48 @@ impl Actor {
             self.stalled.remove(&a);
             self.activity.forget(a);
         }
+    }
+
+    /// Opens the way into the turn that begins.
+    fn way_in(&mut self) -> Reach {
+        let (speak, words) = mpsc::unbounded_channel();
+        self.speak = Some(speak);
+        self.last_say = None;
+        // A value of its own per turn, so a late write of an older one shows nowhere.
+        self.doing = Doing::default();
+        Reach {
+            words,
+            doing: Arc::clone(&self.doing),
+            reached: Reached::default(),
+        }
+    }
+
+    /// Tells the turn under way; without one, or when its CLI takes nothing in while it
+    /// works, the next turn hears it.
+    fn speak(&self, word: Word) {
+        if let Some(speak) = &self.speak {
+            // A turn that just ended reads nothing more.
+            let _sent = speak.send(word);
+        }
+    }
+
+    /// The user wrote while Chef works in the same conversation: Chef hears it now, and
+    /// the permissions they changed hold at once. Another conversation's message waits
+    /// for its own session.
+    fn reach(&mut self, said: &crate::chat::Said) {
+        let here = |c: Option<i64>| c == Some(said.conversation);
+        if !self.busy || !here(self.session_for) || !here(self.conversation()) {
+            return;
+        }
+        let permissions = said.choices.permissions;
+        if self.acting.as_ref().map(|a| a.permissions) != Some(permissions) {
+            self.act_in(Acting {
+                conversation: said.conversation,
+                folder: said.folder.clone().into(),
+                permissions,
+            });
+        }
+        self.speak(Word::Said(said.clone()));
     }
 
     pub(super) fn want(&mut self, why: String) {
@@ -561,6 +627,7 @@ impl Actor {
             .retain(|t, _| attempts.values().any(|(task, _, _)| task == t));
         self.stop = CancellationToken::new();
         let stop = self.stop.clone();
+        let reach = self.way_in();
         let summary = self.summary.take();
         let fallback = self.status.note.clone();
         let ran = already_ran(&self.acted);
@@ -576,6 +643,7 @@ impl Actor {
                     note: Err(e),
                     // Kept for the next session, which starts from it.
                     summary: moved.or(summary),
+                    reached: Reached::default(),
                 },
                 Ok(r) => {
                     let memory = kitchen.memory(brief).await;
@@ -591,7 +659,7 @@ impl Actor {
                         (true, None) => format!("{SYSTEM}\n\n{digest}"),
                         (false, None) => digest,
                     };
-                    turn(r.session, &text, &stop, (&*kitchen, &pool)).await
+                    turn(r.session, &text, &stop, (&*kitchen, &pool), reach).await
                 }
             };
             // The actor outlives its turns; if it stopped, nobody needs the result.
@@ -902,6 +970,38 @@ impl Actor {
         }
     }
 
+    /// The messages the turn under way read and answered, out of those that wait. One that
+    /// came after Chef last spoke may have no answer: the next turn is asked for it.
+    fn read(&mut self, reached: &[(i64, Instant)]) -> Vec<crate::chat::Said> {
+        let answered = |id: i64| {
+            let read = reached.iter().find(|(read, _)| *read == id);
+            read.is_some_and(|(_, at)| self.last_say.is_some_and(|said| said > *at))
+        };
+        let (read, left) = std::mem::take(&mut self.said)
+            .into_iter()
+            .partition(|m| answered(m.id));
+        self.said = left;
+        read
+    }
+
+    /// The user stopped the turn: it is over, its messages are not asked again, and Chef
+    /// hears of the stop when it next works.
+    fn stopped(&mut self, telling: Vec<openchef_core::TaskId>) {
+        self.untold.splice(0..0, telling);
+        self.status.note = Some("stopped by the user".into());
+        self.notes.push(
+            "the user stopped your last turn: do not go on with it unless they ask".to_owned(),
+        );
+        if let Some(c) = self.conversation() {
+            let line = if self.attempts.is_empty() {
+                "Stopped."
+            } else {
+                "Stopped. The tasks already given out go on."
+            };
+            self.kitchen.announce(c, line.to_owned());
+        }
+    }
+
     /// Chef's turns keep failing: each conversation that waits for an answer hears why,
     /// once per message (#598). One failure alone is retried quietly.
     fn tell_failing(&mut self, why: &str) {
@@ -937,13 +1037,30 @@ impl Actor {
         self.set_ready(done.note.is_ok() || done.session.is_some());
         self.session = done.session;
         self.status.turns += 1;
-        let delivered = std::mem::take(&mut self.in_flight);
+        self.speak = None;
+        self.doing = Doing::default();
+        let mut delivered = std::mem::take(&mut self.in_flight);
         let telling = std::mem::take(&mut self.telling);
+        let reached = done.reached;
+        if done.note.is_ok() {
+            // What a turn that failed had read stays, and is told again.
+            if reached.stopped {
+                self.said
+                    .retain(|m| !reached.said.iter().any(|(id, _)| *id == m.id));
+            } else {
+                delivered.extend(self.read(&reached.said));
+            }
+            self.pending.retain(|w| !reached.requests.contains(w));
+        }
         match done.note {
             Ok(note) => {
-                self.tell_answer(&delivered, &note);
-                self.tell_outcome(telling);
-                self.status.note = Some(note);
+                if reached.stopped {
+                    self.stopped(telling);
+                } else {
+                    self.tell_answer(&delivered, &note);
+                    self.tell_outcome(telling);
+                    self.status.note = Some(note);
+                }
                 self.wait_until = None;
                 self.told_waiting = false;
                 self.failures = 0;
@@ -978,10 +1095,16 @@ pub(super) async fn turn(
     text: &str,
     stop: &CancellationToken,
     meter: Meter<'_>,
+    mut reach: Reach,
 ) -> Done {
-    let answer = ask(&mut session, text, stop, meter).await;
+    let answer = ask(&mut session, text, stop, meter, Some(&mut reach)).await;
+    let mut reached = reach.reached;
+    // It ended by itself before the stop got there: its answer counts.
+    reached.stopped &= answer.is_err();
     let (note, used) = match answer {
         Ok(a) => a,
+        // Not a failure: the session goes on where the user stopped it.
+        Err(_) if reached.stopped => (String::new(), 0),
         Err(e) => {
             // A broken session is replaced on the next trigger.
             let _closed = session.close().await;
@@ -989,6 +1112,7 @@ pub(super) async fn turn(
                 session: None,
                 note: Err(e),
                 summary: None,
+                reached,
             };
         }
     };
@@ -997,6 +1121,7 @@ pub(super) async fn turn(
             session: Some(session),
             note: Ok(note),
             summary: None,
+            reached,
         };
     }
     let summary = ask(
@@ -1005,6 +1130,7 @@ pub(super) async fn turn(
          open concerns per task, decisions made and why. At most 20 lines.",
         stop,
         meter,
+        None,
     )
     .await
     .map_or_else(|_| note.clone(), |(s, _)| s);
@@ -1014,19 +1140,73 @@ pub(super) async fn turn(
         session: None,
         note: Ok(note),
         summary: Some(summary),
+        reached,
     }
 }
 
 /// Where a session's own use is recorded: the kitchen and the session's pool (#206).
 pub(super) type Meter<'a> = (&'a dyn Kitchen, &'a str);
 
+/// The way into a running turn, and what came through.
+pub(super) struct Reach {
+    words: mpsc::UnboundedReceiver<Word>,
+    doing: Doing,
+    reached: Reached,
+}
+
+/// The next word for the turn under way; none ever comes without a way in.
+async fn next_word(reach: Option<&mut Reach>) -> Word {
+    match reach {
+        // The actor closes it only after the turn.
+        Some(r) => match r.words.recv().await {
+            Some(word) => word,
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
+}
+
+/// Hands `word` to the running turn and records what it took in; what it did not is for
+/// the next turn.
+async fn hand_over(
+    session: &mut Box<dyn DynSession>,
+    word: Word,
+    reached: &mut Reached,
+    kitchen: &dyn Kitchen,
+    cancel: &CancellationToken,
+) {
+    match word {
+        Word::Stop => {
+            reached.stopped = true;
+            if session.interrupt().await.is_err() {
+                cancel.cancel();
+            }
+        }
+        Word::Said(m) => {
+            let (id, at) = (m.id, Instant::now());
+            if session.add(added_message(m)).await.unwrap_or(false) {
+                reached.said.push((id, at));
+            }
+        }
+        Word::Request(why) => {
+            let digest = kitchen
+                .digest(vec![why.clone()], Recent::default(), Vec::new())
+                .await;
+            if session.add(digest).await.unwrap_or(false) {
+                reached.requests.push(why);
+            }
+        }
+    }
+}
+
 /// One turn: the final text and the context it used. `stop` cancels it; what the
-/// session reports for quota goes to `meter`.
+/// session reports for quota goes to `meter`; `reach` is the way in while it runs.
 pub(super) async fn ask(
     session: &mut Box<dyn DynSession>,
     text: &str,
     stop: &CancellationToken,
     (kitchen, pool): Meter<'_>,
+    mut reach: Option<&mut Reach>,
 ) -> Result<(String, u64), String> {
     let cancel = stop.child_token();
     let mut rx = session
@@ -1052,8 +1232,18 @@ pub(super) async fn ask(
                     return Ok((r.final_text.trim().to_owned(), used));
                 }
                 Some(EventBody::TurnFailed(f)) => return Err(f.message),
+                Some(EventBody::ToolCall(call)) => {
+                    if let (Some(r), Some(now)) = (reach.as_deref(), doing(&call)) {
+                        *r.doing.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+                    }
+                }
                 Some(_) => {}
                 None => return Err("the session ended mid-turn".into()),
+                }
+            }
+            word = next_word(reach.as_deref_mut()) => {
+                if let Some(r) = reach.as_deref_mut() {
+                    hand_over(session, word, &mut r.reached, kitchen, &cancel).await;
                 }
             }
             () = cancel.cancelled() => return Err("Chef was stopped".into()),

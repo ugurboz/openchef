@@ -53,7 +53,16 @@ impl Actor {
                     t.tx.emit(EventBody::Text(text.to_owned()));
                 }
             }
-            "assistant" if !env.is_subagent() => self.on_assistant(generation, &env.message),
+            // A subagent at work is the turn at work: its tool calls show that (D-135).
+            // Its text is not the answer, nor its context the session's.
+            "assistant" if !env.is_subagent() || self.spec.own_setup => {
+                self.on_assistant(generation, &env.message, env.is_subagent());
+            }
+            "user" if env.is_replay => {
+                if let Some(t) = self.active(generation) {
+                    let _read = t.unread.remove(&env.uuid);
+                }
+            }
             "user" if !env.is_subagent() => self.on_user(generation, &env.message),
             "rate_limit_event" => {
                 if let Some(signal) = quota_signal(&env.rate_limit_info) {
@@ -85,11 +94,11 @@ impl Actor {
         )));
     }
 
-    pub(super) fn on_assistant(&mut self, generation: u64, message: &Value) {
+    pub(super) fn on_assistant(&mut self, generation: u64, message: &Value, subagent: bool) {
         let Some(t) = self.active(generation) else {
             return;
         };
-        if let Some(n) = context_of(message) {
+        if let Some(n) = context_of(message).filter(|_| !subagent) {
             t.context = Some(n);
         }
         for b in blocks(message) {
@@ -160,8 +169,23 @@ impl Actor {
         }
         let stop = self.turn.as_ref().and_then(|t| t.stop);
         let mut body = r.outcome(stop, self.quota.as_ref());
+        let unread = self.turn.as_ref().is_some_and(|t| !t.unread.is_empty());
         if let EventBody::TurnCompleted(done) = &mut body {
+            if unread {
+                // Claude goes on by itself with the messages it has not read: this turn
+                // ends with that result.
+                if let Some(t) = &mut self.turn {
+                    t.ordinal = index + 1;
+                }
+                if let Some(g) = self.generations.get_mut(&generation) {
+                    g.written += 1;
+                }
+                return;
+            }
             done.context_tokens = self.turn.as_ref().and_then(|t| t.context);
+        } else if unread {
+            // Claude may still answer them: the next turn starts a process of its own.
+            self.respawn = true;
         }
         self.end_turn(body);
     }

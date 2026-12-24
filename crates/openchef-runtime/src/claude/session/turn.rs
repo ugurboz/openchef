@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{Actor, Internal, TurnState, start_error};
-use crate::claude::protocol::user_message;
+use crate::claude::protocol::{added_message, user_message};
 use crate::rawlog::Dir;
 use crate::{Error, EventBody, Failure, FailureKind, TurnEvents, TurnInput, TurnSender};
 
@@ -66,6 +66,7 @@ impl Actor {
             stop: None,
             tools: HashSet::new(),
             skip: HashSet::new(),
+            unread: HashSet::new(),
             done: done.clone(),
             context: None,
         };
@@ -82,6 +83,20 @@ impl Actor {
             }
         }));
         Ok(rx)
+    }
+
+    /// Adds a message to the running turn: Claude reads it at its next step, or right
+    /// after the answer it is writing. `false` without a turn that goes on.
+    pub(crate) fn add(&mut self, text: &str) -> bool {
+        let Some(t) = self.turn.as_mut().filter(|t| t.stop.is_none()) else {
+            return false;
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let generation = t.generation;
+        let message = added_message(text, &id);
+        let _new = t.unread.insert(id);
+        self.write(generation, &message);
+        true
     }
 
     /// Clears the turn before sending its terminal event, so a consumer that starts the

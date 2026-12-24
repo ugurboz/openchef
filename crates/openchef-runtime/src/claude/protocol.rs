@@ -54,6 +54,11 @@ pub(crate) struct Envelope {
     pub(crate) event: Value,
     #[serde(default)]
     pub(crate) message: Value,
+    /// The id of a message OpenChef wrote, on the line that says Claude reads it now.
+    #[serde(default)]
+    pub(crate) uuid: String,
+    #[serde(default, rename = "isReplay")]
+    pub(crate) is_replay: bool,
     #[serde(default)]
     pub(crate) request_id: String,
     #[serde(default)]
@@ -65,8 +70,8 @@ pub(crate) struct Envelope {
 }
 
 impl Envelope {
-    /// Whether the message belongs to a subagent rather than the turn itself. Subagents
-    /// are disabled (D-006); this is a safety net.
+    /// Whether the message belongs to a subagent rather than the turn itself: only Chef's
+    /// session has them (D-135), and their text is not its answer.
     pub(crate) fn is_subagent(&self) -> bool {
         self.parent_tool_use_id
             .as_deref()
@@ -444,6 +449,14 @@ pub(crate) fn control_request(request_id: &str, subtype: &str) -> Value {
 
 pub(crate) fn user_message(text: &str) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })
+}
+
+/// A user message for the turn under way. Claude says with `uuid` when it reads it
+/// (`--replay-user-messages`).
+pub(crate) fn added_message(text: &str, uuid: &str) -> Value {
+    let mut message = user_message(text);
+    message["uuid"] = json!(uuid);
+    message
 }
 
 #[cfg(test)]

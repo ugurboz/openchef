@@ -4,13 +4,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use tokio::sync::watch;
 
 /// Whether the user is away, and whether new tasks start in the sandbox meanwhile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AwayState {
-    /// The user is away: routine requests go to Chef, critical ones wait, questions
-    /// get "the user is away".
+    /// The user is away: nothing asks them. Chef decides (D-136), what stays theirs is
+    /// refused, questions get "the user is away".
     pub(crate) on: bool,
     /// New tasks start in the OS sandbox while away (the default).
     pub(crate) sandbox: bool,
@@ -25,11 +27,10 @@ impl Default for AwayState {
     }
 }
 
-/// The switch: two leaf flags and the file that keeps them.
+/// The switch: its state, which requests that wait can watch, and the file that keeps it.
 #[derive(Debug)]
 pub(crate) struct Away {
-    on: AtomicBool,
-    sandbox: AtomicBool,
+    state: watch::Sender<AwayState>,
     /// When it last changed (unix milliseconds; the daemon's start counts): a user message
     /// older than this cannot change it again through Chef.
     changed_at: AtomicI64,
@@ -55,8 +56,7 @@ impl Away {
 
     fn with(state: AwayState, file: Option<PathBuf>) -> Self {
         Self {
-            on: AtomicBool::new(state.on),
-            sandbox: AtomicBool::new(state.sandbox),
+            state: watch::Sender::new(state),
             changed_at: AtomicI64::new(now()),
             file,
         }
@@ -64,15 +64,19 @@ impl Away {
 
     /// The state now.
     pub(crate) fn state(&self) -> AwayState {
-        AwayState {
-            on: self.on.load(Ordering::Acquire),
-            sandbox: self.sandbox.load(Ordering::Acquire),
-        }
+        *self.state.borrow()
     }
 
     /// Whether the user is away now.
     pub(crate) fn is_on(&self) -> bool {
-        self.on.load(Ordering::Acquire)
+        self.state.borrow().on
+    }
+
+    /// Ends once the user is away: at once when they are.
+    pub(crate) async fn left(&self) {
+        // It cannot close: `self` holds the sender.
+        let mut state = self.state.subscribe();
+        let _left = state.wait_for(|s| s.on).await;
     }
 
     /// Sets the switch and keeps it. The file is written first: a state the daemon
@@ -89,9 +93,8 @@ impl Away {
                 .and_then(|()| std::fs::rename(&tmp, file))
                 .map_err(|e| format!("keep the away switch in {}: {e}", file.display()))?;
         }
-        self.sandbox.store(state.sandbox, Ordering::Release);
-        self.on.store(state.on, Ordering::Release);
         self.changed_at.store(now(), Ordering::Release);
+        let _before = self.state.send_replace(state);
         Ok(state)
     }
 

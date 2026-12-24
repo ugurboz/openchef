@@ -88,7 +88,8 @@ auto_start = false      # start a plan as soon as it is approved
 overrule_window = 2     # seconds you have to stop a request Chef allowed (0 = off)
 ```
 
-`/settings` in the TUI changes these and saves them; `/chef` shows what Chef is doing.
+`/settings` in the TUI changes these and saves them; `/chef` shows what Chef is doing, and
+`/chef codex` or `/chef auto` chooses the CLI it runs on.
 
 ## CLIs
 

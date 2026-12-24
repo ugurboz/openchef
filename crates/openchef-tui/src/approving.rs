@@ -146,7 +146,8 @@ impl App {
 
     /// Opens a waiting request or plan by itself, as Claude Code's permission prompt —
     /// but only on an empty input left alone for a moment, so typing never lands in it
-    /// (D-047). Dismissed ones wait for `/approvals` or `/plan`.
+    /// (D-047). Dismissed ones wait for `/approvals` or `/plan`, and so does everything
+    /// while the user is away: Chef decides then (D-136).
     pub(crate) fn prompt_waiting(&mut self) -> Vec<Cmd> {
         // A plan answered elsewhere (CLI, Chef) takes its box with it (#146).
         if let Some(Modal::Plan { id, .. }) = &self.modal
@@ -155,7 +156,11 @@ impl App {
             self.modal = None;
             self.modal_opened = None;
         }
-        if self.modal.is_some() || self.popup.is_some() || !self.input.text().is_empty() {
+        if self.modal.is_some()
+            || self.popup.is_some()
+            || !self.input.text().is_empty()
+            || self.away.as_ref().is_some_and(|a| a.on)
+        {
             return Vec::new();
         }
         if self

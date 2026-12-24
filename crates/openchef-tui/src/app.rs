@@ -254,6 +254,8 @@ pub enum Cmd {
     Away,
     /// Set the away switch.
     SetAway(openchef_api::AwayWire),
+    /// Stop the turn Chef works on (`chef/interrupt`).
+    StopChef,
     /// Choose the runtime Chef runs on from its next turn (`chef/set`); `None` gives
     /// the choice back to the router.
     SetChef(Option<String>),

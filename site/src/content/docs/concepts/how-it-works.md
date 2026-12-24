@@ -27,7 +27,7 @@ their own machine protocols and turns them into one workflow.
 You never start these steps yourself: you tell Chef, the lead agent, what you want, and
 Chef starts the work. A small request takes the short path: one step, no plan, verify
 and commit. When you say you are leaving, Chef stands in for you: it approves the plans of
-your tasks and settles routine requests, and a task that turns risky moves into the
+your tasks and decides what would have asked you, and a task that turns risky moves into the
 [sandbox](../../guides/sandbox/) and carries on there.
 
 ## Rules every step follows

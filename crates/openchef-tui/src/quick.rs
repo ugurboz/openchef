@@ -169,7 +169,7 @@ pub fn about(app: &App, row: Row, value: &str) -> String {
                 chef_choice(app, chosen, &now)
             };
         }
-        (Row::Away, "on") => "you are away: Chef answers routine requests, critical ones wait",
+        (Row::Away, "on") => "you are away: nothing asks you, Chef decides",
         (Row::Away, _) => "you are here: requests come to you",
         (Row::Sandbox, "on") => "new tasks start in the OS sandbox",
         (Row::Sandbox, "on (away)") => "new tasks start in the OS sandbox while you are away",

@@ -23,14 +23,12 @@ where each choice and its reason are written down.
   in a turn OpenChef keeps a copy of the folder, so that turn can be taken back; a
   folder it cannot copy gets no direct change. Files that run commands by themselves
   (`.husky`, `.vscode`, `.envrc`, `.mcp.json` and the like) it edits only after you say
-  yes, unless a rule of yours allows edits. While you are away Chef changes nothing
-  itself: it starts a task. It moves a conversation
+  yes, unless a rule of yours allows edits. It moves a conversation
   to the project you name (`set_project`); its tools then act there. It meets a worker's rules there: the invariants below, your
   deny, ask and allow rules and your permission mode. What those rules would ask you
   about comes to you as a request box from Chef, in that conversation, and waits for
-  your answer, as a worker's request does. While you are away it runs only when it is
-  routine (see Away); anything critical is refused and Chef starts a task for it.
-  Chef never decides its own request. One of its tools sends your project out:
+  your answer, as a worker's request does. While you are away nothing waits: it runs and
+  is recorded, except what stays yours (see Away; D-136). One of its tools sends your project out:
   `publish` pushes the branch a task's work landed on, or for work with no task branch
   the existing branch you named, never whichever is checked out, to its remote, never by force, or to a GitHub repository it makes with
   your signed-in `gh` (private unless you said public), only when you asked for it in
@@ -46,10 +44,14 @@ where each choice and its reason are written down.
   Chef runs on the host, never in the sandbox.
 - On Claude, Chef's session has your own Claude Code setup (D-133): your settings, hooks,
   plugins, skills, web tools and every connector you signed in to, such as mail or a
-  hosting account. A repository's own settings, hooks and MCP servers stay out. Each use
+  hosting account. A repository's own settings, hooks and MCP servers stay out: Claude Code
+  would run them without a question. Its skills are named to Chef, which reads them as
+  files. Claude's own subagents work inside the turn, and their requests meet the same rules
+  (D-135). Each use
   of a connector or the web asks you, also when your Claude Code settings allow it, unless
-  you told OpenChef not to ask again or chose `bypassPermissions`; while you are away it
-  is refused unless you allowed it. Workers get none of this: their sessions stay
+  you told OpenChef not to ask again or chose `bypassPermissions`. While you are away a
+  connector you did not allow for good is refused; the web works and is recorded.
+  Workers get none of this: their sessions stay
   restricted.
 
 ## Built-in invariants
@@ -141,10 +143,19 @@ waits for a person once a plan is approved. Each request falls in one class:
 | What an agent does | Decision |
 |---|---|
 | Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
-| Network, package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
-| A command naming a file outside the workspace | **Deferred** on the host; **allowed** in the sandbox, which refuses what the task may not touch (D-081) |
+| Network, package installs, environment access, recursive deletes, anything OpenChef cannot parse | **Chef decides** (D-094); undecided: **deferred**, refused for now and kept for you |
+| A command naming a file outside the workspace | **Chef decides** on the host; **allowed** in the sandbox, which refuses what the task may not touch (D-081) |
+| `sudo`, system and private files, what your own `ask` rules name | **Deferred** |
 | File edits outside the workspace; `git push` and other history changes | **Refused**: the invariants, away or not |
 | Asks you a question | Answered at once with "assume the most reasonable option and say which" |
+
+Chef's own requests in your folder meet the same bounds, but nobody else decides them:
+what the rules would have asked you runs and is recorded (D-136). Refused and left for you
+are `sudo`, system and private files, your `ask` rules and `critical` classes, files that
+run commands by themselves, and connectors you did not allow for good. An agent that talks
+Chef into a bad command therefore meets no person while you are away; your deny rules, the
+invariants and the copy kept before its first change still hold. Choose `plan` mode for
+that folder, or stay present, when that is not enough.
 
 A task on the host that makes a deferred request moves into the OS sandbox, unless
 you said "no sandbox", and Chef may move one there itself (`sandbox_task`); neither can

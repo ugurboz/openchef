@@ -32,6 +32,8 @@ pub trait DynSession: Send {
         input: TurnInput,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<TurnEvents, Error>>;
+    /// Adds a message to the running turn; `false` when it is for the next one.
+    fn add(&mut self, text: String) -> BoxFuture<'_, Result<bool, Error>>;
     /// Asks the running turn to stop.
     fn interrupt(&mut self) -> BoxFuture<'_, Result<(), Error>>;
     /// Stops the CLI.
@@ -75,6 +77,10 @@ impl<S: Session> DynSession for S {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<TurnEvents, Error>> {
         Box::pin(Session::turn(self, input, cancel))
+    }
+
+    fn add(&mut self, text: String) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(async move { Session::add(self, &text).await })
     }
 
     fn interrupt(&mut self) -> BoxFuture<'_, Result<(), Error>> {

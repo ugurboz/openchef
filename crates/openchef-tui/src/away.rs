@@ -1,4 +1,4 @@
-//! `/away` (D-079): while the user is away, Chef answers routine requests and new tasks
+//! `/away` (D-079): while the user is away, Chef decides what would have asked them and new tasks
 //! start in the sandbox. The top bar says AWAY; a message to Chef while away asks
 //! whether to turn it off, never turns it off by itself (the user may only be glancing).
 
@@ -34,10 +34,10 @@ impl App {
             match (w.on, w.sandbox) {
                 (false, _) => "Away off: requests come to you again.",
                 (true, true) => {
-                    "Away on: Chef answers routine requests; new tasks run in the sandbox."
+                    "Away on: nothing asks you, Chef decides; new tasks run in the sandbox."
                 }
                 (true, false) => {
-                    "Away on: Chef answers routine requests; new tasks run on the host."
+                    "Away on: nothing asks you, Chef decides; new tasks run on the host."
                 }
             }
             .to_owned(),

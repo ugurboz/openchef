@@ -3246,4 +3246,62 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `openchef chat` prints what Chef says until its turn ends.
 - **Consequences:** more tokens per Chef session (about 30 000 instead of 9 000 at its
   start with many plugins). The user's hooks run in Chef's session. Chef on another CLI
-  keeps that CLI's setup as before. While Chef works, a new message waits for its turn.
+  keeps that CLI's setup as before.
+
+## D-134 — Chef hears you while it works, and `esc` stops it
+*2026-12-24 · maintainer · amends D-046 and D-113*
+
+- **Context:** since D-133 a Chef turn can last many minutes. What the user wrote meanwhile
+  waited for its end, as did a worker's request for Chef; a wrong turn could not be
+  stopped, and the screen said only `thinking`. In Claude Code all three work.
+- **Options:** (a) stop the turn on each new message and start again; (b) add the message
+  to the turn under way; (c) a second Chef session beside the busy one.
+- **Challenge:** (a) throws work away. (c) puts two Chefs in one folder. (b) needs the CLI:
+  Claude Code reads a line at its next tool boundary and Codex has `turn/steer`; ACP agents
+  have neither. A message can also cross with the model's last words.
+- **Decision:** (b). A message in the same conversation, and any request that waits for
+  Chef, joins the turn. The CLI confirms what the model read; a message that Chef read but
+  did not answer, or that a failed turn had read, is told again in the next turn. On ACP
+  agents it waits as before. `esc` on an idle input (`chef/interrupt`) stops the turn, not
+  the session or the tasks: Chef says "Stopped." and learns it in its next turn. The line
+  under the conversation names Chef's last tool call, or says that it waits for the user.
+- **Consequences:** a message in another conversation still waits for the turn to end, as
+  one Chef turn runs at a time. Chef cannot read anything while one long command runs.
+
+## D-135 — Chef may use Claude's own subagents and learns of the project's skills
+*2026-12-24 · maintainer · amends D-133*
+
+- **Context:** "is anything of the model I chose still closed?" Two things were: Claude's
+  own subagents, and the skills a repository keeps in `.claude/skills`, which
+  `--setting-sources user` leaves out.
+- **Options:** (a) load the project's settings too; (b) name its skills to Chef, which reads
+  them as files; and for subagents (c) leave them closed, as the other CLIs are the workers;
+  (d) open them.
+- **Challenge:** (a) also runs the repository's hooks and starts its `.mcp.json` servers with
+  no question (tried with Claude Code 2.1.352), so cloning a project would run its code. A
+  background subagent works on after the turn ended, when nobody hears its requests.
+- **Decision:** (b) and (d). Subagents run inside the turn only
+  (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`), several at once; their requests come to
+  OpenChef as Chef's own do. They are for looking around and small parts; work to be checked
+  or reviewed still goes to the other CLIs as tasks.
+- **Consequences:** up to 40 skills are named. A project's hooks, agents and MCP servers stay
+  closed until there is a way for the user to trust a project.
+
+## D-136 — While the user is away no permission box opens
+*2026-12-24 · maintainer · amends D-079, D-089, D-100 and D-126*
+
+- **Context:** "when away is on, permissions should not come to the screen, Chef should
+  approve." A request that was already waiting stayed on screen after `/away`, an agent's
+  question ignored the switch, and Chef itself could only read, so its own work stopped.
+- **Options:** (a) hide the boxes in the TUI only; (b) settle them in the daemon.
+- **Challenge:** hidden requests would wait until they expire. And no person sees what Chef
+  runs on the host while it reads text that other agents wrote.
+- **Decision:** (b). Turning the switch on withdraws what waits and decides it the away way:
+  routine at once, critical by Chef, else deferred. Chef's own requests run under the user's
+  mode and are recorded on the conversation. Refused and left for the user: their `ask`
+  rules and `critical` classes, `sudo`, system and private paths, files that run commands by
+  themselves, and connectors not allowed for good. Deny rules, the invariants, `plan` mode
+  and the undo copy hold as before.
+- **Consequences:** Chef can install packages or call the network on the host while nobody
+  watches; security.md says so. Its refused requests are not in `openchef deferred`, which
+  holds tasks' requests only: Chef tells the user what waits.

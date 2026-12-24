@@ -20,7 +20,9 @@ impl App {
         let menu = self.menu();
         match k.code {
             KeyCode::Esc if !menu.is_empty() => self.completion_hidden = true,
-            KeyCode::Esc => self.zoom = false,
+            KeyCode::Esc if self.zoom => self.zoom = false,
+            // As in the CLIs: esc stops Chef while it works on what the user said.
+            KeyCode::Esc if self.chat.waiting.is_some() => return vec![Cmd::StopChef],
             // Terminals that tell them apart: a new line, as in Claude Code.
             KeyCode::Enter
                 if k.modifiers
@@ -230,6 +232,14 @@ impl App {
             Command::Chef => {
                 self.chef_popup = true;
                 return vec![Cmd::Chef];
+            }
+            Command::ChefOn(cli) => {
+                // The daemon's refusal of an unknown CLI replaces it.
+                self.notice = Some(cli.as_ref().map_or_else(
+                    || "OpenChef chooses Chef's CLI from its next turn".to_owned(),
+                    |c| format!("Chef runs on {c} from its next turn"),
+                ));
+                return vec![Cmd::SetChef(cli)];
             }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {

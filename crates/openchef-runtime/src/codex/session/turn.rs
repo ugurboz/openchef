@@ -167,6 +167,29 @@ impl Actor {
         }));
     }
 
+    /// Adds a message to the running turn (`turn/steer`). Codex refuses it once the turn
+    /// is over, so what it takes is read in this turn.
+    pub(super) fn add(&self, text: &str, reply: oneshot::Sender<bool>) {
+        let running = self.turn.as_ref().filter(|t| t.stop.is_none());
+        let Some(id) = running.and_then(|t| t.codex_id.clone()) else {
+            let _caller_gone = reply.send(false);
+            return;
+        };
+        let params = json!({
+            "threadId": self.session.id,
+            "expectedTurnId": id,
+            "input": [{ "type": "text", "text": text }],
+        });
+        let (peer, log) = (self.peer.clone(), self.log.clone());
+        drop(tokio::spawn(async move {
+            let taken = call::<Value>(&peer, "turn/steer", params, &CancellationToken::new()).await;
+            if let Err(e) = &taken {
+                log.note(Dir::Note, &format!("codex: turn/steer refused: {e}"));
+            }
+            let _caller_gone = reply.send(taken.is_ok());
+        }));
+    }
+
     pub(super) fn interrupt(&self, reply: oneshot::Sender<Result<(), Error>>) {
         let Some(t) = &self.turn else {
             drop(reply.send(Ok(())));

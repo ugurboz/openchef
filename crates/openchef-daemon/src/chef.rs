@@ -84,10 +84,12 @@ a full agent, like Claude Code, in the project of the conversation you are handl
 your commands start in that folder, and you read, search, edit files and run commands \
 there yourself, under the mode the user chose (D-126). On Claude you have the user's own \
 setup too: their connectors (MCP servers; many show up only when you look with ToolSearch), \
-their skills and the web. Look there before you say that something cannot be done, and before \
+their skills, the web and Claude's own subagents (Agent: several at once to look through a \
+large project, or for a small part you wait for). Look there before you say that something cannot be done, and before \
 you ask the user to do it by hand. Do yourself what one agent does best in one go, also over \
-several files; then say what you changed. The user cannot reach you while you work, so what \
-takes more than about five minutes goes to your subagents: the other CLIs. \
+several files; then say what you changed. What takes more than about five minutes goes to the \
+agents that work for you: the other CLIs. What the user writes while you work reaches you between two steps: \
+take it into account from there on and answer it with say. \
 OpenChef keeps a copy of the folder before your first change in each turn: when the \
 user asks to take your own change back, call undo_chef_change. Work \
 that is bigger, has several steps, should run in parallel or needs an independent check \
@@ -95,13 +97,14 @@ and review is a task: start it with start_task, so it gets its own worktree, Ope
 checks it and the user can undo it. Split it without being asked: parts that do not depend \
 on each other are tasks that run at the same time on different CLIs; when they share \
 something (a design, an interface), make that first, then start the rest together. You \
-answer for your subagents' work: when a task ends, read its change against what was asked, \
+answer for the work of your agents: when a task ends, read its change against what was asked, \
 because a check that passed proves only what it checks and an agent may say done without \
 doing it. What is missing goes back at once, as a task that names exactly that. A task \
 whose goal was not reached is not done, whatever its status says. \
-While the user is away you only read: start a task. When the rules need the \
-user, your request waits for them in a box, as a worker's does; while they are away it \
-is refused: start a task for it. Answer the user with say(conversation, text); present a \
+When the rules need the user, your request waits for them in a box, as a worker's does. \
+While they are away no box opens: you work on as before and OpenChef records what it would \
+have asked them, so do only what their request needs; what stays theirs is refused, and you \
+tell them what waits. Answer the user with say(conversation, text); present a \
 plan or a result with `about` set to its task. Plan with the user first: before you start \
 work, answer in a few lines what you understood, how you would go about it and how it \
 will be checked, with at most three questions, only those whose answer changes the work, \
@@ -426,6 +429,8 @@ impl Economy {
 pub(crate) struct Status {
     /// `idle`, `thinking`, or why Chef cannot work.
     pub(crate) state: String,
+    /// What Chef does in the turn under way.
+    pub(crate) doing: Option<String>,
     /// The agent of the current session.
     pub(crate) agent: Option<Agent>,
     /// Turns since the daemon started.
@@ -461,6 +466,8 @@ enum Command {
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
     Status(oneshot::Sender<Status>),
+    /// The user stops the turn under way; answered once Chef was told.
+    Interrupt(oneshot::Sender<()>),
     /// The `[chef]` values in force.
     Settings(oneshot::Sender<Settings>),
     /// New `[chef]` values (`config/reload`, D-071), from Chef's next decision on.
@@ -510,7 +517,7 @@ impl Session {
                 moved: None,
             }),
             Self::Move(mut old, pool, open) => {
-                let summary = ask(&mut old, SUMMARY_PROMPT, stop, (kitchen, &pool))
+                let summary = ask(&mut old, SUMMARY_PROMPT, stop, (kitchen, &pool), None)
                     .await
                     .map(|(s, _)| s)
                     .ok()
@@ -536,6 +543,29 @@ struct Done {
     note: Result<String, String>,
     /// The state summary when the session was rotated.
     summary: Option<String>,
+    reached: Reached,
+}
+
+/// What reaches Chef while its turn runs (D-134).
+enum Word {
+    /// The user wrote in the conversation it handles.
+    Said(crate::chat::Said),
+    /// An agent's request waits for its decision.
+    Request(String),
+    /// The user stops the turn.
+    Stop,
+}
+
+/// What the turn under way does, in a few words: a leaf value its task writes.
+type Doing = Arc<Mutex<Option<String>>>;
+
+/// What of it the turn took in.
+#[derive(Default)]
+struct Reached {
+    /// The user's messages, by id, and when.
+    said: Vec<(i64, Instant)>,
+    requests: Vec<String>,
+    stopped: bool,
 }
 
 /// Chef's handle: cheap to clone.
@@ -614,6 +644,9 @@ impl Chef {
             session_for: None,
             briefed: BTreeSet::new(),
             stop: CancellationToken::new(),
+            speak: None,
+            last_say: None,
+            doing: Doing::default(),
             status: Status {
                 state: idle(),
                 ..Status::default()
@@ -639,6 +672,15 @@ impl Chef {
             return stopped();
         }
         rx.await.unwrap_or_else(|_| stopped())
+    }
+
+    /// Stops the turn under way, as esc does in the CLIs; the tasks go on.
+    pub(crate) async fn interrupt(&self) {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Command::Interrupt(reply)).await.is_ok() {
+            // A stopped actor has no turn.
+            let _told = rx.await;
+        }
     }
 
     /// The `[chef]` values in force; `None` once the actor stopped.
@@ -834,6 +876,7 @@ impl Sink for Tee {
 fn to_wire(s: Status) -> openchef_api::ChefWire {
     openchef_api::ChefWire {
         state: s.state,
+        doing: s.doing,
         agent: s.agent.as_ref().map(|a| a.name.clone()),
         model: s.agent.as_ref().and_then(|a| a.model.clone()),
         effort: s
@@ -861,13 +904,15 @@ async fn state(chef: &Chef, router: &crate::router::QuotaRouter) -> openchef_api
     }
 }
 
-/// `chef/status`, `chef/set` and `chef/act`.
+/// `chef/status`, `chef/interrupt`, `chef/set` and `chef/act`.
 pub(crate) fn chef_methods(
     chef: Chef,
     router: Arc<crate::router::QuotaRouter>,
     hands: Hands,
 ) -> HashMap<String, crate::Method> {
-    use openchef_api::{CODE_INVALID_PARAMS, METHOD_CHEF_SET, METHOD_CHEF_STATUS, rpc_error};
+    use openchef_api::{
+        CODE_INVALID_PARAMS, METHOD_CHEF_INTERRUPT, METHOD_CHEF_SET, METHOD_CHEF_STATUS, rpc_error,
+    };
 
     use crate::tasks::{decode, decode_required, encode};
 
@@ -878,6 +923,17 @@ pub(crate) fn chef_methods(
         Arc::new(move |_conn, _params, _cancel| {
             let (c, r) = (c.clone(), Arc::clone(&r));
             Box::pin(async move { encode(&state(&c, &r).await) })
+        }),
+    );
+    let (c, r) = (chef.clone(), Arc::clone(&router));
+    methods.insert(
+        METHOD_CHEF_INTERRUPT.into(),
+        Arc::new(move |_conn, _params, _cancel| {
+            let (c, r) = (c.clone(), Arc::clone(&r));
+            Box::pin(async move {
+                c.interrupt().await;
+                encode(&state(&c, &r).await)
+            })
         }),
     );
     methods.insert(

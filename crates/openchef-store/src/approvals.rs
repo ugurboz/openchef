@@ -201,11 +201,11 @@ impl Store {
         attempt: Option<i64>,
     ) -> Result<Approval, Error> {
         a.check()?;
-        let Some(task) = a.task_id.clone() else {
+        if a.task_id.is_none() && d.status == ApprovalStatus::Deferred {
             return Err(Error::Invalid(
-                "only a task's request is recorded settled".to_owned(),
+                "only a task's request can wait for the user".to_owned(),
             ));
-        };
+        }
         d.validate(a.kind)?;
         if d.status == ApprovalStatus::Pending {
             return Err(Error::Invalid("a recorded request is settled".to_owned()));
@@ -214,13 +214,15 @@ impl Store {
             .map_err(|e| Error::Invalid(format!("approval options: {e}")))?;
         let now = self.now();
         self.write(move |tx| {
-            require_active(tx, task.as_str())?;
+            if let Some(t) = &a.task_id {
+                require_active(tx, t.as_str())?;
+            }
             let _ = tx.execute(
                 "INSERT INTO approvals (task_id, attempt_id, agent, kind, status, tool, summary, options, request, \
-                 answer, decided_by, created_at, expires_at, decided_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?12)",
+                 answer, decided_by, created_at, expires_at, decided_at, conversation_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?12, ?13)",
                 params![
-                    task.as_str(),
+                    a.task_id.as_ref().map(TaskId::as_str),
                     attempt,
                     a.agent,
                     a.kind.as_str(),
@@ -232,6 +234,7 @@ impl Store {
                     d.answer.as_deref(),
                     d.decided_by.as_str(),
                     format_time(now),
+                    a.conversation,
                 ],
             )?;
             // Read back, so the request carries what runs for it (#528).
