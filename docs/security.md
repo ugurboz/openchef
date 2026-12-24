@@ -49,8 +49,9 @@ where each choice and its reason are written down.
   files. Claude's own subagents work inside the turn, and their requests meet the same rules
   (D-135). Each use
   of a connector or the web asks you, also when your Claude Code settings allow it, unless
-  you told OpenChef not to ask again or chose `bypassPermissions`; while you are away it
-  is refused unless you allowed it. Workers get none of this: their sessions stay
+  you told OpenChef not to ask again or chose `bypassPermissions`. While you are away a
+  connector you did not allow for good is refused; the web works and is recorded.
+  Workers get none of this: their sessions stay
   restricted.
 
 ## Built-in invariants

@@ -348,8 +348,8 @@ fn ignore_locally(repo_root: &Path) {
 }
 
 /// Whether the user is away for this question: their switch is on (D-079), or the task is
-/// unattended (D-044) and the asking agent's running attempt works after plan approval. The decision rests on the
-/// daemon's own records, not on anything the asking process says.
+/// unattended (D-044) and the asking agent's running attempt works after plan approval.
+/// The decision rests on the daemon's own records, not on anything the asking process says.
 async fn away(s: &Service, req: &AskRequest, switch: Option<&Away>) -> Result<bool, ServiceError> {
     if switch.is_some_and(Away::is_on) {
         return Ok(true);
