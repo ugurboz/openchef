@@ -439,6 +439,29 @@ async fn context_timeout_interrupts_turn() {
     s.close().await.unwrap();
 }
 
+/// Codex ends an interrupted turn but lets its commands run on (seen live with 0.172), so
+/// OpenChef ends them too. A command an earlier turn left running, such as a dev server,
+/// goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_turn_ends_the_commands_it_started() {
+    let h = harness("terminals");
+    let mut s = h.open().await;
+    completed(&turn(&mut s, TurnInput::text("serve")).await.0);
+    let cancel = CancellationToken::new();
+    let mut rx = s.turn(TurnInput::text("wait"), cancel).await.unwrap();
+    while !matches!(rx.recv().await.unwrap().body, EventBody::ToolCall(_)) {}
+    s.interrupt().await.unwrap();
+    let ended = h.requests("thread/backgroundTerminals/terminate");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["processId"], "2");
+    assert_eq!(
+        h.requests("initialize")[0]["capabilities"]["experimentalApi"],
+        true,
+        "Codex refuses both calls without it"
+    );
+    s.close().await.unwrap();
+}
+
 /// A message added while Codex works goes into that turn (`turn/steer`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_added_to_a_turn_steers_it() {

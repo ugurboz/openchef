@@ -11,11 +11,49 @@ use super::{
     Actor, CLOSE_TIMEOUT, ENDED_KEPT, Internal, Starting, TurnState, call, protocol_error,
     start_error,
 };
-use crate::codex::protocol::{TokenBreakdown, TurnStartResponse};
-use crate::rawlog::Dir;
+use crate::codex::protocol::{Terminals, TokenBreakdown, TurnStartResponse};
+use crate::linerpc::Peer;
+use crate::rawlog::{Dir, RawLog};
 use crate::{
     Error, EventBody, Failure, FailureKind, TurnEvents, TurnInput, TurnSender, nearest_effort,
 };
+
+/// Interrupts turn `t` and ends the commands it started: Codex ends only the turn and lets
+/// them run on (seen live with 0.172).
+fn stop_turn(
+    peer: Peer,
+    log: RawLog,
+    thread: String,
+    t: &TurnState,
+) -> impl Future<Output = Result<(), Error>> + use<> {
+    let turn = t.codex_id.clone().unwrap_or_default();
+    let kept = t.kept.clone();
+    async move {
+        let none = CancellationToken::new();
+        let params = json!({ "threadId": thread, "turnId": turn });
+        let interrupted = call::<Value>(&peer, "turn/interrupt", params, &none).await;
+        let params = json!({ "threadId": thread });
+        let running: Terminals =
+            match call(&peer, "thread/backgroundTerminals/list", params, &none).await {
+                Ok(running) => running,
+                Err(e) => {
+                    log.note(Dir::Note, &format!("codex: running commands unknown: {e}"));
+                    Terminals::default()
+                }
+            };
+        for c in running.data {
+            if kept.contains(&c.item_id) {
+                continue;
+            }
+            let params = json!({ "threadId": thread, "processId": c.process_id });
+            let end = "thread/backgroundTerminals/terminate";
+            if let Err(e) = call::<Value>(&peer, end, params, &none).await {
+                log.note(Dir::Note, &format!("codex: a command goes on: {e}"));
+            }
+        }
+        interrupted.map(drop)
+    }
+}
 
 impl Actor {
     pub(super) fn start_turn(
@@ -48,6 +86,7 @@ impl Actor {
             last_error: None,
             stop: None,
             early: Vec::new(),
+            kept: self.commands.clone(),
             done: CancellationToken::new(),
         });
         let mut params = json!({
@@ -148,16 +187,15 @@ impl Actor {
             return;
         };
         t.stop = Some(FailureKind::Timeout); // before interrupting: Codex may confirm at once
-        let params = json!({ "threadId": self.session.id, "turnId": t.codex_id.clone().unwrap_or_default() });
-        let (peer, internal, log) = (
+        let stop = stop_turn(
             self.peer.clone(),
-            self.internal_tx.clone(),
             self.log.clone(),
+            self.session.id.clone(),
+            t,
         );
+        let (internal, log) = (self.internal_tx.clone(), self.log.clone());
         drop(tokio::spawn(async move {
-            if let Err(e) =
-                call::<Value>(&peer, "turn/interrupt", params, &CancellationToken::new()).await
-            {
+            if let Err(e) = stop.await {
                 log.note(
                     Dir::Note,
                     &format!("codex: interrupt after the deadline failed: {e}"),
@@ -195,14 +233,13 @@ impl Actor {
             drop(reply.send(Ok(())));
             return;
         };
-        let params = json!({ "threadId": self.session.id, "turnId": t.codex_id.clone().unwrap_or_default() });
-        let peer = self.peer.clone();
-        drop(tokio::spawn(async move {
-            let result = call::<Value>(&peer, "turn/interrupt", params, &CancellationToken::new())
-                .await
-                .map(drop);
-            drop(reply.send(result));
-        }));
+        let stop = stop_turn(
+            self.peer.clone(),
+            self.log.clone(),
+            self.session.id.clone(),
+            t,
+        );
+        drop(tokio::spawn(async move { drop(reply.send(stop.await)) }));
     }
 
     /// Clears the turn before sending its terminal event, so a consumer that starts the

@@ -191,6 +191,19 @@ impl ThreadItem {
     }
 }
 
+/// The answer to `thread/backgroundTerminals/list`: the commands that run.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct Terminals {
+    pub(crate) data: Vec<Terminal>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Terminal {
+    pub(crate) item_id: String,
+    pub(crate) process_id: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ItemNotification {
     #[serde(default, rename = "threadId")]

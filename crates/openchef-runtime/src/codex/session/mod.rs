@@ -3,7 +3,7 @@
 //! responses and deadline signals reach it as messages; protocol calls that wait run on
 //! their own tasks, so the actor never blocks.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,9 @@ pub(crate) struct TurnState {
     /// Turn-scoped notifications that arrived while the turn id was unknown. Replayed
     /// once it is known; those of other (stale) turns are then dropped.
     early: Vec<Notification>,
+    /// Commands of earlier turns that still ran when this one began: stopping this turn
+    /// leaves them.
+    kept: HashSet<String>,
     done: CancellationToken,
 }
 
@@ -129,6 +132,8 @@ pub(crate) struct Actor {
     /// to no turn (#203).
     ended: VecDeque<String>,
     items: HashMap<String, Vec<String>>,
+    /// The commands that run now, by item id; one can outlive its turn.
+    commands: HashSet<String>,
     closed: bool,
     next_turn: u64,
     internal_tx: mpsc::UnboundedSender<Internal>,
@@ -306,6 +311,7 @@ impl CodexSession {
             starting: None,
             ended: VecDeque::new(),
             items: HashMap::new(),
+            commands: HashSet::new(),
             closed: false,
             next_turn: 0,
             internal_tx,
@@ -404,6 +410,7 @@ impl Actor {
             starting: None,
             ended: VecDeque::new(),
             items: HashMap::new(),
+            commands: HashSet::new(),
             closed: false,
             next_turn: 0,
             internal_tx,
@@ -487,6 +494,7 @@ impl Actor {
             last_error: None,
             stop: None,
             early: Vec::new(),
+            kept: HashSet::new(),
             done: CancellationToken::new(),
         });
         rx
