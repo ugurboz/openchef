@@ -547,6 +547,31 @@ async fn interrupt_keeps_process() {
     s.close().await.unwrap();
 }
 
+/// A message added while Claude works belongs to that turn: read at its next step, or
+/// after the answer Claude was writing, when the turn ends with the answer to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_added_to_a_turn_is_read_before_it_ends() {
+    let h = harness("1");
+    let mut s = h.open().await;
+    assert!(!s.add("early").await.unwrap(), "no turn runs");
+    for (kind, added, answer) in [
+        ("steps", "be brief", "read be brief"),
+        ("last", "ok", "Hello"),
+    ] {
+        let mut rx = s
+            .turn(TurnInput::text(kind), CancellationToken::new())
+            .await
+            .unwrap();
+        let mut events = started(&mut rx).await;
+        assert!(s.add(added).await.unwrap(), "{kind}");
+        events.extend(drain(&mut rx).await);
+        must_complete(terminal(&events), answer);
+    }
+    must_complete(terminal(&turn(&mut s, "ok").await), "Hello");
+    assert_eq!(h.launches().len(), 1, "one process for all of it");
+    s.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stubborn_interrupt_kills_and_resumes() {
     let mut h = harness("1");

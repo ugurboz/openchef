@@ -44,6 +44,10 @@ enum Cmd {
         cancel: CancellationToken,
         reply: oneshot::Sender<Result<TurnEvents, Error>>,
     },
+    Add {
+        text: String,
+        reply: oneshot::Sender<bool>,
+    },
     Interrupt {
         reply: oneshot::Sender<Result<(), Error>>,
     },
@@ -341,6 +345,16 @@ impl CodexSession {
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
+    pub(crate) async fn add(&mut self, text: &str) -> Result<bool, Error> {
+        let (reply, result) = oneshot::channel();
+        let text = text.to_owned();
+        self.tx
+            .send(Cmd::Add { text, reply })
+            .await
+            .map_err(|_| Error::SessionClosed)?;
+        result.await.map_err(|_| Error::SessionClosed)
+    }
+
     pub(crate) async fn interrupt(&mut self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
         self.tx
@@ -404,6 +418,7 @@ impl Actor {
                 biased;
                 cmd = cmds.recv() => match cmd {
                     Some(Cmd::Turn { input, cancel, reply }) => self.start_turn(&input, cancel, reply),
+                    Some(Cmd::Add { text, reply }) => self.add(&text, reply),
                     Some(Cmd::Interrupt { reply }) => self.interrupt(reply),
                     Some(Cmd::Close { reply }) => {
                         drop(reply.send(self.shutdown().await));

@@ -54,6 +54,11 @@ pub(crate) struct Envelope {
     pub(crate) event: Value,
     #[serde(default)]
     pub(crate) message: Value,
+    /// The id of a message OpenChef wrote, on the line that says Claude reads it now.
+    #[serde(default)]
+    pub(crate) uuid: String,
+    #[serde(default, rename = "isReplay")]
+    pub(crate) is_replay: bool,
     #[serde(default)]
     pub(crate) request_id: String,
     #[serde(default)]
@@ -444,6 +449,14 @@ pub(crate) fn control_request(request_id: &str, subtype: &str) -> Value {
 
 pub(crate) fn user_message(text: &str) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })
+}
+
+/// A user message for the turn under way. Claude says with `uuid` when it reads it
+/// (`--replay-user-messages`).
+pub(crate) fn added_message(text: &str, uuid: &str) -> Value {
+    let mut message = user_message(text);
+    message["uuid"] = json!(uuid);
+    message
 }
 
 #[cfg(test)]

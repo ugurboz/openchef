@@ -100,6 +100,10 @@ impl Session for CodexSession {
         CodexSession::turn(self, input, cancel).await
     }
 
+    async fn add(&mut self, text: &str) -> Result<bool, Error> {
+        Self::add(self, text).await
+    }
+
     async fn interrupt(&mut self) -> Result<(), Error> {
         CodexSession::interrupt(self).await
     }

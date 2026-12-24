@@ -37,6 +37,11 @@ chef › I started this as a single-step task (eh1zc7rfar). It will add the SAVE
        ↳ task eh1zc7rfar
 ```
 
+You can go on writing while Chef works: on Claude and Codex it reads your message between
+two steps and changes course; on another CLI the message waits for its next turn. The line
+under the conversation says what Chef does now, or that it waits for your answer. `esc` on
+an empty input stops it. The conversation and the tasks it gave out go on.
+
 The step runs in its own git worktree on the task's branch, so your checkout is not
 touched. When the agent wants to do something your rules do not allow yet, a box asks
 you, the same way Claude Code does:

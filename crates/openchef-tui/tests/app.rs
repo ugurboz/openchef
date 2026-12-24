@@ -4169,6 +4169,53 @@ fn the_conversation_scrolls() {
     assert_eq!(app.chat.back, 0);
 }
 
+/// D-134: the line under the conversation says what Chef does now, also after a first
+/// answer in the same turn, and esc stops it; on an idle Chef esc does nothing.
+#[test]
+fn chef_shows_what_it_does_and_esc_stops_it() {
+    let chef = |state: &str, doing: Option<&str>| {
+        Msg::Chef(Box::new(openchef_api::ChefWire {
+            state: state.into(),
+            doing: doing.map(str::to_owned),
+            ..Default::default()
+        }))
+    };
+    let mut app = long_conversation(2);
+    assert_eq!(app.update(key(KeyCode::Esc)), []);
+    app.now = Some(time::OffsetDateTime::UNIX_EPOCH);
+    typed(&mut app, "go");
+    app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+        conversation: conversation(4, "a long one"),
+        message: said(3, 4, "user", "go"),
+    })));
+    app.now = Some(time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(125));
+    app.update(chef("thinking", Some("editing style.css")));
+    let line = "editing style.css… 2m05s · esc stops";
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains(line), "{shown}");
+    app.update(Msg::ChatMessage(Box::new(said(
+        4,
+        4,
+        "chef",
+        "now I test it",
+    ))));
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains(line), "it works on: {shown}");
+    let mut ask = request(1, "command", "npm test", &[]);
+    ask.task_id = None;
+    ask.conversation = Some(4);
+    app.update(Msg::Approvals(vec![ask]));
+    app.modal = None;
+    let shown = screen(&app, 100, 24);
+    let waits = "waits for your answer: /approvals… 2m05s · esc stops";
+    assert!(shown.contains(waits), "{shown}");
+    app.update(Msg::Approvals(Vec::new()));
+    assert_eq!(app.update(key(KeyCode::Esc)), [Cmd::StopChef]);
+    app.update(chef("idle", None));
+    assert!(!screen(&app, 100, 24).contains("esc stops"));
+    assert_eq!(app.update(key(KeyCode::Esc)), []);
+}
+
 /// From the message on its way to the answer the user sees that Chef works, whatever
 /// the last, older state said.
 #[test]

@@ -3246,4 +3246,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `openchef chat` prints what Chef says until its turn ends.
 - **Consequences:** more tokens per Chef session (about 30 000 instead of 9 000 at its
   start with many plugins). The user's hooks run in Chef's session. Chef on another CLI
-  keeps that CLI's setup as before. While Chef works, a new message waits for its turn.
+  keeps that CLI's setup as before.
+
+## D-134 — Chef hears you while it works, and `esc` stops it
+*2026-12-24 · maintainer · amends D-046 and D-113*
+
+- **Context:** since D-133 a Chef turn can last many minutes. What the user wrote meanwhile
+  waited for its end, as did a worker's request for Chef; a wrong turn could not be
+  stopped, and the screen said only `thinking`. In Claude Code all three work.
+- **Options:** (a) stop the turn on each new message and start again; (b) add the message
+  to the turn under way; (c) a second Chef session beside the busy one.
+- **Challenge:** (a) throws work away. (c) puts two Chefs in one folder. (b) needs the CLI:
+  Claude Code reads a line at its next tool boundary and Codex has `turn/steer`; ACP agents
+  have neither. A message can also cross with the model's last words.
+- **Decision:** (b). A message in the same conversation, and any request that waits for
+  Chef, joins the turn. The CLI confirms what the model read; a message that Chef read but
+  did not answer, or that a failed turn had read, is told again in the next turn. On ACP
+  agents it waits as before. `esc` on an idle input (`chef/interrupt`) stops the turn, not
+  the session or the tasks: Chef says "Stopped." and learns it in its next turn. The line
+  under the conversation names Chef's last tool call, or says that it waits for the user.
+- **Consequences:** a message in another conversation still waits for the turn to end, as
+  one Chef turn runs at a time. Chef cannot read anything while one long command runs.

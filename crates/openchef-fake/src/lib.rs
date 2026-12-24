@@ -126,6 +126,8 @@ pub enum CallKind {
     Resume,
     /// [`Session::turn`].
     Turn,
+    /// [`Session::add`] that the running turn took in.
+    Add,
     /// [`Session::interrupt`].
     Interrupt,
     /// [`Session::close`].
@@ -139,7 +141,7 @@ pub struct Call {
     pub kind: CallKind,
     /// The session id.
     pub session: String,
-    /// The message of a turn.
+    /// The message of a turn, or one added to it.
     pub text: String,
     /// The spec of an open or resume.
     pub spec: Option<SessionSpec>,
@@ -153,6 +155,7 @@ struct Shared {
     open_errors: VecDeque<Error>,
     live: HashSet<String>,
     decisions: Vec<Decision>,
+    takes_added: bool,
 }
 
 /// A fake agent CLI. Clones share the script and the recordings.
@@ -197,6 +200,11 @@ impl FakeRuntime {
     /// Makes the next open or resume fail with `error`.
     pub fn fail_next_open(&self, error: Error) {
         lock(&self.shared).open_errors.push_back(error);
+    }
+
+    /// From now on running turns take added messages in, as Claude and Codex do.
+    pub fn take_added(&self) {
+        lock(&self.shared).takes_added = true;
     }
 
     /// Every recorded call, in order.
@@ -350,6 +358,14 @@ impl Session for FakeSession {
         cancel: CancellationToken,
     ) -> impl Future<Output = Result<TurnEvents, Error>> + Send {
         std::future::ready(self.start_turn(&input, cancel))
+    }
+
+    fn add(&mut self, text: &str) -> impl Future<Output = Result<bool, Error>> + Send {
+        let taken = lock(&self.runtime.shared).takes_added && lock(&self.state).turning;
+        if taken {
+            self.runtime.record(CallKind::Add, &self.session.id, text);
+        }
+        std::future::ready(Ok(taken))
     }
 
     fn interrupt(&mut self) -> impl Future<Output = Result<(), Error>> + Send {

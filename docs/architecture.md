@@ -207,6 +207,9 @@ pub trait Session: Send + 'static {
     /// exactly one terminal event (`TurnCompleted` or `TurnFailed`).
     fn turn(&mut self, input: TurnInput, cancel: CancellationToken)
         -> impl Future<Output = Result<mpsc::Receiver<Event>, RuntimeError>> + Send;
+    /// Adds a message to the turn under way (D-134). `false`: this runtime cannot, or no
+    /// turn runs, so the message needs a turn of its own.
+    fn add(&mut self, text: &str) -> impl Future<Output = Result<bool, RuntimeError>> + Send;
     fn interrupt(&mut self) -> impl Future<Output = Result<(), RuntimeError>> + Send;
     /// Ends the process. Consumes the session, so it cannot be used afterwards; `Drop`
     /// kills the process tree as a last line of defence if `close` was never awaited.
@@ -281,6 +284,10 @@ Rules every adapter must follow:
   Close kills fast when a turn is in flight (D-010). A per-turn output schema re-spawns
   the process with `--json-schema` between turns (D-011); replacements use `--resume`
   once the session has a transcript and `--session-id` before (D-013).
+- **A message added to a turn (D-134):** a user line written while the turn runs. With
+  `--replay-user-messages` the CLI repeats each line when the model gets it, at the next
+  tool boundary. One that arrives with the model's last words gets a second `result`, so
+  the turn ends only when every added message was read.
 - **Quota:** L1 from `rate_limit_event` (fractions, epoch resets); L2 probe (§10).
 
 ### 6.3 Codex CLI (`codex`)
@@ -289,7 +296,7 @@ Rules every adapter must follow:
   after the M1 spike (M1 findings §1). It provides live approvals
   (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, answered
   `accept`/`acceptForSession`/`decline`/`cancel`), turn lifecycle (`turn/completed` with
-  `status`), `turn/interrupt`, per-turn `effort` and `outputSchema`, `thread/resume` after
+  `status`), `turn/interrupt`, `turn/steer` (a message added to the turn, D-134), per-turn `effort` and `outputSchema`, `thread/resume` after
   a crash, typed turn errors (`codexErrorInfo`: `usageLimitExceeded`,
   `rateLimitExceeded`, `unauthorized`, …) and first-party rate limits
   (`account/rateLimits/read`, `account/rateLimits/updated`).
@@ -318,7 +325,8 @@ Rules every adapter must follow:
 - **Session:** `session/new` (with OpenChef's `ask_user` MCP server), then
   `session/set_config_option` for `model`, `thought_level` (effort, options per model)
   and `mode` (always `default`, D-015); `session/prompt` per turn; `session/load` for
-  `Resume`, dropping the replayed history (D-016); `session/cancel` to interrupt.
+  `Resume`, dropping the replayed history (D-016); `session/cancel` to interrupt. ACP has
+  no way to add a message to a turn; it waits for the next one (D-134).
 - **Permissions (D-015):** agy ignores native deny rules and its `auto`/`accept-edits`
   modes bypass the host, so every OpenChef mode is applied by the approver. Commands run
   in the sandbox unasked only while they read the workspace (no writes, network or

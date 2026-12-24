@@ -299,6 +299,7 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::SetSandbox(_)
         | Cmd::SetAway(_)
         | Cmd::SetChef(_)
+        | Cmd::StopChef
         | Cmd::StatusLine(_)
         | Cmd::Remember(_)
         | Cmd::Copy(_)
@@ -387,6 +388,7 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::Away
         | Cmd::SetAway(_)
         | Cmd::SetChef(_)
+        | Cmd::StopChef
         | Cmd::StartDaemon) => return Some(other),
     }
     None
@@ -760,6 +762,10 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Err(e) => failed(&e),
         },
         Cmd::SetChef(runtime) => match client.set_chef(&ChefSetParams { runtime }).await {
+            Ok(c) => Msg::Chef(Box::new(c)),
+            Err(e) => failed(&e),
+        },
+        Cmd::StopChef => match client.interrupt_chef().await {
             Ok(c) => Msg::Chef(Box::new(c)),
             Err(e) => failed(&e),
         },

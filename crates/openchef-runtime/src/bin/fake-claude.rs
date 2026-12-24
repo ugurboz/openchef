@@ -4,6 +4,8 @@
 //! - `--resume` fails without a transcript ("No conversation found"); `--session-id`
 //!   fails when one exists. The transcript is created when the first message runs.
 //! - one result per user message; `result_index` counts per process from 0.
+//! - a message with a `uuid` sent while a turn runs is read at the turn's next step
+//!   (`steps`) or as a turn of its own after it; a replay line says when.
 //! - interrupt answers `{"still_queued":[]}` and ends the running turn with
 //!   `error_during_execution` / `aborted_streaming`.
 //!
@@ -43,6 +45,8 @@ struct State {
     index: u64,
     running: String,
     pending: u32,
+    /// Messages for the running turn's next step: id and text.
+    added: Vec<(String, String)>,
     interrupt: Option<Sender<()>>,
     replies: HashMap<String, Sender<Value>>,
 }
@@ -142,6 +146,13 @@ impl Fake {
         self.send(
             &json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
             "type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}}),
+        );
+    }
+
+    fn replay(&self, uuid: &str, text: &str) {
+        self.send(
+            &json!({"type": "user", "uuid": uuid, "isReplay": true, "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}}),
         );
     }
 
@@ -260,6 +271,32 @@ impl Fake {
                     }
                 });
             }
+            // A turn between two steps when a message is added; it reads it there.
+            "steps" => {
+                self.delta("working");
+                let deadline = Instant::now() + Duration::from_secs(15);
+                let mut read = Vec::new();
+                while read.is_empty() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                    read = std::mem::take(&mut self.state.lock().unwrap().added);
+                }
+                let mut said = String::from("read");
+                for (uuid, text) in &read {
+                    self.replay(uuid, text);
+                    said.push(' ');
+                    said.push_str(text);
+                }
+                self.result("success", false, &said, json!({}));
+            }
+            // A turn writing its last words when a message is added.
+            "last" => {
+                self.delta("working");
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while self.state.lock().unwrap().pending == 0 && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                self.result("success", false, "first", json!({}));
+            }
             "hang" => {
                 self.delta("working");
                 let _ = interrupt.recv();
@@ -349,11 +386,11 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let (queue_tx, queue_rx) = channel::<String>();
+    let (queue_tx, queue_rx) = channel::<(String, String)>();
     let worker = {
         let fake = Arc::clone(&fake);
         thread::spawn(move || {
-            for text in queue_rx {
+            for (uuid, text) in queue_rx {
                 let (itx, irx) = channel();
                 {
                     let mut st = fake.state.lock().unwrap();
@@ -370,6 +407,9 @@ fn main() -> ExitCode {
                         .write(true)
                         .create_new(true)
                         .open(&fake.transcript);
+                }
+                if !uuid.is_empty() {
+                    fake.replay(&uuid, &text);
                 }
                 fake.fake_turn(&text, &irx);
                 fake.state.lock().unwrap().running.clear();
@@ -403,8 +443,14 @@ fn main() -> ExitCode {
             }
             "user" => {
                 let text = msg["message"]["content"][0]["text"].as_str().unwrap_or("").to_owned();
-                fake.state.lock().unwrap().pending += 1;
-                let _ = queue_tx.send(text);
+                let uuid = msg["uuid"].as_str().unwrap_or("").to_owned();
+                let mut st = fake.state.lock().unwrap();
+                if !uuid.is_empty() && st.running == "steps" {
+                    st.added.push((uuid, text));
+                } else {
+                    st.pending += 1;
+                    let _ = queue_tx.send((uuid, text));
+                }
             }
             _ => {}
         }

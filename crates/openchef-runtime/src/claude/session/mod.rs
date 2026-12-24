@@ -39,6 +39,10 @@ enum Cmd {
         cancel: CancellationToken,
         reply: oneshot::Sender<Result<TurnEvents, Error>>,
     },
+    Add {
+        text: String,
+        reply: oneshot::Sender<bool>,
+    },
     Interrupt {
         reply: oneshot::Sender<Result<(), Error>>,
     },
@@ -104,6 +108,9 @@ pub(crate) struct TurnState {
     stop: Option<FailureKind>,
     tools: HashSet<String>,
     skip: HashSet<String>,
+    /// The messages added to the turn that Claude has not read yet, by id. A result that
+    /// comes before Claude read one is not the turn's last: Claude goes on with them.
+    unread: HashSet<String>,
     done: CancellationToken,
     /// The context at the turn's last model call (`context_of`).
     context: Option<u64>,
@@ -202,6 +209,16 @@ impl ClaudeSession {
         result.await.map_err(|_| Error::SessionClosed)?
     }
 
+    pub(crate) async fn add(&mut self, text: &str) -> Result<bool, Error> {
+        let (reply, result) = oneshot::channel();
+        let text = text.to_owned();
+        self.tx
+            .send(Cmd::Add { text, reply })
+            .await
+            .map_err(|_| Error::SessionClosed)?;
+        result.await.map_err(|_| Error::SessionClosed)
+    }
+
     pub(crate) async fn interrupt(&mut self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
         self.tx
@@ -268,6 +285,9 @@ impl Actor {
                     Some(Cmd::Turn { input, cancel, reply }) => {
                         let result = self.start_turn(input, cancel).await;
                         drop(reply.send(result));
+                    }
+                    Some(Cmd::Add { text, reply }) => {
+                        let _caller_gone = reply.send(self.add(&text));
                     }
                     Some(Cmd::Interrupt { reply }) => {
                         let result = self.interrupt_current(FailureKind::Interrupted, self.options.interrupt_wait).await;
@@ -375,6 +395,7 @@ impl Actor {
             stop: None,
             tools: HashSet::new(),
             skip: HashSet::new(),
+            unread: HashSet::new(),
             done: CancellationToken::new(),
             context: None,
         });

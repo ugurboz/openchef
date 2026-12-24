@@ -44,8 +44,12 @@ pub(crate) fn shown(c: &ChefWire) -> String {
         .note
         .as_ref()
         .map_or_else(String::new, |n| format!("\nnote     {n}"));
+    let doing = c
+        .doing
+        .as_ref()
+        .map_or_else(String::new, |d| format!(" ({d})"));
     format!(
-        "chef     {}{agent} · {} turns{rotations}{economy}{note}",
+        "chef     {}{doing}{agent} · {} turns{rotations}{economy}{note}",
         c.state, c.turns
     )
 }
@@ -57,7 +61,8 @@ mod tests {
     #[test]
     fn shown_names_state_agent_and_note() {
         let c = ChefWire {
-            state: "idle".into(),
+            state: "thinking".into(),
+            doing: Some("editing a.rs".into()),
             agent: Some("opus".into()),
             model: Some("claude-opus".into()),
             effort: Some("medium".into()),
@@ -72,7 +77,7 @@ mod tests {
         };
         assert_eq!(
             super::shown(&c),
-            "chef     idle · opus (claude-opus, medium) · 3 turns, 1 rotations\nnote     task abc loops on cargo test"
+            "chef     thinking (editing a.rs) · opus (claude-opus, medium) · 3 turns, 1 rotations\nnote     task abc loops on cargo test"
         );
         let saving = ChefWire {
             economy: Some("slow heartbeat".into()),
@@ -81,7 +86,7 @@ mod tests {
         };
         assert_eq!(
             super::shown(&saving),
-            "chef     idle · opus (claude-opus, medium) · 3 turns, 1 rotations · saving quota: slow heartbeat"
+            "chef     thinking (editing a.rs) · opus (claude-opus, medium) · 3 turns, 1 rotations · saving quota: slow heartbeat"
         );
         let off = ChefWire {
             state: "off".into(),

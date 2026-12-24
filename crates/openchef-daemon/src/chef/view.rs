@@ -216,6 +216,39 @@ pub(super) fn user_messages(said: &[crate::chat::Said]) -> String {
     out
 }
 
+/// What Chef does with `call`, for the user's screen: the agent's own words where it gave
+/// some, else the tool and its file. `None` for `say`, whose text the user sees anyway.
+pub(super) fn doing(call: &openchef_runtime::ToolCall) -> Option<String> {
+    let of = |key: &str| {
+        let value = call.input.get(key).and_then(serde_json::Value::as_str);
+        value.filter(|v| !v.trim().is_empty())
+    };
+    if let Some(own) = call.name.strip_prefix(super::actor::CHEF_TOOLS) {
+        return (own != "say").then(|| own.replace('_', " "));
+    }
+    let file = || {
+        let path = of("file_path").or_else(|| of("notebook_path"))?;
+        path.rsplit(['/', '\\']).next()
+    };
+    let line = match (call.name.as_str(), of("description"), file()) {
+        (_, Some(own), _) => own.to_owned(),
+        ("Read", None, Some(f)) => format!("reading {f}"),
+        ("Edit" | "NotebookEdit", None, Some(f)) => format!("editing {f}"),
+        ("Write", None, Some(f)) => format!("writing {f}"),
+        ("Bash", None, _) => format!("running {}", of("command").unwrap_or("a command")),
+        (tool, None, _) => format!("using {}", tool.rsplit("__").next().unwrap_or(tool)),
+    };
+    Some(short(&line, 60))
+}
+
+/// A message the user wrote while Chef works, for the turn under way (D-134).
+pub(super) fn added_message(m: crate::chat::Said) -> String {
+    format!(
+        "The user wrote while you work. If it changes what you do, change it now.\n{}",
+        user_messages(&[m])
+    )
+}
+
 /// What the failed turns before this one already did, put first (#206).
 pub(super) fn already_ran(acted: &BTreeMap<String, String>) -> String {
     if acted.is_empty() {

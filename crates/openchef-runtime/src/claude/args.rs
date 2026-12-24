@@ -160,6 +160,7 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
         "--permission-mode",
@@ -338,6 +339,7 @@ pub(crate) mod tests {
             "--strict-mcp-config",
             "--verbose",
             "--include-partial-messages",
+            "--replay-user-messages",
         ] {
             assert!(a.iter().any(|x| x == f), "{f} missing");
         }
