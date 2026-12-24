@@ -227,6 +227,9 @@ jobs:
           echo "EOF" >> "$GITHUB_OUTPUT"
 
           cp dist-manifest.json "$BUILD_MANIFEST_NAME"
+      # Hand fix: dist's script cannot replace a running openchef.exe (#693).
+      - name: "Patch the PowerShell installer"
+        run: python3 scripts/patch_installer.py target/distrib/openchef-installer.ps1
       - id: cargo-cyclonedx
         shell: bash
         run: |

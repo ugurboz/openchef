@@ -43,10 +43,11 @@ publish-jobs = ["homebrew"]
 # built or published.
 plan-jobs = ["./ci"]
 # dist 0.34 renders a local plan job as `uses: $/.github/...` and runs it on pull
-# requests too, so release.yml carries hand fixes (`./.github/...` and
-# `if: ${{ !github.event.pull_request }}`, commented above the job; "Collect the
-# artifacts" in the host job) and dist must not treat it as stale. To regenerate: comment
-# this line out, run `dist generate --mode=ci`, restore it and re-apply the fixes.
+# requests too, so release.yml carries hand fixes (`./.github/...` and `if: ${{
+# !github.event.pull_request }}`, commented above the job; "Patch the PowerShell
+# installer" in the global job; "Collect the artifacts" in the host job) and dist must
+# not treat it as stale. To regenerate: comment this line out, run `dist generate
+# --mode=ci`, restore it and re-apply the fixes.
 allow-dirty = ["ci"]
 # Build provenance (Sigstore, keyless) for every artifact: `gh attestation verify`.
 github-attestations = true
