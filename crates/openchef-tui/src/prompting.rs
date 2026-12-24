@@ -233,6 +233,14 @@ impl App {
                 self.chef_popup = true;
                 return vec![Cmd::Chef];
             }
+            Command::ChefOn(cli) => {
+                // The daemon's refusal of an unknown CLI replaces it.
+                self.notice = Some(cli.as_ref().map_or_else(
+                    || "OpenChef chooses Chef's CLI from its next turn".to_owned(),
+                    |c| format!("Chef runs on {c} from its next turn"),
+                ));
+                return vec![Cmd::SetChef(cli)];
+            }
             Command::Cd(arg) => {
                 match crate::folders::resolve(&arg, std::path::Path::new(&self.cwd)) {
                     Ok(dir) => return self.change_folder(&dir),

@@ -510,6 +510,19 @@ fn history_and_completion_in_the_input_line() {
     );
 }
 
+/// `/chef codex` chooses the CLI Chef runs on, `/chef auto` leaves it to `OpenChef`.
+#[test]
+fn chef_takes_the_cli_it_runs_on() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    let codex = Cmd::SetChef(Some("codex".into()));
+    assert_eq!(typed(&mut app, "/chef codex"), [codex]);
+    assert!(screen(&app, 100, 24).contains("Chef runs on codex from its next turn"));
+    assert_eq!(typed(&mut app, "/chef auto"), [Cmd::SetChef(None)]);
+    assert_eq!(typed(&mut app, "/chef off"), [], "D-062");
+    assert!(screen(&app, 100, 24).contains("Chef cannot be switched off"));
+}
+
 #[test]
 fn typing_a_command_shows_completions() {
     let mut app = connected();
