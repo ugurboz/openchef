@@ -1281,19 +1281,19 @@ fn centred(home: Rect, area: Rect, wide: u16, high: u16) -> Rect {
     )
 }
 
-fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, area: Rect) {
+/// A box's title and lines; `None` when what it shows is gone.
+fn modal_text(
+    app: &App,
+    m: &crate::app::Modal,
+    area: Rect,
+) -> Option<(String, Vec<Line<'static>>)> {
     use crate::app::Modal;
-    let (title, lines) = match m {
+    Some(match m {
         Modal::Approvals {
             index,
             answer,
             choice,
-        } => {
-            let Some(shown) = request_box(app, *index, *choice, answer.text(), area) else {
-                return;
-            };
-            shown
-        }
+        } => request_box(app, *index, *choice, answer.text(), area)?,
         Modal::Model {
             settings,
             row,
@@ -1305,7 +1305,11 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
                 (Some(s), Some(at)) => {
                     crate::picker::list(s, (*row, *column), *at, usize::from(area.height))
                 }
-                (s, _) => crate::picker::lines(s, *row, *column, usize::from(area.height)),
+                (s, _) => crate::picker::lines(
+                    s,
+                    (*row, *column),
+                    (inner_width(area), usize::from(area.height)),
+                ),
             },
         ),
         Modal::Away { choice } => ("away".to_owned(), crate::away::lines(*choice)),
@@ -1347,6 +1351,12 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
             note.text(),
             area,
         ),
+    })
+}
+
+fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, area: Rect) {
+    let Some((title, lines)) = modal_text(app, m, area) else {
+        return;
     };
     let width = lines
         .iter()
@@ -1360,12 +1370,19 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
         .unwrap_or(u16::MAX)
         .min(area.height);
     let r = modal_place(m, home, area, (wide, high));
-    let block = Block::new()
+    let room = usize::from(high.saturating_sub(2)).max(1);
+    let from = scrolled_to(m, &lines, room);
+    let mut block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::Yellow))
         .title(format!(" {title} "));
+    if let Some(from) = from {
+        let (first, all) = (from + 1, lines.len());
+        block = block.title_bottom(format!(" {first}–{} of {all} ", from + room));
+    }
     let body: Vec<Line<'_>> = lines
         .into_iter()
+        .skip(from.unwrap_or(0))
         .map(|l| {
             let mut spans = vec![Span::raw(" ")];
             spans.extend(l.spans);
@@ -1375,6 +1392,34 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
     choice_hits(app, &body, r);
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(body).block(block), r);
+}
+
+/// The first line to show of a box with more than `room` lines, so that its chosen row
+/// (`›` or `❯`) is in view; `None` when all fit. Requests, plans and the list of models
+/// cut themselves to the screen.
+fn scrolled_to(m: &crate::app::Modal, lines: &[Line<'_>], room: usize) -> Option<usize> {
+    use crate::app::Modal;
+    let cuts_itself = matches!(
+        m,
+        Modal::Approvals { .. }
+            | Modal::Plan { .. }
+            | Modal::Model {
+                picking: Some(_),
+                ..
+            }
+    );
+    if cuts_itself || lines.len() <= room {
+        return None;
+    }
+    let chosen = lines.iter().position(|l| {
+        let mut text = l.spans.iter().flat_map(|s| s.content.chars());
+        matches!(text.find(|c| *c != ' '), Some('›' | '❯'))
+    });
+    Some(crate::picker::first_shown(
+        chosen.unwrap_or(0),
+        lines.len(),
+        room,
+    ))
 }
 
 /// Where a box opens: a `▾` menu at what it belongs to, the line under the input or the
