@@ -8,23 +8,28 @@ use std::path::{Path, PathBuf};
 /// `status` shows the real kind — count files here if users are misled.
 /// Runs git, so the session asks it off the input loop (#105).
 pub async fn kind(dir: &Path) -> String {
-    let inside = tokio::process::Command::new("git")
+    let git = tokio::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["rev-parse", "--is-inside-work-tree"])
+        .args(["rev-parse", "--is-inside-work-tree", "HEAD"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .output()
-        .await
-        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"));
+        .await;
+    // Without a commit there is no HEAD: git fails after it said `true`.
+    let (inside, commit) = git.map_or((false, false), |o| {
+        (o.stdout.starts_with(b"true"), o.status.success())
+    });
     let here = canonical(dir);
     let whole = dir.parent().is_none()
         || here.as_ref().is_some_and(|d| d.parent().is_none())
         || std::env::home_dir().is_some_and(|h| canonical(&h).is_some_and(|h| Some(h) == here));
-    if inside {
+    if inside && commit {
         "git repository".to_owned()
+    } else if inside {
+        "new git repository — changes tracked by OpenChef".to_owned()
     } else if whole {
         "home folder — name a project to work in it, or /cd".to_owned()
     } else {
@@ -105,12 +110,24 @@ mod tests {
             kind(dir.path()).await,
             "folder — changes tracked by OpenChef"
         );
-        let made = std::process::Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap();
-        assert!(made.success());
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            assert!(
+                git.args(args)
+                    .current_dir(dir.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "--quiet"]);
+        assert_eq!(
+            kind(dir.path()).await,
+            "new git repository — changes tracked by OpenChef"
+        );
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let commit = ["commit", "--quiet", "--allow-empty", "-m", "start"];
+        git(&[&who[..], &commit[..]].concat());
         assert_eq!(kind(dir.path()).await, "git repository");
         assert_eq!(
             kind(std::path::Path::new("/")).await,

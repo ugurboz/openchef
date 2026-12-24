@@ -4147,6 +4147,42 @@ async fn folder_task_works_in_place_and_undoes() {
     stop(&s).await;
 }
 
+/// A repository without a commit has nothing to branch from, so a task there works like in
+/// a plain folder; before, each one stopped with "no branch main any more".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_without_a_commit_works_like_a_folder() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "--quiet"]);
+    e.claude.push([Turn::editing("done", write_file)]);
+    let request = RunRequest {
+        dir: dir.clone(),
+        ..e.run("Add out.txt")
+    };
+    let t = s.run(request).await.unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Folder);
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    assert!(dir.join("out.txt").exists());
+    assert_eq!(
+        git(&["for-each-ref"]) + &git(&["status", "--porcelain"]),
+        "?? notes.txt\n?? out.txt\n",
+        "the user's repository stays as it was"
+    );
+    s.undo(&t.id).await.unwrap();
+    assert!(!dir.join("out.txt").exists() && dir.join("notes.txt").exists());
+    stop(&s).await;
+}
+
 /// #105: `status` and `undo` say what a folder task leaves out and what undo restores.
 #[test]
 fn folder_notes_name_the_limits() {

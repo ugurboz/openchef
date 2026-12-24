@@ -156,7 +156,8 @@ impl Inner {
     }
 
     /// Where a request works (D-049): a git repository, or a folder outside any, which
-    /// gets no shadow yet. A folder is refused when another active task works in it or
+    /// gets no shadow yet; a repository without a commit has nothing to branch from and
+    /// counts as a folder. A folder is refused when another active task works in it or
     /// around it (each would take the other's edits, and undo them), when it holds
     /// OpenChef's own files, and for `--sandbox` when it is a whole home or root folder,
     /// which the sandbox would leave entirely writable.
@@ -168,13 +169,17 @@ impl Inner {
         sandbox: bool,
     ) -> Result<(Located, Option<Admission<'_>>), Error> {
         match Repo::open(dir).await {
-            Ok(repo) => return Ok((Located::Git(repo.root), None)),
-            Err(openchef_gitws::Error::NotRepository { .. }) => {}
+            Ok(repo) if repo.head().await.is_ok() => {
+                return Ok((Located::Git(repo.root), None));
+            }
+            Ok(_) | Err(openchef_gitws::Error::NotRepository { .. }) => {}
             Err(e) => return Err(Error::Invalid(e.to_string())),
         }
         if mode == Mode::Team {
             return Err(Error::Invalid(
-                "team mode needs a git repository: its workers work in separate checkouts".into(),
+                "team mode needs a git repository with a commit: its workers work in separate \
+                 checkouts"
+                    .into(),
             ));
         }
         let folder = plain_path(
