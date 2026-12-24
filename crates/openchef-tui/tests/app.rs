@@ -5557,3 +5557,21 @@ fn the_clis_screen_has_a_command_and_a_label() {
     app.update(Msg::Click(column, row));
     assert!(app.clis_open);
 }
+
+/// Text on a filled surface brings its own colour: the terminal's own text colour is
+/// black on a light theme, and the surfaces stay dark (#702).
+#[test]
+fn text_on_a_surface_has_its_own_colour() {
+    let mut app = with_agents();
+    app.board = true;
+    for (w, h) in [(100, 30), (80, 24)] {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| openchef_tui::view::view(&app, f)).unwrap();
+        let reset = ratatui::style::Color::Reset;
+        for cell in &t.backend().buffer().content {
+            if cell.bg != reset && cell.symbol().trim() != "" {
+                assert_ne!(cell.fg, reset, "{:?} on {:?}", cell.symbol(), cell.bg);
+            }
+        }
+    }
+}
