@@ -12,8 +12,8 @@ pub const METHOD_AWAY_SET: &str = "away/set";
 /// The away switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AwayWire {
-    /// The user is away: routine requests go to Chef, critical ones wait for the
-    /// user, questions are answered "the user is away".
+    /// The user is away: nothing asks them. Chef decides (D-136), what stays theirs is
+    /// refused, questions are answered "the user is away".
     pub on: bool,
     /// New tasks start in the OS sandbox while away.
     pub sandbox: bool,

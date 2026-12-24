@@ -125,7 +125,7 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
-    methods.extend(approval_methods(&service, &paths, Arc::clone(&router)));
+    methods.extend(approval_methods(&service, &paths, &router, &away));
     let reserve_of = Arc::clone(&router);
     methods.extend(quota_methods(
         quota.clone(),
@@ -398,14 +398,21 @@ fn unattended_classes(
 fn approval_methods(
     service: &Service,
     paths: &Paths,
-    router: Arc<QuotaRouter>,
+    router: &Arc<QuotaRouter>,
+    away: &Arc<crate::away::Away>,
 ) -> std::collections::HashMap<String, crate::Method> {
     let attached = crate::approvals::Attached::default();
+    let router = Arc::clone(router);
     service.set_overrule_window(crate::approvals::overrule_window(
         attached.clone(),
         move || router.config().chef.overrule_window,
     ));
-    crate::approvals::approval_methods_with(service.clone(), Some(paths.settings.clone()), attached)
+    crate::approvals::approval_methods_with(
+        service.clone(),
+        Some(paths.settings.clone()),
+        attached,
+        Some(Arc::clone(away)),
+    )
 }
 
 fn build(

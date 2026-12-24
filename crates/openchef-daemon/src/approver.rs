@@ -408,6 +408,11 @@ impl PolicyApprover {
         })
     }
 
+    /// The switch to watch while a request waits for a person.
+    fn leaves(&self) -> Option<&crate::away::Away> {
+        self.switch.as_ref().map(|s| &*s.away)
+    }
+
     /// An unattended task's request the rules leave open (D-044): routine → allowed,
     /// critical (every mode change, and whatever the user's own `ask` rule names) →
     /// deferred and refused; both recorded. When the record fails the request is
@@ -575,6 +580,34 @@ pub(crate) fn decision(got: &Approval) -> Decision {
     }
 }
 
+/// Asks through `queue` until the user leaves (D-136). `None` says that they did before
+/// anyone answered: the request is withdrawn, and the caller settles it the away way.
+pub(crate) async fn ask_until_away(
+    queue: &dyn Queue,
+    ask: AskRequest,
+    cancel: &CancellationToken,
+    away: Option<&crate::away::Away>,
+) -> Option<Result<Approval, ServiceError>> {
+    let own = cancel.child_token();
+    let mut asked = queue.ask(ask, own.clone());
+    let left = async {
+        match away {
+            Some(a) => a.left().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        got = &mut asked => return Some(got),
+        () = left => own.cancel(),
+    }
+    match asked.await {
+        Err(ServiceError::Withdrawn(_)) if !cancel.is_cancelled() => None,
+        // Answered at the same moment: the answer stands.
+        got => Some(got),
+    }
+}
+
 /// A failed ask: an error while the agent stopped waiting or the daemon stops (the
 /// adapter then denies), otherwise a denial the agent can read and work around.
 pub(crate) fn ask_failed(
@@ -623,14 +656,13 @@ impl Approver for PolicyApprover {
             .chef
             .as_ref()
             .is_some_and(|c| c.takes(&request, &open, &self.eval));
-        let asked = self.queue.ask(
-            self.ask_request(&request, &open.reason, chef),
-            cancel.clone(),
-        );
+        let ask = self.ask_request(&request, &open.reason, chef);
+        let this = self.clone();
         Box::pin(async move {
-            match asked.await {
-                Ok(got) => Ok(decision(&got)),
-                Err(e) => ask_failed(&e, &cancel),
+            match ask_until_away(&*this.queue, ask, &cancel, this.leaves()).await {
+                Some(Ok(got)) => Ok(decision(&got)),
+                Some(Err(e)) => ask_failed(&e, &cancel),
+                None => this.approve(request, cancel).await,
             }
         })
     }
@@ -646,8 +678,8 @@ impl Approver for PolicyApprover {
             agent: self.agent.clone(),
             kind: ApprovalKind::Question,
             tool: None,
-            summary: question.text,
-            options: question.options,
+            summary: question.text.clone(),
+            options: question.options.clone(),
             raw: None,
             // Chef knows what the user asked for and what OpenChef's own rules are; the
             // user gets what Chef hands over or leaves unanswered (D-105).
@@ -674,18 +706,19 @@ impl Approver for PolicyApprover {
                 Ok(AWAY.to_owned())
             });
         }
-        let asked = self.queue.ask(req, cancel.clone());
+        let this = self.clone();
         Box::pin(async move {
-            match asked.await {
-                Ok(got) if got.status == ApprovalStatus::Answered => {
+            match ask_until_away(&*this.queue, req, &cancel, this.leaves()).await {
+                Some(Ok(got)) if got.status == ApprovalStatus::Answered => {
                     Ok(got.answer.unwrap_or_default())
                 }
-                Ok(_) => Ok(NO_ANSWER.to_owned()),
-                Err(e) => match ask_failed(&e, &cancel) {
+                Some(Ok(_)) => Ok(NO_ANSWER.to_owned()),
+                Some(Err(e)) => match ask_failed(&e, &cancel) {
                     Err(stop) => Err(stop),
                     // A question nobody can answer is not an error for the agent.
                     Ok(_) => Ok(NO_ANSWER.to_owned()),
                 },
+                None => this.answer(question, cancel).await,
             }
         })
     }
@@ -765,6 +798,8 @@ pub(crate) mod tests {
         status: Option<ApprovalStatus>,
         answer: Option<String>,
         fail: Option<fn() -> ServiceError>,
+        /// Nobody answers: a request waits until it is withdrawn.
+        waits: bool,
         asked: Mutex<Vec<AskRequest>>,
         recorded: Mutex<Vec<(AskRequest, openchef_core::Decision)>>,
         sandboxed: Mutex<Vec<TaskId>>,
@@ -776,6 +811,14 @@ pub(crate) mod tests {
             Arc::new(Self {
                 status: Some(status),
                 answer: answer.map(str::to_owned),
+                ..Self::default()
+            })
+        }
+
+        /// A queue nobody answers.
+        pub(crate) fn waiting() -> Arc<Self> {
+            Arc::new(Self {
+                waits: true,
                 ..Self::default()
             })
         }
@@ -798,7 +841,7 @@ pub(crate) mod tests {
                 .clone()
         }
 
-        fn recorded(&self) -> Vec<(AskRequest, openchef_core::Decision)> {
+        pub(crate) fn recorded(&self) -> Vec<(AskRequest, openchef_core::Decision)> {
             self.recorded
                 .lock()
                 .unwrap_or_else(|e| panic!("{e}"))
@@ -829,7 +872,7 @@ pub(crate) mod tests {
         fn ask(
             &self,
             req: AskRequest,
-            _cancel: CancellationToken,
+            cancel: CancellationToken,
         ) -> BoxFuture<'static, Result<Approval, ServiceError>> {
             let got = match self.fail {
                 Some(fail) => Err(fail()),
@@ -860,7 +903,14 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap_or_else(|e| panic!("{e}"))
                 .push(req);
-            Box::pin(async move { got })
+            let waits = self.waits;
+            Box::pin(async move {
+                if waits {
+                    cancel.cancelled().await;
+                    return Err(ServiceError::Withdrawn(1));
+                }
+                got
+            })
         }
 
         fn record(
@@ -1155,6 +1205,69 @@ pub(crate) mod tests {
             .approve(bash("cargo test"), CancellationToken::new())
             .await;
         assert_eq!(q.asked().len(), 2, "back: asked again");
+    }
+
+    /// D-136: a request and a question already waiting for the user leave the screen when
+    /// they go away, and are settled the away way.
+    #[tokio::test]
+    async fn what_waits_is_settled_when_the_user_leaves() {
+        use crate::away::{Away, AwayState};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(dir.path(), "");
+        let ps = pols
+            .session(
+                &test_task(&ws, PermissionMode::Manual),
+                openchef_core::AttemptRole::Implement,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let classes = Classifier::new(
+            openchef_permissions::Classes::default(),
+            &ws,
+            &dir.path().join("home"),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let switch = Arc::new(Away::in_memory(AwayState::default()));
+        let q = FakeQueue::waiting();
+        let mut a = approver(Arc::clone(&q), &ps.eval, "opus");
+        a.switch = Some(super::AwaySwitch {
+            away: Arc::clone(&switch),
+            classes: Arc::new(classes),
+            sandboxed: false,
+        });
+        let request = a.approve(
+            req(RequestKind::Command, "Bash", Some("cargo test"), &[]),
+            CancellationToken::new(),
+        );
+        let question = a.answer(
+            Question {
+                session: SessionRef {
+                    runtime: "fake".into(),
+                    id: "s1".into(),
+                },
+                text: "Tabs or spaces?".into(),
+                options: Vec::new(),
+            },
+            CancellationToken::new(),
+        );
+        let leave = async {
+            while q.asked().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+            switch
+                .set(AwayState {
+                    on: true,
+                    sandbox: false,
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+        };
+        let (d, answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(request, question, leave)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("something still waits for the user"));
+        assert!(d.unwrap_or_else(|e| panic!("{e}")).allow, "routine");
+        assert_eq!(answer.unwrap_or_else(|e| panic!("{e}")), AWAY);
+        assert_eq!(q.recorded().len(), 2, "both are on record");
     }
 
     /// D-094: while the user is away, a sandboxed task's critical request goes to Chef,

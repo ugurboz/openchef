@@ -652,8 +652,8 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   D-049, works in place). Chef itself is a full agent (D-089, D-133) that changes
   the user's checkout directly, under the user's permission mode, after a copy of the
   folder is kept (D-126); work of more than about five minutes, in parts or in need of a
-  review goes through tasks on the other CLIs, its subagents. While the user
-  is away it only reads. It commits only the files it names, with the user's yes
+  review goes through tasks on the other CLIs. While the user is away it goes on, and
+  what the rules would have asked is recorded instead (D-136). It commits only the files it names, with the user's yes
   (`commit_changes`, D-127).
 - Step commits stage only the paths the agent changed (`git status --porcelain -z` in the
   worktree, minus ignored and `.openchef/` paths). Commits carry trailers
@@ -1200,7 +1200,13 @@ away, nothing may block on a human:
   to make the most reasonable documented assumption, and to note it; each assumption is
   recorded for the report.
 - **Approvals** are decided by OpenChef using deterministic risk classes (§21.2) instead
-  of waiting. Deny rules and built-in invariants (§9.2) apply unchanged.
+  of waiting; critical ones go to Chef first (D-094). Deny rules and built-in invariants
+  (§9.2) apply unchanged. A request or question already on screen when the switch turns on
+  is withdrawn and decided this way, and the TUI opens no box while it is on (D-136).
+- **Chef's own requests** run and are recorded on their conversation, except what stays
+  the user's: their ask rules and `critical` classes, system and private paths, another
+  user's rights, files that run commands by themselves, and connectors not allowed for good
+  (D-136).
 - **Quota exhaustion** keeps the existing behaviour: failover, else `waiting_quota` with
   automatic resume at reset.
 - **Verification failures** past the retry limit put only that step in

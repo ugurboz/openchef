@@ -15,8 +15,9 @@ report a vulnerability privately to **iletisim.ugurboz@gmail.com**.
   `merge = "ask"`).
 - **Chef's own changes.** Chef makes small changes in your open folder directly, under the
   permission mode you chose, without a worktree, check or review. OpenChef keeps a copy
-  first, so the last change can be taken back. While you are away Chef changes nothing
-  itself.
+  first, so the last change can be taken back. While you are away it goes on without
+  asking and records what it would have asked; `sudo`, system and private files, your own
+  `ask` rules and connectors you did not allow for good still wait for you.
 - **Permission rules.** Every request from every runtime goes through one evaluator.
   Deny rules and the built-in invariants hold in every mode.
 - **Verification.** Success is decided by commands OpenChef runs, never by an agent's
@@ -24,7 +25,8 @@ report a vulnerability privately to **iletisim.ugurboz@gmail.com**.
   you approved the plan that contains it.
 - **The sandbox, when enabled.** In sandbox mode (`/sandbox`), the operating system
   confines writes to the worktree and hides the rest of your home directory.
-- **While you are away.** Routine requests are settled, critical ones wait for you, and a
+- **While you are away.** Routine requests are settled, Chef decides critical ones or
+  leaves them for you, and a
   task on your machine never runs in `bypassPermissions`: its requests still meet the
   rules, and a risky one moves the task into the sandbox.
 - **Your logins stay yours.** OpenChef never reads, stores or sends a CLI's login. It runs

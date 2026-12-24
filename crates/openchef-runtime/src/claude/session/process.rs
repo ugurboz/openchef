@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{Actor, EXIT_WAIT, Generation, Internal, MAX_LINE, STDERR_TAIL, start_error};
-use crate::claude::args::{Launch, build_args, rules_file};
+use crate::claude::args::{Launch, build_args, project_skills, rules_file};
 use crate::claude::protocol::{ControlResponse, control_request};
 use crate::rawlog::{Dir, RawLog};
 use crate::{Error, EventBody, Failure, FailureKind, SessionSpec};
@@ -68,6 +68,7 @@ impl Actor {
                 mcp_config: mcp.as_deref(),
                 powershell: self.powershell(),
                 rules: rules_file(&self.spec.dir),
+                skills: &project_skills(&self.spec.dir),
             },
         );
         let spec = Spec {
@@ -331,6 +332,9 @@ pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, 
         // Claude's shell launcher ends with 5 (access denied) in an `AppContainer`, whatever
         // the command returned (#680).
         powershell.then(|| ("CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER", "1".to_owned())),
+        // Else a subagent or a command could work on after the turn (D-135).
+        spec.own_setup
+            .then(|| ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".to_owned())),
     ];
     let mut env = spec.env.clone();
     for (key, value) in ours.into_iter().flatten() {
@@ -344,6 +348,15 @@ pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, 
 mod tests {
     use super::super::super::args::tests::spec;
     use super::process_env;
+
+    /// D-135: in the user's own setup nothing works on after the turn.
+    #[test]
+    fn background_tasks_are_off_in_the_users_own_setup() {
+        let mut s = spec();
+        s.own_setup = true;
+        let off = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into());
+        assert_eq!(process_env(&s, false), [off]);
+    }
 
     /// D-129: only a session with the `PowerShell` tool gets its switches, and they win
     /// over the user's own values.

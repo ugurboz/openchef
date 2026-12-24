@@ -70,8 +70,8 @@ pub(crate) struct Envelope {
 }
 
 impl Envelope {
-    /// Whether the message belongs to a subagent rather than the turn itself. Subagents
-    /// are disabled (D-006); this is a safety net.
+    /// Whether the message belongs to a subagent rather than the turn itself: only Chef's
+    /// session has them (D-135), and their text is not its answer.
     pub(crate) fn is_subagent(&self) -> bool {
         self.parent_tool_use_id
             .as_deref()

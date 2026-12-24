@@ -306,7 +306,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "/away",
         "[off|nosandbox]",
-        "away: Chef answers routine requests, in the sandbox",
+        "away: nothing asks you, Chef decides; tasks run in the sandbox",
     ),
     ("/approvals", "", "the requests waiting for you"),
     ("/plan", "", "the plan waiting for approval"),

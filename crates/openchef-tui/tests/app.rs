@@ -1076,6 +1076,39 @@ fn chef_allowed_waits_in_a_timed_box() {
     assert!(app.modal.is_none(), "ran: the box is gone");
 }
 
+/// D-136: while the user is away no box opens by itself; `/approvals` still shows what
+/// waits, and the box comes once they are back.
+#[test]
+fn no_box_opens_while_the_user_is_away() {
+    let mut app = connected();
+    let away = |on| openchef_api::AwayWire { on, sandbox: true };
+    app.update(Msg::Away(away(true)));
+    app.update(Msg::Approvals(vec![request(
+        7,
+        "command",
+        "cargo test",
+        &[],
+    )]));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none());
+    typed(&mut app, "/approvals");
+    assert!(matches!(
+        app.modal,
+        Some(openchef_tui::Modal::Approvals { index: 0, .. })
+    ));
+    let mut app = connected();
+    app.update(Msg::Away(away(true)));
+    app.update(Msg::Approvals(vec![request(
+        7,
+        "command",
+        "cargo test",
+        &[],
+    )]));
+    app.update(Msg::Away(away(false)));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_some(), "back: the request asks");
+}
+
 /// R6.3 + D-047: a waiting request opens its box by itself only on an empty input left
 /// alone for a moment; its first keys are dropped; a letter steps it aside into the
 /// input; only its digits decide. A question takes a number or typed text.
@@ -1398,7 +1431,7 @@ fn away_sets_the_switch_and_shows_a_badge() {
     let shown = screen(&app, 100, 24);
     assert!(shown.lines().next().unwrap().contains(" AWAY "), "{shown}");
     assert!(
-        shown.contains("Away on: Chef answers routine requests"),
+        shown.contains("Away on: nothing asks you, Chef decides"),
         "{shown}"
     );
     app.update(Msg::Away(off));
@@ -3298,7 +3331,7 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     assert_eq!(app.update(key(KeyCode::Right)), [Cmd::SetAway(away_on)]);
     app.update(Msg::AwaySet(away_on));
     assert!(quick_row(&app, "Away").contains("‹ on ›"));
-    assert!(quick_row(&app, "Away").contains("Chef answers routine requests"));
+    assert!(quick_row(&app, "Away").contains("nothing asks you, Chef decides"));
 
     // Sandbox: normal → sandbox at once.
     app.update(key(KeyCode::Down));

@@ -53,7 +53,11 @@ impl Actor {
                     t.tx.emit(EventBody::Text(text.to_owned()));
                 }
             }
-            "assistant" if !env.is_subagent() => self.on_assistant(generation, &env.message),
+            // A subagent at work is the turn at work: its tool calls show that (D-135).
+            // Its text is not the answer, nor its context the session's.
+            "assistant" if !env.is_subagent() || self.spec.own_setup => {
+                self.on_assistant(generation, &env.message, env.is_subagent());
+            }
             "user" if env.is_replay => {
                 if let Some(t) = self.active(generation) {
                     let _read = t.unread.remove(&env.uuid);
@@ -90,11 +94,11 @@ impl Actor {
         )));
     }
 
-    pub(super) fn on_assistant(&mut self, generation: u64, message: &Value) {
+    pub(super) fn on_assistant(&mut self, generation: u64, message: &Value, subagent: bool) {
         let Some(t) = self.active(generation) else {
             return;
         };
-        if let Some(n) = context_of(message) {
+        if let Some(n) = context_of(message).filter(|_| !subagent) {
             t.context = Some(n);
         }
         for b in blocks(message) {

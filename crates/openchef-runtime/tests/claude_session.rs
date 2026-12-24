@@ -282,6 +282,29 @@ fn kinds(events: &[Event]) -> Vec<&'static str> {
         .collect()
 }
 
+/// D-135: in the user's own setup a subagent's tool call shows that the turn works; its
+/// text and result stay its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagents_tool_calls_show_in_the_users_own_setup() {
+    let h = harness("1");
+    let own = SessionSpec {
+        own_setup: true,
+        ..h.spec.clone()
+    };
+    let mut s = h.runtime.open(own).await.unwrap();
+    let events = turn(&mut s, "ok").await;
+    let _r = must_complete(terminal(&events), "Hello");
+    let calls: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match &e.body {
+            EventBody::ToolCall(c) => Some(c.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["t1", "sub1"]);
+    s.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn open_turn_events_and_args() {
     let h = harness("1");

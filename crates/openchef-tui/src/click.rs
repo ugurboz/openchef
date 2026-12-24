@@ -90,7 +90,7 @@ pub enum Target {
 }
 
 /// What the first click on Away says; the second one turns it on.
-const AWAY_ASK: &str = "Away: Chef answers routine requests for you and new tasks run in the \
+const AWAY_ASK: &str = "Away: nothing asks you, Chef decides, and new tasks run in the \
                         sandbox. Click again to turn it on.";
 
 /// The targets of the last frame, in drawing order: a later one lies on top.

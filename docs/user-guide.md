@@ -25,8 +25,8 @@ Chef decides how to run it. A look, an explanation or a change that one agent fi
 few minutes it does itself, like Claude Code: it edits your folder directly, asks before it
 runs a command, and takes its last change back when you say so. On Claude it also has what
 your own Claude Code has: your connectors (Gmail, Notion, Vercel …), your skills and the
-web; it asks before it uses a connector, and "don't ask again" remembers your answer. While
-you are away it changes nothing itself. Anything bigger is a task with its own worktree and OpenChef's checks. A change like this
+project's, the web, and Claude's own subagents for a quick look in several places at once;
+it asks before it uses a connector, and "don't ask again" remembers your answer. Anything bigger is a task with its own worktree and OpenChef's checks. A change like this
 one becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
 first, gets a plan (step 2). Chef says what it started and why:
 
@@ -252,15 +252,25 @@ its work, and it never happens when you said "no sandbox". While you are away, a
 on the host that runs in `bypassPermissions` works in `acceptEdits` instead, so its
 requests meet the rules below.
 
-### What OpenChef decides while you are away
+### What is decided while you are away
 
-| What an agent does | Decision |
+No box opens on your screen. One that is open when you leave closes, and its request is
+decided like the others:
+
+| What a task's agent does | Decision |
 |---|---|
 | Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
-| Network (`curl`, web fetches), package installs, `sudo`, environment and credential access, recursive deletes, anything OpenChef cannot parse | **Deferred**: refused for now and kept for you |
-| A command that names a file outside the workspace (`cat ~/notes.txt`, `cp out.txt ~/`) | **Deferred** on your machine; **allowed** in the sandbox, which itself refuses what the task may not touch |
+| Network (`curl`, web fetches), package installs, environment access, recursive deletes, anything OpenChef cannot parse | **Chef decides**, as you would; what it leaves undecided is **deferred**: refused for now and kept for you |
+| A command that names a file outside the workspace (`cat ~/notes.txt`, `cp out.txt ~/`) | **Chef decides** on your machine; **allowed** in the sandbox, which itself refuses what the task may not touch |
+| `sudo`, system files, `~/.ssh` and other private files, what your own `ask` rules name | **Deferred**: always yours |
 | File edits outside the workspace; `git push` and other changes to git history | **Refused**: OpenChef's built-in protections, away or not |
 | Asks you a question | Answered at once: you are away, make the most reasonable assumption and say which |
+
+Chef's own work in your folder goes on too. What it would have asked you about runs and is
+recorded, after the copy that lets you take it back. It leaves these for you and tells you:
+`sudo` and system files, private files, what your `ask` rules or `critical` name, files that
+run commands by themselves (`.husky`, `.vscode`), and a connector you did not allow for good,
+so no mail goes out in your name. In `plan` mode it still only reads.
 
 Your deny rules and OpenChef's built-in protections still decide first. Other things
 keep working as usual: when a subscription runs out of quota the step moves to another
@@ -273,7 +283,7 @@ Tune the classes in `config.toml`, using the permission rule syntax:
 ```toml
 [unattended]
 routine  = ["Bash(make *)", "Bash(npm run *)"]  # allowed while you are away
-critical = ["Bash(docker *)"]                   # always deferred; wins over routine
+critical = ["Bash(docker *)"]                   # never routine; Chef's own wait for you
 ```
 
 ### When you come back

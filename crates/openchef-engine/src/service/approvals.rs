@@ -424,15 +424,11 @@ impl Service {
     /// [`Error::Invalid`] when the decision does not fit the request; store failures.
     pub async fn record(&self, req: AskRequest, decision: Decision) -> Result<Approval, Error> {
         let inner = &self.inner;
-        let Some(task) = req.task.clone() else {
-            return Err(Error::Invalid(
-                "only a task's request is settled without the user".to_owned(),
-            ));
-        };
-        let attempt = if decision.status == ApprovalStatus::Deferred {
+        let deferred = decision.status == ApprovalStatus::Deferred;
+        let attempt = if let Some(task) = req.task.as_ref().filter(|_| deferred) {
             inner
                 .store
-                .attempts(&task)
+                .attempts(task)
                 .await?
                 .into_iter()
                 .rev()
@@ -443,8 +439,8 @@ impl Service {
         };
         let _announcing = inner.announce.lock().await;
         let new = NewApproval {
-            task_id: Some(task),
-            conversation: None,
+            task_id: req.task,
+            conversation: req.conversation,
             agent: req.agent,
             kind: req.kind,
             tool: req.tool,
