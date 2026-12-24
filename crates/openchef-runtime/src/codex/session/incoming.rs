@@ -64,6 +64,9 @@ impl Actor {
                 if p.item.kind == "fileChange" {
                     drop(self.items.insert(p.item.id.clone(), p.item.paths()));
                 }
+                if p.item.kind == "commandExecution" {
+                    let _new = self.commands.insert(p.item.id.clone());
+                }
                 if let Some(t) = self.current(n, &p.thread_id, &p.turn_id)
                     && let Some(call) = p.item.tool_call()
                 {
@@ -74,6 +77,7 @@ impl Actor {
                 let Some(p) = parse::<ItemNotification>(&n.params) else {
                     return;
                 };
+                let _ran = self.commands.remove(&p.item.id);
                 let Some(t) = self.current(n, &p.thread_id, &p.turn_id) else {
                     return;
                 };

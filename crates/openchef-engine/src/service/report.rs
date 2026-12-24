@@ -791,7 +791,14 @@ impl Report {
         if assumed > 0 {
             counts.push(plural(assumed, "assumption"));
         }
-        let status = self.status.as_str().replace('_', " ");
+        let mut status = self.status.as_str().replace('_', " ");
+        if let Some(note) = self
+            .reason
+            .as_deref()
+            .filter(|_| self.status == TaskStatus::Done)
+        {
+            status = format!("{status}, {note}");
+        }
         let counts = if counts.is_empty() {
             String::new()
         } else {
@@ -814,7 +821,13 @@ impl Report {
         }
         out.push(state);
         if let Some(r) = &self.reason {
-            out.push(format!("reason: {r}"));
+            // A done task's is what it left open (D-137).
+            let what = if self.status == TaskStatus::Done {
+                "result"
+            } else {
+                "reason"
+            };
+            out.push(format!("{what}: {r}"));
         }
         self.steps_section(&mut out);
         self.failovers_section(&mut out);

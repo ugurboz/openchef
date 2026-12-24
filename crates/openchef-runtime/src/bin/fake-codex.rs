@@ -119,6 +119,12 @@ impl Fake {
                 let text = m["params"]["input"][0]["text"].as_str().unwrap_or("").to_owned();
                 self.complete(&turn, &format!("read {text}"));
             }
+            // Two commands run: one of the first turn and one of the second.
+            "thread/backgroundTerminals/list" if self.scenario == "terminals" => {
+                let data = ["1", "2"].map(|n| json!({"itemId": format!("cmd-turn-{n}"), "processId": n, "command": "sleep 45", "cwd": "/w"}));
+                self.reply(id, json!({"data": data, "nextCursor": null}));
+            }
+            "thread/backgroundTerminals/terminate" => self.reply(id, json!({"terminated": true})),
             "turn/interrupt" => {
                 self.reply(id, json!({}));
                 let turn = m["params"]["turnId"].clone();
@@ -245,6 +251,13 @@ impl Fake {
                 self.notify("account/rateLimits/updated", json!({"rateLimits": {"primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": reset}}}));
                 self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": "failed",
                     "error": {"message": "You've hit your usage limit", "codexErrorInfo": "usageLimitExceeded"}}}));
+            }
+            "terminals" => {
+                self.notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {
+                    "id": format!("cmd-{turn}"), "type": "commandExecution", "command": "sleep 45", "cwd": "/w", "status": "inProgress", "commandActions": []}}));
+                if turn == "turn-1" {
+                    self.complete(turn, "it runs in the background");
+                }
             }
             "crash" => std::process::exit(3),
             "flood" => {

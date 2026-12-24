@@ -164,6 +164,10 @@ pub fn task_lines(
         };
         return vec![Line::styled(text, Style::new().fg(Color::Yellow))];
     }
+    if t.done_note().is_some() {
+        let note = crate::transcript::first_line(t.reason.as_deref().unwrap_or_default(), 100);
+        return vec![Line::styled(format!("   {note}"), crate::view::dim())];
+    }
     let Some(d) = detail else {
         return Vec::new();
     };

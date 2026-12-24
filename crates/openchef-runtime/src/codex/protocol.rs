@@ -106,6 +106,39 @@ pub(crate) struct ThreadItem {
     pub(crate) error: Value,
 }
 
+/// What a command that Codex wrapped in the user's shell runs, for showing it:
+/// `/bin/zsh -lc 'npm test'` is `npm test`. Any other command stays as it is. A permission
+/// request keeps the whole command.
+fn script(command: &str) -> String {
+    let inner = || {
+        let (shell, rest) = command.split_once(" -lc ")?;
+        let name = shell.rsplit('/').next()?;
+        if !matches!(name, "zsh" | "bash" | "sh") {
+            return None;
+        }
+        if let Some(text) = rest.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+            return (!text.contains('\'')).then(|| text.to_owned());
+        }
+        let Some(text) = rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')) else {
+            return (!rest.contains([' ', '\'', '"', '\\'])).then(|| rest.to_owned());
+        };
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return None,
+                '\\' => match chars.next()? {
+                    c @ ('"' | '\\' | '$' | '`') => out.push(c),
+                    c => out.extend(['\\', c]),
+                },
+                c => out.push(c),
+            }
+        }
+        Some(out)
+    };
+    inner().unwrap_or_else(|| command.to_owned())
+}
+
 impl ThreadItem {
     pub(crate) fn paths(&self) -> Vec<String> {
         self.changes.iter().map(|c| c.path.clone()).collect()
@@ -116,7 +149,7 @@ impl ThreadItem {
         let (name, input, signature) = match self.kind.as_str() {
             "commandExecution" => (
                 "Bash".to_owned(),
-                json!({ "command": self.command }),
+                json!({ "command": script(&self.command) }),
                 format!("Bash:{}", self.command),
             ),
             "fileChange" => {
@@ -156,6 +189,19 @@ impl ThreadItem {
             _ => None,
         }
     }
+}
+
+/// The answer to `thread/backgroundTerminals/list`: the commands that run.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct Terminals {
+    pub(crate) data: Vec<Terminal>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Terminal {
+    pub(crate) item_id: String,
+    pub(crate) process_id: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -598,6 +644,27 @@ mod tests {
             (u.input_tokens, u.cache_read_tokens, u.output_tokens),
             (60, 40, 10)
         );
+    }
+
+    /// Seen live with Codex as Chef: the line under the conversation said
+    /// `running /bin/zsh -lc "sleep 10…`.
+    #[test]
+    fn a_command_is_shown_without_its_shell() {
+        for (command, want) in [
+            ("/bin/zsh -lc 'npm test'", "npm test"),
+            ("/bin/zsh -lc ls", "ls"),
+            (
+                r#"/bin/bash -lc "echo \"a b\" > 'x y'""#,
+                r#"echo "a b" > 'x y'"#,
+            ),
+            // Not one quoted word, or no shell: as it is.
+            (r#"/bin/zsh -lc "a" "b""#, r#"/bin/zsh -lc "a" "b""#),
+            ("/bin/zsh -lc 'a'\\''b'", "/bin/zsh -lc 'a'\\''b'"),
+            ("grep -lc x a.txt", "grep -lc x a.txt"),
+            ("cargo test", "cargo test"),
+        ] {
+            assert_eq!(super::script(command), want, "{command}");
+        }
     }
 
     #[test]

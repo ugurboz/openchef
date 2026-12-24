@@ -39,7 +39,8 @@ pub struct FolderRow {
 /// Fields a task transition may set alongside its new status.
 #[derive(Debug, Clone, Default)]
 pub struct TaskChange {
-    /// Why the task needs attention, failed or was cancelled; cleared on any other move.
+    /// Why the task needs attention, failed or was cancelled, or what a done one left
+    /// open (D-137); cleared on any other move.
     pub reason: Option<String>,
     /// Required when moving to `waiting_quota`; cleared on any other move.
     pub resume_at: Option<OffsetDateTime>,
@@ -380,6 +381,7 @@ impl Store {
             to,
             // A wait keeps its reason too: a full pool is not a quota reset (#503).
             TaskStatus::NeedsAttention
+                | TaskStatus::Done
                 | TaskStatus::Failed
                 | TaskStatus::Cancelled
                 | TaskStatus::WaitingQuota
@@ -415,6 +417,34 @@ impl Store {
             }
             if !to.is_active() {
                 stop_work(tx, &id, to, &now)?;
+            }
+            read_task(tx, &id)
+        })
+        .await
+    }
+
+    /// Says on a done task that its goal was not reached, and why (D-137). The status
+    /// stays: the work is finished, and it may be merged or taken back as before.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Conflict`] when the task is not done.
+    pub async fn note_done(&self, id: &TaskId, note: &str) -> Result<Task, Error> {
+        let (id, note) = (id.clone(), note.to_owned());
+        self.write(move |tx| {
+            if !exec_one(
+                tx,
+                "UPDATE tasks SET reason = ?1 WHERE id = ?2 AND status = 'done'",
+                params![non_empty(&note), id.as_str()],
+            )? {
+                return Err(cas_failed(
+                    tx,
+                    "task",
+                    id.as_str(),
+                    TaskStatus::Done.as_str(),
+                    "SELECT status FROM tasks WHERE id = ?1",
+                    [id.as_str()],
+                ));
             }
             read_task(tx, &id)
         })

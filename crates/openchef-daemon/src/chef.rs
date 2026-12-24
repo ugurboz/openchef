@@ -99,8 +99,8 @@ on each other are tasks that run at the same time on different CLIs; when they s
 something (a design, an interface), make that first, then start the rest together. You \
 answer for the work of your agents: when a task ends, read its change against what was asked, \
 because a check that passed proves only what it checks and an agent may say done without \
-doing it. What is missing goes back at once, as a task that names exactly that. A task \
-whose goal was not reached is not done, whatever its status says. \
+doing it. What is missing goes back at once, as a task that names exactly that. When a \
+done task did not reach its goal, call goal_missed first, so it does not look finished. \
 When the rules need the user, your request waits for them in a box, as a worker's does. \
 While they are away no box opens: you work on as before and OpenChef records what it would \
 have asked them, so do only what their request needs; what stays theirs is refused, and you \

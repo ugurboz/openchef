@@ -296,6 +296,7 @@ impl<'w> Renderer<'w> {
                 self.line(&format!("◆ running ({msg})"))
             }
             "running" => Ok(()),
+            "done" if !msg.is_empty() => self.line(&format!("✔ done · {msg}")),
             "done" => self.line("✔ done"),
             "awaiting_approval" if !msg.is_empty() => self.line(&format!("⏸ {msg}")),
             "waiting_quota" => self.line(&format!("⏸ {}: {msg}", openchef_api::wait_label(msg))),

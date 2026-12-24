@@ -114,7 +114,11 @@ impl Actor {
         thread: Thread,
     ) -> Result<(), Error> {
         let none = CancellationToken::new();
-        let info = json!({ "clientInfo": { "name": "openchef", "title": "OpenChef", "version": client_version } });
+        let info = json!({
+            "clientInfo": { "name": "openchef", "title": "OpenChef", "version": client_version },
+            // For `thread/backgroundTerminals/*`, which end the commands of a stopped turn.
+            "capabilities": { "experimentalApi": true },
+        });
         call::<Value>(&self.peer, "initialize", info, &none).await?;
         self.peer
             .notify("initialized", Value::Null)

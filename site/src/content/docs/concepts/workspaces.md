@@ -48,5 +48,5 @@ makes a merge commit. It refuses a detached `HEAD` or uncommitted changes to tra
 and a conflict is aborted with its files listed, leaving your branch as it was. You can
 equally push the branch and open a pull request.
 
-In a folder that is not a git repository, the work lands in the folder itself, and
-`openchef undo <task>` puts the folder back as it was.
+In a folder that is not a git repository, or whose repository has no commit yet, the work
+lands in the folder itself, and `openchef undo <task>` puts the folder back as it was.

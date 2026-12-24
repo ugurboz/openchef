@@ -238,6 +238,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["task", "text", "reason"],
         ),
         tool(
+            "goal_missed",
+            "You read a done task's result and it did not reach the goal: something asked for is missing or does not work. The task then shows \"goal not reached\" with your reason beside done; reason: what is missing, in the user's language, one sentence. Not for a task that only had to look something up and did.",
+            json!({ "task": { "type": "string" }, "reason": reason }),
+            &["task", "reason"],
+        ),
+        tool(
             "cancel",
             "Cancel a task that cannot succeed or wastes quota.",
             json!({ "consent": answered, "task": { "type": "string" }, "reason": reason }),

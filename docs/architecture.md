@@ -358,7 +358,9 @@ Rules every adapter must follow:
 ```
 
 `run` (single step, no plan) enters `running` directly. `done`, `failed` and `cancelled`
-are terminal. `needs_attention` waits for the user (`openchef retry`, `openchef cancel`,
+are terminal. `done` means that every step ended and its check, if it has one, passed. What
+that leaves open stands beside it (D-137): `changed no file`, or `goal not reached: …` when
+Chef read the result and something asked for is missing. `needs_attention` waits for the user (`openchef retry`, `openchef cancel`,
 or opening the session in its native CLI).
 
 ### 7.2 Step execution

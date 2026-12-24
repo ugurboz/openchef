@@ -221,6 +221,9 @@ impl Store {
                     "task {task} is {current}; a deferred turn ends from a status that is not final"
                 )));
             }
+            // What the turn added may be what a done task lacked (D-137).
+            let filled = r.from == TaskStatus::Done && end == ResumeEnd::Finished;
+            let reason = r.reason.as_deref().filter(|_| !filled);
             // The other way out of the state machine (D-052): back where it was.
             if !exec_one(
                 tx,
@@ -228,7 +231,7 @@ impl Store {
                  WHERE id = ?4 AND status = ?5",
                 params![
                     r.from.as_str(),
-                    r.reason.as_deref(),
+                    reason,
                     now,
                     task.as_str(),
                     current.as_str()

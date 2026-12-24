@@ -3982,6 +3982,16 @@ async fn take_back_undoes_a_task_the_user_named() {
     }
     let note = dir.path().join("note.txt");
     assert!(note.exists());
+    // D-137: Chef says on the done task that its goal was not reached.
+    let args = json!({"task": t.id.to_string(), "reason": "the note is empty"});
+    let r = d.hands.act("goal_missed", args).await;
+    assert!(!r.refused, "{r:?}");
+    let detail = d.s.get(&t.id).await.unwrap();
+    assert_eq!(
+        detail.task.reason.as_deref(),
+        Some("goal not reached: the note is empty")
+    );
+    assert!(detail.chef.iter().any(|c| c.tool == "goal_missed"));
     let call = |consent: Option<i64>| {
         let args =
             json!({"task": t.id.to_string(), "consent": consent, "reason": "the user asked"});
