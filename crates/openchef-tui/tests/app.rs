@@ -755,7 +755,7 @@ fn one_row_lines_cut_with_an_ellipsis() {
     assert!(status.contains("… CLIs ›"), "{status}");
 
     app.update(Msg::Disconnected(
-        "api: client and daemon versions differ (1 and 2); restart the daemon (openchef daemon stop)"
+        "client and daemon versions differ (1 and 2); restart the daemon (openchef daemon stop)"
             .into(),
     ));
     let shown = rows(&app);
