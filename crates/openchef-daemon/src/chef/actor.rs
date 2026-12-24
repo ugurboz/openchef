@@ -1098,7 +1098,9 @@ pub(super) async fn turn(
     mut reach: Reach,
 ) -> Done {
     let answer = ask(&mut session, text, stop, meter, Some(&mut reach)).await;
-    let reached = reach.reached;
+    let mut reached = reach.reached;
+    // It ended by itself before the stop got there: its answer counts.
+    reached.stopped &= answer.is_err();
     let (note, used) = match answer {
         Ok(a) => a,
         // Not a failure: the session goes on where the user stopped it.
