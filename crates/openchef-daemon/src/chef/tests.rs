@@ -29,6 +29,8 @@ struct TestKitchen {
     heir: Arc<Mutex<Result<Agent, String>>>,
     /// Chef's own lines, per conversation.
     told: Arc<Mutex<Vec<(i64, String)>>>,
+    /// Answers Chef gave without `say`, per conversation.
+    answered: Arc<Mutex<Vec<(i64, String)>>>,
     /// A pool that ran out, whatever `room` says for the others.
     empty: Arc<Mutex<Option<String>>>,
     /// The agent whose CLI the user turned off.
@@ -74,6 +76,10 @@ impl Kitchen for TestKitchen {
         self.told.lock().unwrap().push((conversation, text));
     }
 
+    fn answer(&self, conversation: i64, text: String) {
+        self.answered.lock().unwrap().push((conversation, text));
+    }
+
     fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, _why: &str) {
         self.moves
             .lock()
@@ -102,6 +108,7 @@ impl Kitchen for TestKitchen {
             deny_rules: Vec::new(),
             ask_rules: Vec::new(),
             web_access: false,
+            own_setup: false,
             env: Vec::new(),
             approver: Arc::new(NoTools),
             ask_user: None,
@@ -168,6 +175,7 @@ struct Rig {
     pools: Arc<Mutex<Vec<Option<String>>>>,
     heir: Arc<Mutex<Result<Agent, String>>>,
     told: Arc<Mutex<Vec<(i64, String)>>>,
+    answered: Arc<Mutex<Vec<(i64, String)>>>,
     empty: Arc<Mutex<Option<String>>>,
     off: Arc<Mutex<Option<String>>>,
     moves: Arc<Mutex<Vec<(ChefMoveKind, String, String)>>>,
@@ -190,6 +198,7 @@ fn rig(settings: Settings) -> Rig {
     let pools = Arc::new(Mutex::new(Vec::new()));
     let heir = Arc::new(Mutex::new(Err("no successor configured".to_owned())));
     let told = Arc::new(Mutex::new(Vec::new()));
+    let answered = Arc::new(Mutex::new(Vec::new()));
     let empty = Arc::new(Mutex::new(None));
     let off = Arc::new(Mutex::new(None));
     let moves = Arc::new(Mutex::new(Vec::new()));
@@ -206,6 +215,7 @@ fn rig(settings: Settings) -> Rig {
         pools: Arc::clone(&pools),
         heir: Arc::clone(&heir),
         told: Arc::clone(&told),
+        answered: Arc::clone(&answered),
         empty: Arc::clone(&empty),
         off: Arc::clone(&off),
         moves: Arc::clone(&moves),
@@ -220,6 +230,7 @@ fn rig(settings: Settings) -> Rig {
         pools,
         heir,
         told,
+        answered,
         empty,
         off,
         moves,
@@ -367,6 +378,43 @@ async fn an_untold_outcome_reaches_the_user() {
             7,
             format!("Task {0} stopped or ended: `openchef report {0}`.", r.task)
         )]
+    );
+    r.chef.stop().await;
+}
+
+/// A Chef that answers in plain text instead of with `say` still answers the user (seen
+/// live: GPT, after Claude's limit); one that used `say` is not heard twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_answer_reaches_the_user() {
+    let r = rig(settings(60, 60));
+    r.fake.push([
+        Turn::completed("three servers"),
+        Turn::editing("my own note", |_| {
+            std::thread::sleep(Duration::from_secs(1));
+            Ok(())
+        }),
+    ]);
+    let said = |id| crate::chat::Said {
+        id,
+        conversation: 7,
+        folder: "/p".into(),
+        text: "which servers?".into(),
+        choices: crate::chat::Choices::default(),
+        name: None,
+    };
+    r.chef.said(said(41)).await;
+    r.until("first turn", |s| s.turns == 1 && s.state == "idle")
+        .await;
+    r.chef.said(said(42)).await;
+    r.until("the second runs", |s| s.state == "thinking").await;
+    r.chef
+        .acted("say {\"conversation\":7}".into(), "say: said".into())
+        .await;
+    r.until("second turn", |s| s.turns == 2 && s.state == "idle")
+        .await;
+    assert_eq!(
+        *r.answered.lock().unwrap(),
+        [(7, "three servers".to_owned())]
     );
     r.chef.stop().await;
 }
@@ -1468,6 +1516,7 @@ pub(crate) async fn service(
             deny_rules: Vec::new(),
             ask_rules: Vec::new(),
             web_access: false,
+            own_setup: false,
             env: Vec::new(),
             approver: Arc::new(NoTools),
             ask_user: None,
@@ -4080,21 +4129,24 @@ async fn set_project_starts_a_new_conversation_there() {
     d.rig.chef.stop().await;
 }
 
-/// D-126: Chef's role says it changes the project itself under the user's mode, small
-/// things itself and bigger work as tasks, read-only while the user is away, with its
-/// own change taken back by `undo_chef_change`; its work light on its reserve, the box
-/// for the user, and the project tools.
+/// D-126, D-133: Chef's role says it works as Claude Code does, with the user's own setup
+/// and under their mode, and manages the other CLIs as its subagents: big work as tasks,
+/// split without being asked, each result read; read-only while the user is away, with its
+/// own change taken back by `undo_chef_change`, the box for the user, and the project tools.
 #[test]
-fn the_role_is_an_agent_that_does_small_things_itself_and_starts_big_work_as_a_task() {
+fn the_role_is_a_full_agent_whose_subagents_are_the_other_clis() {
     let role = super::SYSTEM;
     for want in [
         "You are a full agent, like Claude Code",
         "edit files and run commands there yourself, under the mode the user chose",
-        "Do small things yourself",
+        "Do yourself what one agent does best in one go",
+        "their connectors",
+        "takes more than about five minutes goes to your subagents",
+        "Split it without being asked",
+        "You answer for your subagents' work",
         "is a task: start it with start_task",
         "While the user is away you only read",
         "call undo_chef_change",
-        "Your own work spends your quota reserve, so keep it light",
         "your request waits for them in a box",
         "call find_project",
         "set_project at once, without asking",

@@ -270,7 +270,11 @@ Rules every adapter must follow:
   hooks; file tools confined to the working directory; writes to settings/git/tool-config
   files always reach the host) with an explicit `--tools` allowlist and
   `--strict-mcp-config`. Web tools are off unless the agent enables them. OpenChef's MCP
-  server exposes only `ask_user`.
+  server exposes only `ask_user`. Chef's own session (`own_setup`, D-133) loads the user's
+  settings, connectors, skills and web tools instead (`--setting-sources user`, `--tools
+  default`), never a repository's; ask rules on commands, edits, web tools and `mcp__*`
+  bring each use to the approver. Every session is told of the project's `CLAUDE.md` or
+  `AGENTS.md`, which neither kind loads.
 - **Turn correlation (D-009, D-012):** one `result` per user message; a turn ends on the
   result whose per-process `result_index` matches it. Interrupt waits for the owed
   result; if the message was still queued, or no result comes, the process is replaced.
@@ -637,9 +641,10 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   repository, so they never appear in the user's `git status`.
 - The user's working tree and current branch are **never** written by OpenChef's tasks
   except through `openchef merge`, which refuses to touch a file with uncommitted changes (a folder task,
-  D-049, works in place). Chef itself is a full agent (D-089) that makes
-  small changes in the user's checkout directly, under the user's permission mode, after
-  a copy of the folder is kept (D-126); bigger work goes through a task. While the user
+  D-049, works in place). Chef itself is a full agent (D-089, D-133) that changes
+  the user's checkout directly, under the user's permission mode, after a copy of the
+  folder is kept (D-126); work of more than about five minutes, in parts or in need of a
+  review goes through tasks on the other CLIs, its subagents. While the user
   is away it only reads. It commits only the files it names, with the user's yes
   (`commit_changes`, D-127).
 - Step commits stage only the paths the agent changed (`git status --porcelain -z` in the

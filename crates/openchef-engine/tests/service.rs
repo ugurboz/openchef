@@ -155,6 +155,7 @@ impl Env {
                     deny_rules: Vec::new(),
                     ask_rules: Vec::new(),
                     web_access: false,
+                    own_setup: false,
                     env: Vec::new(),
                     approver: Arc::new(AllowAll),
                     ask_user: None,
@@ -4720,6 +4721,7 @@ impl Env {
                         deny_rules: Vec::new(),
                         ask_rules: Vec::new(),
                         web_access: false,
+                        own_setup: false,
                         env: Vec::new(),
                         approver: Arc::new(Deferring {
                             service: Arc::clone(&late),

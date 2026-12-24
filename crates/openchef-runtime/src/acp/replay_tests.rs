@@ -96,6 +96,7 @@ pub(crate) fn fixture_spec(mode: PermissionMode, approver: Arc<ReplayApprover>) 
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
+        own_setup: false,
         env: Vec::new(),
         approver,
         ask_user: Some(McpServer {

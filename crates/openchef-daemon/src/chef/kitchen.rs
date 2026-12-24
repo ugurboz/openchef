@@ -82,6 +82,7 @@ impl Kitchen for DaemonKitchen {
                 .collect(),
             ask_rules: Vec::new(),
             web_access: false,
+            own_setup: true,
             env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
             approver: Arc::clone(&self.tools) as Arc<dyn openchef_runtime::Approver>,
             ask_user: Some(openchef_runtime::McpServer {
@@ -248,6 +249,19 @@ impl Kitchen for DaemonKitchen {
 
     fn announce(&self, conversation: i64, text: String) {
         self.line(conversation, text, false);
+    }
+
+    fn answer(&self, conversation: i64, text: String) {
+        let Some(chat) = self.chat.get().cloned() else {
+            return;
+        };
+        let text: String = text.chars().take(super::MAX_SAY).collect();
+        drop(tokio::spawn(async move {
+            // A conversation deleted meanwhile has no reader.
+            let _said = chat
+                .chef_said(conversation, &text, Vec::new(), Vec::new(), None)
+                .await;
+        }));
     }
 
     fn announce_takeover(&self, conversation: i64, text: String) {

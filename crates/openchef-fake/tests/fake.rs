@@ -63,6 +63,7 @@ fn spec_with(approver: Scripted, dir: PathBuf) -> SessionSpec {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
+        own_setup: false,
         env: Vec::new(),
         approver: Arc::new(approver),
         ask_user: None,

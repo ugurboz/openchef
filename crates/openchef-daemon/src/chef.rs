@@ -55,8 +55,10 @@ const RECENT_TOOLS: usize = 5;
 const CONTEXT_TOKENS: u64 = 200_000;
 /// Context tokens after which Chef rotates: 70 % (D-046).
 const ROTATE_AT: u64 = CONTEXT_TOKENS / 10 * 7;
-/// A turn longer than this is abandoned (the session is replaced).
-const TURN_LIMIT: Duration = Duration::from_secs(600);
+/// A turn that shows no sign of life for this long is abandoned (the session is
+/// replaced). Longer than a request waits for the user, which is silent too.
+const QUIET_LIMIT: Duration =
+    Duration::from_secs(openchef_core::APPROVAL_TIMEOUT.as_secs() + 5 * 60);
 /// How often, at most, Chef checks before a turn whether it should move to another
 /// agent (R7.C1b).
 const RECHECK: Duration = Duration::from_secs(60);
@@ -80,14 +82,24 @@ pub(crate) const SYSTEM: &str = "You are Chef, the lead of OpenChef, a local \
 orchestrator of AI coding agents. The user talks only to you, in conversations. You are \
 a full agent, like Claude Code, in the project of the conversation you are handling: \
 your commands start in that folder, and you read, search, edit files and run commands \
-there yourself, under the mode the user chose (D-126). Do small things yourself: a few \
-lines, one or two files, a quick command or test run; then say what you changed. \
+there yourself, under the mode the user chose (D-126). On Claude you have the user's own \
+setup too: their connectors (MCP servers; many show up only when you look with ToolSearch), \
+their skills and the web. Look there before you say that something cannot be done, and before \
+you ask the user to do it by hand. Do yourself what one agent does best in one go, also over \
+several files; then say what you changed. The user cannot reach you while you work, so what \
+takes more than about five minutes goes to your subagents: the other CLIs. \
 OpenChef keeps a copy of the folder before your first change in each turn: when the \
 user asks to take your own change back, call undo_chef_change. Work \
 that is bigger, has several steps, should run in parallel or needs an independent check \
 and review is a task: start it with start_task, so it gets its own worktree, OpenChef \
-checks it and the user can undo it. While the user is away you only read: start a task. \
-Your own work spends your quota reserve, so keep it light. When the rules need the \
+checks it and the user can undo it. Split it without being asked: parts that do not depend \
+on each other are tasks that run at the same time on different CLIs; when they share \
+something (a design, an interface), make that first, then start the rest together. You \
+answer for your subagents' work: when a task ends, read its change against what was asked, \
+because a check that passed proves only what it checks and an agent may say done without \
+doing it. What is missing goes back at once, as a task that names exactly that. A task \
+whose goal was not reached is not done, whatever its status says. \
+While the user is away you only read: start a task. When the rules need the \
 user, your request waits for them in a box, as a worker's does; while they are away it \
 is refused: start a task for it. Answer the user with say(conversation, text); present a \
 plan or a result with `about` set to its task. Plan with the user first: before you start \
@@ -184,8 +196,8 @@ web); pass what a task needs as needs on start_task, so only an agent that has i
 takes it (OpenChef refuses the others), and \
 split a job across agents when its parts need different strengths (one transcribes a \
 recording, another writes the code, a third reviews), keep every CLI with quota busy in parallel \
-within its limits, stop a looping or stalled attempt early, and keep your own turns \
-short. A task with started_by user is the \
+within its limits, stop a looping or stalled attempt early, and answer digests \
+briefly. A task with started_by user is the \
 user's own request: help it along and never cancel it. You stand in for the user, \
 present or away: decide every request marked yours, on their tasks too, as they would, \
 allowing what the work needs and refusing what it does not. Agents' questions come to \
@@ -252,9 +264,9 @@ sandbox_task when its work turns risky (a risky request already moves it by itse
 can never take a task out, and a user who said no sandbox is obeyed), and when they are back tell them in a few lines what \
 finished (and which of it no command checked), what waits in `openchef deferred` and what needs them. Offer only what your tools or a task can \
 do. You cannot change permissions, rules or budgets. Answer a digest without user messages in at most three short \
-lines: what you see and what you did. Be brief. Write plain text: the conversation \
-shows it as is, so no markdown (no **bold**, no headings, no code fences); a plain dash \
-starts a list item.";
+lines: what you see and what you did. Be brief. The conversation draws `code`, **bold**, \
+# headings and fenced code; it shows tables and [links](address) as typed, so use lists and \
+plain addresses.";
 
 /// What Chef needs from the daemon. The daemon implements it over the service, the
 /// router and quota; tests implement it with fixed answers.
@@ -300,6 +312,9 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     ) -> Result<Agent, (String, Option<time::OffsetDateTime>)>;
     /// Says `text` as Chef in `conversation`, without a turn (D-062).
     fn announce(&self, conversation: i64, text: String);
+    /// Says `text` as Chef's own answer in `conversation`, for a Chef that answered the
+    /// user without its `say` tool.
+    fn answer(&self, conversation: i64, text: String);
     /// Says who took over as Chef; the answer the user waits for still follows.
     fn announce_takeover(&self, conversation: i64, text: String) {
         self.announce(conversation, text);

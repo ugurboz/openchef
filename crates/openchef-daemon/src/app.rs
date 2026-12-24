@@ -622,6 +622,7 @@ impl SessionDeps {
             deny_rules: policy.deny_rules,
             ask_rules: policy.ask_rules,
             web_access: false,
+            own_setup: false,
             env,
             approver: Arc::new(PolicyApprover {
                 queue: Arc::new(self.queue.clone()),

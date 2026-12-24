@@ -3220,3 +3220,30 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** an older program never replaces a newer daemon, so two installed
   versions do not take turns. Tasks that wait (quota, approval, attention) continue on the
   new daemon as after any restart.
+
+## D-133 — Chef is the user's own Claude Code; the other CLIs are its subagents
+*2026-12-24 · maintainer · amends D-006 and D-126*
+
+- **Context:** "it does not work as well as Claude Code." On one job with twelve hidden
+  checks both scored 12, in 110 s and 119 s, so code was not the gap. Chef's session was:
+  `--restricted` (D-006) left out the user's connectors, skills, web tools and own
+  `CLAUDE.md`. Publishing a site took twenty messages, while the user's Vercel connector
+  sat unused. No Claude session was told of the project's `CLAUDE.md` or `AGENTS.md`
+  either. Chef's role told it to keep its own work light, at medium effort, and a turn of
+  more than ten minutes was cut.
+- **Options:** (a) allow connectors one by one in `config.toml`; (b) the user's own setup
+  for Chef; (c) the same for every worker too.
+- **Challenge:** Chef reads text other agents wrote, so an open connector is a way out for
+  data. The user's allow rules and hooks also run before OpenChef sees a request.
+- **Decision:** (b). `--setting-sources user` keeps a repository's settings, hooks and MCP
+  servers out. Ask rules on commands, edits, web tools and `mcp__*` beat the user's allow
+  rules, so mode, away and undo hold (tried live with Claude Code 2.1.352). Tools that act
+  after or outside the turn, and `Task`, stay out. Chef does in one go what one agent does
+  best, splits the rest over the other CLIs without being asked, reads each result, and
+  sends back what is missing. It thinks at `high`. A turn ends after twenty silent
+  minutes, not after ten in all. A user's message answered without `say` gets the turn's
+  final text (GPT did this right after a takeover, and the user waited for nothing), and
+  `openchef chat` prints what Chef says until its turn ends.
+- **Consequences:** more tokens per Chef session (about 30 000 instead of 9 000 at its
+  start with many plugins). The user's hooks run in Chef's session. Chef on another CLI
+  keeps that CLI's setup as before. While Chef works, a new message waits for its turn.

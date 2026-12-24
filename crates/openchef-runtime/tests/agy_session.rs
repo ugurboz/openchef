@@ -130,6 +130,7 @@ fn harness(scenario: &str) -> Harness {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
+        own_setup: false,
         env,
         approver: Arc::new(approver.clone()),
         ask_user: Some(McpServer {

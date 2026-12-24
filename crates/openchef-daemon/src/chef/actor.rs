@@ -881,6 +881,27 @@ impl Actor {
         }
     }
 
+    /// The user wrote and Chef's turn ended without `say`: its final text is the answer. A
+    /// model that forgets the tool must not leave them waiting (seen live with GPT after a
+    /// takeover). An empty one is asked for once.
+    fn tell_answer(&mut self, delivered: &[crate::chat::Said], note: &str) {
+        let Some(c) = delivered.first().map(|m| m.conversation) else {
+            return;
+        };
+        // After a move the next turn answers, in the conversation it moved to (D-113).
+        let settled = |k: &String| k.starts_with("say ") || k.starts_with("set_project ");
+        if self.acted.keys().any(settled) {
+            return;
+        }
+        if note.is_empty() {
+            self.want(format!(
+                "the user's message in conversation {c} has no answer yet: answer it with say"
+            ));
+        } else {
+            self.kitchen.answer(c, note.to_owned());
+        }
+    }
+
     /// Chef's turns keep failing: each conversation that waits for an answer hears why,
     /// once per message (#598). One failure alone is retried quietly.
     fn tell_failing(&mut self, why: &str) {
@@ -920,6 +941,7 @@ impl Actor {
         let telling = std::mem::take(&mut self.telling);
         match done.note {
             Ok(note) => {
+                self.tell_answer(&delivered, &note);
                 self.tell_outcome(telling);
                 self.status.note = Some(note);
                 self.wait_until = None;
@@ -1011,11 +1033,16 @@ pub(super) async fn ask(
         .turn(TurnInput::text(text), cancel.clone())
         .await
         .map_err(|e| e.to_string())?;
-    let deadline = tokio::time::sleep(TURN_LIMIT);
-    tokio::pin!(deadline);
     loop {
         tokio::select! {
-            ev = rx.recv() => match ev.map(|e| { kitchen.metered(pool, &e); e.body }) {
+            // As in the CLIs themselves, a turn may work for long; only silence ends it.
+            heard = tokio::time::timeout(QUIET_LIMIT, rx.recv()) => {
+                let Ok(ev) = heard else {
+                    cancel.cancel();
+                    let min = QUIET_LIMIT.as_secs() / 60;
+                    return Err(format!("no sign of life in {min} min"));
+                };
+                match ev.map(|e| { kitchen.metered(pool, &e); e.body }) {
                 Some(EventBody::TurnCompleted(r)) => {
                     // The turn's usage adds up every model call; the last call's
                     // prompt is the context, where the CLI reports it.
@@ -1027,10 +1054,7 @@ pub(super) async fn ask(
                 Some(EventBody::TurnFailed(f)) => return Err(f.message),
                 Some(_) => {}
                 None => return Err("the session ended mid-turn".into()),
-            },
-            () = &mut deadline => {
-                cancel.cancel();
-                return Err(format!("no answer in {}s", TURN_LIMIT.as_secs()));
+                }
             }
             () = cancel.cancelled() => return Err("Chef was stopped".into()),
         }

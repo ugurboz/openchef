@@ -155,7 +155,8 @@ pub(crate) enum Command {
     /// Say something to Chef and print its answer.
     ///
     /// Continues the current folder's latest conversation (a new one if it has none),
-    /// the one the TUI shows. Ctrl-C stops waiting; Chef still answers there.
+    /// the one the TUI shows. Prints what Chef says until its turn ends; --json prints
+    /// its last message. Ctrl-C stops waiting; Chef still answers there.
     Chat(ChatArgs),
     /// MCP servers OpenChef gives its agents (started by the agents' CLIs).
     #[command(hide = true)]

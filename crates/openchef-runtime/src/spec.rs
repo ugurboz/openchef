@@ -63,6 +63,11 @@ pub struct SessionSpec {
     /// Enables the CLI's web tools. Off by default: under prompt injection they are an
     /// exfiltration channel (D-006).
     pub web_access: bool,
+    /// The user's own setup of the CLI, as when they start it themselves: their
+    /// connectors, skills, settings and its web tools (Chef, D-133). A repository's own
+    /// settings, hooks and servers stay out, and every command, edit and connector call
+    /// still reaches the approver. Claude only.
+    pub own_setup: bool,
     /// The complete child environment (never inherited implicitly).
     pub env: Vec<(String, String)>,
     /// Decides permission requests and answers questions.
@@ -92,6 +97,7 @@ impl fmt::Debug for SessionSpec {
             .field("deny_rules", &self.deny_rules)
             .field("ask_rules", &self.ask_rules)
             .field("web_access", &self.web_access)
+            .field("own_setup", &self.own_setup)
             .field("confined", &self.confine.is_some())
             .finish_non_exhaustive()
     }
