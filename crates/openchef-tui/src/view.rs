@@ -232,9 +232,13 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     let section = app.section();
     let segment = |label: String, s: Section| {
         let style = if section == s {
-            Style::new().bg(SURFACE_ON).add_modifier(Modifier::BOLD)
+            Style::new()
+                .bg(SURFACE_ON)
+                .fg(Color::Indexed(252))
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::new().bg(SURFACE).fg(DIM)
+            // Not DIM: the terminal's grey is dark on a light theme, the surface is not (#702).
+            Style::new().bg(SURFACE).fg(Color::Indexed(245))
         };
         (
             Span::styled(format!("  {label}  "), style),
@@ -610,7 +614,10 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
         ));
         items.push((Span::raw("  "), None));
         items.push((
-            Span::styled(" Keep going ", Style::new().bg(SURFACE_ON)),
+            Span::styled(
+                " Keep going ",
+                Style::new().fg(Color::Indexed(252)).bg(SURFACE_ON),
+            ),
             Some(Target::KeepGoing),
         ));
     } else if app.zoom {
