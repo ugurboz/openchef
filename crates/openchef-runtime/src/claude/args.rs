@@ -21,6 +21,22 @@ const DEFAULT_TOOLS: &[&str] = &[
 ];
 const READ_ONLY_TOOLS: &[&str] = &["Read", "Glob", "Grep"];
 const WEB_TOOLS: &[&str] = &["WebFetch", "WebSearch"];
+/// What the user's own setup (D-133) leaves out: tools that go on after the turn or
+/// outside it, where nobody hears them, and `Task`: the other CLIs are Chef's subagents.
+const NEVER: &str = "AskUserQuestion,Task,CronCreate,CronDelete,CronList,RemoteTrigger,\
+    ScheduleWakeup,Monitor,PushNotification,EnterPlanMode,ExitPlanMode,EnterWorktree,\
+    ExitWorktree,SendMessage,ListAgents";
+/// What asks OpenChef in the user's own setup, also when their settings allow it: an ask
+/// rule beats an allow rule, so the mode they chose here, away and undo keep holding.
+const GATED: &[&str] = &[
+    "Bash",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+    "mcp__*",
+];
 
 /// One process start.
 #[derive(Debug, Clone, Default)]
@@ -31,6 +47,16 @@ pub(crate) struct Launch<'a> {
     pub(crate) mcp_config: Option<&'a str>,
     /// Commands run with the `PowerShell` tool; `Bash` is not offered (D-129).
     pub(crate) powershell: bool,
+    /// The project's file of rules for agents, when it has one: neither kind of session
+    /// loads it by itself.
+    pub(crate) rules: Option<&'a str>,
+}
+
+/// The project's rules for agents, as Claude Code itself would load them.
+pub(crate) fn rules_file(dir: &std::path::Path) -> Option<&'static str> {
+    ["CLAUDE.md", "AGENTS.md"]
+        .into_iter()
+        .find(|f| dir.join(f).is_file())
 }
 
 /// D-008: `--restricted` refuses `bypassPermissions`, and Claude's own plan mode switches
@@ -78,7 +104,13 @@ pub(crate) fn settings_json(spec: &SessionSpec, powershell: bool) -> String {
             .copied()
             .chain(spec.deny_rules.iter().map(String::as_str)),
     );
-    let mut ask = dedupe(spec.ask_rules.iter().map(String::as_str));
+    let gated = if spec.own_setup { GATED } else { &[] };
+    let mut ask = dedupe(
+        spec.ask_rules
+            .iter()
+            .map(String::as_str)
+            .chain(gated.iter().copied()),
+    );
     let for_powershell: Vec<String> = deny
         .iter()
         .filter_map(|r| r.strip_prefix("Bash"))
@@ -101,7 +133,9 @@ pub(crate) fn settings_json(spec: &SessionSpec, powershell: bool) -> String {
 
 /// The `--mcp-config` file content for OpenChef's `ask_user` server.
 pub(crate) fn mcp_config_json(m: &McpServer) -> String {
-    let mut server = json!({ "command": m.command.to_string_lossy(), "args": m.args });
+    // Among the user's own connectors Claude would hide these tools behind a search.
+    let mut server =
+        json!({ "command": m.command.to_string_lossy(), "args": m.args, "alwaysLoad": true });
     if !m.env.is_empty() {
         let env: serde_json::Map<String, Value> =
             m.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
@@ -126,20 +160,44 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
         "stream-json",
         "--verbose",
         "--include-partial-messages",
-        "--restricted",
-        "--strict-mcp-config",
         "--permission-prompt-tool",
         "stdio",
-        "--disallowedTools",
-        "AskUserQuestion",
         "--permission-mode",
         mode,
-        "--tools",
     ]
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
-    args.push(tools.join(","));
+    let tools = tools.join(",");
+    let setup: &[&str] = if spec.own_setup {
+        &[
+            "--setting-sources",
+            "user",
+            "--tools",
+            "default",
+            "--disallowedTools",
+            NEVER,
+        ]
+    } else {
+        &[
+            "--restricted",
+            "--strict-mcp-config",
+            "--tools",
+            &tools,
+            "--disallowedTools",
+            "AskUserQuestion",
+        ]
+    };
+    args.extend(setup.iter().map(|s| (*s).to_owned()));
+    if let Some(file) = launch.rules {
+        args.extend([
+            "--append-system-prompt".to_owned(),
+            format!(
+                "This project keeps its rules for agents in {file}. Read it, and the files \
+                 it imports with @, before your first change here, and follow it."
+            ),
+        ]);
+    }
     if let Some(model) = &spec.model {
         args.extend(["--model".to_owned(), model.clone()]);
     }
@@ -178,7 +236,7 @@ pub(crate) mod tests {
     use openchef_core::{Effort, PermissionMode};
     use serde_json::{Value, json};
 
-    use super::{Launch, build_args, mcp_config_json, mode_and_tools, settings_json};
+    use super::{Launch, build_args, mcp_config_json, mode_and_tools, rules_file, settings_json};
     use crate::{
         ApprovalRequest, Approver, ApproverError, BoxFuture, Decision, INVARIANT_DENY_RULES,
         McpServer, Question, SessionSpec,
@@ -211,6 +269,7 @@ pub(crate) mod tests {
             deny_rules: Vec::new(),
             ask_rules: Vec::new(),
             web_access: false,
+            own_setup: false,
             env: Vec::new(),
             approver: Arc::new(Never),
             ask_user: None,
@@ -245,6 +304,7 @@ pub(crate) mod tests {
         }
         let web = SessionSpec {
             web_access: true,
+            own_setup: false,
             ..spec()
         };
         assert!(mode_and_tools(&web).1.contains(&"WebFetch"));
@@ -321,6 +381,66 @@ pub(crate) mod tests {
         );
     }
 
+    /// D-133: Chef's session has the user's connectors, skills and web tools; what it does
+    /// with them still asks, and a repository's own settings stay out.
+    #[test]
+    fn the_users_own_setup_keeps_the_gate() {
+        let s = SessionSpec {
+            own_setup: true,
+            ask_rules: vec!["Bash".into()],
+            ..spec()
+        };
+        let a = build_args(&s, &Launch::default());
+        assert!(
+            !a.iter()
+                .any(|x| x == "--restricted" || x == "--strict-mcp-config")
+        );
+        assert_eq!(flag(&a, "--setting-sources").as_deref(), Some("user"));
+        assert_eq!(flag(&a, "--tools").as_deref(), Some("default"));
+        let never = flag(&a, "--disallowedTools").unwrap();
+        assert!(
+            never.split(',').any(|t| t == "Task") && !never.contains(' '),
+            "{never}"
+        );
+        let v: Value = serde_json::from_str(&flag(&a, "--settings").unwrap()).unwrap();
+        assert_eq!(
+            v["permissions"]["ask"],
+            json!([
+                "Bash",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+                "WebFetch",
+                "WebSearch",
+                "mcp__*"
+            ])
+        );
+    }
+
+    /// A project's rules for agents reach every session: `CLAUDE.md` first, as Claude
+    /// Code reads them, else `AGENTS.md`.
+    #[test]
+    fn a_projects_rules_are_named() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(rules_file(dir.path()), None);
+        assert!(
+            flag(
+                &build_args(&spec(), &Launch::default()),
+                "--append-system-prompt"
+            )
+            .is_none()
+        );
+        std::fs::write(dir.path().join("AGENTS.md"), "x").unwrap();
+        assert_eq!(rules_file(dir.path()), Some("AGENTS.md"));
+        std::fs::write(dir.path().join("CLAUDE.md"), "@AGENTS.md").unwrap();
+        let launch = Launch {
+            rules: rules_file(dir.path()),
+            ..Launch::default()
+        };
+        let told = flag(&build_args(&spec(), &launch), "--append-system-prompt").unwrap();
+        assert!(told.contains("CLAUDE.md"), "{told}");
+    }
+
     #[test]
     fn settings_carry_rules_and_ask_user() {
         let s = SessionSpec {
@@ -360,6 +480,7 @@ pub(crate) mod tests {
             serde_json::from_str(&mcp_config_json(s.ask_user.as_ref().unwrap())).unwrap();
         assert_eq!(mcp["mcpServers"]["openchef"]["command"], "openchef");
         assert_eq!(mcp["mcpServers"]["openchef"]["env"]["A"], "1");
+        assert_eq!(mcp["mcpServers"]["openchef"]["alwaysLoad"], true);
         let plain: Value = serde_json::from_str(&settings_json(&spec(), false)).unwrap();
         assert!(
             plain["permissions"].get("ask").is_none()

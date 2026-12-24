@@ -21,10 +21,12 @@ conversation. Tell Chef what you want:
 add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown codes are refused
 ```
 
-Chef decides how to run it. A quick look, an explanation or a small fix it does itself,
-like Claude Code: it edits your folder directly, asks before it runs a command, and takes
-its last change back when you say so. While you are away it changes nothing itself.
-Anything bigger is a task with its own worktree and OpenChef's checks. A change like this
+Chef decides how to run it. A look, an explanation or a change that one agent finishes in a
+few minutes it does itself, like Claude Code: it edits your folder directly, asks before it
+runs a command, and takes its last change back when you say so. On Claude it also has what
+your own Claude Code has: your connectors (Gmail, Notion, Vercel …), your skills and the
+web; it asks before it uses a connector, and "don't ask again" remembers your answer. While
+you are away it changes nothing itself. Anything bigger is a task with its own worktree and OpenChef's checks. A change like this
 one becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
 first, gets a plan (step 2). Chef says what it started and why:
 

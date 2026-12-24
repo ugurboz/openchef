@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{Actor, EXIT_WAIT, Generation, Internal, MAX_LINE, STDERR_TAIL, start_error};
-use crate::claude::args::{Launch, build_args};
+use crate::claude::args::{Launch, build_args, rules_file};
 use crate::claude::protocol::{ControlResponse, control_request};
 use crate::rawlog::{Dir, RawLog};
 use crate::{Error, EventBody, Failure, FailureKind, SessionSpec};
@@ -67,6 +67,7 @@ impl Actor {
                 schema: schema.as_ref(),
                 mcp_config: mcp.as_deref(),
                 powershell: self.powershell(),
+                rules: rules_file(&self.spec.dir),
             },
         );
         let spec = Spec {

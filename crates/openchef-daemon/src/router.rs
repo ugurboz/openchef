@@ -371,7 +371,7 @@ impl QuotaRouter {
     }
 
     /// Chef's agent now (D-046): the strongest admitted agent its `/model` pin allows
-    /// (frontier first, in configured order), at the pinned effort or `medium`.
+    /// (frontier first, in configured order), at the pinned effort or `high`.
     ///
     /// # Errors
     ///
@@ -482,7 +482,7 @@ impl QuotaRouter {
         Ok(Agent {
             effort: Some(
                 pin.and_then(|p| p.effort)
-                    .unwrap_or(openchef_core::Effort::Medium),
+                    .unwrap_or(openchef_core::Effort::High),
             ),
             ..a
         })
@@ -491,7 +491,7 @@ impl QuotaRouter {
     /// Who takes over as Chef (R7.O3, D-062): not an agent of `leaving_pool`, standard
     /// tier or better, admitted now; `preferred` (the nominated successor) when it
     /// qualifies, else the one with the most quota left. The effort is the `/model`
-    /// pin or `medium`, as for [`Self::chef`].
+    /// pin or `high`, as for [`Self::chef`].
     ///
     /// # Errors
     ///
@@ -539,7 +539,7 @@ impl QuotaRouter {
         Ok(Agent {
             effort: Some(
                 pin.and_then(|p| p.effort)
-                    .unwrap_or(openchef_core::Effort::Medium),
+                    .unwrap_or(openchef_core::Effort::High),
             ),
             ..a
         })
@@ -1781,7 +1781,7 @@ mod tests {
     /// R6.7d: a model pin narrows a runtime to that model, an effort pin overrides §7.4,
     /// a task's explicit agent pin wins, and importance's tier floor still binds.
     /// D-046: Chef is the strongest admitted agent (frontier before standard), at
-    /// `medium` unless its `/model` cell pins a model or effort.
+    /// `high` unless its `/model` cell pins a model or effort.
     #[test]
     fn chef_is_the_strongest_admitted_agent() {
         use openchef_config::{Column, Pin, Target};
@@ -1804,7 +1804,7 @@ mod tests {
             chef.name, "opus",
             "the first frontier agent in configured order"
         );
-        assert_eq!(chef.effort, Some(openchef_core::Effort::Medium));
+        assert_eq!(chef.effort, Some(openchef_core::Effort::High));
         q.set("claude-max", 1.0, H4);
         let chef = r.chef().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(chef.name, "gpt", "an exhausted pool is skipped");
@@ -2225,7 +2225,7 @@ mod tests {
         );
         assert_eq!(
             next(None).unwrap().effort,
-            Some(openchef_core::Effort::Medium)
+            Some(openchef_core::Effort::High)
         );
         q.set("chatgpt", 1.0, H4);
         q.set("gemini", 1.0, H4);

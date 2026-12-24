@@ -200,6 +200,7 @@ fn spec(approver: Arc<dyn Approver>) -> SessionSpec {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
+        own_setup: false,
         env: Vec::new(),
         approver,
         ask_user: None,
@@ -321,7 +322,19 @@ fn start_daemon(
                     let chat = openchef_daemon::Chat::new(service.clone());
                     let mut methods = test_start_methods(service.clone());
                     methods.extend(service_methods(service));
-                    methods.extend(openchef_daemon::chat_methods(chat.clone(), fake_chef(chat)));
+                    let turn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let on_said = fake_chef(chat.clone(), Arc::clone(&turn));
+                    methods.extend(openchef_daemon::chat_methods(chat, on_said));
+                    methods.insert(
+                        openchef_api::METHOD_CHEF_STATUS.to_owned(),
+                        Arc::new(move |_, _, _| {
+                            let works = turn.load(std::sync::atomic::Ordering::Relaxed);
+                            let state = if works { "thinking" } else { "idle" };
+                            Box::pin(async move {
+                                Ok(json!({ "state": state, "turns": 0, "rotations": 0 }))
+                            })
+                        }),
+                    );
                     methods.extend(quota_methods(quota.clone(), Arc::new(|_| None)));
                     Ok(Services {
                         methods,
@@ -353,9 +366,14 @@ fn start_daemon(
 }
 
 /// Chef for these tests: answers every message in its conversation, as `say` would.
-fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
+/// `turn` is on while it still works after its first message.
+fn fake_chef(
+    chat: openchef_daemon::Chat,
+    turn: Arc<std::sync::atomic::AtomicBool>,
+) -> openchef_daemon::OnSaid {
     Arc::new(move |said| {
         let chat = chat.clone();
+        let turn = Arc::clone(&turn);
         Box::pin(async move {
             let text = format!("chef heard: {}", said.text);
             if said.text.starts_with("take over") {
@@ -371,9 +389,20 @@ fn fake_chef(chat: openchef_daemon::Chat) -> openchef_daemon::OnSaid {
                 }));
                 return;
             }
+            let more = said.text.starts_with("look closely");
+            turn.store(more, std::sync::atomic::Ordering::Relaxed);
             chat.chef_said(said.conversation, &text, Vec::new(), Vec::new(), None)
                 .await
                 .unwrap();
+            if more {
+                drop(tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    chat.chef_said(said.conversation, "it holds", Vec::new(), Vec::new(), None)
+                        .await
+                        .unwrap();
+                    turn.store(false, std::sync::atomic::Ordering::Relaxed);
+                }));
+            }
         })
     })
 }
@@ -2268,4 +2297,14 @@ fn chat_prints_chefs_answer() {
     // over was printed as the answer, and the real one was never seen.
     let (code, out, _) = e.cli(&["chat", "take over"]);
     assert_eq!((code, out.as_str()), (exit::OK, "chef heard: take over\n"));
+    // Chef says something and works on (seen live: "now I look at the page"): what it
+    // says at the end of the same turn is part of the answer, and `--json` prints that.
+    let (code, out, _) = e.cli(&["chat", "look closely"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (exit::OK, "chef heard: look closely\n\nit holds\n")
+    );
+    let (_, out, _) = e.cli(&["chat", "--json", "look closely"]);
+    let m: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(m["text"], "it holds");
 }

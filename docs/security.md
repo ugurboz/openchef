@@ -18,7 +18,7 @@ where each choice and its reason are written down.
   agent that can be talked into things. Its powers are limited for that reason.
 - Chef also reads, edits files and runs commands itself, in the project of the
   conversation it is handling; its commands start in that folder (D-089). It writes
-  your open checkout directly, for small changes, under the permission mode you chose
+  your open checkout directly under the permission mode you chose
   (D-126). Such a change gets no worktree, check or review. Before Chef's first change
   in a turn OpenChef keeps a copy of the folder, so that turn can be taken back; a
   folder it cannot copy gets no direct change. Files that run commands by themselves
@@ -44,6 +44,13 @@ where each choice and its reason are written down.
   `take_back` undoes a finished task's change with a new commit, or puts a plain folder
   back, only on your newest message and never over your uncommitted edits (D-116).
   Chef runs on the host, never in the sandbox.
+- On Claude, Chef's session has your own Claude Code setup (D-133): your settings, hooks,
+  plugins, skills, web tools and every connector you signed in to, such as mail or a
+  hosting account. A repository's own settings, hooks and MCP servers stay out. Each use
+  of a connector or the web asks you, also when your Claude Code settings allow it, unless
+  you told OpenChef not to ask again or chose `bypassPermissions`; while you are away it
+  is refused unless you allowed it. Workers get none of this: their sessions stay
+  restricted.
 
 ## Built-in invariants
 
