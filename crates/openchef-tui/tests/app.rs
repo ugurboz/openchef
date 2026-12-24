@@ -5189,6 +5189,16 @@ fn the_home_screen_shows_what_finished_lately() {
     app.tasks[3].unmerged = true;
     let waits = screen(&app, 120, 34);
     assert!(waits.contains("not merged · 7m ago"), "{waits}");
+    // D-137: what a done task left open comes before that.
+    app.tasks[3].reason = Some("changed no file".into());
+    let nothing = screen(&app, 120, 34);
+    assert!(nothing.contains("changed no file · 7m ago"), "{nothing}");
+    app.tasks[3].reason = Some("goal not reached: the menu is in English".into());
+    let missed = screen(&app, 120, 34);
+    assert!(
+        missed.contains("! translate the readme") && missed.contains("goal not reached · 7m ago"),
+        "{missed}"
+    );
     let (column, row) = spot(&app, "translate the readme");
     app.update(Msg::Click(column, row));
     assert_eq!(app.opened.as_ref().unwrap().id, "fcdfgh2345");

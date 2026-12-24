@@ -221,7 +221,8 @@ pub struct TaskWire {
     /// The pinned agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// Why it needs attention, failed or was cancelled.
+    /// Why it needs attention, failed or was cancelled, or what a done task left open
+    /// (D-137).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Its permission mode (§9.1).
@@ -250,6 +251,22 @@ pub struct TaskWire {
     /// fills it, from a look at git that is a few seconds old.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmerged: bool,
+}
+
+impl TaskWire {
+    /// What a done task left open, without the why (D-137): `goal not reached` or
+    /// `changed no file`.
+    #[must_use]
+    pub fn done_note(&self) -> Option<&str> {
+        let reason = self.reason.as_deref().filter(|_| self.status == "done")?;
+        Some(reason.split_once(':').map_or(reason, |(note, _)| note))
+    }
+
+    /// Whether Chef judged that this done task did not reach its goal (D-137).
+    #[must_use]
+    pub fn missed(&self) -> bool {
+        self.done_note() == Some(openchef_engine::service::GOAL_MISSED)
+    }
 }
 
 fn git_workspace() -> String {

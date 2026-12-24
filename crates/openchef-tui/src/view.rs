@@ -62,6 +62,15 @@ pub(crate) fn status_icon(status: &str) -> &'static str {
     }
 }
 
+/// A task's glyph and colour: its status, unless Chef said that its goal was not reached.
+pub(crate) fn task_mark(t: &openchef_api::TaskWire) -> (&'static str, Style) {
+    if t.missed() {
+        ("!", Style::new().fg(Color::Yellow))
+    } else {
+        (status_icon(&t.status), status_style(&t.status))
+    }
+}
+
 /// A runtime's glyph and colour, as the mockup draws them.
 pub(crate) fn runtime_mark(runtime: &str) -> (&'static str, Style) {
     match runtime {
@@ -759,6 +768,8 @@ fn lately_lines(app: &App, lines: &mut Vec<Line<'_>>, targets: &mut Vec<(usize, 
         let t = &app.tasks[i];
         let when = crate::chat::when(&t.updated_at, app.now, app.local_offset);
         let (mark, colour, state) = match t.status.as_str() {
+            "done" if t.missed() => ("! ", Color::Yellow, "goal not reached · "),
+            "done" if t.done_note().is_some() => ("✓ ", Color::Green, "changed no file · "),
             "done" if t.unmerged => ("✓ ", Color::Yellow, "not merged · "),
             "done" => ("✓ ", Color::Green, ""),
             "failed" => ("✗ ", Color::Red, "failed · "),
@@ -2032,11 +2043,9 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     if t.importance != "normal" {
         let _w = write!(kind, ", {} importance", t.importance);
     }
+    let (icon, style) = task_mark(t);
     let mut status = vec![
-        Span::styled(
-            format!("{} {}", status_icon(&t.status), t.status.replace('_', " ")),
-            status_style(&t.status),
-        ),
+        Span::styled(format!("{icon} {}", t.status.replace('_', " ")), style),
         Span::styled(format!("  {kind}"), Style::new().fg(Color::DarkGray)),
     ];
     if let Some(reason) = t.reason.as_deref().filter(|r| !r.is_empty()) {

@@ -202,7 +202,8 @@ fn list_text(tasks: &[TaskWire], all: bool, now: OffsetDateTime) -> String {
             .map_or_else(|_| "-".to_owned(), |at| since(at, now));
         rows.push(vec![
             t.id.clone(),
-            t.status.clone(),
+            t.done_note()
+                .map_or_else(|| t.status.clone(), |n| format!("{}, {n}", t.status)),
             started,
             first_line(&t.prompt, 60),
         ]);
@@ -248,7 +249,8 @@ fn write_detail(out: &mut dyn Write, d: &TaskDetail) -> std::io::Result<()> {
         write!(out, ")\nstatus   {}", t.status)?;
     }
     if let Some(reason) = reason {
-        write!(out, ": {reason}")?;
+        let sep = if t.status == "done" { " · " } else { ": " };
+        write!(out, "{sep}{reason}")?;
     }
     if let Some(at) = t.resume_at.as_ref().filter(|_| !session) {
         write!(out, " (resumes {})", short_time(at))?;
@@ -625,6 +627,24 @@ mod tests {
             quota.starts_with("status   waiting_quota: claude: 5h limit (resumes "),
             "{quota}"
         );
+    }
+
+    /// #679, D-137: the list says what a done task left open, without the why.
+    #[test]
+    fn the_list_says_what_a_done_task_left_open() {
+        let task = |reason: Option<&str>| -> TaskWire {
+            serde_json::from_value(serde_json::json!({
+                "id": "3p06wmvcf0", "kind": "run", "status": "done", "prompt": "p",
+                "repo": "/r", "permissionMode": "acceptEdits", "reason": reason,
+                "createdAt": "2026-12-14T21:00:00Z", "updatedAt": "2026-12-14T21:00:00Z"
+            }))
+            .unwrap()
+        };
+        let row = |reason| list_text(&[task(reason)], true, OffsetDateTime::UNIX_EPOCH);
+        assert!(row(None).contains("  done  "));
+        assert!(row(Some("changed no file")).contains("done, changed no file  "));
+        let missed = row(Some("goal not reached: the menu is in English"));
+        assert!(missed.contains("done, goal not reached  "), "{missed}");
     }
 
     /// #545: an attempt names what runs (`claude · haiku`), not the agent's config name,

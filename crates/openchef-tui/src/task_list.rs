@@ -8,7 +8,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use crate::app::{App, Focus};
 use crate::transcript::first_line;
-use crate::view::{dim, status_icon, status_style, title};
+use crate::view::{dim, task_mark, title};
 
 /// A folder's own name.
 fn project(path: &str) -> &str {
@@ -52,11 +52,9 @@ pub(crate) fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
                 String::new()
             };
             let used = 3 + id.chars().count() + place.chars().count();
+            let (icon, style) = task_mark(t);
             let mut lines = vec![Line::from(vec![
-                Span::styled(
-                    format!(" {} ", status_icon(&t.status)),
-                    status_style(&t.status),
-                ),
+                Span::styled(format!(" {icon} "), style),
                 Span::styled(id, dim()),
                 Span::raw(first_line(&t.prompt, width.saturating_sub(used).max(8))),
                 Span::styled(place, dim()),

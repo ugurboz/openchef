@@ -506,6 +506,21 @@ async fn a_task_that_changed_no_file_offers_no_merge() {
     assert!(text.contains("changed no file"), "{text}");
     assert!(!text.contains("openchef merge"), "{text}");
     assert_eq!(s.merge(&t.id).await.unwrap().1, Some(Merged::Nothing));
+    // #679, D-137: the task says so beside its status, and Chef may say that its goal was
+    // not reached.
+    let note = |t: openchef_core::Task| t.reason.unwrap_or_default();
+    assert_eq!(note(s.get(&t.id).await.unwrap().task), "changed no file");
+    let missed = s.goal_missed(&t.id, "it counted only one folder").await;
+    let want = "goal not reached: it counted only one folder";
+    assert_eq!(note(missed.unwrap()), want);
+    let text = s.report(&t.id).await.unwrap().lines().join("\n");
+    assert!(text.contains(&format!("done\nresult: {want}")), "{text}");
+    e.claude.push([Turn::editing("added", |dir| {
+        std::fs::write(dir.join("a.txt"), "x").map_err(|e| e.to_string())
+    })]);
+    let t = s.run(e.run("Add a.txt")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    assert_eq!(s.get(&t.id).await.unwrap().task.reason, None);
     stop(&s).await;
 }
 
@@ -4826,6 +4841,8 @@ async fn deferred_approve_resumes_verifies_and_commits() {
     let (s, grants) = e.deferring();
     let (id, deferred) = e.deferred_task(&s).await;
     let before = e.head_message(&id);
+    // D-137: what the deferred turn adds may be what the task lacked, so the note goes.
+    s.goal_missed(&id, "nothing was released").await.unwrap();
     e.claude.push([deferred_turn(Box::new(write_pushed))]);
     let approved = s.approve_deferred(deferred.id).await.unwrap();
     assert!(
@@ -4840,7 +4857,7 @@ async fn deferred_approve_resumes_verifies_and_commits() {
     })
     .await;
     let t = e.store.task(&id).await.unwrap();
-    assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
+    assert_eq!((t.status, t.reason.as_deref()), (TaskStatus::Done, None));
 
     let turns = e.claude.turns();
     assert_eq!(turns.len(), 2, "one deferred turn: {turns:?}");

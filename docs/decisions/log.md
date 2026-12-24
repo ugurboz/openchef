@@ -3305,3 +3305,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** Chef can install packages or call the network on the host while nobody
   watches; security.md says so. Its refused requests are not in `openchef deferred`, which
   holds tasks' requests only: Chef tells the user what waits.
+
+## D-137 — A done task says what it left open
+*2026-12-24 · maintainer · closes #679*
+
+- **Context:** `done` means that the agents ended and the checks passed. A task whose agent
+  could not make its edit, and one whose result lacks what was asked, looked the same as a
+  good one. Chef's role said "not done, whatever its status says", but only Chef knew.
+- **Options:** (a) a new status; (b) a note beside `done`.
+- **Challenge:** the status drives merging, undo, clean-up and clients of older versions, and
+  a task that only looks something up is rightly done without a change (#238).
+- **Decision:** (b), in the reason a stopped task already has. OpenChef writes `changed no
+  file`; Chef writes `goal not reached: …` with the new tool `goal_missed`, after it read the
+  result. Status, report, the task list, the home screen and the notification show it. A
+  deferred request finished later clears it.
+- **Consequences:** only Chef's judgement tells a missed goal, so a task nobody hears about
+  through Chef shows at most `changed no file`. A follow-up task that brings the missing part
+  does not clear the note of the first.

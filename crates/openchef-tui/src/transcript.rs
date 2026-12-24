@@ -303,6 +303,7 @@ impl Transcript {
         let (text, style) = match status {
             "running" if msg.is_empty() || msg == "created" => return 0,
             "running" => (format!("◆ running ({msg})"), dim()),
+            "done" if !msg.is_empty() => (format!("✔ done · {msg}"), bold(Color::Green)),
             "done" => ("✔ done".to_owned(), bold(Color::Green)),
             "awaiting_approval" => (format!("⏸ awaiting approval {msg}"), bold(Color::Yellow)),
             "waiting_quota" => (

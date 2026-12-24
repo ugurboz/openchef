@@ -335,6 +335,10 @@ pub const UNDO_NOTE: &str = "undo restores file contents and permissions, not ow
 /// How long Chef has for a request routed to it, by default (`[chef] decide_within`).
 pub const CHEF_WINDOW: Duration = Duration::from_secs(60);
 
+/// How the note of a done task starts when Chef judged that its goal was not reached
+/// (D-137).
+pub const GOAL_MISSED: &str = "goal not reached";
+
 /// Runs tasks. Cheap to clone; methods are safe for concurrent use.
 #[derive(Clone)]
 pub struct Service {
@@ -936,6 +940,17 @@ impl Service {
             .route_runtime(&t, step, runtime)
             .map(|agent| agent.name)
             .map_err(|e| Error::Invalid(e.reason))
+    }
+
+    /// Chef read a done task's result and its goal was not reached (D-137): the task says
+    /// so beside its status, with why.
+    ///
+    /// # Errors
+    ///
+    /// When the task is not done.
+    pub async fn goal_missed(&self, task: &TaskId, why: &str) -> Result<Task, Error> {
+        let note = format!("{GOAL_MISSED}: {why}");
+        Ok(self.inner.store.note_done(task, &note).await?)
     }
 
     /// Records what Chef did to a task and why, for `status`, the report and the

@@ -357,6 +357,13 @@ impl Hands {
             }
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
+            "goal_missed" => {
+                let id = task_of(tool, &a)?;
+                let why = text_of(tool, "reason", a.reason.as_deref())?;
+                let _t = s.goal_missed(&id, &why).await.map_err(|e| e.to_string())?;
+                record(s.chef_action(&id, &me, tool, &why).await);
+                Ok(format!("task {id} now shows that its goal was not reached"))
+            }
             "take_back" => take_back(&s, &me, &a).await,
             "undo_chef_change" => self.undo_chef_change(&a).await,
             "nominate_successor" => {

@@ -487,7 +487,9 @@ impl<'e> Run<'e> {
             }
             match self.after_steps().await? {
                 crate::auditing::AfterSteps::Done => {
-                    return self.set_status(TaskStatus::Done, "", None).await;
+                    let nothing = changed_nothing(&self.e.cfg, &self.task).await;
+                    let note = if nothing { CHANGED_NOTHING } else { "" };
+                    return self.set_status(TaskStatus::Done, note, None).await;
                 }
                 crate::auditing::AfterSteps::Fix => {}
                 crate::auditing::AfterSteps::Parked => return Ok(()),
@@ -697,6 +699,33 @@ pub(crate) fn open_shadow(
         &shadow_dir(cfg, task),
         &format!("openchef/{task}"),
     )?)
+}
+
+/// What a done task that changed no file says beside its status (#679).
+pub(crate) const CHANGED_NOTHING: &str = "changed no file";
+
+/// Whether a task surely changed no file: a step commit is made even for a step
+/// that only looked, so there is nothing to merge or undo. `false` when unsure.
+pub(crate) async fn changed_nothing(cfg: &Config, t: &Task) -> bool {
+    let Some(base) = t.base_commit.as_deref() else {
+        return false;
+    };
+    match (t.workspace, t.branch.as_deref()) {
+        (Workspace::Git, Some(branch)) => match Repo::open(&t.repo_root).await {
+            Ok(repo) => repo
+                .changed_files(base, branch)
+                .await
+                .is_ok_and(|f| f.is_empty()),
+            Err(_) => false,
+        },
+        (Workspace::Folder, _) => match open_shadow(cfg, &t.id, &t.repo_root) {
+            Ok(Some(Tracked::Shadow(wt))) => {
+                wt.changed_since(base).await.is_ok_and(|changed| !changed)
+            }
+            Ok(Some(Tracked::Untracked { .. }) | None) | Err(_) => false,
+        },
+        (Workspace::Git | Workspace::Plain, _) => false,
+    }
 }
 
 /// Where a folder task's shadow git directory lives.
