@@ -190,8 +190,8 @@ c692b4d Add shipping to the cart (cart.py): orders with a subtotal of 50 or morâ
 193392a cart with subtotal
 ```
 
-Under that message, **See the changes** shows the patch in a box and **Take it back** asks
-Chef to undo it. When the project has an `index.html` at its root, **Open the page** shows
+Under that message, **Changes** shows the patch in a box and **Undo** asks
+Chef to undo it. When the project has an `index.html` at its root, **Open page** shows
 it in your browser. `/diff` shows the patch of the opened task or of the last one
 that finished, `/diff <task>` of any task, `openchef diff <task>` does it in a terminal.
 

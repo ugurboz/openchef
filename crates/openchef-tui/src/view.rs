@@ -31,7 +31,7 @@ pub const ACCENT: Color = Color::Indexed(173);
 const DIM: Color = Color::DarkGray;
 /// Filled surfaces instead of borders (2026-12-18): a section, and the one open.
 const SURFACE: Color = Color::Indexed(236);
-const SURFACE_ON: Color = Color::Indexed(239);
+pub(crate) const SURFACE_ON: Color = Color::Indexed(239);
 /// The columns of ` › ` before the typed text.
 const INPUT_MARK: usize = 3;
 /// The most rows of the `/` menu; more scroll with the selection.
@@ -1919,7 +1919,7 @@ fn fit(line: Line<'static>, width: usize) -> Line<'static> {
 
 /// Agents write `**words**` for bold: the plain text between such marks is bold and the
 /// marks go. Marks inside a word (`2**3**4` in a command) are text.
-fn emphasised(cells: &[(char, Style)]) -> Vec<(char, Style)> {
+pub(crate) fn emphasised(cells: &[(char, Style)]) -> Vec<(char, Style)> {
     let plain = Style::default();
     let at = |i: usize| cells.get(i).map(|(c, _)| *c);
     let mark = |i: usize| at(i) == Some('*') && at(i + 1) == Some('*');
@@ -1934,10 +1934,10 @@ fn emphasised(cells: &[(char, Style)]) -> Vec<(char, Style)> {
                 (i + 3..cells.len()).find(|&j| mark(j) && !space(at(j - 1)) && !word(at(j + 2)))
             })
             .flatten()
-            .filter(|&j| cells[i..j + 2].iter().all(|(_, s)| *s == plain));
+            .filter(|&j| [i, i + 1, j, j + 1].iter().all(|&m| cells[m].1 == plain));
         if let Some(j) = close {
-            let bold = plain.add_modifier(Modifier::BOLD);
-            out.extend(cells[i + 2..j].iter().map(|(c, _)| (*c, bold)));
+            let bold = |s: Style| s.add_modifier(Modifier::BOLD);
+            out.extend(cells[i + 2..j].iter().map(|(c, s)| (*c, bold(*s))));
             i = j + 2;
         } else {
             out.push(cells[i]);
@@ -1948,7 +1948,7 @@ fn emphasised(cells: &[(char, Style)]) -> Vec<(char, Style)> {
 }
 
 /// Styled characters back into spans, one per run of a style.
-fn spans_of(cells: &[(char, Style)]) -> Vec<Span<'static>> {
+pub(crate) fn spans_of(cells: &[(char, Style)]) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     for &(c, style) in cells {
         match spans.last_mut() {

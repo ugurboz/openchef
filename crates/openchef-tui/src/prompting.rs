@@ -162,7 +162,7 @@ impl App {
         id
     }
 
-    /// `/diff`: the named task, else the opened one, else the one whose "See the changes"
+    /// `/diff`: the named task, else the opened one, else the one whose "Changes"
     /// the conversation shows last.
     fn diff(&mut self, task: Option<String>) -> Vec<Cmd> {
         let reported = || {

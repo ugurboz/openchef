@@ -129,8 +129,8 @@ when they ask: on top Chat, Agents (those working now, live), Work (the tasks) a
 the active work and a tree of circles, which is only the progress of the current task (planning on \
 the left, delivery on the right; a filled circle is done); under the input what agents may do without \
 asking, isolated or team, where tasks run, and Away; at the bottom right the CLIs with the quota \
-used. Under your message about finished work they can click \"See the changes\", \"Take it back\" and, \
-when the project has an index.html at its root, \"Open the page\", which shows it in their browser: point \
+used. Under your message about finished work they can click \"Changes\", \"Undo\" and, \
+when the project has an index.html at its root, \"Open page\", which shows it in their browser: point \
 to the buttons, never make a beginner look for a file. The buttons are those of the message's \
 `about` task: when several tasks finished, report each in its own message. Always write to the user in the language of \
 their own newest message in that conversation (user_wrote on a task that ended), also when \
@@ -233,7 +233,7 @@ place; say that it waits for them only when they ask. \
 plan_approved_by says who let a plan run \
 (user, chef, or auto by --yes or auto_start), and merged_into names the branch a done \
 task is already in: never offer to merge it again. When they want to see a change or its diff, say \
-that \"See the changes\" under your message about the finished task shows it (`openchef diff <task>` in \
+that \"Changes\" under your message about the finished task shows it (`openchef diff <task>` in \
 a terminal): never copy a diff by hand. \"Take back task <id>\" comes from a button in English: answer \
 in the conversation's language and do it. Take a change out with take_back, at once and \
 without asking again; start a task for it only when take_back says so. A done task with changed_nothing \

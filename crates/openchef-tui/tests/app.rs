@@ -4950,11 +4950,11 @@ fn a_finished_page_opens_with_a_click() {
     let mut t = task("bcdfgh2345", "done", "2026-12-19T10:00:00Z", "site");
     t.repo.clone_from(&app.cwd);
     app.update(Msg::Tasks(vec![t]));
-    assert!(!screen(&app, 120, 24).contains("Open the page"));
+    assert!(!screen(&app, 120, 24).contains("Open page"));
     let page = dir.path().join("index.html");
     std::fs::write(&page, "<p>hi</p>").unwrap();
     screen(&app, 120, 24);
-    let (column, row) = spot(&app, "Open the page");
+    let (column, row) = spot(&app, "Open page");
     let cmds = app.update(Msg::Click(column + 2, row));
     assert_eq!(cmds, [Cmd::OpenPage(page)]);
 }
@@ -5215,12 +5215,12 @@ fn a_finished_task_offers_its_changes() {
     }
     let of = |status| task("bcdfgh2345", status, "2026-12-19T10:00:00Z", "dark mode");
     app.update(Msg::Tasks(vec![of("running")]));
-    assert!(!screen(&app, 120, 24).contains("See the changes"));
+    assert!(!screen(&app, 120, 24).contains(" Changes "));
     app.update(Msg::Tasks(vec![of("done")]));
     let shown = screen(&app, 120, 24);
-    assert_eq!(shown.matches("See the changes").count(), 1, "{shown}");
+    assert_eq!(shown.matches(" Changes ").count(), 1, "{shown}");
 
-    let (column, row) = spot(&app, "See the changes");
+    let (column, row) = spot(&app, " Changes ");
     let cmds = app.update(Msg::Click(column + 2, row));
     assert_eq!(cmds, [Cmd::Diff("bcdfgh2345".into())]);
     // The same from the keyboard, and any task by its id.
@@ -5241,7 +5241,7 @@ fn a_finished_task_offers_its_changes() {
         "{shown}"
     );
     app.update(Msg::Click(1, 1));
-    let (column, row) = spot(&app, "Take it back");
+    let (column, row) = spot(&app, " Undo ");
     let cmds = app.update(Msg::Click(column + 2, row));
     assert!(
         matches!(cmds.as_slice(), [Cmd::ChatSend { text, .. }] if text == "Take back task bcdfgh2345"),
