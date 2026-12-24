@@ -2823,6 +2823,102 @@ fn the_model_picker_fits_every_cli_at_24_rows() {
     );
 }
 
+/// A box with more rows than the screen follows the chosen one, and says where it is.
+#[test]
+fn a_long_box_follows_the_chosen_row() {
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    typed(&mut app, "/resume");
+    app.update(Msg::Conversations {
+        list: (1..=40)
+            .map(|i| conversation(i, &format!("chat number {i}.")))
+            .collect(),
+        resume: true,
+    });
+    let out = screen(&app, 80, 24);
+    assert!(out.contains("› chat number 1."), "{out}");
+    assert!(
+        out.contains(" of 43 "),
+        "the box says there is more:\n{out}"
+    );
+    for i in 2..=40 {
+        app.update(key(KeyCode::Down));
+        let out = screen(&app, 80, 24);
+        assert!(out.contains(&format!("› chat number {i}.")), "{i}:\n{out}");
+    }
+    assert!(
+        screen(&app, 80, 24).contains("enter open"),
+        "the keys, at the end"
+    );
+
+    let mut app = connected();
+    typed(&mut app, "/settings");
+    app.update(Msg::Config(Box::new(office_config())));
+    for _ in 0..12 {
+        app.update(key(KeyCode::Down));
+    }
+    let out = screen(&app, 80, 14);
+    assert!(out.contains("› New tasks run in"), "{out}");
+}
+
+/// A narrow `/model` leaves out profiles on the left, never the chosen one.
+#[test]
+fn a_narrow_model_picker_shows_the_chosen_column() {
+    let mut app = connected();
+    typed(&mut app, "/model");
+    app.update(Msg::Settings(Box::new(settings())));
+    let out = screen(&app, 62, 24);
+    assert!(
+        out.contains("economy   ") && out.contains("› chef"),
+        "{out}"
+    );
+    app.update(key(KeyCode::Right));
+    app.update(key(KeyCode::Right));
+    for width in [40, 62] {
+        let out = screen(&app, width, 24);
+        let chef = out.lines().find(|l| l.contains("› chef")).unwrap();
+        assert!(chef.contains("opus      max"), "{width}:\n{out}");
+    }
+    let mut s = settings();
+    s.targets = [
+        "chef", "agy", "codex", "cursor", "claude", "opencode", "acp",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    app.update(Msg::Settings(Box::new(s)));
+    for _ in 0..6 {
+        app.update(key(KeyCode::Down));
+    }
+    let out = screen(&app, 62, 20);
+    assert!(out.contains("quality") && out.contains("› acp"), "{out}");
+}
+
+/// A click on a scrolled box means the row under the pointer.
+#[test]
+fn a_click_on_a_scrolled_box_takes_the_row_it_shows() {
+    let mut app = connected();
+    typed(&mut app, "/quick");
+    app.update(Msg::Settings(Box::new(settings())));
+    for _ in 0..7 {
+        app.update(key(KeyCode::Down));
+    }
+    let out = screen(&app, 78, 12);
+    assert!(out.contains("❯ Profile"), "{out}");
+    let (y, line) = out
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("❯ Profile"))
+        .unwrap();
+    let x = line.chars().position(|c| c == '›').unwrap();
+    let before = format!("{:?}", app.modal);
+    app.update(Msg::Click(x.try_into().unwrap(), y.try_into().unwrap()));
+    assert_ne!(
+        before,
+        format!("{:?}", app.modal),
+        "the arrow steps the row"
+    );
+}
+
 fn row_has(out: &str, name: &str, text: &str) -> bool {
     out.lines().any(|l| l.contains(name) && l.contains(text))
 }

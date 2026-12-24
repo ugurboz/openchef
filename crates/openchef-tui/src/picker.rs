@@ -368,7 +368,7 @@ fn edited(s: &mut SettingsWire, (row, column): (usize, usize)) {
 }
 
 /// The first of `len` entries shown when `room` of them fit around the highlighted one.
-fn first_shown(at: usize, len: usize, room: usize) -> usize {
+pub(crate) fn first_shown(at: usize, len: usize, room: usize) -> usize {
     at.saturating_sub(room / 2).min(len.saturating_sub(room))
 }
 
@@ -555,13 +555,13 @@ fn remark(s: &SettingsWire, row: usize, column: usize) -> Line<'static> {
 
 /// The picker: the profile and selection as choices, then one row per Chef and runtime
 /// with model and effort under each profile. `auto` values are dim (what OpenChef would
-/// pick now), pins bright; the selected cell is reversed.
+/// pick now), pins bright; the selected cell is reversed. A narrow box leaves out the
+/// profiles left of the selected one.
 #[must_use]
 pub fn lines(
     s: Option<&SettingsWire>,
-    row: usize,
-    column: usize,
-    height: usize,
+    (row, column): (usize, usize),
+    (width, height): (usize, usize),
 ) -> Vec<Line<'static>> {
     let Some(s) = s else {
         return vec![Line::styled(" reading the matrix…", dim())];
@@ -585,10 +585,13 @@ pub fn lines(
         choices("selection", &STRATEGIES, strategy, row == 1, ""),
         Line::raw(""),
     ];
+    // The last cell needs no room for the mark of the next.
+    let fit = (width.saturating_sub(LABEL + 1) / COLUMN_W).max(1);
+    let first = (column + 1).saturating_sub(fit);
     let pad = " ".repeat(LABEL + 3);
     let mut heads = vec![Span::raw(pad.clone())];
     let mut subs = vec![Span::raw(pad)];
-    for (c, col) in COLUMNS.iter().enumerate() {
+    for (c, col) in COLUMNS.iter().enumerate().skip(first) {
         let style = if row >= HEAD_ROWS && c == column {
             accent().add_modifier(Modifier::BOLD)
         } else {
@@ -607,7 +610,10 @@ pub fn lines(
         if i == 1 && s.targets.first().is_some_and(|t| t == "chef") {
             // Chef supervises the others: set apart from the runtimes.
             out.push(Line::styled(
-                format!("   {}", "┄".repeat(LABEL + COLUMN_W * COLUMNS.len())),
+                format!(
+                    "   {}",
+                    "┄".repeat(LABEL + COLUMN_W * (COLUMNS.len() - first))
+                ),
                 dim(),
             ));
         }
@@ -621,8 +627,8 @@ pub fn lines(
             let cut: String = name.content.chars().take(LABEL - 2).collect();
             name.content = cut.into();
         }
-        spans.push(mark(0));
-        for (c, col) in COLUMNS.iter().enumerate() {
+        spans.push(mark(first));
+        for (c, col) in COLUMNS.iter().enumerate().skip(first) {
             let (model, effort) = shown(s, col, target);
             let here = r == row && c == column;
             spans.push(part(&model, MODEL_W, here));
@@ -649,6 +655,12 @@ pub fn lines(
     // With every CLI set up the box is taller than 24 rows leave: the keys stay in view.
     if out.len() + 2 > height {
         out.retain(|l| l.width() > 0);
+    }
+    // Still too tall: on a cell, the profiles' names matter more than the choices above
+    // them and the legend. ↑ brings the choices back.
+    if out.len() + 2 > height && row >= HEAD_ROWS {
+        out.remove(out.len() - 2);
+        out.drain(..HEAD_ROWS);
     }
     out
 }
