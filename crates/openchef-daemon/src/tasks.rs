@@ -175,8 +175,9 @@ pub(crate) fn encode(v: &impl Serialize) -> Result<Value, RpcError> {
 }
 
 pub(crate) fn task_id(s: &str) -> Result<TaskId, RpcError> {
+    // The user typed it: what counts is that there is no such task, not the id's form.
     s.parse::<TaskId>()
-        .map_err(|e| rpc_error(CODE_INVALID_PARAMS, e.to_string()))
+        .map_err(|_malformed| rpc_error(CODE_TASK_INVALID, format!("no such task {s}")))
 }
 
 /// Turns service errors into JSON-RPC errors the CLI can show as they are.

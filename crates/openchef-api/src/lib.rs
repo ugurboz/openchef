@@ -131,13 +131,11 @@ pub struct Status {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// No daemon is listening on the socket.
-    #[error("api: the OpenChef daemon is not running (start it with: openchef daemon start)")]
+    #[error("the OpenChef daemon is not running (start it with: openchef daemon start)")]
     NotRunning,
     /// Client and daemon speak different protocol versions, typically after an upgrade
     /// with the old daemon still running.
-    #[error(
-        "api: client and daemon versions differ ({0}); restart the daemon (openchef daemon stop)"
-    )]
+    #[error("client and daemon versions differ ({0}); restart the daemon (openchef daemon stop)")]
     VersionMismatch(String),
     /// The call failed.
     #[error("api: {0}")]
@@ -155,13 +153,13 @@ pub enum Error {
     #[error("api: mcp: {0}")]
     Mcp(String),
     /// The daemon refused the connection's token (D-048).
-    #[error("api: {0}")]
+    #[error("{0}")]
     Unauthorized(String),
     /// A daemon answers on the socket but wrote no user token: it was started by an
     /// OpenChef from before tokens (R7.0), typically still running after an upgrade
     /// (#137).
     #[error(
-        "api: the running daemon is from an older OpenChef (it wrote no {}); run `openchef daemon stop`",
+        "the running daemon is from an older OpenChef (it wrote no {}); run `openchef daemon stop`",
         token.display()
     )]
     OldDaemon {
@@ -169,7 +167,7 @@ pub enum Error {
         token: std::path::PathBuf,
     },
     /// This platform has no daemon socket yet (Windows: R3.3).
-    #[error("api: the daemon socket is not available on this platform yet")]
+    #[error("the daemon socket is not available on this platform yet")]
     Unsupported,
 }
 
