@@ -4,8 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Runs the installer's copy step for `new` into `dest`, as dist's script would.
 fn install(dir: &Path, new: &Path, dest: &Path) -> bool {
@@ -35,6 +35,52 @@ fn old(dest: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+const CONFIG: &str = r#"
+[pools.claude]
+provider = "anthropic"
+billing = "subscription"
+plan_tier = "pro"
+
+[agents.sonnet]
+runtime = "claude"
+model = "sonnet"
+pool = "claude"
+tier = "standard"
+
+[quota]
+probes = false
+"#;
+
+/// The daemon as a child process, ended with the test however it ends.
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
+
+/// Starts the daemon of `program` and waits until it answers.
+fn start(program: &Path, home: &Path) -> Daemon {
+    std::fs::create_dir(home).unwrap();
+    std::fs::write(home.join("config.toml"), CONFIG).unwrap();
+    let mut command = Command::new(program);
+    command.args(["daemon", "run", "--home"]).arg(home);
+    let daemon = Daemon(command.stdin(Stdio::null()).spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let answers = || {
+        let mut status = Command::new(env!("CARGO_BIN_EXE_openchef"));
+        status.args(["daemon", "status", "--home"]).arg(home);
+        status.status().unwrap().success()
+    };
+    while !answers() {
+        assert!(Instant::now() < deadline, "the daemon never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    daemon
+}
+
 #[test]
 fn the_installer_updates_a_running_openchef() {
     let dir = tempfile::tempdir().unwrap();
@@ -45,15 +91,7 @@ fn the_installer_updates_a_running_openchef() {
     let (new, installed) = (new.join("openchef.exe"), dest.join("openchef.exe"));
     std::fs::copy(env!("CARGO_BIN_EXE_openchef"), &installed).unwrap();
     std::fs::write(&new, "new").unwrap();
-    let mut running = Command::new(&installed)
-        .args(["daemon", "run", "--home"])
-        .arg(dir.path().join("home"))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(running.try_wait().unwrap().is_none(), "the daemon runs");
+    let running = start(&installed, &dir.path().join("home"));
     assert!(
         std::fs::write(&installed, "x").is_err(),
         "Windows keeps a running program"
@@ -63,8 +101,7 @@ fn the_installer_updates_a_running_openchef() {
     let left = old(&dest).len();
     let gone = install(dir.path(), &dir.path().join("missing.exe"), &dest);
     let kept = std::fs::read_to_string(&installed);
-    running.kill().unwrap();
-    running.wait().unwrap();
+    drop(running);
     assert!(updated, "the update ran while the program did");
     assert_eq!(left, 1, "the running program was renamed");
     assert!(!gone, "a failed copy fails the install");
