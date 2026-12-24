@@ -932,9 +932,26 @@ fn commands_without_daemon() {
     let deps = deps_for(&dir.path().join("h"));
     let (code, _, err) = cli_with(&deps, &["status"]);
     assert!(
-        code == exit::FAILURE && err.contains("not running"),
+        code == exit::FAILURE && err.starts_with("error: the OpenChef daemon is not running"),
         "status without daemon: {err}"
     );
+}
+
+/// A command with a task that does not exist says so, without the transport's words.
+#[test]
+fn a_wrong_task_is_named_plainly() {
+    let e = CliEnv::new();
+    let paths = Paths::in_home(e.deps.home.as_ref().unwrap()).unwrap();
+    (e.deps.start_daemon.clone().unwrap())(&paths).unwrap();
+    for command in [
+        "status", "undo", "diff", "report", "logs", "cancel", "retry", "merge", "plan",
+    ] {
+        for id in ["nope", "aaaaaaaaaa"] {
+            let (code, _, err) = e.cli(&[command, id]);
+            assert_eq!(code, exit::FAILURE, "{command} {id}");
+            assert_eq!(err, format!("error: no such task {id}\n"), "{command} {id}");
+        }
+    }
 }
 
 #[test]

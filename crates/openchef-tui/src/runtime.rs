@@ -709,7 +709,7 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
             Ok(s) => Msg::ChatSent(Box::new(s)),
             Err(e) => Msg::ChatRefused {
                 text,
-                why: said(&e),
+                why: friendly(&e),
             },
         },
         Cmd::ChatWatch(id) => match client
@@ -745,7 +745,7 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         },
         Cmd::GetConfig => match client.config().await {
             Ok(c) => Msg::Config(Box::new(c)),
-            Err(e) => Msg::ConfigFailed(said(&e)),
+            Err(e) => Msg::ConfigFailed(friendly(&e)),
         },
         Cmd::SetConfig(c) => config_set(client, client.set_config(&c).await).await,
         Cmd::SwitchCli(s) => config_set(client, client.switch_cli(&s).await).await,
@@ -1347,15 +1347,6 @@ pub fn run(connect: Connect, prefill: Option<&str>, start: Start) -> Result<(), 
     // wait for it, seconds after the user left.
     rt.shutdown_background();
     left
-}
-
-/// What the daemon said when it refused a call, without the transport's prefix
-/// (`api: config/get: json-rpc error -32000: `); any other error as it reads.
-fn said(e: &openchef_api::Error) -> String {
-    if let openchef_api::Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. }) = e {
-        return error.message.clone();
-    }
-    openchef_api::friendly(e)
 }
 
 #[cfg(test)]
