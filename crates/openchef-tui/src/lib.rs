@@ -20,6 +20,7 @@ pub mod history;
 pub mod icon;
 pub mod input;
 pub mod keys;
+mod markdown;
 pub mod menu;
 mod page;
 pub mod picker;

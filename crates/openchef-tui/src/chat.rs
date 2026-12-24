@@ -462,6 +462,9 @@ pub enum Mark {
 /// A clickable spot of [`marked_lines`]: its line, column and width.
 pub type Spot = (usize, u16, u16, Mark);
 
+/// The columns of `chef › `.
+const LABEL: usize = 7;
+
 /// [`lines`] with a ` Copy` after each Chef message's last row and, under the last
 /// message when it is Chef's, its answers as buttons; and where each of them is. The last
 /// message about a task that is `done` offers its changes and to take them back; with
@@ -472,11 +475,14 @@ pub fn marked_lines(
     width: usize,
     done: &dyn Fn(&str) -> Option<bool>,
 ) -> (Vec<Line<'static>>, Vec<Spot>) {
-    const LABEL: usize = 7;
     const COPY: &str = "Copy";
     let mut marks = Vec::new();
     let text_width = width.saturating_sub(LABEL + 1).max(10);
     let mut out = Vec::new();
+    // What was finished last stands out; older work keeps its offers, quietly.
+    let newest = (0..chat.messages.len())
+        .rev()
+        .find(|i| !offers(chat, *i, done).is_empty());
     for (index, m) in chat.messages.iter().enumerate() {
         let chef = m.role == "chef";
         if !out.is_empty() {
@@ -492,14 +498,21 @@ pub fn marked_lines(
         } else {
             ("you  › ", Style::new().add_modifier(Modifier::BOLD))
         };
-        let rows = wrap(&m.text, text_width);
+        let rows = if chef {
+            crate::markdown::rows(&m.text, text_width)
+        } else {
+            let plain = wrap(&m.text, text_width);
+            plain.into_iter().map(|r| vec![Span::raw(r)]).collect()
+        };
         for (i, row) in rows.into_iter().enumerate() {
             let head = if i == 0 {
                 Span::styled(format!(" {label}"), style)
             } else {
                 Span::raw(" ".repeat(LABEL + 1))
             };
-            out.push(Line::from(vec![head, Span::raw(row)]));
+            let mut spans = vec![head];
+            spans.extend(row);
+            out.push(Line::from(spans));
         }
         if chef {
             // A full last row leaves no room: it goes on the next one (#607).
@@ -523,31 +536,9 @@ pub fn marked_lines(
             }
         }
         if chef && !m.tasks.is_empty() {
-            out.push(Line::styled(
-                format!("{}↳ task {}", " ".repeat(LABEL + 1), m.tasks.join(", ")),
-                dim(),
-            ));
-            for (t, id) in m.tasks.iter().enumerate() {
-                let later = chat.messages[index + 1..]
-                    .iter()
-                    .any(|n| n.role == "chef" && n.tasks.contains(id));
-                if let Some(page) = done(id).filter(|_| !later) {
-                    // With several tasks each row names its own.
-                    let of = if m.tasks.len() > 1 {
-                        format!(" {id}")
-                    } else {
-                        String::new()
-                    };
-                    let mut labels = vec![
-                        (format!("See the changes{of}"), Mark::Changes(index, t)),
-                        ("Take it back".to_owned(), Mark::TakeBack(index, t)),
-                    ];
-                    if page {
-                        labels.insert(0, ("Open the page".to_owned(), Mark::Open(index, t)));
-                    }
-                    buttons(&labels, LABEL + 1, width, &mut out, &mut marks);
-                }
-            }
+            let offers = offers(chat, index, done);
+            let style = (newest == Some(index)).then(quiet);
+            task_rows((index, m), &offers, (width, style), &mut out, &mut marks);
         }
     }
     if let Some(last) = chat.messages.last().filter(|m| m.role == "chef") {
@@ -557,7 +548,13 @@ pub fn marked_lines(
             .enumerate()
             .map(|(i, a)| (a.clone(), Mark::Answer(i)))
             .collect();
-        buttons(&answers, LABEL + 1, width, &mut out, &mut marks);
+        let row = Row {
+            lead: None,
+            at: LABEL + 1,
+            width,
+            style: Some(Style::new().fg(Color::Black).bg(crate::view::ACCENT)),
+        };
+        buttons(&answers, row, &mut out, &mut marks);
     }
     if chat.sending {
         out.push(Line::styled(" sending…", dim()));
@@ -565,39 +562,116 @@ pub fn marked_lines(
     (out, marks)
 }
 
-/// A row of buttons from column `at`; one that does not fit in `width` starts the next
-/// row (#589). Chef's answers stand out; what can be done with a task is quieter.
-fn buttons(
-    labels: &[(String, Mark)],
+/// The tasks of the message at `index` that offer something: finished, and named by no
+/// later message of Chef's; `true` with a page to open.
+fn offers(chat: &Chat, index: usize, done: &dyn Fn(&str) -> Option<bool>) -> Vec<(usize, bool)> {
+    let chefs = |m: &MessageWire| m.role == "chef";
+    let Some(m) = chat.messages.get(index).filter(|m| chefs(m)) else {
+        return Vec::new();
+    };
+    let later = |id: &String| {
+        chat.messages[index + 1..]
+            .iter()
+            .any(|n| chefs(n) && n.tasks.contains(id))
+    };
+    m.tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| !later(id))
+        .filter_map(|(t, id)| done(id).map(|page| (t, page)))
+        .collect()
+}
+
+/// Under Chef's message at `index`: the tasks it is about, each with an offer on a row of
+/// its own with its buttons.
+fn task_rows(
+    (index, m): (usize, &MessageWire),
+    offers: &[(usize, bool)],
+    (width, style): (usize, Option<Style>),
+    out: &mut Vec<Line<'static>>,
+    marks: &mut Vec<Spot>,
+) {
+    let lead = |ids: &str| Span::styled(format!("{}↳ task {ids}", " ".repeat(LABEL + 1)), dim());
+    let named: Vec<&str> = m
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(t, _)| offers.iter().all(|(o, _)| o != t))
+        .map(|(_, id)| id.as_str())
+        .collect();
+    if !named.is_empty() {
+        out.push(Line::from(lead(&named.join(", "))));
+    }
+    for &(t, page) in offers {
+        let mut labels = vec![
+            ("Changes".to_owned(), Mark::Changes(index, t)),
+            ("Undo".to_owned(), Mark::TakeBack(index, t)),
+        ];
+        if page {
+            labels.insert(0, ("Open page".to_owned(), Mark::Open(index, t)));
+        }
+        let row = Row {
+            lead: Some(lead(&m.tasks[t])),
+            at: LABEL + 1,
+            width,
+            style,
+        };
+        buttons(&labels, row, out, marks);
+    }
+}
+
+/// A button that does not call for attention.
+fn quiet() -> Style {
+    Style::new()
+        .fg(Color::Indexed(252))
+        .bg(crate::view::SURFACE_ON)
+}
+
+/// Where a row of buttons stands, after `lead` or from column `at`, and how they look;
+/// without a style they are links: dim words with ` · ` between them.
+struct Row {
+    lead: Option<Span<'static>>,
     at: usize,
     width: usize,
+    style: Option<Style>,
+}
+
+/// A row of buttons; one that does not fit in the width starts the next row (#589).
+fn buttons(
+    labels: &[(String, Mark)],
+    row: Row,
     out: &mut Vec<Line<'static>>,
     marks: &mut Vec<Spot>,
 ) {
     if labels.is_empty() {
         return;
     }
-    let mut spans = vec![Span::raw(" ".repeat(at))];
+    let Row {
+        lead,
+        at,
+        width,
+        style,
+    } = row;
+    let (pad, gap) = if style.is_some() {
+        (" ", "  ")
+    } else {
+        ("", " · ")
+    };
+    let style = style.unwrap_or_else(dim);
+    let indent = || vec![Span::raw(" ".repeat(at))];
     let mut col = at;
+    let mut spans = lead.map_or_else(indent, |lead| {
+        col = lead.width() + gap.chars().count();
+        vec![lead, Span::styled(gap, dim())]
+    });
     for (a, mark) in labels {
-        let label = format!(
-            " {} ",
-            crate::transcript::first_line(a, width.saturating_sub(at + 2))
-        );
+        let text = crate::transcript::first_line(a, width.saturating_sub(at + 2));
+        let label = format!("{pad}{text}{pad}");
         let wide = label.chars().count();
         if col > at && col + wide > width {
-            out.push(Line::from(std::mem::replace(
-                &mut spans,
-                vec![Span::raw(" ".repeat(at))],
-            )));
+            out.push(Line::from(std::mem::replace(&mut spans, indent())));
             col = at;
         }
-        let style = match mark {
-            Mark::Answer(_) => Style::new().fg(Color::Black).bg(crate::view::ACCENT),
-            Mark::Changes(..) | Mark::Open(..) | Mark::TakeBack(..) | Mark::Copy(_) => {
-                Style::new().add_modifier(Modifier::REVERSED)
-            }
-        };
         spans.push(Span::styled(label, style));
         marks.push((
             out.len(),
@@ -605,9 +679,10 @@ fn buttons(
             u16::try_from(wide).unwrap_or(u16::MAX),
             *mark,
         ));
-        spans.push(Span::raw("  "));
-        col += wide + 2;
+        spans.push(Span::styled(gap, dim()));
+        col += wide + gap.chars().count();
     }
+    spans.pop(); // the gap after the last one
     out.push(Line::from(spans));
 }
 
@@ -624,46 +699,65 @@ fn hang(line: &str) -> usize {
 /// (a longer word is cut); its own line breaks are kept, and a list item's next rows
 /// stand under its text.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    for para in text.lines() {
-        let hang = hang(para);
-        let width = width.saturating_sub(hang).max(1);
-        let first = rows.len();
-        let mut row = String::new();
-        for word in para
-            .trim_start()
-            .get(hang..)
-            .unwrap_or("")
-            .split_whitespace()
-        {
-            let mut word: Vec<char> = word.chars().collect();
-            while word.len() > width {
-                if !row.is_empty() {
-                    rows.push(std::mem::take(&mut row));
-                }
-                rows.push(word.drain(..width).collect());
-            }
-            let word: String = word.into_iter().collect();
-            let len = row.chars().count();
-            if len > 0 && len + 1 + word.chars().count() > width {
-                rows.push(std::mem::take(&mut row));
-            }
-            if !row.is_empty() {
-                row.push(' ');
-            }
-            row.push_str(&word);
-        }
-        rows.push(row);
-        if hang > 0 {
-            let mark = &para.trim_start()[..hang];
-            for (i, r) in rows[first..].iter_mut().enumerate() {
-                let head = if i == 0 { mark } else { "   " };
-                *r = format!("{head:<hang$.hang$}{r}");
-            }
-        }
-    }
+    let mut rows: Vec<String> = text
+        .lines()
+        .flat_map(|para| {
+            let cells: Vec<Cell> = para.chars().map(|c| (c, Style::default())).collect();
+            wrap_cells(&cells, width)
+        })
+        .map(|row| row.into_iter().map(|(c, _)| c).collect())
+        .collect();
     if rows.is_empty() {
         rows.push(String::new());
+    }
+    rows
+}
+
+/// A character and how it looks.
+pub(crate) type Cell = (char, Style);
+
+/// One line of text in rows, as [`wrap`] breaks them, each character with its style.
+pub(crate) fn wrap_cells(para: &[Cell], width: usize) -> Vec<Vec<Cell>> {
+    let lead = para.iter().take_while(|(c, _)| c.is_whitespace()).count();
+    let para = &para[lead..];
+    let start: String = para.iter().take(3).map(|(c, _)| c).collect();
+    let hang = hang(&start);
+    let width = width.saturating_sub(hang).max(1);
+    let (mark, text) = para.split_at(hang.min(para.len()));
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
+    let mut row: Vec<Cell> = Vec::new();
+    for mut word in text
+        .split(|(c, _)| c.is_whitespace())
+        .filter(|w| !w.is_empty())
+    {
+        while word.len() > width {
+            if !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+            }
+            let (cut, rest) = word.split_at(width);
+            rows.push(cut.to_vec());
+            word = rest;
+        }
+        if !row.is_empty() && row.len() + 1 + word.len() > width {
+            rows.push(std::mem::take(&mut row));
+        }
+        if let Some((_, before)) = row.last().copied() {
+            // Between two words of one style the space has it too.
+            let style = if before == word[0].1 {
+                before
+            } else {
+                Style::default()
+            };
+            row.push((' ', style));
+        }
+        row.extend_from_slice(word);
+    }
+    rows.push(row);
+    if hang > 0 {
+        for (i, r) in rows.iter_mut().enumerate() {
+            let blank = vec![(' ', Style::default()); hang];
+            r.splice(..0, if i == 0 { mark.to_vec() } else { blank });
+        }
     }
     rows
 }
@@ -672,7 +766,7 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
 mod tests {
     use openchef_api::MessageWire;
 
-    use super::{Chat, local_minute, wrap};
+    use super::{Chat, Mark, local_minute, marked_lines, wrap};
 
     #[test]
     fn resume_times_are_local() {
@@ -706,6 +800,51 @@ mod tests {
             name: None,
             moved_to: None,
             more: false,
+        }
+    }
+
+    /// Only what was finished last has buttons; older work has links, and each task of a
+    /// message its own row. A click knows where every one of them is.
+    #[test]
+    fn older_offers_are_links_and_the_newest_are_buttons() {
+        let about = |id, tasks: &[&str]| MessageWire {
+            tasks: tasks.iter().map(|t| (*t).to_owned()).collect(),
+            ..msg(id, "chef")
+        };
+        let mut c = Chat::default();
+        c.add(about(1, &["old"]));
+        c.add(about(2, &["busy", "a", "b"]));
+        let done = |id: &str| (id != "busy").then_some(id == "old");
+        let (lines, spots) = marked_lines(&c, 60, &done);
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        let rows: Vec<&str> = text
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| l.starts_with('↳'))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "↳ task old · Open page · Changes · Undo",
+                "↳ task busy",
+                "↳ task a   Changes    Undo",
+                "↳ task b   Changes    Undo",
+            ]
+        );
+        for (line, column, wide, mark) in spots {
+            let shown: String = text[line]
+                .chars()
+                .skip(column.into())
+                .take(wide.into())
+                .collect();
+            let want = match mark {
+                Mark::Copy(_) => "Copy",
+                Mark::Open(..) => "Open page",
+                Mark::Changes(..) => "Changes",
+                Mark::TakeBack(..) => "Undo",
+                Mark::Answer(_) => unreachable!("no answers here"),
+            };
+            assert_eq!(shown.trim(), want);
         }
     }
 
