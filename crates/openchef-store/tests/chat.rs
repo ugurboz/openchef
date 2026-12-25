@@ -141,6 +141,7 @@ async fn a_question_about_a_task_is_open_until_the_user_writes_there() {
             text,
             vec!["t-1".into()],
             vec!["yes".into(), "no".into()],
+            false,
         )
     };
     let first = ask(a.id, "first?").await.unwrap();
@@ -201,11 +202,11 @@ async fn messages_chef_has_not_answered() {
         .await
         .unwrap();
     // OpenChef's own line ("no agent has quota, I answer then") is no answer.
-    let line = s
-        .add_message(ids[0], Role::Chef, "I continue at 15:00", vec![])
+    let wait = "I continue at 15:00";
+    let _line = s
+        .add_message_with(ids[0], Role::Chef, wait, vec![], vec![], true)
         .await
         .unwrap();
-    s.mark_line(line.id).await.unwrap();
     let left = s
         .unanswered(time::OffsetDateTime::UNIX_EPOCH)
         .await

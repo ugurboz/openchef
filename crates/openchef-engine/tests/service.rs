@@ -2947,6 +2947,35 @@ async fn checked_pipeline(e: &Env, s: &Service, importance: &str) -> TaskId {
     t.id
 }
 
+/// An escalation that runs out of quota hands the step on, as any other turn does,
+/// instead of stopping the task for the night.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_escalation_out_of_quota_fails_over() {
+    let e = env().await;
+    let s = e.three_providers_with(check_done);
+    let id = checked_pipeline(&e, &s, "normal").await;
+    e.claude
+        .push([Turn::completed("tried"), Turn::completed("tried again")]);
+    e.codex
+        .push([Turn::failing(FailureKind::QuotaExhausted, "out of quota")]);
+    // Whoever is next finishes the step; the others may review it.
+    e.agy.push([Turn::completed(review_answer(&[]))]);
+    e.claude.push([
+        Turn::editing("found it", write_done),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let attempts = e.store.attempts(&id).await.unwrap();
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a.runtime == "codex" && a.status == openchef_core::AttemptStatus::FailedOver),
+        "{attempts:?}"
+    );
+    stop(&s).await;
+}
+
 fn opus_only() -> Arc<Ordered> {
     Arc::new(Ordered {
         agents: vec![Agent {
@@ -4039,6 +4068,61 @@ async fn audit_resumes_after_restart() {
     stop(&second).await;
 }
 
+/// A daemon stopped after the audit's findings were stored but before its attempt ended
+/// takes them up: no second audit, and never a clean one.
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_audit_findings_survive_a_restart() {
+    let e = env().await;
+    let first = e.service();
+    let id = audited_pipeline(&e, &first, &[("a", None)]).await;
+    e.claude.push([writes("a")]);
+    e.codex.push([
+        Turn::completed(review_answer(&[])),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let _approved = first.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 3).await;
+    stop(&first).await;
+    let attempts = e.store.attempts(&id).await.unwrap();
+    let audit = attempts
+        .iter()
+        .find(|a| a.role == openchef_core::AttemptRole::Audit)
+        .unwrap();
+    e.store
+        .record_findings(vec![openchef_store::FindingRow {
+            id: 0,
+            task_id: id.clone(),
+            step_index: 0,
+            phase: "audit".into(),
+            round: 1,
+            attempt_id: Some(audit.id),
+            finding: "F1".into(),
+            severity: "blocker".into(),
+            file: Some("a.txt".into()),
+            line: None,
+            contract: None,
+            claim: "wrong".into(),
+            evidence: "e".into(),
+            fix: "f".into(),
+            status: "open".into(),
+            note: None,
+        }])
+        .await
+        .unwrap();
+    e.claude.push([Turn::editing("fixed", |dir: &Path| {
+        std::fs::write(dir.join("a.txt"), "fixed\n").map_err(|e| e.to_string())
+    })]);
+    let second = e.service();
+    second.start().await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(e.store.steps(&id).await.unwrap().len(), 2, "a fix step");
+    assert_eq!(e.codex.turns().len(), 3, "no second audit");
+    stop(&second).await;
+}
+
 /// #206: a daemon stopped after the audit appended its fix step but before the task
 /// went back to running resumes with the fix step, instead of parking the task.
 #[tokio::test(flavor = "multi_thread")]
@@ -4879,6 +4963,10 @@ impl Env {
     /// An unattended run whose agent asks for `curl` and is deferred; it finishes
     /// the rest. Returns the task, done, and the deferred request.
     async fn deferred_task(&self, s: &Service) -> (TaskId, Approval) {
+        self.deferred_task_in(s, self.repo.clone()).await
+    }
+
+    async fn deferred_task_in(&self, s: &Service, dir: PathBuf) -> (TaskId, Approval) {
         let verify = env!("CARGO_BIN_EXE_verify-test-helper");
         assert!(!verify.contains([' ', '"']), "helper path needs quoting");
         self.claude.push([Turn {
@@ -4889,14 +4977,21 @@ impl Env {
         let req = RunRequest {
             verify: Some(verify.to_owned()),
             unattended: true,
+            dir,
             ..self.run("publish")
         };
         let t = s.run(req).await.unwrap();
         self.wait_status(&t.id, TaskStatus::Done).await;
-        wait_for(async || !s.get(&t.id).await.unwrap().driving).await;
+        let deferred = Self::deferred_of(s, &t.id).await;
+        (t.id, deferred)
+    }
+
+    /// The one request `id` deferred, once its run ended.
+    async fn deferred_of(s: &Service, id: &TaskId) -> Approval {
+        wait_for(async || !s.get(id).await.unwrap().driving).await;
         let deferred = s
             .approvals(ApprovalFilter {
-                task: Some(t.id.clone()),
+                task: Some(id.clone()),
                 pending: false,
                 deferred: true,
                 limit: None,
@@ -4904,7 +4999,61 @@ impl Env {
             .await
             .unwrap();
         assert_eq!(deferred.len(), 1, "{deferred:?}");
-        (t.id, deferred[0].clone())
+        deferred[0].clone()
+    }
+
+    /// A pipeline whose first step deferred `curl` and is verified, and whose second one
+    /// left `part.txt` and a `broken.txt` that fails its check: it needs attention.
+    async fn stopped_after_deferring(&self, s: &Service) -> (TaskId, Approval) {
+        let half = Turn::editing("half", |d: &Path| {
+            std::fs::write(d.join("part.txt"), "half\n").map_err(|e| e.to_string())?;
+            std::fs::write(d.join("broken.txt"), "x\n").map_err(|e| e.to_string())
+        });
+        self.codex.push([Turn::completed("no idea either")]);
+        let id = self
+            .deferring_pipeline(s, [half, Turn::completed("no idea")])
+            .await;
+        self.wait_status(&id, TaskStatus::NeedsAttention).await;
+        let deferred = Self::deferred_of(s, &id).await;
+        (id, deferred)
+    }
+
+    /// An approved pipeline of two steps: the first one defers `curl`, the second one
+    /// takes the `turns` after that.
+    async fn deferring_pipeline<const N: usize>(&self, s: &Service, turns: [Turn; N]) -> TaskId {
+        let verify = env!("CARGO_BIN_EXE_verify-test-helper");
+        let step = |title: &str| {
+            serde_json::json!({"title": title, "prompt": title, "files": ["*.txt"],
+                "verify": verify, "size": "small", "importance": "low", "reason": "r"})
+        };
+        let plan = serde_json::json!({"title": "T", "steps": [step("one"), step("two")]});
+        self.claude.push([
+            Turn::completed(plan.to_string()),
+            Turn {
+                approve: Some(push_request()),
+                ..Turn::default()
+            },
+        ]);
+        self.claude.push(turns);
+        let mut req = self.run("two steps");
+        req.importance = Some(openchef_core::Importance::Low);
+        req.unattended = true;
+        let t = s.pipeline(req, false).await.unwrap();
+        self.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+        s.approve(&t.id).await.unwrap();
+        t.id
+    }
+
+    /// The files in `rev` of the repository, a line each.
+    fn files_in(&self, rev: &str) -> Vec<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["ls-tree", "--name-only", rev])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        text.lines().map(str::to_owned).collect()
     }
 
     /// The task branch's newest commit message.
@@ -5221,6 +5370,145 @@ async fn deferred_turn_committed_before_a_crash_is_not_run_again() {
     );
     assert_eq!(e.store.attempts(&id).await.unwrap().len(), 1);
     assert!(e.head_message(&id).contains(&trailer));
+    stop(&s).await;
+}
+
+/// Work a deferred turn adds after the task was merged is not merged with it: the report
+/// says so again, a second merge brings only that in, and until then `gc` keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_deferred_past_the_merge_is_merged_again() {
+    use openchef_engine::service::{Merge, Merged};
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let id = e
+        .deferring_pipeline(&s, [Turn::editing("done", write_file)])
+        .await;
+    e.wait_status(&id, TaskStatus::Done).await;
+    let deferred = Env::deferred_of(&s, &id).await;
+    s.merge(&id).await.unwrap();
+    let done = s.get(&id).await.unwrap().task;
+    assert!(s.merged_into(&done).await.is_some());
+    std::fs::write(e.repo.join("out.txt"), "the user went on\n").unwrap();
+    git(&e.repo, &["commit", "-qam", "mine"]);
+
+    e.claude.push([deferred_turn(Box::new(write_pushed))]);
+    s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    assert_eq!(s.merged_into(&done).await, None);
+    let report = s.report(&id).await.unwrap();
+    assert!(
+        matches!(report.merge, Some(Merge::Branch { .. })),
+        "{:?}",
+        report.merge
+    );
+    let merged = s.merge(&id).await.unwrap().1;
+    assert!(matches!(merged, Some(Merged::Merge(_))), "{merged:?}");
+    assert!(s.merged_into(&done).await.is_some());
+    assert!(e.repo.join("pushed.txt").exists());
+    let mine = std::fs::read_to_string(e.repo.join("out.txt")).unwrap();
+    assert_eq!(mine.trim(), "the user went on");
+    stop(&s).await;
+}
+
+/// A later step stopped with unfinished, unreviewed edits in the worktree: the deferred
+/// turn of an earlier step neither commits nor checks them, and they are back after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_turn_leaves_a_later_steps_edits_alone() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.stopped_after_deferring(&s).await;
+    e.claude.push([deferred_turn(Box::new(write_pushed))]);
+    s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    let t = e.store.task(&id).await.unwrap();
+    assert_eq!(t.status, TaskStatus::NeedsAttention, "{:?}", t.reason);
+    let finished = events_of(&s, &id, EventKind::DeferredFinished).await;
+    assert_eq!(finished[0].status.as_deref(), Some("committed"));
+    let branch = format!("openchef/{id}");
+    let files = e.files_in(&branch);
+    assert!(
+        files.contains(&"pushed.txt".to_owned())
+            && !files.contains(&"part.txt".to_owned())
+            && !files.contains(&"broken.txt".to_owned()),
+        "{files:?}"
+    );
+    let wt = t.worktree.unwrap();
+    assert!(wt.join("part.txt").exists() && wt.join("broken.txt").exists());
+
+    e.claude.push([Turn::editing("fixed", |d: &Path| {
+        std::fs::remove_file(d.join("broken.txt")).map_err(|e| e.to_string())
+    })]);
+    s.retry(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert!(e.files_in(&branch).contains(&"part.txt".to_owned()));
+    stop(&s).await;
+}
+
+/// Cancelling the deferred turn halfway gives the stopped step its edits back too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_deferred_turn_gives_the_edits_back() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, deferred) = e.stopped_after_deferring(&s).await;
+    let before = e.claude.turns().len();
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || e.claude.turns().len() == before + 1).await;
+    let wt = e.store.task(&id).await.unwrap().worktree.unwrap();
+    assert!(!wt.join("part.txt").exists(), "out of the turn's way");
+    s.cancel(&id).await.unwrap();
+    wait_for(async || !s.get(&id).await.unwrap().driving).await;
+    e.claude.push([Turn::editing("fixed", |d: &Path| {
+        std::fs::remove_file(d.join("broken.txt")).map_err(|e| e.to_string())
+    })]);
+    s.retry(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let files = e.files_in(&format!("openchef/{id}"));
+    assert!(files.contains(&"part.txt".to_owned()), "{files:?}");
+    stop(&s).await;
+}
+
+/// A done task holds its folder no more, so another one may work there: its deferred
+/// turn waits until that one is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_turn_does_not_share_a_folder() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (_guard, dir) = folder();
+    let (id, deferred) = e.deferred_task_in(&s, dir.clone()).await;
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let other = s
+        .run(RunRequest {
+            dir,
+            ..e.run("other work")
+        })
+        .await
+        .unwrap();
+    let refused = s.approve_deferred(deferred.id).await.unwrap_err();
+    assert!(
+        matches!(&refused, Error::Invalid(m) if m.contains(other.id.as_str())),
+        "{refused}"
+    );
+    let still = e.store.approval(deferred.id).await.unwrap().status;
+    assert_eq!(still, ApprovalStatus::Deferred);
+    wait_for(async || e.claude.turns().len() == 2).await;
+    s.cancel(&other.id).await.unwrap();
+    wait_for(async || !s.get(&other.id).await.unwrap().driving).await;
+    e.claude.push([deferred_turn(Box::new(write_pushed))]);
+    s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || e.store.queued_resume(&id).await.unwrap().is_none()).await;
     stop(&s).await;
 }
 

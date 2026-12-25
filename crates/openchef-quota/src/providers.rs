@@ -329,8 +329,8 @@ pub fn parse_claude(body: &[u8], at: OffsetDateTime) -> Result<Observation, Erro
     Ok(observed(at, windows, false))
 }
 
-/// `Dec 23 at 12:50am (UTC)` or `Dec 28, 9pm (UTC)` (2.1.356) as the first such time
-/// after `at` (less an hour, for a reset that just passed); `None` in another form or zone.
+/// `Dec 23 at 12:50am (UTC)` or `Dec 28, 9pm (UTC)` (2.1.356) as such a time nearest to
+/// `at`: a reset lies days ahead at most, or has passed; `None` in another form or zone.
 fn claude_reset(when: &str, at: OffsetDateTime) -> Option<OffsetDateTime> {
     let when = when.trim().strip_suffix("(UTC)")?.trim();
     let (day, clock) = when.split_once(" at ").or_else(|| when.split_once(", "))?;
@@ -346,12 +346,15 @@ fn claude_reset(when: &str, at: OffsetDateTime) -> Option<OffsetDateTime> {
     )
     .ok()?;
     let form = format_description!("[month repr:short] [day padding:none] [year]");
-    // The text names no year: around new year the reset lies in the next one.
-    [at.year(), at.year() + 1].into_iter().find_map(|year| {
-        let day = Date::parse(&format!("{day} {year}"), form).ok()?;
-        let reset = day.with_time(clock).assume_utc();
-        (reset > at - time::Duration::HOUR).then_some(reset)
-    })
+    // The text names no year: around new year the reset lies in the next one, or in the
+    // last one when it has just passed (#704).
+    [at.year() - 1, at.year(), at.year() + 1]
+        .into_iter()
+        .filter_map(|year| {
+            let day = Date::parse(&format!("{day} {year}"), form).ok()?;
+            Some(day.with_time(clock).assume_utc())
+        })
+        .min_by_key(|reset| (*reset - at).abs())
 }
 
 #[derive(Deserialize)]

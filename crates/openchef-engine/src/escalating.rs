@@ -158,6 +158,10 @@ impl Run<'_> {
             .await?
         {
             TurnEnd::Completed(r) => r.final_text,
+            // Another agent takes the step over, as after any turn out of quota.
+            TurnEnd::Failed(f) if crate::reviewing::out_of_quota(&f) => {
+                return self.exhausted(i, &a, live.take(), agent, &f).await;
+            }
             TurnEnd::Failed(f) => {
                 let why = failed(format!("failed ({}): {}", f.kind.as_str(), f.message));
                 return self.give_up(i, &a, live.take(), &why).await;

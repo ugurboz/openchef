@@ -510,6 +510,28 @@ async fn state_identifies_content() {
     );
 }
 
+/// A stopped step's unfinished work leaves the worktree for a deferred turn and returns.
+#[tokio::test]
+async fn a_saved_patch_goes_back_or_changes_nothing() {
+    let mut f = new_repo().await;
+    let (wt, _) = new_worktree(&mut f).await;
+    write(&wt.path.join("a.txt"), "half done\n");
+    write(&wt.path.join("new.bin"), "\0\u{1}");
+    let patch = wt.control_dir().join("patches").join("p.patch");
+    assert!(wt.capture_patch(&patch).await.unwrap());
+    wt.reset_to(&wt.head().await.unwrap()).await.unwrap();
+    assert_eq!(wt.changed().await.unwrap(), [""; 0]);
+
+    assert!(wt.apply_patch(&patch).await.unwrap());
+    assert_eq!(read(&wt.path.join("a.txt")), "half done\n");
+    assert_eq!(wt.changed().await.unwrap(), ["a.txt", "new.bin"]);
+    // Over other work in the same place it changes nothing at all.
+    std::fs::remove_file(wt.path.join("new.bin")).unwrap();
+    write(&wt.path.join("a.txt"), "other work\n");
+    assert!(!wt.apply_patch(&patch).await.unwrap());
+    assert_eq!(wt.changed().await.unwrap(), ["a.txt"]);
+}
+
 /// Git refuses to `add` with an ignored control directory named in an exclude pathspec,
 /// which stopped every step in a folder whose permissions had been saved.
 #[tokio::test]
@@ -1180,7 +1202,7 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
     assert_eq!(steps[2].1, tip);
     assert!(
         !f.repo
-            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .holds_task("HEAD", &base, "k3m9x2q7ab", &wt.branch)
             .await
             .unwrap()
     );
@@ -1214,7 +1236,7 @@ async fn a_squashed_task_reaches_the_users_branch_as_chosen_commits() {
     assert_eq!(read(&root.join("b.txt")), "b\n");
     assert!(
         f.repo
-            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .holds_task("HEAD", &base, "k3m9x2q7ab", &wt.branch)
             .await
             .unwrap()
     );
@@ -1318,7 +1340,7 @@ async fn take_back_undoes_only_the_task() {
     };
     let holds = || async {
         f.repo
-            .holds_task("main", &base, "k3m9x2q7ab")
+            .holds_task("main", &base, "k3m9x2q7ab", &wt.branch)
             .await
             .unwrap()
     };
@@ -1360,6 +1382,93 @@ async fn take_back_undoes_only_the_task() {
     assert!(back(Some("main")).await.is_err(), "only once");
 }
 
+/// Work a deferred turn commits after the task was merged is not in the user's branch:
+/// the task counts as merged again only once that is merged too, on top of the first
+/// merge, so what the user changed in the same files meanwhile is no conflict.
+#[tokio::test]
+async fn work_added_after_the_merge_is_not_merged() {
+    use crate::SquashCommit;
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    let task = "k3m9x2q7ab";
+    write(&wt.path.join("a.txt"), "by the task\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    let plan = [SquashCommit {
+        through: wt.branch.clone(),
+        message: format!("Change a\n\nOpenChef-Task: {task}\n"),
+    }];
+    let holds = || async {
+        let held = f.repo.holds_task("main", &base, task, &wt.branch).await;
+        held.unwrap()
+    };
+    let up_to = || async {
+        let last = f.repo.merged_up_to("main", &base, task, &wt.branch).await;
+        last.unwrap()
+    };
+    assert_eq!(up_to().await, None, "nothing merged yet");
+    let tip = f.repo.squash(&base, &plan).await.unwrap();
+    f.repo.merge_squashed(&tip, "Merge").await.unwrap();
+    assert!(holds().await);
+    write(&root.join("a.txt"), "the user went on\n");
+    must(&f.git, &root, &["commit", "--quiet", "-am", "edit a"]).await;
+    assert!(holds().await, "the user's own commits change nothing");
+
+    write(&wt.path.join("later.txt"), "deferred\n");
+    wt.commit_deferred(&base, &step(1, "opus", "p"), 7)
+        .await
+        .unwrap();
+    assert!(!holds().await, "later.txt is only on the task's branch");
+    let last = up_to().await;
+    assert_eq!(last.as_ref(), Some(&tip));
+    let tip = f.repo.squash(&last.unwrap(), &plan).await.unwrap();
+    let merged = f.repo.merge_squashed(&tip, "Merge").await.unwrap();
+    assert!(matches!(merged, Merged::Merge(_)), "{merged:?}");
+    assert!(holds().await);
+    assert_eq!(read(&root.join("a.txt")), "the user went on\n");
+    assert_eq!(read(&root.join("later.txt")), "deferred\n");
+
+    // The task's branch is gone, as after `git branch -D`: nothing newer is left.
+    f.repo
+        .remove_worktree(&wt.path, &wt.branch, true)
+        .await
+        .unwrap();
+    assert!(holds().await);
+}
+
+/// The merged commit of a rebased branch has other files than the task's branch; its
+/// author date still tells whether the task's branch went on after it.
+#[tokio::test]
+async fn a_rebased_merge_still_counts() {
+    use crate::SquashCommit;
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    let task = "k3m9x2q7ab";
+    write(&wt.path.join("a.txt"), "by the task\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    let plan = [SquashCommit {
+        through: wt.branch.clone(),
+        message: format!("Change a\n\nOpenChef-Task: {task}\n"),
+    }];
+    // git dates commits by the second.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let tip = f.repo.squash(&base, &plan).await.unwrap();
+    f.repo.merge_squashed(&tip, "Merge").await.unwrap();
+    // As `git pull --rebase` over someone else's commit.
+    must(&f.git, &root, &["branch", "theirs", &base]).await;
+    must(&f.git, &root, &["switch", "--quiet", "theirs"]).await;
+    write(&root.join("theirs.txt"), "t\n");
+    must(&f.git, &root, &["add", "theirs.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "theirs"]).await;
+    must(&f.git, &root, &["switch", "--quiet", "main"]).await;
+    must(&f.git, &root, &["rebase", "--quiet", "theirs"]).await;
+    let held = f.repo.holds_task("main", &base, task, &wt.branch).await;
+    assert!(held.unwrap());
+    let last = f.repo.merged_up_to("main", &base, task, &wt.branch).await;
+    assert_eq!(last.unwrap(), None, "its files are not the task's alone");
+}
+
 /// D-078: when the user moved on, the squashed commit comes in through a merge commit
 /// that names the task, not a bare commit id.
 #[tokio::test]
@@ -1394,7 +1503,7 @@ async fn a_squashed_task_merges_with_a_named_merge_commit() {
     assert_eq!(subject, "Merge OpenChef task k3m9x2q7ab: add a");
     assert!(
         f.repo
-            .holds_task("HEAD", &base, "k3m9x2q7ab")
+            .holds_task("HEAD", &base, "k3m9x2q7ab", &wt.branch)
             .await
             .unwrap()
     );

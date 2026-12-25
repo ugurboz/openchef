@@ -81,11 +81,14 @@ fn open_tui(
     dir: Option<&std::path::Path>,
     continue_last: bool,
 ) -> anyhow::Result<i32> {
-    let start = openchef_tui::Start {
-        continue_last,
-        ..tui_start(paths, dir)?
-    };
+    // A wrong `--dir` stops before the first-run offer asks anything.
+    tui_start(paths, dir)?;
     if ready(out, deps, paths)? {
+        // Read after the offer: it may just have written the configuration (#704).
+        let start = openchef_tui::Start {
+            continue_last,
+            ..tui_start(paths, dir)?
+        };
         openchef_tui::run(tasks::tui_connect(deps, paths), prefill, start)?;
     }
     Ok(exit::OK)

@@ -192,6 +192,11 @@ fn alive_cases() {
     for (name, id, want) in cases {
         assert_eq!(alive(&id).unwrap(), want, "{name}");
     }
+    let none = Identity {
+        pid: 0,
+        start_token: 0,
+    };
+    assert!(!kill_if_alive(&none).unwrap(), "0 is this test's own group");
 }
 
 #[tokio::test(flavor = "multi_thread")]

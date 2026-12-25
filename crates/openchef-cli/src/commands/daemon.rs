@@ -216,8 +216,13 @@ async fn stop(out: &mut dyn Write, paths: &Paths, json: bool) -> anyhow::Result<
         }
         // Only a daemon that wrote no token is older than tokens. A token this client
         // cannot read or that the daemon refuses (an agent in the sandbox) keeps its
-        // error: the tokens keep agents from controlling the daemon (D-048, #194).
-        Err(refused @ openchef_api::Error::OldDaemon { .. }) => {
+        // error: the tokens keep agents from controlling the daemon (D-048, #194). A
+        // daemon of another version is asked before the token, and this client read
+        // the token, so it is the user's: its error says to run this (#704).
+        Err(
+            refused @ (openchef_api::Error::OldDaemon { .. }
+            | openchef_api::Error::VersionMismatch(_)),
+        ) => {
             return stop_refusing(out, paths, json, &refused).await;
         }
         Err(e) => return Err(e.into()),
