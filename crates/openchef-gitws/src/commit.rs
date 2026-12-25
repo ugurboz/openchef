@@ -74,6 +74,7 @@ impl Worktree {
     /// [`Error::Invalid`] for an incomplete [`StepCommit`]; git failures.
     pub async fn commit_step(&self, base: &str, c: &StepCommit) -> Result<String, Error> {
         let message = c.message()?;
+        self.on_its_branch().await?;
         if let Some(sha) = self.find_step_commit(base, &c.task, c.step).await? {
             return Ok(sha);
         }
@@ -95,6 +96,7 @@ impl Worktree {
         approval: i64,
     ) -> Result<String, Error> {
         let message = format!("{}{TRAILER_DEFERRED}: {approval}\n", c.message()?);
+        self.on_its_branch().await?;
         if let Some(sha) = self.find_deferred_commit(base, approval).await? {
             return Ok(sha);
         }
@@ -329,6 +331,7 @@ impl Worktree {
                 self.path.display()
             )));
         }
+        self.on_its_branch().await?;
         let target = format!("{commit}^{{commit}}");
         self.git
             .run(&self.path, None, &["reset", "--hard", "--quiet", &target])

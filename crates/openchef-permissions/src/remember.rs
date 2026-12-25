@@ -166,6 +166,36 @@ pub fn allow(path: &Path, rules: &[String]) -> Result<(), Error> {
     write_whole(path, &doc.to_string())
 }
 
+/// Takes `rules` out of `permissions.allow` of the settings file at `path` again; the
+/// rest of the file stays as it was, and a file that has none of them is not written.
+///
+/// # Errors
+///
+/// [`Error::Settings`] when the file cannot be read, parsed or written.
+pub fn forget(path: &Path, rules: &[String]) -> Result<(), Error> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(settings_error(path, format!("read: {e}"))),
+    };
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| settings_error(path, e.to_string()))?;
+    let Some(list) = doc
+        .get_mut("permissions")
+        .and_then(|p| p.get_mut("allow"))
+        .and_then(toml_edit::Item::as_array_mut)
+    else {
+        return Ok(());
+    };
+    let before = list.len();
+    list.retain(|v| !rules.iter().any(|r| v.as_str() == Some(r.as_str())));
+    if list.len() == before {
+        return Ok(());
+    }
+    write_whole(path, &doc.to_string())
+}
+
 /// Writes `text` beside `path` and renames it over `path`.
 fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
     let io = |what: &str, e: std::io::Error| settings_error(path, format!("{what}: {e}"));

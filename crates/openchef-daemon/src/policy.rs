@@ -140,10 +140,10 @@ impl Policies {
     /// Whether a verification command the planner wrote may run without a person seeing
     /// it (#206). It gets an agent's checks, in the same order: the task's rules first
     /// (invariants and deny rules refuse; an allow rule or a read-only command runs),
-    /// then the unattended risk classes (D-044): routine runs, and so does critical when
-    /// the user took full responsibility (D-055). Any other critical command is Chef's to
-    /// decide (D-094), except what stays the user's: what their own `ask` rule names, a
-    /// path their deny rules refuse, and what reaches the operating system.
+    /// then what stays the user's (what their own `ask` rule names, a path their deny rules
+    /// refuse), then the unattended risk classes (D-044): routine runs, and so does critical
+    /// when the user took full responsibility (D-055). Any other critical command is Chef's
+    /// to decide (D-094), except what reaches the operating system.
     pub(crate) fn check_verify(&self, t: &Task, classes: &Classes, command: &str) -> VerifyCheck {
         match self.verify_class(t, classes, command) {
             Ok(check) => check,
@@ -176,18 +176,21 @@ impl Policies {
             .ok_or_else(|| format!("task {} has no workspace yet", t.id))?;
         let classifier =
             Classifier::new(classes.clone(), workspace, &self.home).map_err(|e| e.to_string())?;
+        // What stays the user's whatever the class, as in `PolicyApprover::settle_away`.
+        if users_rule {
+            return Ok(VerifyCheck::Refuse(
+                "the user's own ask rule names it".to_owned(),
+            ));
+        }
+        if let Some(why) = classifier.refused_path(&req, &policy.eval) {
+            return Ok(VerifyCheck::Refuse(why));
+        }
         let class = classifier.classify_with(&req, &policy.eval);
         let critical = format!("it is critical: {}", class.reason);
         Ok(match class.risk {
             Risk::Routine => VerifyCheck::Run,
             Risk::Critical if classifier.full_responsibility() => VerifyCheck::Run,
-            Risk::Critical if users_rule => {
-                VerifyCheck::Refuse(format!("{critical}, and the user's own ask rule names it"))
-            }
-            Risk::Critical => match classifier
-                .refused_path(&req, &policy.eval)
-                .or_else(|| classifier.system_reach(&req))
-            {
+            Risk::Critical => match classifier.system_reach(&req) {
                 Some(why) => VerifyCheck::Refuse(format!("{critical}; {why}")),
                 None => VerifyCheck::AskChef(critical),
             },
@@ -324,13 +327,36 @@ ask = [\"Bash(npm publish:*)\"]
             pols.check_verify(&t, &trusting, "npm install left-pad"),
             VerifyCheck::Run
         );
-        assert!(
-            matches!(
-                pols.check_verify(&t, &trusting, "git push origin main"),
-                VerifyCheck::Refuse(_)
-            ),
-            "full responsibility does not lift the invariants"
+        let private = format!("cp {} key.txt", dir.path().join("state.db").display());
+        for users in [
+            // An invariant, the user's own ask rule, a file of OpenChef's own.
+            "git push origin main",
+            "npm publish",
+            private.as_str(),
+        ] {
+            assert!(
+                matches!(
+                    pols.check_verify(&t, &trusting, users),
+                    VerifyCheck::Refuse(_)
+                ),
+                "full responsibility does not lift: {users}"
+            );
+        }
+    }
+
+    /// The user's ask rule holds for a command that would be routine without it.
+    #[test]
+    fn an_ask_rule_stops_a_routine_verify_command() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (pols, ws) = test_policies(
+            dir.path(),
+            "[permissions]\nask = [\"Bash(cargo test:*)\"]\n",
         );
+        let t = test_task(&ws, PermissionMode::AcceptEdits);
+        let classes = openchef_permissions::Classes::default();
+        let check = |c: &str| pols.check_verify(&t, &classes, c);
+        assert!(matches!(check("cargo test"), VerifyCheck::Refuse(_)));
+        assert_eq!(check("cargo build"), VerifyCheck::Run);
     }
 
     #[test]

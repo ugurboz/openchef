@@ -243,25 +243,26 @@ impl AgentState {
         Ok(())
     }
 
-    /// The directories of the state home the sandbox leaves read-only: each writable
-    /// path that holds a protected one, and the directories between them.
+    /// The directories of the state home the sandbox leaves read-only.
     fn read_only_dirs(&self) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = Vec::new();
-        for w in &self.writable {
-            for q in self
-                .protected
-                .iter()
-                .filter(|q| q.starts_with(w) && *q != w)
-            {
-                for a in q.ancestors().skip(1).take_while(|a| a.starts_with(w)) {
-                    if !out.iter().any(|o| o == a) {
-                        out.push(a.to_path_buf());
-                    }
+        holders(&self.writable, &self.protected)
+    }
+}
+
+/// The directories that hold a protected path: each writable path above one, and the
+/// directories between them. Whoever replaces one of these replaces what it holds.
+pub(crate) fn holders(writable: &[PathBuf], protected: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for w in writable {
+        for q in protected.iter().filter(|q| q.starts_with(w) && *q != w) {
+            for a in q.ancestors().skip(1).take_while(|a| a.starts_with(w)) {
+                if !out.iter().any(|o| o == a) {
+                    out.push(a.to_path_buf());
                 }
             }
         }
-        out
     }
+    out
 }
 
 /// Claude Code: its settings (hooks, status line, permissions), instructions, and the
@@ -329,6 +330,7 @@ const AGY_PROTECTED: &[&str] = &[
     ".gemini/antigravity-cli/settings.json",
     ".gemini/antigravity-cli/bin",
     ".gemini/antigravity-cli/openchef/settings.json",
+    ".gemini/antigravity-cli/openchef-confined/settings.json",
 ];
 /// agy's session state: plans and artifacts (`brain`, m1-findings `m18-plan`) and
 /// conversations.
@@ -388,6 +390,8 @@ const CURSOR_DIRS: &[&str] = &[".grok/sessions", ".grok/logs"];
 const AGY_DIRS: &[&str] = &[
     ".gemini/antigravity-cli/brain",
     ".gemini/antigravity-cli/conversations",
+    ".gemini/antigravity-cli/openchef-confined/cache",
+    ".gemini/antigravity-cli/openchef-confined/log",
 ];
 
 /// `rel` paths under `home`.

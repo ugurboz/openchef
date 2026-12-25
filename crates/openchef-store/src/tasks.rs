@@ -603,7 +603,8 @@ impl Store {
     }
 
     /// Replaces the verification command `old` with `new` wherever the task has it, as its
-    /// own and on its steps (#627). `false` when it has it nowhere.
+    /// own and on the steps still to verify (#627). The user approved the plan with the old
+    /// one, so the plan no longer counts as approved by them. `false` when it has it nowhere.
     ///
     /// # Errors
     ///
@@ -615,9 +616,15 @@ impl Store {
             let mut changed = 0;
             for sql in [
                 "UPDATE tasks SET verify = ?1, updated_at = ?2 WHERE id = ?3 AND verify = ?4",
-                "UPDATE steps SET verify = ?1, updated_at = ?2 WHERE task_id = ?3 AND verify = ?4",
+                "UPDATE steps SET verify = ?1, updated_at = ?2 WHERE task_id = ?3 AND verify = ?4 AND status <> 'verified'",
             ] {
                 changed += tx.execute(sql, params![new, now, id.as_str(), old])?;
+            }
+            if changed > 0 {
+                let _one = tx.execute(
+                    "UPDATE tasks SET plan_approved_by_user = 0 WHERE id = ?1",
+                    params![id.as_str()],
+                )?;
             }
             Ok(changed > 0)
         })
