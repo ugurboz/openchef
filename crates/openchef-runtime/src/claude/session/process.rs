@@ -114,6 +114,7 @@ impl Actor {
         self.current = Some(generation);
         self.schema = schema;
         self.respawn = false;
+        self.drop_ended();
         if let Err(e) = self
             .control(generation, "initialize", self.options.init_timeout)
             .await
@@ -219,6 +220,10 @@ impl Actor {
         for token in g.perms.values() {
             token.cancel();
         }
+        // Its stdin thread waits for this close; nothing is written to it any more.
+        if let Some(stdin) = g.stdin.take() {
+            stdin.close();
+        }
         if self.current == Some(generation) && !self.closed {
             self.respawn = true; // an unexpected exit is recovered on the next turn
         }
@@ -246,6 +251,19 @@ impl Actor {
             };
             self.end_turn(EventBody::TurnFailed(Failure::new(kind, message)));
         }
+        self.drop_ended();
+    }
+
+    /// Forgets the generations that ended and whose process was reaped, so a long
+    /// session keeps only what can still answer (#704). The current one stays: the next
+    /// turn replaces it.
+    pub(super) fn drop_ended(&mut self) {
+        let keep = [self.current, self.turn.as_ref().map(|t| t.generation)];
+        self.generations.retain(|id, g| {
+            keep.contains(&Some(*id))
+                || !g.done
+                || g.process.as_ref().is_some_and(|p| p.exit().is_none())
+        });
     }
 
     // --- writing and control requests ----------------------------------------------
@@ -346,8 +364,32 @@ pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use super::super::super::ClaudeOptions;
     use super::super::super::args::tests::spec;
+    use super::super::Actor;
     use super::process_env;
+    use crate::SessionRef;
+    use crate::rawlog::RawLog;
+
+    /// #704: a generation that ended and whose process is gone is dropped, with its
+    /// stdin; the current one stays for the next turn to replace.
+    #[test]
+    fn ended_generations_are_dropped() {
+        let session = SessionRef {
+            runtime: "claude".into(),
+            id: "s".into(),
+        };
+        let options = Arc::new(ClaudeOptions::default());
+        let mut a = Actor::new(options, spec(), RawLog::discard(), session, false);
+        let old = a.attach_detached();
+        let current = a.attach_detached();
+        a.gone(old);
+        a.gone(current);
+        let left: Vec<u64> = a.generations.keys().copied().collect();
+        assert_eq!(left, [current]);
+    }
 
     /// D-135: in the user's own setup nothing works on after the turn.
     #[test]
