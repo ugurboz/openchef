@@ -139,6 +139,12 @@ async fn worktrees(t: &Task, landed: bool, dry_run: bool, report: &mut GcReport)
         return;
     }
     for (path, branch) in all {
+        if let Some(why) = unsaved(&repo, &path, &branch).await {
+            report
+                .kept
+                .push((t.id.clone(), format!("{}: {why}", path.display())));
+            continue;
+        }
         let gone = if dry_run {
             Ok(())
         } else {
@@ -150,6 +156,23 @@ async fn worktrees(t: &Task, landed: bool, dry_run: bool, report: &mut GcReport)
             Ok(()) => report.removed.push(path),
             Err(why) => report.kept.push((t.id.clone(), why)),
         }
+    }
+}
+
+/// Why the worktree at `path` holds work that no commit has: what a failed or cancelled
+/// task left, or the user's own edit there.
+async fn unsaved(repo: &Repo, path: &Path, branch: &str) -> Option<String> {
+    let changed = match repo.open_worktree(path, branch).await {
+        Ok(wt) => wt.changed_for_commit().await,
+        Err(e) => Err(e),
+    };
+    match changed {
+        Ok(files) if files.is_empty() => None,
+        Ok(files) => Some(format!(
+            "{} is in no commit; delete the folder if you do not need it",
+            files.join(", ")
+        )),
+        Err(e) => Some(e.to_string()),
     }
 }
 

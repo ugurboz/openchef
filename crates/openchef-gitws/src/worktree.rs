@@ -60,7 +60,7 @@ impl Repo {
             )));
         }
         match std::fs::metadata(path) {
-            Ok(_) => return self.check_existing(path, branch).await,
+            Ok(_) => return self.open_worktree(path, branch).await,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::io(format!("stat {}", path.display()), e)),
         }
@@ -70,6 +70,7 @@ impl Repo {
         let path_arg = path.to_string_lossy();
         let base_arg = format!("{base}^{{commit}}");
         self.git
+            .unattended()
             .run(
                 &self.root,
                 None,
@@ -104,7 +105,11 @@ impl Repo {
 
     /// The existing worktree at `path`, if the repository records it and it is on
     /// `branch`.
-    async fn check_existing(&self, path: &Path, branch: &str) -> Result<Worktree, Error> {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WorktreeMismatch`] when `path` holds anything else.
+    pub async fn open_worktree(&self, path: &Path, branch: &str) -> Result<Worktree, Error> {
         let wt = self.opened(path, branch)?;
         let on = wt
             .git
@@ -216,10 +221,10 @@ impl Worktree {
     /// When git fails.
     pub async fn changed(&self) -> Result<Vec<String>, Error> {
         Ok(self
-            .status_entries()
+            .changed_paths()
             .await?
-            .into_iter()
-            .map(|(_, p)| p)
+            .iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
             .collect())
     }
 
@@ -231,16 +236,43 @@ impl Worktree {
     /// When git fails.
     pub async fn changed_for_commit(&self) -> Result<Vec<String>, Error> {
         Ok(self
+            .paths_for_commit()
+            .await?
+            .iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect())
+    }
+
+    /// The new git repositories inside the worktree: git cannot commit their files.
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn repositories_inside(&self) -> Result<Vec<String>, Error> {
+        let mut changed = self.changed().await?;
+        changed.retain(|p| p.ends_with('/'));
+        Ok(changed)
+    }
+
+    /// [`Self::changed`] as git's own bytes: a name need not be UTF-8.
+    pub(crate) async fn changed_paths(&self) -> Result<Vec<Vec<u8>>, Error> {
+        let entries = self.status_entries().await?;
+        Ok(entries.into_iter().map(|(_, p)| p).collect())
+    }
+
+    /// [`Self::changed_for_commit`] as git's own bytes.
+    pub(crate) async fn paths_for_commit(&self) -> Result<Vec<Vec<u8>>, Error> {
+        Ok(self
             .status_entries()
             .await?
             .into_iter()
-            .filter(|(untracked, p)| !(*untracked && is_build_output(p)))
+            .filter(|(untracked, p)| !(*untracked && is_build_output(&String::from_utf8_lossy(p))))
             .map(|(_, p)| p)
             .collect())
     }
 
     /// `(untracked, path)` of every uncommitted change, as [`Self::changed`] lists them.
-    async fn status_entries(&self) -> Result<Vec<(bool, String)>, Error> {
+    async fn status_entries(&self) -> Result<Vec<(bool, Vec<u8>)>, Error> {
         self.pin_ignore_files().await?;
         let out = self
             .git
@@ -260,13 +292,10 @@ impl Worktree {
         Ok(out
             .split(|b| *b == 0)
             .filter(|e| e.len() >= 4)
-            .map(|e| {
-                (
-                    e.starts_with(b"??"),
-                    String::from_utf8_lossy(&e[3..]).into_owned(),
-                )
-            })
-            .filter(|(_, p)| p != CONTROL_DIR && !p.starts_with(&control))
+            .map(|e| (e.starts_with(b"??"), e[3..].to_vec()))
+            .filter(|(_, p)| p != CONTROL_DIR.as_bytes() && !p.starts_with(control.as_bytes()))
+            // A repository inside the user's own folder is not the shadow's to track.
+            .filter(|(_, p)| !(self.in_place && p.ends_with(b"/")))
             .collect())
     }
 

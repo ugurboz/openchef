@@ -415,7 +415,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "undo_chef_change",
-            "When the user asks to take back a change you made yourself (not a task's): path, the folder, goes back to how it was before your last turn that changed it; files you added go. Only for your last such turn, and only when nobody changed the folder since (refused when the project got commits since): it also takes back later edits there (they are kept aside and the result says how to get them back). Otherwise edit the files back yourself.",
+            "When the user asks to take back a change you made yourself (not a task's): the files your last turn that changed something in path, the folder, changed there go back to how they were before it; files you added go. What the user changed since stays. Refused when one of those files changed again since, or the project got commits since: then nothing changed, and you edit your part back yourself. Not covered: files git ignores and repositories inside the folder. The result names the files.",
             json!({ "path": { "type": "string" }, "reason": reason }),
             &["path", "reason"],
         ),

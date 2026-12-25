@@ -814,6 +814,78 @@ async fn merge_into_the_users_branch() {
     );
 }
 
+/// A file of the user that git ignores is in no commit: a merge that brings one of the same
+/// name is refused instead of writing over it.
+#[tokio::test]
+async fn a_merge_never_overwrites_an_ignored_file() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    write(&wt.path.join("ayar.json"), "theirs\n");
+    write(&wt.path.join("ek.txt"), "theirs\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    write(&root.join(".git/info/exclude"), "ayar.json\n");
+    write(&root.join("ayar.json"), "mine\n");
+    let held = f.repo.merge_into_current(&wt.branch).await.unwrap_err();
+    assert!(held.to_string().contains("ayar.json"), "{held}");
+    assert!(!held.to_string().contains("ek.txt"), "{held}");
+    assert_eq!(read(&root.join("ayar.json")), "mine\n");
+
+    std::fs::remove_file(root.join("ayar.json")).unwrap();
+    f.repo.merge_into_current(&wt.branch).await.unwrap();
+    assert_eq!(read(&root.join("ayar.json")), "theirs\n");
+}
+
+/// The user signs their commits, and their hooks live in the project: OpenChef has no
+/// terminal to ask for a passphrase in, and a hook file may be the task's own.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_signing_and_no_project_hooks() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut f = new_repo().await;
+    let root = f.repo.root.clone();
+    must(&f.git, &root, &["config", "commit.gpgsign", "true"]).await;
+    must(&f.git, &root, &["config", "gpg.program", "/usr/bin/false"]).await;
+    must(&f.git, &root, &["config", "core.hooksPath", ".hooks"]).await;
+    std::fs::create_dir(root.join(".hooks")).unwrap();
+    for hook in [
+        "post-checkout",
+        "post-merge",
+        "pre-merge-commit",
+        "commit-msg",
+    ] {
+        let file = root.join(".hooks").join(hook);
+        write(
+            &file,
+            "#!/bin/sh\ntouch \"$(git rev-parse --git-common-dir)/ran\"\n",
+        );
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (wt, base) = new_worktree(&mut f).await;
+    write(&wt.path.join("a.txt"), "a\n");
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    write(&root.join("mine.txt"), "m\n");
+    must(&f.git, &root, &["add", "mine.txt"]).await;
+    must(
+        &f.git,
+        &root,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "mine",
+        ],
+    )
+    .await;
+    let merged = f.repo.merge_into_current(&wt.branch).await.unwrap();
+    assert!(matches!(merged, Merged::Merge(_)), "{merged:?}");
+    assert!(!root.join(".git/ran").exists(), "a hook ran");
+}
+
 /// D-110: the user's unfinished edit of another file does not hold the merge up; one of
 /// a file the task changed does, and stays.
 #[tokio::test]
@@ -1313,12 +1385,19 @@ async fn a_folder_becomes_a_repository() {
     write(&dir.join("index.html"), "<h1>\n");
     write(&dir.join(".env"), "TOKEN=1\n");
     write(&dir.join("node_modules").join("x.js"), "x\n");
+    write(&dir.join("package.json"), "{}\n");
+    write(&dir.join("dist").join("out.js"), "x\n");
+    write(&dir.join("internal").join("build").join("plan.go"), "x\n");
     write(&dir.join(CONTROL_DIR).join("settings.local.toml"), "x\n");
 
     crate::create::create_with(&dir, g.clone()).await.unwrap();
     let repo = Repo::open_with(&dir, g.clone()).await.unwrap();
     repo.head().await.unwrap();
-    assert_eq!(must(&g, &dir, &["ls-files"]).await, "index.html");
+    assert_eq!(
+        must(&g, &dir, &["ls-files"]).await,
+        "index.html\ninternal/build/plan.go\npackage.json",
+        "build output goes, sources in a folder of that name stay"
+    );
     assert_eq!(must(&g, &dir, &["status", "--porcelain"]).await, "");
     let again = crate::create::create_with(&dir, g.clone()).await;
     assert!(matches!(again, Err(Error::Invalid(_))), "{again:?}");

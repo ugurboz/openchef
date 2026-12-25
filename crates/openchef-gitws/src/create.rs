@@ -15,6 +15,25 @@ use crate::{CONTROL_DIR, Error, Worktree};
 /// not enter a history the user may push one day.
 const PRIVATE: &[&str] = &[".env", ".env.*", "!.env.example", "*.pem", "*.key"];
 
+/// Build output only beside the file of the tool that writes it; anywhere else a folder of
+/// that name may hold sources (D-074), and leaving those out would lose them.
+const BUILT_BESIDE: &[(&str, &[&str])] = &[
+    ("target/", &["Cargo.toml", "pom.xml"]),
+    (
+        "build/",
+        &[
+            "build.gradle",
+            "build.gradle.kts",
+            "CMakeLists.txt",
+            "package.json",
+            "pubspec.yaml",
+            "pyproject.toml",
+            "setup.py",
+        ],
+    ),
+    ("dist/", &["package.json", "pyproject.toml", "setup.py"]),
+];
+
 /// Makes `folder`, which is in no repository, a git repository with a first commit of
 /// its files. What it leaves out goes to `.git/info/exclude`: no file of the folder is
 /// written. A failure leaves the folder as it was.
@@ -49,8 +68,18 @@ async fn first_commit(folder: &Path, git: Git) -> Result<(), Error> {
     let info = folder.join(".git").join("info");
     std::fs::create_dir_all(&info)
         .map_err(|e| Error::io(format!("create {}", info.display()), e))?;
-    let excludes = [DEFAULT_EXCLUDES, PRIVATE].concat().join("\n") + "\n";
-    std::fs::write(info.join("exclude"), excludes)
+    let mut excludes: Vec<String> = [DEFAULT_EXCLUDES, PRIVATE]
+        .concat()
+        .into_iter()
+        .filter(|rule| !BUILT_BESIDE.iter().any(|(dir, _)| dir == rule))
+        .map(str::to_owned)
+        .collect();
+    for (dir, manifests) in BUILT_BESIDE {
+        if manifests.iter().any(|m| folder.join(m).exists()) {
+            excludes.push(format!("/{dir}"));
+        }
+    }
+    std::fs::write(info.join("exclude"), excludes.join("\n") + "\n")
         .map_err(|e| Error::io("write the repository's excludes", e))?;
     let wt = Worktree {
         path: folder.to_path_buf(),
