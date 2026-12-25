@@ -764,6 +764,50 @@ fn read_only_commands_still_ask_or_deny_by_path_and_rule() {
     }
 }
 
+/// The shell makes several words of `{a,b}` before the command sees them: the file or the
+/// option in there is not the word that was read.
+#[test]
+fn a_brace_expansion_is_known_only_at_run_time() {
+    let e = evaluator(policy(
+        PermissionMode::AcceptEdits,
+        &["Bash(git diff:*)"],
+        &[],
+        &["Read(./.env)"],
+    ));
+    for c in [
+        "cat {a,/etc/passwd}",
+        "cat {a,~/.ssh/id_rsa}",
+        "cat {'/etc/passwd',x}",
+        "cat {\"/etc/passwd\",x}",
+        "cat ./{..,..}/x",
+        "cat .en{v,x}",
+        "cat {a,b{c,/etc/passwd}}",
+        "cat {1..3}.txt",
+        "sort {-o,src/main.rs} y",
+        "git diff {--output=x,a}",
+        "sh -c 'cat {a,/etc/passwd}'",
+        // zsh, the shell of a Mac: the path of the program `rm`.
+        "cat =rm",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {}", v.reason);
+    }
+    // Quoted, escaped or without a list, a brace is a brace.
+    for c in [
+        "git diff HEAD@{1}",
+        "git diff stash@{0} -- a.rs",
+        "grep -n '{a,b}' x.rs",
+        "grep -n \"{a,b}\" x.rs",
+        "grep -n \\{a,b\\} x.rs",
+        "grep -n = x.rs",
+        "test a = b",
+        "[ a == b ]",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+}
+
 /// What Codex runs on Windows (#308): every command wrapped in `powershell.exe -Command`.
 const POWERSHELL: &str = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
 

@@ -731,6 +731,8 @@ impl Walker {
         }
         let pieces = brush_parser::word::parse(word, &self.options).ok()?;
         let mut out = String::new();
+        // The word as the shell looks for expansions in it: quoted parts blanked.
+        let mut bare = String::new();
         for (i, p) in pieces.iter().enumerate() {
             match &p.piece {
                 WordPiece::Text(t) => {
@@ -738,6 +740,8 @@ impl Walker {
                         return None; // a glob expands at run time
                     }
                     out.push_str(t);
+                    bare.push_str(t);
+                    continue;
                 }
                 WordPiece::EscapeSequence(e) => {
                     if e.contains(['*', '?', '[']) {
@@ -764,8 +768,9 @@ impl Walker {
                 }
                 _ => return None,
             }
+            bare.push(' ');
         }
-        Some(out)
+        (!is_expanded(&bare)).then_some(out)
     }
 
     /// Splits the command substitutions found in a word (Go's walk into words).
@@ -1021,6 +1026,29 @@ fn is_niceness(a: &str) -> bool {
 /// A word as written in a shell line, so splitting the line gives the word back.
 fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// Whether the shell makes other words of this one, its quoted parts blanked: a brace
+/// list (`{a,b}`, `{1..3}`), or in zsh `=rm`, the path of the program `rm`.
+fn is_expanded(bare: &str) -> bool {
+    let list = |from: usize| {
+        let (word, mut depth, mut listed) = (&bare[from..], 0_u32, false);
+        for (at, c) in word.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 1 => return listed,
+                '}' => depth -= 1,
+                ',' => listed |= depth == 1,
+                '.' => listed |= depth == 1 && word[at..].starts_with(".."),
+                _ => {}
+            }
+        }
+        false
+    };
+    bare.match_indices('{').any(|(from, _)| list(from))
+        || bare
+            .strip_prefix('=')
+            .is_some_and(|program| !program.is_empty() && !program.starts_with('='))
 }
 
 /// An escape's character without its backslash (a line continuation is nothing).
