@@ -128,8 +128,10 @@ impl Actor {
             let prompted = match result {
                 Ok(r) => Prompted::Answered(r),
                 Err(e) => {
-                    let closed = matches!(e, linerpc::Error::Closed { .. });
-                    if closed {
+                    let stopped = peer.stop_error();
+                    let (kind, message) = failure_of(&e, stopped.as_deref());
+                    // A CLI whose output could not be read any more still runs.
+                    if kind == Some(FailureKind::Crashed) && stopped.is_none() {
                         // stdout can end before stderr is fully copied: wait for the
                         // process to be reaped and for stderr to reach EOF.
                         if let Some(p) = process {
@@ -138,10 +140,7 @@ impl Actor {
                         let _copied =
                             tokio::time::timeout(EXIT_WAIT, stderr_done.cancelled()).await;
                     }
-                    Prompted::Failed {
-                        message: format!("session/prompt: {e}"),
-                        closed,
-                    }
+                    Prompted::Failed { message, kind }
                 }
             };
             drop(internal.send(Internal::PromptDone { turn, prompted }));
@@ -157,11 +156,14 @@ impl Actor {
         let stop = t.stop;
         let result = match prompted {
             Prompted::Answered(r) => r,
-            Prompted::Failed { message, closed } => {
+            Prompted::Failed {
+                message,
+                kind: known,
+            } => {
                 let killed = self.generations.get(&generation).is_some_and(|g| g.killed);
-                let (kind, message) = match stop {
-                    Some(stop) if killed => (stop, message),
-                    _ if closed => {
+                let (kind, message) = match (stop, known) {
+                    (Some(stop), _) if killed => (stop, message),
+                    (_, Some(FailureKind::Crashed)) => {
                         let tail = self
                             .generations
                             .get(&generation)
@@ -175,7 +177,8 @@ impl Actor {
                             },
                         )
                     }
-                    _ => (classify_error(&message), message),
+                    (_, Some(kind)) => (kind, message),
+                    (_, None) => (classify_error(&message), message),
                 };
                 let mut f = Failure::new(kind, message);
                 f.usage = t.usage;
@@ -217,7 +220,8 @@ impl Actor {
             None => None,
             Some(schema) => match validate(schema, &final_text) {
                 Ok(doc) => Some(doc),
-                Err(problem) if !t.repaired => {
+                // A turn that was stopped is not asked again.
+                Err(problem) if !t.repaired && stop.is_none() && !t.interrupting => {
                     // agy has no native structured output (m1-findings §4): one repair.
                     t.repaired = true;
                     t.text.clear();
@@ -225,10 +229,8 @@ impl Actor {
                 }
                 Err(problem) => {
                     let mut f = Failure::new(
-                        FailureKind::Protocol,
-                        format!(
-                            "answer does not satisfy the output schema after one repair: {problem}"
-                        ),
+                        stop.unwrap_or(FailureKind::Protocol),
+                        format!("answer does not satisfy the output schema: {problem}"),
                     );
                     f.usage = t.usage;
                     return self.end_turn(EventBody::TurnFailed(f));
@@ -307,8 +309,13 @@ impl Actor {
         let mut result = Ok(());
         if let Some(t) = self.turn.as_mut() {
             t.stop.get_or_insert(FailureKind::Interrupted);
-            let (turn, generation) = (t.id, t.generation);
-            self.begin_interrupt(close_wait);
+            let (turn, generation, interrupting) = (t.id, t.generation, t.interrupting);
+            if interrupting {
+                // The interrupt under way may wait much longer than a close.
+                self.after(close_wait, Internal::InterruptExpired { turn });
+            } else {
+                self.begin_interrupt(close_wait);
+            }
             let deadline = tokio::time::Instant::now() + close_wait * 2 + Duration::from_secs(1);
             let _ended = self
                 .wait_until(deadline, |a| a.turn.as_ref().is_none_or(|t| t.id != turn))
@@ -365,5 +372,53 @@ impl Actor {
             result = result.and(Err(start_error(name, format!("raw log: {e}"))));
         }
         result
+    }
+}
+
+/// What a failed `session/prompt` was, and what to say of it: the process went away, or
+/// its answer had another shape; `None` for an error the CLI answered with, which its
+/// words tell apart. `stopped` is why reading a CLI that still runs was given up.
+fn failure_of(e: &linerpc::Error, stopped: Option<&str>) -> (Option<FailureKind>, String) {
+    use linerpc::Error as E;
+    match e {
+        E::Closed { .. } | E::Write { .. } => (
+            Some(FailureKind::Crashed),
+            format!(
+                "session/prompt: {}",
+                stopped.map_or_else(|| e.to_string(), str::to_owned)
+            ),
+        ),
+        E::Decode { .. } => (Some(FailureKind::Protocol), format!("session/prompt: {e}")),
+        E::Rpc { .. } | E::Cancelled { .. } => (None, format!("session/prompt: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FailureKind, failure_of, linerpc};
+
+    /// A CLI that died before it read the prompt crashed as one that died after it: the
+    /// engine goes on with it again. An answer of another shape is a protocol error.
+    #[test]
+    fn a_failed_prompt_says_what_it_was() {
+        let method = || "session/prompt".to_owned();
+        let write = linerpc::Error::Write {
+            method: method(),
+            source: std::io::ErrorKind::BrokenPipe.into(),
+        };
+        let decode = linerpc::Error::Decode {
+            method: method(),
+            message: "missing field".into(),
+        };
+        let closed = linerpc::Error::Closed { method: method() };
+        assert_eq!(failure_of(&write, None).0, Some(FailureKind::Crashed));
+        assert_eq!(failure_of(&decode, None).0, Some(FailureKind::Protocol));
+        assert_eq!(
+            failure_of(&closed, Some("message exceeds 64 bytes")),
+            (
+                Some(FailureKind::Crashed),
+                "session/prompt: message exceeds 64 bytes".to_owned()
+            )
+        );
     }
 }

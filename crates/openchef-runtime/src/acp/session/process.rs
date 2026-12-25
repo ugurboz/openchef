@@ -216,6 +216,7 @@ impl Actor {
         ));
         self.current = Some(generation);
         self.respawn = false;
+        self.drop_ended();
         if let Err(e) = self.handshake(generation, &peer).await {
             self.kill(generation);
             let tail = lock(&tail).trim().to_owned();
@@ -381,8 +382,20 @@ impl Actor {
         Ok(None)
     }
 
+    /// Forgets the generations that ended and whose process was reaped, so a long
+    /// session keeps only what can still answer. The current one stays: the next turn
+    /// replaces it.
+    pub(crate) fn drop_ended(&mut self) {
+        let keep = [self.current, self.turn.as_ref().map(|t| t.generation)];
+        self.generations.retain(|id, g| {
+            keep.contains(&Some(*id))
+                || !g.routed
+                || g.process.as_ref().is_some_and(|p| p.exit().is_none())
+        });
+    }
+
     /// Stops a generation at once; the next turn starts a new one.
-    pub(super) fn kill(&mut self, generation: u64) {
+    pub(crate) fn kill(&mut self, generation: u64) {
         let name = self.cli.name();
         if self.current == Some(generation) {
             self.respawn = true;
