@@ -238,6 +238,12 @@ pub(crate) struct TokenBreakdown {
 }
 
 impl TokenBreakdown {
+    /// The prompt of a model call: its input (cached tokens included) and cache writes,
+    /// what Claude's adapter calls the context (#704).
+    pub(crate) fn prompt(self) -> u64 {
+        u64::try_from((self.input_tokens + self.cache_write_input_tokens).max(0)).unwrap_or(0)
+    }
+
     pub(crate) fn minus(self, o: Self) -> Self {
         Self {
             input_tokens: self.input_tokens - o.input_tokens,

@@ -425,6 +425,8 @@ fn main() -> ExitCode {
         fake.record(&json!({"pid": std::process::id(), "in": msg}));
         match msg["type"].as_str().unwrap_or("") {
             "control_request" => match msg["request"]["subtype"].as_str().unwrap_or("") {
+                // Never answers: a CLI that hangs while it starts.
+                "initialize" if fake.scenario == "noinit" => {}
                 "initialize" => {
                     fake.control_ok(msg["request_id"].as_str().unwrap_or(""), json!({"commands": []}));
                     if fake.scenario == "permidle" {

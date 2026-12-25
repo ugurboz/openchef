@@ -673,6 +673,27 @@ async fn cancelled_turn_reports_timeout() {
     }
 }
 
+/// #704: a start that fails stops its process before `open` returns, so a session
+/// marked closed has nothing running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_leaves_no_process() {
+    let mut h = harness("noinit");
+    let spawned = SpawnRecorder::default();
+    h.spec.on_spawn = Some(spawned.hook());
+    h.runtime = ClaudeRuntime::new(ClaudeOptions {
+        binary: env!("CARGO_BIN_EXE_fake-claude").into(),
+        init_timeout: Duration::from_millis(300),
+        close_wait: CLOSE_WAIT,
+        ..ClaudeOptions::default()
+    });
+    assert!(h.runtime.open(h.spec.clone()).await.is_err());
+    let ids = spawned.ids();
+    assert_eq!(ids.len(), 1, "one start, no fallback");
+    for id in ids {
+        assert!(!alive(&id).unwrap(), "pid {} still runs", id.pid);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn crash_then_resume() {
     let h = harness("1");

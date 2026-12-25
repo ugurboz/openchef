@@ -8,8 +8,8 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Actor, CLOSE_TIMEOUT, ENDED_KEPT, Internal, Starting, TurnState, call, protocol_error,
-    start_error,
+    Actor, CLOSE_GRACE, CLOSE_TIMEOUT, ENDED_KEPT, Internal, SETTLE, Starting, TurnState, call,
+    protocol_error, start_error,
 };
 use crate::codex::protocol::{Terminals, TokenBreakdown, TurnStartResponse};
 use crate::linerpc::Peer;
@@ -82,12 +82,14 @@ impl Actor {
             final_text: String::new(),
             usage_base: None,
             usage_last: TokenBreakdown::default(),
+            context: None,
             denials: 0,
             last_error: None,
             stop: None,
             early: Vec::new(),
             kept: self.commands.clone(),
             done: CancellationToken::new(),
+            perms: self.peer.closed().child_token(),
         });
         let mut params = json!({
             "threadId": self.session.id,
@@ -187,19 +189,27 @@ impl Actor {
             return;
         };
         t.stop = Some(FailureKind::Timeout); // before interrupting: Codex may confirm at once
+        t.perms.cancel();
         let stop = stop_turn(
             self.peer.clone(),
             self.log.clone(),
             self.session.id.clone(),
             t,
         );
-        let (internal, log) = (self.internal_tx.clone(), self.log.clone());
+        let (internal, log, done) = (self.internal_tx.clone(), self.log.clone(), t.done.clone());
         drop(tokio::spawn(async move {
             if let Err(e) = stop.await {
                 log.note(
                     Dir::Note,
                     &format!("codex: interrupt after the deadline failed: {e}"),
                 );
+            } else {
+                // Codex ends the turn after it answers; a turn still open then is
+                // abandoned with its process (`CancelSettled`).
+                tokio::select! {
+                    () = done.cancelled() => {}
+                    () = tokio::time::sleep(SETTLE) => {}
+                }
             }
             drop(internal.send(Internal::CancelSettled { turn }));
         }));
@@ -228,11 +238,14 @@ impl Actor {
         }));
     }
 
-    pub(super) fn interrupt(&self, reply: oneshot::Sender<Result<(), Error>>) {
-        let Some(t) = &self.turn else {
+    pub(super) fn interrupt(&mut self, reply: oneshot::Sender<Result<(), Error>>) {
+        let Some(t) = self.turn.as_mut() else {
             drop(reply.send(Ok(())));
             return;
         };
+        // Marked first: a message added now is not steered into a stopped turn (#704).
+        t.stop.get_or_insert(FailureKind::Interrupted);
+        t.perms.cancel();
         let stop = stop_turn(
             self.peer.clone(),
             self.log.clone(),
@@ -249,6 +262,7 @@ impl Actor {
         self.items.clear();
         if let Some(mut t) = self.turn.take() {
             t.done.cancel();
+            t.perms.cancel();
             if let Some(id) = t.codex_id.take() {
                 if self.ended.len() == ENDED_KEPT {
                     drop(self.ended.pop_front());
@@ -256,6 +270,21 @@ impl Actor {
                 self.ended.push_back(id);
             }
             let _ended = t.tx.finish(body);
+        }
+    }
+
+    /// Codex did not end a turn it was told to stop: it may still work on it, so the
+    /// session ends and its process goes; the next turn resumes in a new one (#704).
+    pub(super) fn abandon(&mut self) {
+        self.closed = true;
+        if let Some(process) = self.process.take() {
+            drop(tokio::spawn(async move {
+                drop(
+                    process
+                        .terminate(CLOSE_GRACE, &CancellationToken::new())
+                        .await,
+                );
+            }));
         }
     }
 
@@ -296,11 +325,14 @@ impl Actor {
             drop(s.reply.send(Err(Error::SessionClosed)));
         }
         let mut result = Ok(());
-        if let Some(mut process) = self.process.take() {
-            match tokio::time::timeout(CLOSE_TIMEOUT, process.close()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => result = Err(e.into()),
-                Err(_) => result = Err(start_error("app-server did not stop")),
+        if let Some(process) = self.process.take() {
+            // `terminate` escalates to SIGKILL and waits for the reap itself; a timeout
+            // around it stopped short of the kill (#704).
+            if let Err(e) = process
+                .terminate(CLOSE_GRACE, &CancellationToken::new())
+                .await
+            {
+                result = Err(e.into());
             }
         }
         let closed = self.peer.closed();
