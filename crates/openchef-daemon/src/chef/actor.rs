@@ -83,6 +83,28 @@ pub(super) fn overruled(a: &openchef_core::Approval) -> bool {
             .is_some_and(|t| t.starts_with(openchef_engine::service::OVERRULED))
 }
 
+/// What started a turn besides the user's messages: a turn that fails gives it back, so
+/// a finished task or a waiting request is not forgotten with it.
+#[derive(Default)]
+pub(super) struct Taken {
+    pending: BTreeSet<String>,
+    notes: Vec<String>,
+    ended: BTreeSet<String>,
+}
+
+/// The heartbeat's trigger: it has its own clock.
+const HEARTBEAT: &str = "heartbeat";
+
+impl From<&crate::chat::Said> for Acting {
+    fn from(m: &crate::chat::Said) -> Self {
+        Self {
+            conversation: m.conversation,
+            folder: m.folder.clone().into(),
+            permissions: m.choices.permissions,
+        }
+    }
+}
+
 pub(super) struct Actor {
     pub(super) kitchen: Arc<dyn Kitchen>,
     pub(super) runtimes: Runtimes,
@@ -99,6 +121,8 @@ pub(super) struct Actor {
     /// The messages of the turn under way: back in `said` if the turn fails, so a
     /// message is never lost to a failed session.
     pub(super) in_flight: Vec<crate::chat::Said>,
+    /// What else the turn under way was started with.
+    pub(super) taken: Taken,
     /// The calls Chef's tools carried out since its last turn that answered, by key, with
     /// what each did: a retried turn hears them and does not run them again (#206).
     pub(super) acted: BTreeMap<String, String>,
@@ -162,8 +186,8 @@ pub(super) struct Actor {
     pub(super) speak: Option<mpsc::UnboundedSender<Word>>,
     /// What the turn under way does, for the user's screen.
     pub(super) doing: Doing,
-    /// When Chef last spoke in the turn under way.
-    pub(super) last_say: Option<Instant>,
+    /// When Chef last spoke in each conversation since its last turn that answered.
+    pub(super) spoke: HashMap<i64, Instant>,
     pub(super) status: Status,
 }
 
@@ -209,17 +233,12 @@ impl Actor {
                         // The caller may have gone; the values are held either way.
                         let _held = reply.send(());
                     }
-                    Some(Command::Moved(acting)) => {
-                        self.heard_in(acting.conversation);
-                        // The moving turn's session stays confined to the old folder
-                        // (#459): the next turn opens one in the project and goes on.
-                        self.want(format!(
-                            "moved conversation {} to {}: continue the user's request there",
-                            acting.conversation,
-                            acting.folder.display()
-                        ));
-                        self.act_in(acting);
+                    Some(Command::Moved(said)) => self.goes_on_in(said),
+                    Some(Command::Spoke(conversation)) if self.busy => {
+                        let _before = self.spoke.insert(conversation, Instant::now());
                     }
+                    // Outside a turn there is nothing it could answer.
+                    Some(Command::Spoke(_)) => {}
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
@@ -245,7 +264,6 @@ impl Actor {
                             // A task that ended while this turn ran is told now; the
                             // next turn's note would only say so again.
                             if key.starts_with("say ") {
-                                self.last_say = Some(Instant::now());
                                 self.untold.retain(|t| !key.contains(t.as_str()));
                             }
                             self.acted.insert(key, done);
@@ -280,6 +298,19 @@ impl Actor {
                 self.begin(done_tx.clone());
             }
         }
+    }
+
+    /// `set_project` moved the work. The moving turn's session stays confined to the old
+    /// folder (#459): the next turn opens one in the project and goes on with `said`,
+    /// before anything the user wrote elsewhere meanwhile.
+    fn goes_on_in(&mut self, said: crate::chat::Said) {
+        self.heard_in(said.conversation);
+        self.notes.push(format!(
+            "moved conversation {} to {}: continue the user's request there",
+            said.conversation, said.folder
+        ));
+        self.act_in(Acting::from(&said));
+        self.said.insert(0, said);
     }
 
     /// Messages the daemon stopped on. That turn may have acted before it was stopped, and
@@ -447,7 +478,6 @@ impl Actor {
     fn way_in(&mut self) -> Reach {
         let (speak, words) = mpsc::unbounded_channel();
         self.speak = Some(speak);
-        self.last_say = None;
         // A value of its own per turn, so a late write of an older one shows nowhere.
         self.doing = Doing::default();
         Reach {
@@ -476,11 +506,7 @@ impl Actor {
         }
         let permissions = said.choices.permissions;
         if self.acting.as_ref().map(|a| a.permissions) != Some(permissions) {
-            self.act_in(Acting {
-                conversation: said.conversation,
-                folder: said.folder.clone().into(),
-                permissions,
-            });
+            self.act_in(Acting::from(said));
         }
         self.speak(Word::Said(said.clone()));
     }
@@ -545,7 +571,7 @@ impl Actor {
             .heartbeat(self.settings.heartbeat)
             .is_some_and(|every| self.last_turn.is_none_or(|t| now - t >= every));
         if due {
-            self.pending.insert("heartbeat".into());
+            self.pending.insert(HEARTBEAT.into());
         }
     }
 
@@ -579,12 +605,6 @@ impl Actor {
             .partition(|m| Some(m.conversation) == first);
         self.said = later;
         self.follow(&said);
-        let why: Vec<String> = said
-            .iter()
-            .map(|m| format!("user message in conversation {}", m.conversation))
-            .chain(std::mem::take(&mut self.pending))
-            .chain(std::mem::take(&mut self.notes))
-            .collect();
         self.last_turn = Some(Instant::now());
         let session = match (self.successor_open.take(), self.session.take()) {
             (Some(open), Some(old)) => Session::Move(old, before, open),
@@ -602,8 +622,8 @@ impl Actor {
                     Session::New(open)
                 }
                 Err(e) => {
-                    // Nothing was told: the messages wait for an agent.
-                    self.said = said;
+                    // Nothing was told: everything waits for an agent.
+                    self.said.splice(0..0, said);
                     self.wait(&e, None);
                     return;
                 }
@@ -614,18 +634,12 @@ impl Actor {
         self.kitchen.turn_begins();
         self.in_flight.clone_from(&said);
         self.telling = std::mem::take(&mut self.untold);
+        let telling = self.telling.clone();
+        let why = self.take_triggers(&said);
         self.status.state = "thinking".into();
         self.status.why.clone_from(&why);
-        let tools: Recent = self
-            .tools
-            .iter()
-            .map(|(t, calls)| (t.clone(), calls.iter().cloned().collect()))
-            .collect();
-        let ended: Vec<String> = std::mem::take(&mut self.ended).into_iter().collect();
-        // This digest still shows them; tasks with nothing running are dropped after.
-        let attempts = &self.attempts;
-        self.tools
-            .retain(|t, _| attempts.values().any(|(task, _, _)| task == t));
+        let tools = self.recent_tools();
+        let ended: Vec<String> = self.taken.ended.iter().cloned().collect();
         self.stop = CancellationToken::new();
         let stop = self.stop.clone();
         let reach = self.way_in();
@@ -638,13 +652,14 @@ impl Actor {
             .as_ref()
             .map_or_else(String::new, |a| a.pool.clone());
         drop(tokio::spawn(async move {
-            let out = match session.ready(fallback, &stop, &*kitchen).await {
+            let mut out = match session.ready(fallback, &stop, &*kitchen).await {
                 Err((e, moved)) => Done {
                     session: None,
                     note: Err(e),
                     // Kept for the next session, which starts from it.
                     summary: moved.or(summary),
                     reached: Reached::default(),
+                    homes: HashMap::new(),
                 },
                 Ok(r) => {
                     let memory = kitchen.memory(brief).await;
@@ -664,9 +679,39 @@ impl Actor {
                 }
             };
             kitchen.turn_ended().await;
+            out.homes = kitchen.homes(telling).await;
             // The actor outlives its turns; if it stopped, nobody needs the result.
             let _sent = done.send(out).await;
         }));
+    }
+
+    /// Everything but the messages that starts this turn, kept until it is over; returns
+    /// it all in words.
+    fn take_triggers(&mut self, said: &[crate::chat::Said]) -> Vec<String> {
+        self.taken = Taken {
+            pending: std::mem::take(&mut self.pending),
+            notes: std::mem::take(&mut self.notes),
+            ended: std::mem::take(&mut self.ended),
+        };
+        said.iter()
+            .map(|m| format!("user message in conversation {}", m.conversation))
+            .chain(self.taken.pending.iter().cloned())
+            .chain(self.taken.notes.iter().cloned())
+            .collect()
+    }
+
+    /// The last tool calls for this turn's digest; tasks with nothing running are dropped
+    /// after it.
+    fn recent_tools(&mut self) -> Recent {
+        let recent = self
+            .tools
+            .iter()
+            .map(|(t, calls)| (t.clone(), calls.iter().cloned().collect()))
+            .collect();
+        let attempts = &self.attempts;
+        self.tools
+            .retain(|t, _| attempts.values().any(|(task, _, _)| task == t));
+        recent
     }
 
     /// Why Chef must leave its agent now: its last turn failed, or its pool ran out.
@@ -785,17 +830,15 @@ impl Actor {
     /// of another conversation gives way to a new one in its project (D-089, D-113).
     fn follow(&mut self, said: &[crate::chat::Said]) {
         if let Some(m) = said.last() {
-            self.act_in(Acting {
-                conversation: m.conversation,
-                folder: m.folder.clone().into(),
-                permissions: m.choices.permissions,
-            });
+            self.act_in(Acting::from(m));
         }
-        if self.session_for != self.conversation()
-            && let Some(old) = self.session.take()
-        {
-            // Another conversation's summary is not this one's.
-            self.summary = None;
+        if self.session_for == self.conversation() {
+            return;
+        }
+        // Another conversation's summary is not this one's, also when its session is
+        // already gone.
+        self.summary = None;
+        if let Some(old) = self.session.take() {
             // Chef keeps no work in its session; a failed close leaves nothing behind.
             drop(tokio::spawn(async move {
                 let _closed = old.close().await;
@@ -926,12 +969,21 @@ impl Actor {
 
     /// Chef ended a turn without telling anyone how `tasks` ended. Its text outside `say`
     /// is its own note and stays private (#600): Chef is asked once to tell them, and a
-    /// task it keeps silent about again is told in one plain line (D-115).
-    fn tell_outcome(&mut self, tasks: Vec<openchef_core::TaskId>) {
-        if self.acted.keys().any(|k| k.starts_with("say ")) {
-            return;
-        }
+    /// task it keeps silent about again is told in one plain line (D-115). A message that
+    /// names the task tells it, and so does any message in the task's conversation, `homes`.
+    fn tell_outcome(
+        &mut self,
+        tasks: Vec<openchef_core::TaskId>,
+        homes: &HashMap<openchef_core::TaskId, i64>,
+    ) {
         for task in tasks {
+            let named = |k: &String| k.starts_with("say ") && k.contains(task.as_str());
+            let there = homes
+                .get(&task)
+                .map_or(!self.spoke.is_empty(), |c| self.spoke.contains_key(c));
+            if there || self.acted.keys().any(named) {
+                continue;
+            }
             // A task Chef has tried again is not over: its next end is told.
             let goes_on = self.acted.keys().any(|k| {
                 (k.starts_with("retry ") || k.starts_with("reassign ")) && k.contains(task.as_str())
@@ -959,8 +1011,7 @@ impl Actor {
             return;
         };
         // After a move the next turn answers, in the conversation it moved to (D-113).
-        let settled = |k: &String| k.starts_with("say ") || k.starts_with("set_project ");
-        if self.acted.keys().any(settled) {
+        if self.spoke.contains_key(&c) || self.conversation() != Some(c) {
             return;
         }
         if note.is_empty() {
@@ -973,15 +1024,17 @@ impl Actor {
     }
 
     /// The messages the turn under way read and answered, out of those that wait. One that
-    /// came after Chef last spoke may have no answer: the next turn is asked for it.
+    /// came after Chef last spoke in its conversation may have no answer: the next turn is
+    /// asked for it.
     fn read(&mut self, reached: &[(i64, Instant)]) -> Vec<crate::chat::Said> {
-        let answered = |id: i64| {
-            let read = reached.iter().find(|(read, _)| *read == id);
-            read.is_some_and(|(_, at)| self.last_say.is_some_and(|said| said > *at))
+        let answered = |m: &crate::chat::Said| {
+            let read = reached.iter().find(|(read, _)| *read == m.id);
+            let spoke = self.spoke.get(&m.conversation);
+            read.is_some_and(|(_, at)| spoke.is_some_and(|said| said > at))
         };
         let (read, left) = std::mem::take(&mut self.said)
             .into_iter()
-            .partition(|m| answered(m.id));
+            .partition(answered);
         self.said = left;
         read
     }
@@ -1000,7 +1053,8 @@ impl Actor {
             } else {
                 "Stopped. The tasks already given out go on."
             };
-            self.kitchen.announce(c, line.to_owned());
+            // It settles the message: a restarted daemon must not take the work up again.
+            self.kitchen.answer(c, line.to_owned());
         }
     }
 
@@ -1043,6 +1097,7 @@ impl Actor {
         self.doing = Doing::default();
         let mut delivered = std::mem::take(&mut self.in_flight);
         let telling = std::mem::take(&mut self.telling);
+        let taken = std::mem::take(&mut self.taken);
         let reached = done.reached;
         if done.note.is_ok() {
             // What a turn that failed had read stays, and is told again.
@@ -1060,7 +1115,7 @@ impl Actor {
                     self.stopped(telling);
                 } else {
                     self.tell_answer(&delivered, &note);
-                    self.tell_outcome(telling);
+                    self.tell_outcome(telling, &done.homes);
                     self.status.note = Some(note);
                 }
                 self.wait_until = None;
@@ -1068,6 +1123,7 @@ impl Actor {
                 self.failures = 0;
                 self.told_failing.clear();
                 self.acted.clear();
+                self.spoke.clear();
             }
             Err(e) => {
                 self.status.note = Some(format!("turn failed: {e}"));
@@ -1080,6 +1136,10 @@ impl Actor {
                 // rather than never.
                 self.said.splice(0..0, delivered);
                 self.untold.splice(0..0, telling);
+                self.pending
+                    .extend(taken.pending.into_iter().filter(|w| w != HEARTBEAT));
+                self.notes.splice(0..0, taken.notes);
+                self.ended.extend(taken.ended);
                 self.tell_failing(&e);
             }
         }
@@ -1115,6 +1175,7 @@ pub(super) async fn turn(
                 note: Err(e),
                 summary: None,
                 reached,
+                homes: HashMap::new(),
             };
         }
     };
@@ -1124,6 +1185,7 @@ pub(super) async fn turn(
             note: Ok(note),
             summary: None,
             reached,
+            homes: HashMap::new(),
         };
     }
     let summary = ask(
@@ -1143,6 +1205,7 @@ pub(super) async fn turn(
         note: Ok(note),
         summary: Some(summary),
         reached,
+        homes: HashMap::new(),
     }
 }
 

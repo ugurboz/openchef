@@ -121,4 +121,5 @@ openchef report <görev>     # adımlar, kontroller, incelemeler, onaylar
 
 `merge`, izlenen dosyalardaki commit edilmemiş değişiklikleri reddeder ve bir çakışmada
 temiz biçimde geri çekilir. git olmayan bir klasörde iş klasörün kendisine yazılır ve
-`openchef undo <görev>` onu eski haline getirir.
+`openchef undo <görev>` onu eski haline getirir; sonraki bir görev orada çalışırken ya da
+orada iş bırakmışsa bunu yapmaz.

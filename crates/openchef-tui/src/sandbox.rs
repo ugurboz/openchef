@@ -139,7 +139,12 @@ fn dim() -> Style {
 /// The box: the current mode, the comparison, the running tasks' note and the
 /// confirmation, or why this machine cannot sandbox.
 #[must_use]
-pub fn lines(app: &App, check: Option<&SandboxCheckWire>, choice: usize) -> Vec<Line<'static>> {
+pub fn lines(
+    app: &App,
+    check: Option<&SandboxCheckWire>,
+    choice: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
     let now = app.sandbox;
     let other = !now;
     let bold = Style::new().add_modifier(Modifier::BOLD);
@@ -150,18 +155,35 @@ pub fn lines(app: &App, check: Option<&SandboxCheckWire>, choice: usize) -> Vec<
             Span::styled(" · applies to new tasks only", dim()),
         ]),
         Line::raw(""),
-        Line::from(vec![
+    ];
+    let widest = COMPARISON.iter().map(|(_, _, s)| s.chars().count()).max();
+    if LABEL + COLUMN + widest.unwrap_or(0) <= width {
+        out.push(Line::from(vec![
             Span::raw(" ".repeat(LABEL)),
             Span::styled(format!("{:<COLUMN$}", "normal (on the host)"), bold),
             Span::styled("sandbox", bold),
-        ]),
-    ];
-    for (what, normal, sandbox) in COMPARISON {
-        out.push(Line::from(vec![
-            Span::styled(format!("{what:<LABEL$}"), dim()),
-            Span::raw(format!("{normal:<COLUMN$}")),
-            Span::raw(sandbox),
         ]));
+        for (what, normal, sandbox) in COMPARISON {
+            out.push(Line::from(vec![
+                Span::styled(format!("{what:<LABEL$}"), dim()),
+                Span::raw(format!("{normal:<COLUMN$}")),
+                Span::raw(sandbox),
+            ]));
+        }
+    } else {
+        // Too narrow for two columns (#704): each mode under the other.
+        for (what, normal, sandbox) in COMPARISON {
+            out.push(Line::from(vec![
+                Span::styled(format!("{what:<LABEL$}"), dim()),
+                Span::styled("normal  ", bold),
+                Span::raw(normal),
+            ]));
+            out.push(Line::from(vec![
+                Span::raw(" ".repeat(LABEL)),
+                Span::styled("sandbox ", bold),
+                Span::raw(sandbox),
+            ]));
+        }
     }
     out.push(Line::raw(""));
     let Some(check) = check else {
@@ -172,7 +194,9 @@ pub fn lines(app: &App, check: Option<&SandboxCheckWire>, choice: usize) -> Vec<
         let why = check.reason.as_deref().unwrap_or("no reason given");
         out.push(Line::styled(
             format!("The sandbox does not work here: {why}"),
-            Style::new().fg(crate::view::WARN),
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
         ));
         out.push(Line::styled("esc close", dim()));
         return out;
@@ -184,7 +208,9 @@ pub fn lines(app: &App, check: Option<&SandboxCheckWire>, choice: usize) -> Vec<
                 "{running} running task(s) keep {} mode until they finish.",
                 name(now)
             ),
-            Style::new().fg(crate::view::WARN),
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
         ));
         out.push(Line::raw(""));
     }

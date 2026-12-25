@@ -120,4 +120,5 @@ openchef report <task>     # steps, checks, reviews, approvals
 
 `merge` rechaza cambios sin confirmar en archivos rastreados y aborta limpiamente ante un
 conflicto. En una carpeta sin git, el trabajo aterriza en la propia carpeta y
-`openchef undo <task>` lo revierte.
+`openchef undo <task>` lo revierte, salvo que una tarea posterior trabaje allí o haya
+dejado trabajo allí.

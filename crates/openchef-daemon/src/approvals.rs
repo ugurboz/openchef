@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ use crate::tasks::{decode, decode_required, encode, rpc_err, task_id};
 /// "never ask again" is refused (D-056).
 #[must_use]
 pub fn approval_methods(service: Service) -> HashMap<String, Method> {
-    approval_methods_with(service, None, Attached::default(), None)
+    approval_methods_with(service, None, Attached::default(), None, Arc::default())
 }
 
 /// The folders whose requests a connected client shows the user, by connection
@@ -59,10 +60,11 @@ impl Attached {
 
 /// How long the user may stop what Chef allows on a task (D-068): `seconds()` on the
 /// host while a client shows its folder, read per request so `config/reload` applies it
-/// (#148). A sandboxed task's decisions are final, and an unattended task has nobody to
-/// hold them for.
+/// (#148). A sandboxed task's decisions are final, and an unattended task, or one while
+/// the user is `away`, has nobody to hold them for.
 pub(crate) fn overrule_window(
     attached: Attached,
+    away: Arc<Away>,
     seconds: impl Fn() -> u32 + Send + Sync + 'static,
 ) -> OverruleWindow {
     Arc::new(move |t: &Task| {
@@ -70,6 +72,7 @@ pub(crate) fn overrule_window(
         let held = seconds > 0
             && t.backend != Backend::Sandbox
             && !t.unattended
+            && !away.is_on()
             && attached.shows(&t.repo_root);
         if held {
             Duration::from_secs(seconds.into())
@@ -80,13 +83,15 @@ pub(crate) fn overrule_window(
 }
 
 /// The approval methods; `settings` is the user's settings file that "never ask
-/// again" writes to (D-056); `switch` is their away switch, which questions obey too.
+/// again" writes to (D-056); `switch` is their away switch, which questions obey too;
+/// Chef answers a question first while `chef` says it can work (D-105).
 #[must_use]
 pub(crate) fn approval_methods_with(
     service: Service,
     settings: Option<PathBuf>,
     attached: Attached,
     switch: Option<Arc<Away>>,
+    chef: Arc<AtomicBool>,
 ) -> HashMap<String, Method> {
     let service = Arc::new(service);
     let settings = Arc::new(settings);
@@ -137,7 +142,8 @@ pub(crate) fn approval_methods_with(
         METHOD_APPROVAL_ASK.into(),
         Arc::new(move |_conn, params, cancel| {
             let (s, switch) = (Arc::clone(&s), switch.clone());
-            Box::pin(async move { ask(&s, params, cancel, switch.as_deref()).await })
+            let chef = chef.load(Ordering::Relaxed);
+            Box::pin(async move { ask(&s, params, cancel, switch.as_deref(), chef).await })
         }),
     );
     methods
@@ -397,6 +403,7 @@ async fn ask(
     params: Value,
     cancel: CancellationToken,
     switch: Option<&Away>,
+    chef: bool,
 ) -> Result<Value, RpcError> {
     let p: AskParams = decode_required(params)?;
     if p.agent.is_empty() || p.question.is_empty() {
@@ -414,7 +421,7 @@ async fn ask(
         summary: p.question,
         options: p.options,
         raw: None,
-        chef: false,
+        chef,
         undecided: None,
     };
     if away(s, &req, switch).await.map_err(|e| rpc_err(&e))? {
@@ -458,6 +465,7 @@ mod tests {
     use openchef_engine::service::OVERRULED;
 
     use super::{Attached, decide, ignore_locally, overrule_window, run_it_yourself};
+    use crate::away::{Away, AwayState};
 
     /// A running folder task on a fake agent that never finishes its turn.
     async fn running(dir: &std::path::Path) -> (Service, Task) {
@@ -526,6 +534,38 @@ mod tests {
         panic!("no pending request");
     }
 
+    /// D-105: a question a CLI asks with `openchef ask` goes to Chef first, as one asked
+    /// through the runtime does, while Chef can work.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_clis_question_goes_to_chef_first_while_it_can_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, task) = running(dir.path()).await;
+        for chef in [true, false] {
+            let params = json!({"task": task.id, "agent": "opus", "question": "Tabs?"});
+            let service = s.clone();
+            let asked = tokio::spawn(async move {
+                super::ask(&service, params, CancellationToken::new(), None, chef).await
+            });
+            let pending = ApprovalFilter {
+                pending: true,
+                ..ApprovalFilter::default()
+            };
+            let mut waiting = Vec::new();
+            for _ in 0..500 {
+                waiting = s.approvals(pending.clone()).await.unwrap();
+                if !waiting.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(waiting[0].chef, chef, "Chef can work: {chef}");
+            s.decide(waiting[0].id, ApprovalStatus::Answered, Some("tabs".into()))
+                .await
+                .unwrap();
+            assert_eq!(asked.await.unwrap().unwrap()["answer"], "tabs");
+        }
+    }
+
     fn allow_rules(file: &std::path::Path) -> Vec<String> {
         let policy = openchef_permissions::load(Some(file), None).unwrap();
         policy.allow.into_iter().map(|r| r.raw).collect()
@@ -588,7 +628,8 @@ mod tests {
         let (_s, task) = running(dir.path()).await;
         let attached = Attached::default();
         let seconds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(2));
-        let window = overrule_window(attached.clone(), {
+        let away = std::sync::Arc::new(Away::in_memory(AwayState::default()));
+        let window = overrule_window(attached.clone(), std::sync::Arc::clone(&away), {
             let seconds = std::sync::Arc::clone(&seconds);
             move || seconds.load(std::sync::atomic::Ordering::Relaxed)
         });
@@ -613,8 +654,12 @@ mod tests {
             ..task.clone()
         };
         assert_eq!(window(&unattended), Duration::ZERO, "an unattended task");
+        for (on, want) in [(true, 0), (false, 4)] {
+            away.set(AwayState { on, sandbox: true }).unwrap();
+            assert_eq!(window(&task), Duration::from_secs(want), "away: {on}");
+        }
         assert_eq!(
-            overrule_window(attached.clone(), || 0)(&task),
+            overrule_window(attached.clone(), away, || 0)(&task),
             Duration::ZERO,
             "the window is off"
         );

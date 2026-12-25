@@ -116,32 +116,6 @@ impl Actor {
                 };
                 self.answer_questions(p, cancel, reply);
             }
-            "execCommandApproval" | "applyPatchApproval" => {
-                // Legacy (v1) approvals, treated like their v2 counterparts.
-                let (kind, tool) = if method == "applyPatchApproval" {
-                    (RequestKind::FileChange, "Edit")
-                } else {
-                    (RequestKind::Command, "Bash")
-                };
-                let request = ApprovalRequest {
-                    session: self.session.clone(),
-                    kind,
-                    tool: tool.to_owned(),
-                    command: None,
-                    paths: Vec::new(),
-                    description: String::new(),
-                    input: Value::Null,
-                    raw: params.clone(),
-                };
-                self.decide(request, cancel, reply, |d| {
-                    let decision = match (d.allow, d.for_session) {
-                        (true, true) => "approved_for_session",
-                        (true, false) => "approved",
-                        (false, _) => "denied",
-                    };
-                    json!({ "decision": decision })
-                });
-            }
             "account/chatgptAuthTokens/refresh" => {
                 drop(reply.send(Err(RpcError::server(
                     "OpenChef does not manage Codex credentials; run `codex login`",

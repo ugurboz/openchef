@@ -57,6 +57,8 @@ struct Unmerged {
 
 /// How long one look at git serves.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+/// The newest tasks one look goes through.
+const LOOK_IN: u32 = 200;
 /// The newest done tasks one look asks git about.
 const LOOK_AT: usize = 10;
 
@@ -325,27 +327,31 @@ fn request(p: StartParams) -> Result<RunRequest, RpcError> {
 }
 
 impl Handlers {
-    /// The unmerged tasks as last seen; starts a new look at `tasks` when that is old.
-    fn unmerged(self: &Arc<Self>, tasks: &[openchef_core::Task]) -> HashSet<TaskId> {
+    /// The unmerged tasks as last seen; starts a new look when that is old. The look lists
+    /// the tasks itself: a caller may have asked for the active ones only.
+    fn unmerged(self: &Arc<Self>) -> HashSet<TaskId> {
         let mut seen = self.unmerged.lock().unwrap_or_else(PoisonError::into_inner);
         if seen.looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
             seen.looked = Some(tokio::time::Instant::now());
             let day_ago = time::OffsetDateTime::now_utc() - time::Duration::days(1);
-            let done: Vec<openchef_core::Task> = tasks
-                .iter()
-                .filter(|t| {
+            let h = Arc::clone(self);
+            let _look = tokio::spawn(async move {
+                let all = TaskFilter {
+                    active: false,
+                    limit: Some(LOOK_IN),
+                };
+                // What the last look saw stands until the store answers again.
+                let Ok(tasks) = h.service.list(all).await else {
+                    return;
+                };
+                let done = tasks.into_iter().filter(|t| {
                     t.status == openchef_core::TaskStatus::Done
                         && t.workspace == openchef_core::Workspace::Git
                         && t.branch.is_some()
                         && t.updated_at > day_ago
-                })
-                .take(LOOK_AT)
-                .cloned()
-                .collect();
-            let h = Arc::clone(self);
-            let _look = tokio::spawn(async move {
+                });
                 let mut left = HashSet::new();
-                for t in done {
+                for t in done.take(LOOK_AT) {
                     if h.service.merged_into(&t).await.is_none() {
                         left.insert(t.id);
                     }
@@ -369,7 +375,7 @@ impl Handlers {
             })
             .await
             .map_err(|e| rpc_err(&e))?;
-        let unmerged = self.unmerged(&tasks);
+        let unmerged = self.unmerged();
         let wire = |t: &openchef_core::Task| TaskWire {
             unmerged: unmerged.contains(&t.id),
             ..TaskWire::from(t)
@@ -616,5 +622,73 @@ fn finding_wire(f: &openchef_store::FindingRow) -> FindingWire {
         fix: f.fix.clone(),
         status: f.status.clone(),
         note: f.note.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use openchef_engine::service::RunRequest;
+    use openchef_fake::Turn;
+    use serde_json::json;
+
+    use super::{Handlers, Unmerged, Watches};
+
+    /// Whoever lists only the active tasks (`openchef status`, an update) does not take
+    /// the "not merged" mark from the finished ones.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listing_active_tasks_keeps_the_not_merged_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, fake) = crate::chef::tests::service(dir.path()).await;
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@t"],
+            &["commit", "-q", "--allow-empty", "-m", "i"],
+        ] {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "git {args:?}");
+        }
+        fake.push([Turn::completed("done")]);
+        let task = s
+            .run(RunRequest {
+                prompt: "do it".into(),
+                dir: repo,
+                ..RunRequest::default()
+            })
+            .await
+            .unwrap();
+        let h = Arc::new(Handlers {
+            service: s.clone(),
+            watches: Mutex::new(Watches::default()),
+            unmerged: Mutex::new(Unmerged::default()),
+        });
+        let marked = async || {
+            let all = h.list(json!({})).await.unwrap();
+            all[0]["unmerged"] == json!(true)
+        };
+        for _ in 0..500 {
+            if s.get(&task.id).await.unwrap().task.status == openchef_core::TaskStatus::Done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for active in [false, true] {
+            h.unmerged.lock().unwrap().looked = None;
+            let _listed = h.list(json!({ "active": active })).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(marked().await, "after a list with active: {active}");
+        }
     }
 }

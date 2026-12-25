@@ -162,7 +162,12 @@ pub fn task_lines(
         } else {
             format!("   ⏸ quota · {when}")
         };
-        return vec![Line::styled(text, Style::new().fg(crate::view::WARN))];
+        return vec![Line::styled(
+            text,
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
+        )];
     }
     if t.done_note().is_some() {
         let note = crate::transcript::first_line(t.reason.as_deref().unwrap_or_default(), 100);
