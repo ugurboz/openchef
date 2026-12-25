@@ -1,9 +1,13 @@
 //! Scripts an agent runs through `powershell.exe -Command` (Codex on Windows wraps every
 //! command so, D-072). A script of plain commands with literal words, joined by `;`,
 //! `|`, `&&`, `||`, new lines and `if (…) {…}` blocks, is split into its simple
-//! commands. Anything else (variables, subexpressions, script blocks, redirections, the
+//! commands; `$LASTEXITCODE` may stand in what `Write-Output` and `echo` print (D-144).
+//! Anything else (other variables, subexpressions, script blocks, redirections, the
 //! call operator, provider paths) gives `None`, and the caller marks the whole command
 //! as known only at run time, so it asks.
+
+use std::iter::Peekable;
+use std::str::Chars;
 
 use super::Simple;
 
@@ -66,23 +70,50 @@ pub(super) fn split(script: &str) -> Option<Vec<Simple>> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Token {
-    Word(String),
+    Word(Word),
     /// `;`, `|`, `&&`, `||` or a new line: the next word starts a command.
     End,
     Open(char),
     Close(char),
 }
 
+/// One word of a command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Word {
+    text: String,
+    /// Quoted or an element of an array: never a parameter, even when it starts with `-`.
+    operand: bool,
+}
+
+/// The exit code of the last program: a number, or nothing before the first one.
+const EXIT_CODE: &str = "$LASTEXITCODE";
+
+/// The rest of [`EXIT_CODE`] after its `$`, in any case; `None` for any other variable,
+/// and for a property of it, which only a word outside quotes can name.
+fn exit_code(chars: &mut Peekable<Chars<'_>>, quoted: bool) -> Option<&'static str> {
+    for want in EXIT_CODE.chars().skip(1) {
+        chars.next_if(|c| c.eq_ignore_ascii_case(&want))?;
+    }
+    let goes_on =
+        |c: &char| c.is_alphanumeric() || matches!(c, '_' | ':') || (*c == '.' && !quoted);
+    (!chars.peek().is_some_and(goes_on)).then_some(EXIT_CODE)
+}
+
 /// Words with PowerShell's quoting; `None` on any character that expands, redirects
 /// or runs something at run time.
 fn tokens(script: &str) -> Option<Vec<Token>> {
     let mut out = Vec::new();
-    let mut word: Option<String> = None;
+    let mut word: Option<Word> = None;
+    let mut in_array = false;
     let mut chars = script.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             // A comma separates array elements: each is an argument of its own.
-            ' ' | '\t' | ',' => flush(&mut word, &mut out),
+            ' ' | '\t' => flush(&mut word, &mut out),
+            ',' => {
+                flush(&mut word, &mut out);
+                in_array = true;
+            }
             '\r' | '\n' | ';' | '|' => {
                 if c == '|' {
                     chars.next_if_eq(&'|');
@@ -102,7 +133,9 @@ fn tokens(script: &str) -> Option<Vec<Token>> {
                 out.push(Token::Close(c));
             }
             '\'' => {
-                let w = word.get_or_insert_with(String::new);
+                let w = begin(&mut word, &mut in_array);
+                w.operand = true;
+                let w = &mut w.text;
                 loop {
                     match chars.next()? {
                         '\'' if chars.next_if_eq(&'\'').is_some() => w.push('\''),
@@ -113,21 +146,28 @@ fn tokens(script: &str) -> Option<Vec<Token>> {
                 }
             }
             '"' => {
-                let w = word.get_or_insert_with(String::new);
+                let w = begin(&mut word, &mut in_array);
+                w.operand = true;
+                let w = &mut w.text;
                 loop {
                     match chars.next()? {
                         '"' if chars.next_if_eq(&'"').is_some() => w.push('"'),
                         '"' => break,
-                        '$' | '`' => return None,
+                        '$' => w.push_str(exit_code(&mut chars, true)?),
+                        '`' => return None,
                         q if smart(q) => return None,
                         q => w.push(q),
                     }
                 }
             }
-            '$' | '`' | '@' | '<' | '>' | '[' | ']' | '#' | '%' | '(' | '{' => return None,
+            '$' => {
+                let code = exit_code(&mut chars, false)?;
+                begin(&mut word, &mut in_array).text.push_str(code);
+            }
+            '`' | '@' | '<' | '>' | '[' | ']' | '#' | '%' | '(' | '{' => return None,
             // PowerShell also separates words at other white space, such as U+00A0.
             c if smart(c) || c.is_whitespace() || c.is_control() => return None,
-            c => word.get_or_insert_with(String::new).push(c),
+            c => begin(&mut word, &mut in_array).text.push(c),
         }
     }
     flush(&mut word, &mut out);
@@ -139,7 +179,15 @@ fn smart(c: char) -> bool {
     ('\u{2013}'..='\u{201E}').contains(&c)
 }
 
-fn flush(word: &mut Option<String>, out: &mut Vec<Token>) {
+/// The word being read, or a new one, which a comma before it makes an array element.
+fn begin<'a>(word: &'a mut Option<Word>, in_array: &mut bool) -> &'a mut Word {
+    word.get_or_insert_with(|| Word {
+        operand: std::mem::take(in_array),
+        ..Word::default()
+    })
+}
+
+fn flush(word: &mut Option<Word>, out: &mut Vec<Token>) {
     if let Some(w) = word.take() {
         out.push(Token::Word(w));
     }
@@ -156,7 +204,7 @@ fn block(rest: &mut &[Token], close: Option<char>, out: &mut Vec<Simple>) -> Opt
                 return (Some(*c) == close).then_some(());
             }
             Some((Token::Open(_), _)) => return None,
-            Some((Token::Word(w), tail)) if w.eq_ignore_ascii_case("if") => {
+            Some((Token::Word(w), tail)) if w.text.eq_ignore_ascii_case("if") => {
                 *rest = tail;
                 if_clause(rest, out)?;
             }
@@ -173,7 +221,7 @@ fn if_clause(rest: &mut &[Token], out: &mut Vec<Simple>) -> Option<()> {
         bracketed(rest, '{', '}', out)?;
         let next = rest.iter().position(|t| *t != Token::End);
         let keyword = match next.and_then(|i| rest.get(i)) {
-            Some(Token::Word(w)) => w.to_ascii_lowercase(),
+            Some(Token::Word(w)) => w.text.to_ascii_lowercase(),
             _ => return Some(()),
         };
         match keyword.as_str() {
@@ -241,10 +289,10 @@ const KEYWORDS: &[&str] = &[
     "workflow",
 ];
 
-/// The read-only cmdlets (D-072), and `Set-Location`, which is followed as `cd` is
-/// (D-084, #438), with the aliases Windows PowerShell and pwsh share for them. `cat`,
-/// `ls`, `echo` and `pwd` are left as they are: pwsh on unix runs the programs of those
-/// names, and both meanings only read.
+/// The read-only cmdlets (D-072), `Set-Content` (D-144), and `Set-Location`, which is
+/// followed as `cd` is (D-084, #438), with the aliases Windows PowerShell and pwsh share
+/// for them. `cat`, `ls`, `echo` and `pwd` are left as they are: pwsh on unix runs the
+/// programs of those names, and both meanings only read.
 const CMDLETS: &[(&str, &[&str])] = &[
     ("Get-Content", &["gc", "type"]),
     ("Get-ChildItem", &["gci", "dir"]),
@@ -257,13 +305,17 @@ const CMDLETS: &[(&str, &[&str])] = &[
     ("Select-Object", &["select"]),
     ("Measure-Object", &["measure"]),
     ("Sort-Object", &[]),
+    ("Format-Table", &["ft"]),
+    ("Set-Content", &[]),
 ];
 
 /// A command's words as the permission rules see them. A cmdlet gets its canonical
 /// name and lower-case parameters (PowerShell ignores their case); its words expand
-/// wildcards and provider paths (`env:`, `HKLM:`), so those make it dynamic.
-fn command(mut words: Vec<String>) -> Option<Simple> {
-    let first = words.first()?.to_ascii_lowercase();
+/// wildcards and provider paths (`env:`, `HKLM:`), so those make it dynamic, and so does
+/// an operand that the argument tables would take for a parameter (`a,'-encoding',b`
+/// names three files).
+fn command(words: Vec<Word>) -> Option<Simple> {
+    let first = words.first()?.text.to_ascii_lowercase();
     if KEYWORDS.contains(&first.as_str()) {
         return None;
     }
@@ -271,27 +323,43 @@ fn command(mut words: Vec<String>) -> Option<Simple> {
         name.eq_ignore_ascii_case(&first) || aliases.contains(&first.as_str())
     });
     let cmdlet = canonical.is_some() || first.contains('-');
-    if let (Some((name, _)), Some(w)) = (canonical, words.first_mut()) {
-        (*name).clone_into(w);
-    }
-    let mut dynamic = false;
-    if cmdlet {
-        for w in words.iter_mut().skip(1) {
-            if w.starts_with('-') {
-                *w = w.to_ascii_lowercase();
+    let name = canonical.map_or_else(|| words[0].text.clone(), |(name, _)| (*name).to_owned());
+    let prints = matches!(name.as_str(), "Write-Output" | "echo");
+    let mut args = vec![name.clone()];
+    let mut dynamic = name.contains(EXIT_CODE);
+    // The next word is the text `Set-Content` writes: it names and expands nothing.
+    let mut content = false;
+    for Word { mut text, operand } in words.into_iter().skip(1) {
+        // Empty before the first program ran, so it could shape a path (`.$LASTEXITCODE./x`).
+        dynamic |= !prints && text.contains(EXIT_CODE);
+        if !cmdlet {
+            dynamic |= !prints && respelled(&text);
+        } else if !std::mem::take(&mut content) {
+            if text.starts_with('-') {
+                dynamic |= operand;
+                text = text.to_ascii_lowercase();
+                content = name == "Set-Content" && text == "-value";
             }
             if !cfg!(windows) {
                 // PowerShell takes `\` as a separator on unix too.
-                *w = w.replace('\\', "/");
+                text = text.replace('\\', "/");
             }
-            dynamic |= w.contains(['*', '?']) || provider(w);
+            dynamic |= text.contains(['*', '?']) || provider(&text);
         }
+        args.push(text);
     }
     Some(Simple {
-        args: words,
+        args,
         dynamic,
         ..Simple::default()
     })
+}
+
+/// Whether Windows PowerShell 5.1 hands a program another word than `w`: it drops an empty
+/// one, and it does not escape a `"` or the `\` before the quote it adds, so
+/// `rg 'x" --pre=evil "y'` runs `rg` with the option `--pre=evil` (measured, D-144).
+fn respelled(w: &str) -> bool {
+    w.is_empty() || w.contains('"') || (w.contains(char::is_whitespace) && w.ends_with('\\'))
 }
 
 /// A `name:` path other than a drive letter (`C:\x`).
