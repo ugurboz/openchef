@@ -207,6 +207,8 @@ impl Quota {
             .map_err(|e| e.to_string())?
         {
             match observation(&row) {
+                // Budget windows are counted again below, against today's budgets.
+                Ok(o) if o.source == Source::Estimate => {}
                 Ok(o) => tracker.observe(&o),
                 Err(e) => log(&format!(
                     "skipped a stored observation of {}: {e}",
@@ -575,7 +577,9 @@ impl Monitor {
         spent.retain(|s| s.at >= month);
         spent.push(Spend { usd, at });
         let o = self.budget_observation(pool, at);
-        self.observe(&o);
+        // Not stored: the spending is, and the next start counts it again.
+        self.tracker.observe(&o);
+        self.publish();
     }
 
     fn budget_observation(&self, pool: &str, at: OffsetDateTime) -> Observation {
@@ -1411,6 +1415,37 @@ mod tests {
             "after restart"
         );
         again.stop().await;
+
+        // A raised budget counts from the next start, not from the next midnight.
+        // Daemons up to v0.1.1 stored the budget windows too: they count for nothing.
+        db.record_observation(super::row(&Observation {
+            pool: "api".into(),
+            source: Source::Estimate,
+            at: now,
+            windows: vec![Window {
+                name: "daily_usd".into(),
+                utilization: 1.0,
+                resets_at: Some(datetime!(2026-11-27 00:00 +3)),
+                duration: Some(Duration::from_hours(24)),
+            }],
+            exhausted: false,
+        }))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        let mut s = settings(&db, &c, Vec::new());
+        s.offset = local;
+        s.budgets = BTreeMap::from([(
+            "api".to_owned(),
+            Budget {
+                daily_usd: Some(21.0),
+                monthly_usd: None,
+            },
+        )]);
+        let raised = start(s).await;
+        assert_eq!(raised.view().health("api", now).0, Health::Green);
+        let state = raised.view().state("api", now);
+        assert_eq!(state.windows.len(), 1, "no monthly budget: {state:?}");
+        raised.stop().await;
     }
 
     /// L1: the quota signals in agent streams reach the monitor through the tap, by the

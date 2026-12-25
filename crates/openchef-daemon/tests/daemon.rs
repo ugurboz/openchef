@@ -210,6 +210,36 @@ mod socket {
         ));
     }
 
+    /// Tasks go on as soon as the daemon has its services: when the socket cannot be
+    /// opened after that, they are stopped, not left running.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_socket_that_cannot_be_opened_stops_what_started() {
+        let (paths, _dir) = short_home();
+        // A folder where the socket goes cannot be removed as a stale file.
+        std::fs::create_dir_all(paths.socket.join("in-the-way")).unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let on_stop: openchef_daemon::OnStop = {
+            let stopped = Arc::clone(&stopped);
+            Box::new(move || {
+                Box::pin(async move {
+                    stopped.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+        };
+        let failed = run(Options {
+            paths,
+            version: "test".into(),
+            methods: HashMap::new(),
+            on_stop: Some(on_stop),
+            init: None,
+            shutdown: CancellationToken::new(),
+        })
+        .await;
+        assert!(failed.is_err());
+        assert!(stopped.load(Ordering::SeqCst), "on_stop did not run");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn stale_socket_is_replaced() {
         let (paths, _dir) = short_home();

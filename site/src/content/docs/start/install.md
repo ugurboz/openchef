@@ -14,7 +14,8 @@ in as you normally use them:
 - Cursor CLI (`cursor-agent`)
 - other agents that speak ACP, such as Qwen Code, found by `openchef init`
 
-One of them is enough to start; OpenChef gets more useful with two or more providers,
+One of them is enough to start, except Cursor CLI on its own: it decides its own
+permissions, so OpenChef runs it only confined and never as Chef. OpenChef gets more useful with two or more providers,
 because reviews and failover go to a *different* provider.
 
 ## Homebrew (macOS and Linux)

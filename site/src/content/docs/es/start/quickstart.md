@@ -10,8 +10,10 @@ openchef init
 ```
 
 `init` busca los CLI de agentes en tu `PATH` (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` y otros que hablan ACP), comprueba el estado
-de su sesión, pregunta qué plan tiene cada cuenta y escribe `~/.openchef/config.toml` con un
-grupo por suscripción y unos pocos agentes por grupo. OpenChef nunca lee las
+de su sesión, pregunta si los agentes te consultan antes de actuar, cuántas sesiones puede
+abrir cada CLI a la vez y cuánta cuota se reserva para Chef, y escribe
+`~/.openchef/config.toml` con un grupo por suscripción y unos pocos agentes por grupo. No
+pregunta tus planes: indícalos con `--plan` (Cursor CLI dice el suyo). OpenChef nunca lee las
 credenciales de tus CLI: le pregunta a cada una cuánto queda ([cuota](../../concepts/quota/)).
 
 Previsualiza el archivo sin escribirlo o responde las preguntas mediante flags:
@@ -118,4 +120,5 @@ openchef report <task>     # steps, checks, reviews, approvals
 
 `merge` rechaza cambios sin confirmar en archivos rastreados y aborta limpiamente ante un
 conflicto. En una carpeta sin git, el trabajo aterriza en la propia carpeta y
-`openchef undo <task>` lo revierte.
+`openchef undo <task>` lo revierte, salvo que una tarea posterior trabaje allí o haya
+dejado trabajo allí.

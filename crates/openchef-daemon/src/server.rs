@@ -405,15 +405,9 @@ fn chain(first: Option<OnStop>, second: Option<OnStop>) -> Option<OnStop> {
     }
 }
 
+/// Opens the socket, for its owner alone.
 #[cfg(any(unix, windows))]
-async fn serve(
-    paths: Paths,
-    version: String,
-    methods: HashMap<String, Method>,
-    on_stop: Option<OnStop>,
-    shutdown: CancellationToken,
-    tokens: Tokens,
-) -> Result<(), Error> {
+fn listen(paths: &Paths) -> Result<listener::Listener, Error> {
     // Holding the lock, any socket file left behind belongs to a dead daemon. A bind
     // over it would fail (EADDRINUSE, WSAEADDRINUSE).
     match std::fs::remove_file(&paths.socket) {
@@ -429,12 +423,33 @@ async fn serve(
         openchef_sandbox::restrict_dir_to_owner(dir)
             .map_err(|e| Error::io("restrict socket directory", std::io::Error::other(e)))?;
     }
-    let mut listener = listener::Listener::bind(&paths.socket)
+    let listener = listener::Listener::bind(&paths.socket)
         .map_err(|e| Error::io(format!("listen on {}", paths.socket.display()), e))?;
     // Mode 0600 on Unix; on Windows a protected DACL for the current user alone, which
     // also drops the SYSTEM ACE the file inherited.
     openchef_sandbox::restrict_to_owner(&paths.socket)
         .map_err(|e| Error::io("restrict socket", std::io::Error::other(e)))?;
+    Ok(listener)
+}
+
+#[cfg(any(unix, windows))]
+async fn serve(
+    paths: Paths,
+    version: String,
+    methods: HashMap<String, Method>,
+    on_stop: Option<OnStop>,
+    shutdown: CancellationToken,
+    tokens: Tokens,
+) -> Result<(), Error> {
+    let mut listener = match listen(&paths) {
+        Ok(listener) => listener,
+        Err(e) => {
+            // The sessions started already: they stop as on any shutdown. The socket is
+            // the error that matters.
+            drop(stop_sessions(on_stop).await);
+            return Err(e);
+        }
+    };
     let stop = shutdown.child_token();
     let server = Arc::new(Server {
         paths,
@@ -668,23 +683,26 @@ async fn serve(
     Err(Error::Unsupported)
 }
 
+/// Lets `on_stop` stop the sessions, for [`STOP_TIMEOUT`] at most.
+#[cfg(any(unix, windows))]
+async fn stop_sessions(on_stop: Option<OnStop>) -> Result<(), Error> {
+    let Some(stop) = on_stop else {
+        return Ok(());
+    };
+    match tokio::time::timeout(STOP_TIMEOUT, stop()).await {
+        Ok(stopped) => stopped.map_err(Error::Stop),
+        Err(_) => Err(Error::Stop(format!(
+            "sessions did not stop within {STOP_TIMEOUT:?}"
+        ))),
+    }
+}
+
 /// Lets `on_stop` stop the sessions, closes every connection and removes the socket
 /// (§5.4).
 #[cfg(any(unix, windows))]
 async fn shutdown_server(server: &Arc<Server>, on_stop: Option<OnStop>) -> Result<(), Error> {
     eprintln_note("daemon stopping");
-    let mut result = Ok(());
-    if let Some(stop) = on_stop {
-        match tokio::time::timeout(STOP_TIMEOUT, stop()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => result = Err(Error::Stop(e)),
-            Err(_) => {
-                result = Err(Error::Stop(format!(
-                    "sessions did not stop within {STOP_TIMEOUT:?}"
-                )));
-            }
-        }
-    }
+    let mut result = stop_sessions(on_stop).await;
     let ids: Vec<u64> = server.registry().open.keys().copied().collect();
     for id in ids {
         server.drop_conn(id);

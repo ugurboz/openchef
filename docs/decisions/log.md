@@ -3378,3 +3378,58 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     beside the manifest of the tool that writes them.
 - **Consequences:** a worktree of a failed task stays until its folder is deleted by hand.
   What Chef changes inside a submodule cannot be taken back by OpenChef.
+
+## D-140 — What an agent can write never decides for the user
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** some things a confined agent may write were read by OpenChef, or by a later
+  session outside the sandbox, as if the user had written them.
+- **Options:** (a) forbid the writes; (b) stop trusting what was written.
+- **Challenge:** a git worktree needs its own index and `HEAD` writable, so (a) breaks git
+  inside the sandbox on Linux.
+- **Decision:** (a) for an agent CLI's settings, (b) for the rest.
+  - OpenChef points a task worktree's `HEAD` back at the task's branch before it commits,
+    resets, rebases or shows a diff, so the user's branch never moves.
+  - The review diff names a new link and reads regular files only, up to its limit.
+  - On macOS a directory that holds a protected file cannot be moved or made as a link. The
+    settings of agy's confined sessions are protected as well.
+  - A verification command the user's own ask rule names, or that reaches a file their rules
+    refuse, does not run, also when it is routine or the user took full responsibility.
+  - A plan whose check Chef replaces no longer counts as approved by the user.
+  - The raw protocol logs keep the names in an MCP server's environment, not the values.
+  - Codex's approval requests from before its thread API are refused as unknown: OpenChef
+    never opens such a session, and the old form was judged without its command.
+- **Consequences:** an ask rule on a test command stops a task whose check it names, until
+  the user runs it or changes the rule. `bypassPermissions` in a folder task on the host is
+  bounded only by deny rules and the invariants; the documentation says so now.
+
+## D-141 — Chef loses nothing between turns, and "away" means the same everywhere
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** Chef's loop kept what starts a turn, what it answered and its summary for all
+  conversations together, and dropped them when a turn failed or no session could open. Some
+  paths did not know that the user is away.
+- **Options:** (a) one Chef session per conversation; (b) one session, with its bookkeeping
+  per conversation.
+- **Challenge:** (a) also lets a long turn in one conversation not block another. It costs a
+  context per conversation on the user's quota, and the turns would still wait for the same
+  pool. It stays open as its own decision.
+- **Decision:** (b), and one rule per question:
+  - What starts a turn is given back when the turn fails: messages, ended tasks, notes. A
+    heartbeat is not: the next one comes by itself.
+  - A `say` answers the messages and the task ends of its own conversation only. A summary
+    leaves with the conversation it was written in.
+  - The choices a user makes for a conversation live in the store, so a restart and a move
+    to another folder keep them.
+  - While the user is away nothing Chef allows is held for them, a request it leaves
+    undecided moves the task into the sandbox and keeps the attempt that asked, and Chef
+    approves the plans of its own tasks too.
+  - A pool paid per use is kept for when the user is back also for reviewers and for an
+    agent Chef names. The user's `/model` pin holds for reviewers.
+  - A question a CLI asks with `openchef ask` goes to Chef first, as D-105 says.
+  - "Don't ask again" is offered only where it works: not where the user's ask rule asks.
+  - Budget windows are counted from the recorded spending at every start and not stored, so
+    a raised budget counts at once.
+- **Consequences:** a turn that keeps failing meets the same triggers again, after a pause
+  that doubles from 2 seconds to a minute, as messages already did. A long turn still blocks
+  the other conversations.

@@ -77,6 +77,8 @@ pub(crate) struct Catalog {
     acp_lister: AcpLister,
     /// A small leaf value, as `listings`: each ACP agent's listing by agent name.
     acp_listings: Mutex<AcpListings>,
+    /// The model each agent is configured with, by agent name.
+    own: BTreeMap<String, String>,
     /// What each agent takes in beyond text (D-096), by agent name.
     capabilities: BTreeMap<String, Vec<openchef_config::Capability>>,
     lister: Lister,
@@ -149,8 +151,14 @@ impl Catalog {
             .iter()
             .map(|(name, a)| (name.clone(), a.capabilities()))
             .collect();
+        let own = cfg
+            .agents
+            .iter()
+            .filter_map(|(name, a)| Some((name.clone(), a.model.clone()?)))
+            .collect();
         Self {
             agents,
+            own,
             acp,
             acp_lister: system_acp_lister(),
             acp_listings: Mutex::new(BTreeMap::new()),
@@ -169,8 +177,8 @@ impl Catalog {
         self
     }
 
-    /// Why a listing that took longer than the ceiling is left out. Not kept, so the
-    /// next call reads the CLI again.
+    /// Why a listing that took longer than the ceiling is left out. Not kept for Chef, so
+    /// its next call reads the CLI again.
     fn too_slow(&self) -> String {
         format!(
             "it did not list its models within {}s",
@@ -351,7 +359,19 @@ impl Catalog {
             let catalog = Arc::clone(self);
             // The read reports through the cache; the task needs no handle.
             drop(tokio::spawn(async move {
-                drop(catalog.models_of(runtime).await);
+                let listing = catalog.models_of(runtime).await;
+                // A read past the ceiling is kept too: the screen asks every second.
+                let _kept = catalog
+                    .listings
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(runtime)
+                    .and_modify(|kept| {
+                        if kept.0.elapsed() >= FRESH {
+                            *kept = (Instant::now(), listing.clone());
+                        }
+                    })
+                    .or_insert_with(|| (Instant::now(), listing.clone()));
                 catalog
                     .reading
                     .lock()
@@ -378,6 +398,15 @@ impl Catalog {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(runtime, (Instant::now(), listing.clone()));
         listing
+    }
+
+    /// The one of `agents` configured with `model`, else the first: any of them runs it.
+    fn fitting(&self, agents: &[String], model: &str) -> Option<String> {
+        agents
+            .iter()
+            .find(|a| self.own.get(*a).is_some_and(|m| m == model))
+            .or_else(|| agents.first())
+            .cloned()
     }
 
     /// Checks Chef's model for a task: on `agent`'s CLI when Chef names one, else on the
@@ -416,7 +445,7 @@ impl Catalog {
             None => current
                 .iter()
                 .find(|(_, _, models)| models.as_ref().is_ok_and(|m| m.iter().any(|x| x == model)))
-                .and_then(|(r, agents, _)| agents.first().map(|a| (a.clone(), *r))),
+                .and_then(|(r, agents, _)| Some((self.fitting(agents, model)?, *r))),
         };
         let (agent, runtime) = found.ok_or_else(|| {
             format!("{model} is not a model of a configured CLI here; list_models shows them")
@@ -555,6 +584,54 @@ mod tests {
         assert_eq!(of(Runtime::Claude).unwrap(), ["Claude-model"]);
         assert!(of(Runtime::Codex).unwrap_err().contains("within 0s"));
         assert!(c.cached(Runtime::Codex).is_none(), "read again next time");
+    }
+
+    /// The screen asks for the list every second: a CLI that never answers is read once,
+    /// not again and again, and the screen says why it has no list.
+    #[tokio::test]
+    async fn the_screen_reads_a_hanging_cli_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cfg =
+            openchef_config::default_config(&[Runtime::Codex], &std::collections::BTreeMap::new());
+        let c = Arc::new(
+            Catalog::new(&cfg, {
+                let calls = Arc::clone(&calls);
+                Arc::new(move |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    Ok(Vec::new())
+                })
+            })
+            .with_ceiling(std::time::Duration::from_millis(50)),
+        );
+        let mut said = c.listed_now(Runtime::Codex);
+        for _ in 0..100 {
+            if said != Err(super::READING.to_owned()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            said = c.listed_now(Runtime::Codex);
+        }
+        assert!(said.unwrap_err().contains("did not list its models"));
+        assert!(c.listed_now(Runtime::Codex).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "read once");
+    }
+
+    /// Chef names a model only: the agent configured with it takes the work, not the
+    /// first of that CLI by name.
+    #[tokio::test]
+    async fn a_model_alone_picks_the_agent_configured_with_it() {
+        let mut cfg =
+            openchef_config::default_config(&[Runtime::Codex], &std::collections::BTreeMap::new());
+        let mut deep = cfg.agents["gpt"].clone();
+        deep.model = Some("gpt-6-sol".into());
+        cfg.agents.insert("zed".into(), deep);
+        let c = Arc::new(Catalog::new(
+            &cfg,
+            Arc::new(|_| Ok(vec!["gpt-6-luna".into(), "gpt-6-sol".into()])),
+        ));
+        assert_eq!(c.choose("gpt-6-sol", None).await.unwrap().0, "zed");
+        assert_eq!(c.choose("gpt-6-luna", None).await.unwrap().0, "gpt");
     }
 
     /// D-096: Chef reads what each agent takes in beyond text.

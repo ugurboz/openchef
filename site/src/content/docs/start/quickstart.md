@@ -10,8 +10,10 @@ openchef init
 ```
 
 `init` finds the agent CLIs on your `PATH` (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` and others that speak ACP), checks their login
-state, asks which plan each account is on and writes `~/.openchef/config.toml` with one
-pool per subscription and a few agents per pool. OpenChef never
+state, asks whether agents ask you before they act, how many sessions each CLI may run at
+once and how much of Chef's quota to keep, and writes `~/.openchef/config.toml` with one
+pool per subscription and a few agents per pool. It does not ask for your plans: give them
+with `--plan` (Cursor CLI names its own). OpenChef never
 reads your CLIs' logins; it asks each CLI how much is left ([quota](../../concepts/quota/)).
 
 Preview the file without writing it, or answer the questions from flags:
@@ -118,4 +120,4 @@ openchef report <task>     # steps, checks, reviews, approvals
 
 `merge` refuses uncommitted changes to tracked files, and aborts cleanly on a conflict.
 In a folder without git, the work lands in the folder itself and `openchef undo <task>`
-puts it back.
+puts it back, unless a later task works there or has left work there.

@@ -380,17 +380,22 @@ pub fn resume_lines(
     now: Option<time::OffsetDateTime>,
     offset: time::UtcOffset,
     cwd: &str,
+    width: usize,
 ) -> Vec<Line<'static>> {
     let mut out = vec![Line::raw("")];
     for (i, c) in list.iter().enumerate() {
         let when = ago(&c.updated_at, now).unwrap_or_else(|| local_minute(&c.updated_at, offset));
-        let label = crate::transcript::first_line(c.name.as_deref().unwrap_or(&c.title), 50);
         let elsewhere = !std::path::Path::new(cwd).starts_with(&c.folder);
         let folder = if elsewhere {
             format!("  {}", c.folder)
         } else {
             String::new()
         };
+        // The name gives way, so a narrow box still says when and where (#704).
+        let room = width
+            .saturating_sub(3 + 2 + when.chars().count().max(11) + folder.chars().count())
+            .clamp(10, 50);
+        let label = crate::transcript::first_line(c.name.as_deref().unwrap_or(&c.title), room);
         let (mark, style) = if i == at {
             (
                 Span::styled(" › ", Style::new().fg(crate::view::ACCENT)),
@@ -403,7 +408,7 @@ pub fn resume_lines(
         };
         out.push(Line::from(vec![
             mark,
-            Span::styled(format!("{label:<50}"), style),
+            Span::styled(format!("{label:<room$}"), style),
             Span::styled(format!("  {when:<11}{folder}"), dim()),
         ]));
     }
@@ -711,7 +716,7 @@ fn hang(line: &str) -> usize {
     }
 }
 
-/// `text` in rows of at most `width` characters, broken between words where it can
+/// `text` in rows of at most `width` columns, broken between words where it can
 /// (a longer word is cut); its own line breaks are kept, and a list item's next rows
 /// stand under its text.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -732,6 +737,31 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
 /// A character and how it looks.
 pub(crate) type Cell = (char, Style);
 
+/// The terminal columns `c` takes: two for emoji and CJK (#704).
+pub(crate) fn cols(c: char) -> usize {
+    let mut buf = [0; 4];
+    ratatui::text::Span::raw(&*c.encode_utf8(&mut buf)).width()
+}
+
+/// The columns of `cells`.
+fn cells_cols(cells: &[Cell]) -> usize {
+    cells.iter().map(|(c, _)| cols(*c)).sum()
+}
+
+/// How many of `cells` fit in `width` columns, at least one so every cut moves on.
+pub(crate) fn fitting(chars: impl Iterator<Item = char>, width: usize) -> usize {
+    let mut used = 0;
+    let mut n = 0;
+    for c in chars {
+        used += cols(c);
+        if used > width && n > 0 {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
 /// One line of text in rows, as [`wrap`] breaks them, each character with its style.
 pub(crate) fn wrap_cells(para: &[Cell], width: usize) -> Vec<Vec<Cell>> {
     let lead = para.iter().take_while(|(c, _)| c.is_whitespace()).count();
@@ -746,15 +776,18 @@ pub(crate) fn wrap_cells(para: &[Cell], width: usize) -> Vec<Vec<Cell>> {
         .split(|(c, _)| c.is_whitespace())
         .filter(|w| !w.is_empty())
     {
-        while word.len() > width {
+        while cells_cols(word) > width {
             if !row.is_empty() {
                 rows.push(std::mem::take(&mut row));
             }
-            let (cut, rest) = word.split_at(width);
+            let (cut, rest) = word.split_at(fitting(word.iter().map(|(c, _)| *c), width));
             rows.push(cut.to_vec());
             word = rest;
         }
-        if !row.is_empty() && row.len() + 1 + word.len() > width {
+        if word.is_empty() {
+            continue;
+        }
+        if !row.is_empty() && cells_cols(&row) + 1 + cells_cols(word) > width {
             rows.push(std::mem::take(&mut row));
         }
         if let Some((_, before)) = row.last().copied() {
@@ -768,7 +801,10 @@ pub(crate) fn wrap_cells(para: &[Cell], width: usize) -> Vec<Vec<Cell>> {
         }
         row.extend_from_slice(word);
     }
-    rows.push(row);
+    // A wide word cut to its end leaves no row behind it.
+    if !row.is_empty() || rows.is_empty() {
+        rows.push(row);
+    }
     if hang > 0 {
         for (i, r) in rows.iter_mut().enumerate() {
             let blank = vec![(' ', Style::default()); hang];
@@ -792,6 +828,22 @@ mod tests {
             "2026-12-09 21:18"
         );
         assert_eq!(local_minute("not a time", tr), "not a time");
+    }
+
+    /// #704: emoji and CJK take two columns; a row never holds more columns than fit.
+    #[test]
+    fn wide_characters_wrap_by_their_columns() {
+        assert_eq!(
+            wrap("日本語日本語日本語", 6),
+            ["日本語", "日本語", "日本語"]
+        );
+        assert_eq!(wrap("ok 🎉🎉 done", 6), ["ok", "🎉🎉", "done"]);
+        assert_eq!(wrap("a 🎉 b", 4), ["a 🎉", "b"]);
+        assert_eq!(
+            wrap("日本語", 1),
+            ["日", "本", "語"],
+            "a character wider than the row"
+        );
     }
 
     #[test]

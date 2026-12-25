@@ -1300,6 +1300,31 @@ async fn chef_undecided_requests_are_deferred_while_nobody_watches() {
     stop(&s2).await;
 }
 
+/// D-068, D-094: what Chef allowed in time and holds for the user is not deferred when
+/// Chef's window ends: it runs after the hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_chef_allowed_is_not_deferred_while_it_is_held() {
+    let e = env().await;
+    let (s, _notes) = noted(&e, Duration::from_secs(1));
+    s.set_overrule_window(Arc::new(|_| Duration::from_secs(2)));
+    let id = running_task(&e, &s).await;
+    let req = AskRequest {
+        undecided: Some("deferred for the user".into()),
+        ..chef_request(&id, "cargo bench")
+    };
+    let res = ask(&s, req, CancellationToken::new());
+    let p = pending_one(&s, &id).await;
+    s.decide_as(p.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
+        .await
+        .unwrap();
+    let got = asked(res).await;
+    assert_eq!(
+        (got.status, got.decided_by),
+        (ApprovalStatus::Allowed, Some(DecidedBy::Chef))
+    );
+    stop(&s).await;
+}
+
 /// D-089: Chef's own request belongs to a conversation: the user is told, decides it
 /// as a task's, and no task's event log hears of it.
 #[tokio::test(flavor = "multi_thread")]
