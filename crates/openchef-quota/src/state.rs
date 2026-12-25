@@ -219,7 +219,15 @@ impl State {
             self.windows.push(w.clone());
             return;
         };
-        if is_later_window(w.resets_at, cur.resets_at) {
+        // A reading without a reset time is from before `updated`: when the new
+        // window began after that, the reading is an earlier window's (#704).
+        let began = w
+            .resets_at
+            .zip(w.duration.or(cur.duration))
+            .map(|(r, d)| r - d);
+        let earlier =
+            cur.resets_at.is_none() && began.is_some_and(|b| self.updated.is_some_and(|u| u < b));
+        if earlier || is_later_window(w.resets_at, cur.resets_at) {
             *cur = w.clone();
         } else if is_later_window(cur.resets_at, w.resets_at) {
             // An observation of a window that has already been replaced.

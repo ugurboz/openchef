@@ -9,7 +9,7 @@ description: 配置 OpenChef，先运行一个经过自动验证的单步任务�
 openchef init
 ```
 
-`init` 会在 `PATH` 中查找已安装的智能体 CLI（`claude`、`codex`、`agy`、`opencode`、`cursor-agent` 以及其他支持 ACP 的智能体），检查其登录状态，询问各个账号所属的订阅方案，并写入 `~/.openchef/config.toml`（为每个订阅创建一个资源池，每个池内配置若干智能体实例）。OpenChef 从不读取各 CLI 的登录凭证，而是直接询问每个 CLI 剩余额度（参见[额度](../../concepts/quota/)）。
+`init` 会在 `PATH` 中查找已安装的智能体 CLI（`claude`、`codex`、`agy`、`opencode`、`cursor-agent` 以及其他支持 ACP 的智能体），检查其登录状态，询问智能体行动前是否先征求你的同意、每个 CLI 可同时运行多少会话、为 Chef 保留多少额度，并写入 `~/.openchef/config.toml`（为每个订阅创建一个资源池，每个池内配置若干智能体实例）。它不会询问订阅方案：请用 `--plan` 指定（Cursor CLI 会自报方案）。OpenChef 从不读取各 CLI 的登录凭证，而是直接询问每个 CLI 剩余额度（参见[额度](../../concepts/quota/)）。
 
 你也可以仅预览配置文件而不写入磁盘，或直接通过命令行参数传入选项：
 
