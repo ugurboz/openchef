@@ -118,4 +118,4 @@ openchef report <task>     # steps, checks, reviews, approvals
 
 `merge` refuses uncommitted changes to tracked files, and aborts cleanly on a conflict.
 In a folder without git, the work lands in the folder itself and `openchef undo <task>`
-puts it back.
+puts it back, unless a later task works there or has left work there.

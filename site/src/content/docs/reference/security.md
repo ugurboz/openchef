@@ -15,7 +15,8 @@ report a vulnerability privately to **iletisim.ugurboz@gmail.com**.
   `merge = "ask"`).
 - **Chef's own changes.** Chef makes small changes in your open folder directly, under the
   permission mode you chose, without a worktree, check or review. OpenChef keeps a copy
-  first, so the last change can be taken back. While you are away it goes on without
+  first, so its last turn can be taken back: only the files that turn changed, and not
+  when one of them changed since. While you are away it goes on without
   asking and records what it would have asked; `sudo`, system and private files, your own
   `ask` rules and connectors you did not allow for good still wait for you.
 - **Permission rules.** Every request from every runtime goes through one evaluator.

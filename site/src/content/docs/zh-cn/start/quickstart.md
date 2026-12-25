@@ -97,4 +97,4 @@ openchef merge <task>
 openchef report <task>     # steps, checks, reviews, approvals
 ```
 
-若已跟踪文件存在未提交的本地修改，`merge` 会拒绝执行；遇到合并冲突时也会安全中止并保持工作区干净。在未使用 git 的目录中，改动会直接落入当前目录，执行 `openchef undo <task>` 即可撤销回滚。
+若已跟踪文件存在未提交的本地修改，`merge` 会拒绝执行；遇到合并冲突时也会安全中止并保持工作区干净。在未使用 git 的目录中，改动会直接落入当前目录，执行 `openchef undo <task>` 即可撤销回滚；若之后的任务仍在该目录中运行或已在其中留下改动，则会拒绝执行。
