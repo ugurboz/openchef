@@ -215,6 +215,9 @@ fn capacity_choices(
         &format!("Chef's reserve in % [{pct}]: "),
         |a| reserve_answer(a, default).map_err(|e| format!("{e}.")),
     )?;
+    // Chef starts sparing its pool at the reserve at the latest: a reserve above the
+    // default mark would make the file invalid (#704).
+    config.chef.spare_below = config.chef.spare_below.max(config.chef.reserve);
     Ok(())
 }
 
@@ -275,6 +278,38 @@ fn nothing_usable(skipped: &[RuntimeStatus], acp: &[(String, String)]) -> String
         "no usable agent CLI yet. Installed, but not ready:\n{}\nMake one of them ready, then run `openchef init` again",
         near.join("\n")
     )
+}
+
+/// Whether none of the CLIs set up can be Chef: each runs only confined (Cursor CLI,
+/// D-102), so the first request would find no Chef (#704).
+fn chef_missing(usable: &[RuntimeStatus], config: &Config) -> bool {
+    !usable.iter().any(|s| !s.confined_only)
+        && !config
+            .agents
+            .values()
+            .any(|a| a.acp.as_ref().is_some_and(|acp| !acp.confined_only))
+}
+
+/// What `init` says when none of its CLIs can be Chef (#704).
+const NO_CHEF: &str = "Warning:  none of these CLIs can be Chef: each decides its own \
+permissions and runs only confined. Install and log in to one of claude, codex, agy or \
+opencode too, then run `openchef init --force`.";
+
+/// The probes line of the summary.
+fn probes_line(out: &mut dyn Write, paths: &Paths, probes: bool) -> std::io::Result<()> {
+    if probes {
+        writeln!(
+            out,
+            "Probes:   on (change with: openchef quota probes on|off)"
+        )
+    } else {
+        // The file's switch wins over `openchef quota probes on` (#704).
+        writeln!(
+            out,
+            "Probes:   off (to turn them on: probes = true under [quota] in {})",
+            paths.config.display()
+        )
+    }
 }
 
 /// The CLIs `init` set up, ACP agents (D-095) by their names.
@@ -367,6 +402,9 @@ pub(crate) fn run(
     for (id, why) in &acp_skipped {
         writeln!(out, "Skipped:  {id} ({why})")?;
     }
+    if chef_missing(&usable, &config) {
+        writeln!(out, "{NO_CHEF}")?;
+    }
     let pools: Vec<String> = config
         .pools
         .iter()
@@ -384,11 +422,7 @@ pub(crate) fn run(
         "Plans:    {} (change with --plan or by editing the file)",
         pools.join(", ")
     )?;
-    writeln!(
-        out,
-        "Probes:   {} (change with: openchef quota probes on|off)",
-        if probes { "on" } else { "off" }
-    )?;
+    probes_line(out, paths, probes)?;
     // Asking writes no file: point to where it can be turned off, not to a missing file.
     match approvals {
         Approvals::Ask => writeln!(
@@ -449,6 +483,35 @@ pub(crate) fn offer(
     }
     writeln!(out)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod chef_tests {
+    use openchef_config::{Login, Runtime, RuntimeStatus, default_config};
+
+    /// #704: Cursor CLI alone cannot be Chef; with Codex beside it, Codex can.
+    #[test]
+    fn init_warns_when_no_cli_can_be_chef() {
+        let cli = |runtime, confined_only| RuntimeStatus {
+            runtime,
+            binary: "x".into(),
+            found: true,
+            path: None,
+            version: Some("1".into()),
+            login: Login::LoggedIn,
+            login_detail: None,
+            problem: None,
+            confined_only,
+        };
+        let plans = std::collections::BTreeMap::new();
+        let cursor = default_config(&[Runtime::Cursor], &plans);
+        assert!(super::chef_missing(&[cli(Runtime::Cursor, true)], &cursor));
+        let both = default_config(&[Runtime::Cursor, Runtime::Codex], &plans);
+        assert!(!super::chef_missing(
+            &[cli(Runtime::Cursor, true), cli(Runtime::Codex, false)],
+            &both
+        ));
+    }
 }
 
 #[cfg(test)]
