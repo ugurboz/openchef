@@ -395,7 +395,8 @@ fn fake_chef(
                 turn.store(true, std::sync::atomic::Ordering::Relaxed);
                 drop(tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(1)).await;
-                    let (to, _) = chat.moved(said.conversation, &dir).await.unwrap();
+                    let (_, there) = chat.moved(said.conversation, &dir).await.unwrap();
+                    let to = there.unwrap().conversation;
                     chat.chef_said(to, &text, Vec::new(), Vec::new(), None)
                         .await
                         .unwrap();
