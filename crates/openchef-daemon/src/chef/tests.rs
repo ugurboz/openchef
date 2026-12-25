@@ -45,6 +45,8 @@ struct TestKitchen {
     briefs: Arc<Mutex<Vec<Vec<i64>>>>,
     /// The conversation every task was started from.
     home: Arc<Mutex<Option<i64>>>,
+    /// The conversations whose project Chef's tools acted in, one after the other.
+    acts: Arc<Mutex<Vec<Option<i64>>>>,
 }
 
 fn chef_agent(name: &str, pool: &str) -> Agent {
@@ -58,6 +60,11 @@ fn chef_agent(name: &str, pool: &str) -> Agent {
 }
 
 impl Kitchen for TestKitchen {
+    fn heard(&self, acting: Option<crate::chef::Acting>) {
+        let mut acts = self.acts.lock().unwrap();
+        acts.push(acting.map(|a| a.conversation));
+    }
+
     fn agent(&self) -> Result<Agent, String> {
         Ok(self.agent.lock().unwrap().clone())
     }
@@ -193,6 +200,7 @@ struct Rig {
     specs: Arc<Mutex<Vec<Option<std::path::PathBuf>>>>,
     briefs: Arc<Mutex<Vec<Vec<i64>>>>,
     home: Arc<Mutex<Option<i64>>>,
+    acts: Arc<Mutex<Vec<Option<i64>>>>,
     task: TaskId,
 }
 
@@ -217,7 +225,9 @@ fn rig(settings: Settings) -> Rig {
     let specs = Arc::new(Mutex::new(Vec::new()));
     let briefs = Arc::new(Mutex::new(Vec::new()));
     let home = Arc::new(Mutex::new(None));
+    let acts = Arc::new(Mutex::new(Vec::new()));
     let kitchen = TestKitchen {
+        acts: Arc::clone(&acts),
         home: Arc::clone(&home),
         specs: Arc::clone(&specs),
         briefs: Arc::clone(&briefs),
@@ -235,6 +245,7 @@ fn rig(settings: Settings) -> Rig {
         metered: Arc::clone(&metered),
     };
     Rig {
+        acts,
         chef: Chef::start(Arc::new(kitchen), runtimes, settings),
         fake,
         whys,
@@ -1514,6 +1525,23 @@ fn digest_is_compact() {
     assert!(text.contains(t.id.as_str()) && !text.contains("a very long prompt"));
 }
 
+fn action(tool: &str, message: &str) -> openchef_store::ChefActionRow {
+    openchef_store::ChefActionRow {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        agent: "opus".into(),
+        tool: tool.into(),
+        message: message.into(),
+    }
+}
+
+/// A refused call is recorded too, and does not make the user's task Chef's own (#246).
+#[test]
+fn a_refused_start_makes_no_task_chefs() {
+    use super::hands::started_by_chef;
+    assert!(!started_by_chef(&[action("start_task", "refused: x")]));
+    assert!(started_by_chef(&[action("start_task", "why")]));
+}
+
 /// #312: the view says who let a plan run and where a done task was merged.
 #[test]
 fn task_view_names_the_plan_approver_and_the_merge() {
@@ -1550,12 +1578,9 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         super::task_view(d, &[], None, now)["plan_approved_by"].clone()
     };
     assert_eq!(by(&d), "auto");
-    d.chef.push(openchef_store::ChefActionRow {
-        at: now,
-        agent: "opus".into(),
-        tool: "approve_plan".into(),
-        message: "ok".into(),
-    });
+    d.chef.push(action("approve_plan", "refused: no consent"));
+    assert_eq!(by(&d), "auto", "a refused call did nothing");
+    d.chef.push(action("approve_plan", "ok"));
     assert_eq!(by(&d), "chef");
     d.task.plan_approved_by_user = true;
     assert_eq!(by(&d), "user");
@@ -4727,6 +4752,11 @@ async fn a_move_is_not_lost_to_another_conversations_message() {
         sent[1]
     );
     assert!(sent[2].contains("good morning"), "{}", sent[2]);
+    assert_eq!(
+        *r.acts.lock().unwrap(),
+        [Some(1), None, Some(2), Some(5)],
+        "the turn that moved the work acts in neither project"
+    );
     let dirs: Vec<_> = ["/p/a", "/p/b", "/p/c"]
         .map(|d| Some(std::path::PathBuf::from(d)))
         .into();

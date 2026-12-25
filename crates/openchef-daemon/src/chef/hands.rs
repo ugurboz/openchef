@@ -264,7 +264,7 @@ impl Hands {
                 // what it may do, and people can see it tried).
                 if let (Some(task), Some(s)) = (task, self.service.get()) {
                     let tool: String = tool.chars().take(64).collect();
-                    let why: String = format!("refused: {text}")
+                    let why: String = format!("{REFUSED}{text}")
                         .chars()
                         .take(MAX_REASON)
                         .collect();
@@ -429,10 +429,7 @@ impl Hands {
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
         let advice = text_of(TOOL, "text", a.text.as_deref())?;
         let done = s.get(&id).await.map_err(|e| e.to_string())?.chef;
-        let tried = done
-            .iter()
-            .filter(|c| c.tool == TOOL && !c.message.starts_with("refused: "))
-            .count();
+        let tried = done.iter().filter(|c| did(c, TOOL)).count();
         if tried >= MAX_RETRIES {
             return Err(format!(
                 "task {id} was already tried again {tried} times: tell the user with say what \
@@ -980,7 +977,7 @@ async fn resolves(
 /// way it no longer says what was built, and their history would name a file that does not
 /// exist, so Chef writes the message.
 fn named_after_a_change(detail: &openchef_engine::service::Detail, a: &Args) -> Result<(), String> {
-    let changed = detail.chef.iter().any(|c| c.tool == "change_request");
+    let changed = detail.chef.iter().any(|c| did(c, "change_request"));
     if !changed || a.commits.as_ref().is_some_and(|c| !c.is_empty()) {
         return Ok(());
     }
@@ -1576,7 +1573,16 @@ pub(super) async fn chef_started(
 
 /// Whether these recorded Chef actions include the task's `start_task`.
 pub(super) fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool {
-    actions.iter().any(|c| c.tool == "start_task")
+    actions.iter().any(|c| did(c, "start_task"))
+}
+
+/// How the record of a refused call begins.
+const REFUSED: &str = "refused: ";
+
+/// Whether this record is a call of `tool` that was carried out: a refused one is
+/// recorded too, and gives Chef nothing.
+pub(super) fn did(action: &openchef_store::ChefActionRow, tool: &str) -> bool {
+    action.tool == tool && !action.message.starts_with(REFUSED)
 }
 
 /// `change_request`: what the user wants differently in work under way (D-111).

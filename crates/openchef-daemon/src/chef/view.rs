@@ -155,7 +155,7 @@ pub(super) fn plan_approved_by(d: &openchef_engine::service::Detail) -> Option<&
         None
     } else if t.plan_approved_by_user {
         Some("user")
-    } else if d.chef.iter().any(|c| c.tool == "approve_plan") {
+    } else if d.chef.iter().any(|c| did(c, "approve_plan")) {
         Some("chef")
     } else {
         Some("auto")

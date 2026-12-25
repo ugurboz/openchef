@@ -39,7 +39,7 @@ impl DaemonKitchen {
 }
 
 impl Kitchen for DaemonKitchen {
-    fn heard(&self, acting: Acting) {
+    fn heard(&self, acting: Option<Acting>) {
         self.tools.heard(acting);
     }
 

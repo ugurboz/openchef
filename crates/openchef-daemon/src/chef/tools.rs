@@ -109,9 +109,9 @@ impl ChefTools {
         &self.copies
     }
 
-    /// Records the conversation the user spoke in last.
-    pub(crate) fn heard(&self, acting: Acting) {
-        *self.acting.lock().unwrap_or_else(PoisonError::into_inner) = Some(acting);
+    /// Records the conversation Chef handles; `None` while it has no project to act in.
+    pub(crate) fn heard(&self, acting: Option<Acting>) {
+        *self.acting.lock().unwrap_or_else(PoisonError::into_inner) = acting;
     }
 
     fn outcome(&self, req: &ApprovalRequest) -> Outcome {
@@ -128,7 +128,9 @@ impl ChefTools {
             .clone();
         let Some(at) = acting else {
             return Outcome::Refuse(
-                "No conversation has a project yet: wait for the user.".to_owned(),
+                "This turn has no project to act in: end it now. After set_project the next \
+                 turn runs in the new project; otherwise wait for the user."
+                    .to_owned(),
             );
         };
         self.check(&at, req).unwrap_or_else(Outcome::Refuse)
@@ -431,11 +433,11 @@ mod tests {
             Arc::new(Away::in_memory(state)),
             Arc::new(crate::chef::Copies::new(dir.join("shadow"), None)),
         );
-        t.heard(Acting {
+        t.heard(Some(Acting {
             conversation: 7,
             folder: ws.clone(),
             permissions: mode,
-        });
+        }));
         (t, queue, ws.to_string_lossy().into_owned())
     }
 
@@ -462,6 +464,22 @@ mod tests {
 
     async fn decide(t: &ChefTools, r: ApprovalRequest) -> openchef_runtime::Decision {
         t.approve(r, CancellationToken::new()).await.unwrap()
+    }
+
+    /// After `set_project` the turn that called it still runs in the old folder: neither
+    /// project's rules fit what it asks, so it only ends.
+    #[tokio::test]
+    async fn a_turn_whose_work_moved_away_acts_nowhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let mode = Some(PermissionMode::BypassPermissions);
+        let (t, _, _) = tools(dir.path(), "", mode, false, ApprovalStatus::Allowed);
+        let list = || req("Bash", RequestKind::Command, Some("ls"), None);
+        assert!(decide(&t, list()).await.allow);
+        t.heard(None);
+        let refused = decide(&t, list()).await;
+        assert!(!refused.allow, "{refused:?}");
+        let say = req("mcp__openchef__say", RequestKind::Tool, None, None);
+        assert!(decide(&t, say).await.allow, "OpenChef's own tools go on");
     }
 
     /// Loading a skill or a tool changes nothing: it needs no copy of the folder and does

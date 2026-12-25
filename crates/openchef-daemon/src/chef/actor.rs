@@ -310,7 +310,9 @@ impl Actor {
             "moved conversation {} to {}: continue the user's request there",
             said.conversation, said.folder
         ));
-        self.act_in(Acting::from(&said));
+        self.acting = Some(Acting::from(&said));
+        // The turn that moved the work still runs in the old folder.
+        self.kitchen.heard(None);
         self.said.insert(0, said);
     }
 
@@ -833,8 +835,8 @@ impl Actor {
     /// The newest user message names the conversation Chef handles now; a session
     /// of another conversation gives way to a new one in its project (D-089, D-113).
     fn follow(&mut self, said: &[crate::chat::Said]) {
-        if let Some(m) = said.last() {
-            self.act_in(Acting::from(m));
+        if let Some(acting) = said.last().map(Acting::from).or(self.acting.take()) {
+            self.act_in(acting);
         }
         if self.session_for == self.conversation() {
             return;
@@ -867,7 +869,7 @@ impl Actor {
 
     /// Chef handles `acting` now: its tools act in that project (D-089).
     pub(super) fn act_in(&mut self, acting: Acting) {
-        self.kitchen.heard(acting.clone());
+        self.kitchen.heard(Some(acting.clone()));
         self.acting = Some(acting);
     }
 
