@@ -32,6 +32,9 @@ const DIM: Color = Color::DarkGray;
 /// Filled surfaces instead of borders (2026-12-18): a section, and the one open.
 const SURFACE: Color = Color::Indexed(236);
 pub(crate) const SURFACE_ON: Color = Color::Indexed(239);
+/// Warnings and what waits for the user: a dark gold that reads on white and on black,
+/// where the terminal's own yellow is pale on a light theme (#704).
+pub(crate) const WARN: Color = Color::Indexed(136);
 /// The columns of ` › ` before the typed text.
 const INPUT_MARK: usize = 3;
 /// The most rows of the `/` menu; more scroll with the selection.
@@ -45,7 +48,7 @@ pub(crate) fn status_style(status: &str) -> Style {
     match status {
         "running" | "planning" | "reviewing" => Style::new().fg(ACCENT),
         "done" => Style::new().fg(Color::Green),
-        "awaiting_approval" | "waiting_quota" => Style::new().fg(Color::Yellow),
+        "awaiting_approval" | "waiting_quota" => Style::new().fg(WARN),
         "needs_attention" | "failed" => Style::new().fg(Color::Red),
         _ => dim(),
     }
@@ -65,7 +68,7 @@ pub(crate) fn status_icon(status: &str) -> &'static str {
 /// A task's glyph and colour: its status, unless Chef said that its goal was not reached.
 pub(crate) fn task_mark(t: &openchef_api::TaskWire) -> (&'static str, Style) {
     if t.missed() {
-        ("!", Style::new().fg(Color::Yellow))
+        ("!", Style::new().fg(WARN))
     } else {
         (status_icon(&t.status), status_style(&t.status))
     }
@@ -211,13 +214,16 @@ pub fn view(app: &App, f: &mut Frame<'_>) {
 fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     let banner = match &app.link {
         Link::Up => None,
-        Link::Connecting => Some(("connecting to the daemon…".to_owned(), Color::Yellow)),
+        Link::Connecting => Some(("connecting to the OpenChef service…".to_owned(), WARN)),
         // The notice below offers to start it (#606).
         Link::Down(why) if *why == openchef_api::Error::NotRunning.to_string() => {
-            Some(("The daemon is not running".to_owned(), Color::Red))
+            Some(("The OpenChef service is not running".to_owned(), Color::Red))
         }
         Link::Down(why) => Some((
-            format!("daemon unreachable: {}; retrying", first_line(why, 100)),
+            format!(
+                "OpenChef service unreachable: {}; retrying",
+                first_line(why, 100)
+            ),
             Color::Red,
         )),
     };
@@ -232,9 +238,10 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
     let section = app.section();
     let segment = |label: String, s: Section| {
         let style = if section == s {
-            Style::new().bg(SURFACE_ON).add_modifier(Modifier::BOLD)
+            crate::chat::quiet().add_modifier(Modifier::BOLD)
         } else {
-            Style::new().bg(SURFACE).fg(DIM)
+            // Not DIM: the terminal's grey is dark on a light theme, the surface is not (#702).
+            Style::new().bg(SURFACE).fg(Color::Indexed(245))
         };
         (
             Span::styled(format!("  {label}  "), style),
@@ -293,7 +300,7 @@ fn header_line(app: &App, f: &mut Frame<'_>, area: Rect) {
                 away,
                 Style::new()
                     .fg(Color::Black)
-                    .bg(Color::Yellow)
+                    .bg(WARN)
                     .add_modifier(Modifier::BOLD),
             ),
             Some(Target::Away),
@@ -610,7 +617,7 @@ fn board(app: &App, f: &mut Frame<'_>, area: Rect) {
         ));
         items.push((Span::raw("  "), None));
         items.push((
-            Span::styled(" Keep going ", Style::new().bg(SURFACE_ON)),
+            Span::styled(" Keep going ", crate::chat::quiet()),
             Some(Target::KeepGoing),
         ));
     } else if app.zoom {
@@ -663,16 +670,24 @@ pub(crate) const EXAMPLES: [&str; 2] = [
 fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
     let mut lines: Vec<Line<'_>> = Vec::new();
     let mut targets: Vec<(usize, Target)> = Vec::new();
+    // Nothing can work without a coding CLI: say so before asking what to build (#704).
+    let no_cli = app
+        .clis
+        .as_ref()
+        .is_some_and(|d| !d.native.iter().any(|s| s.found) && d.acp.is_empty());
+    let first = if no_cli {
+        "No coding CLI is installed, so Chef cannot work yet. Install one, such as \
+         Claude Code or Codex, then check /clis."
+    } else {
+        "What should we build? Tell Chef below; it plans the work with you."
+    };
     lines.extend(
-        crate::chat::wrap(
-            "What should we build? Tell Chef below; it plans the work with you.",
-            usize::from(area.width).saturating_sub(2),
-        )
-        .into_iter()
-        .map(|l| Line::raw(l).centered()),
+        crate::chat::wrap(first, usize::from(area.width).saturating_sub(2))
+            .into_iter()
+            .map(|l| Line::raw(l).centered()),
     );
     lines.push(Line::raw(""));
-    if !lately_lines(app, &mut lines, &mut targets) {
+    if !lately_lines(app, &mut lines, &mut targets) && !no_cli {
         for (i, example) in EXAMPLES.iter().enumerate() {
             targets.push((lines.len(), Target::Example(i)));
             lines.push(
@@ -768,12 +783,12 @@ fn lately_lines(app: &App, lines: &mut Vec<Line<'_>>, targets: &mut Vec<(usize, 
         let t = &app.tasks[i];
         let when = crate::chat::when(&t.updated_at, app.now, app.local_offset);
         let (mark, colour, state) = match t.status.as_str() {
-            "done" if t.missed() => ("! ", Color::Yellow, "goal not reached · "),
+            "done" if t.missed() => ("! ", WARN, "goal not reached · "),
             "done" if t.done_note().is_some() => ("✓ ", Color::Green, "changed no file · "),
-            "done" if t.unmerged => ("✓ ", Color::Yellow, "not merged · "),
+            "done" if t.unmerged => ("✓ ", WARN, "not merged · "),
             "done" => ("✓ ", Color::Green, ""),
             "failed" => ("✗ ", Color::Red, "failed · "),
-            _ => ("! ", Color::Yellow, "needs you · "),
+            _ => ("! ", WARN, "needs you · "),
         };
         let tail = format!(" {state}{when}");
         let room = EARLIER_WIDTH.saturating_sub(tail.chars().count() + 2);
@@ -962,7 +977,7 @@ fn ask_line(app: &App, r: &openchef_core::Approval, f: &mut Frame<'_>, ask: Rect
                 " ⚠ wants: {}",
                 first_line(&what, usize::from(ask.width).saturating_sub(25))
             ),
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(WARN).add_modifier(Modifier::BOLD),
         )])),
         ask,
     );
@@ -971,10 +986,7 @@ fn ask_line(app: &App, r: &openchef_core::Approval, f: &mut Frame<'_>, ask: Rect
     if ask.width > wide + 20 {
         let button = Rect::new(ask.right() - wide, ask.y, wide, 1);
         f.render_widget(
-            Paragraph::new(Span::styled(
-                answer,
-                Style::new().fg(Color::Black).bg(Color::Yellow),
-            )),
+            Paragraph::new(Span::styled(answer, Style::new().fg(Color::Black).bg(WARN))),
             button,
         );
         app.hits.borrow_mut().push((button, Target::Request(r.id)));
@@ -993,7 +1005,7 @@ fn cell(app: &App, a: &Agent<'_>, selected: bool, focused: bool, f: &mut Frame<'
     });
     // Each agent is a card (the approved mock-up); its edge says whether it needs you.
     let edge = if asks.is_some() {
-        Style::new().fg(Color::Yellow)
+        Style::new().fg(WARN)
     } else if selected {
         Style::new().fg(ACCENT)
     } else {
@@ -1396,7 +1408,7 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
     let from = scrolled_to(m, &lines, room);
     let mut block = Block::new()
         .borders(Borders::ALL)
-        .border_style(Style::new().fg(Color::Yellow))
+        .border_style(Style::new().fg(WARN))
         .title(format!(" {title} "));
     if let Some(from) = from {
         let (first, all) = (from + 1, lines.len());
@@ -1717,7 +1729,7 @@ fn notice(app: &App, told: Vec<String>, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(Paragraph::new(line), area);
         return;
     }
-    let told_style = Style::new().fg(Color::Yellow);
+    let told_style = Style::new().fg(WARN).add_modifier(Modifier::BOLD);
     let last = told.len().saturating_sub(1);
     let offer = app.offers_start();
     let mut rows = Vec::with_capacity(told.len());
@@ -2038,7 +2050,7 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let t = &d.task;
     let mut kind = t.kind.clone();
     if t.mode != "isolated" {
-        let _w = write!(kind, ", {}", t.mode);
+        let _w = write!(kind, ", {}", crate::footer::mode_words(&t.mode));
     }
     if t.importance != "normal" {
         let _w = write!(kind, ", {} importance", t.importance);
@@ -2060,7 +2072,7 @@ fn header(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
             0,
             Span::styled(
                 "/plan to review the plan  ",
-                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::new().fg(WARN).add_modifier(Modifier::BOLD),
             ),
         );
     }

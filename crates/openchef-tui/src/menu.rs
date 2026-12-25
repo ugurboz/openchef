@@ -99,7 +99,18 @@ impl App {
 pub fn lines(app: &App, row: Row, at: usize) -> Vec<Line<'static>> {
     let now = app.menu_value(row);
     let all = values(row);
-    let widest = all.iter().map(|v| v.chars().count()).max().unwrap_or(0);
+    let shown = |v: &str| {
+        if row == Row::Mode {
+            crate::footer::mode_words(v).to_owned()
+        } else {
+            v.to_owned()
+        }
+    };
+    let widest = all
+        .iter()
+        .map(|v| shown(v).chars().count())
+        .max()
+        .unwrap_or(0);
     let mut out = Vec::with_capacity(all.len() + 1);
     for (i, v) in all.iter().enumerate() {
         let mark = if i == at { "❯" } else { " " };
@@ -112,7 +123,10 @@ pub fn lines(app: &App, row: Row, at: usize) -> Vec<Line<'static>> {
             Style::new()
         };
         out.push(Line::from(vec![
-            Span::styled(format!("{mark} {}. {v:<widest$}{tick}", i + 1), style),
+            Span::styled(
+                format!("{mark} {}. {:<widest$}{tick}", i + 1, shown(v)),
+                style,
+            ),
             Span::styled(
                 format!("  {}", crate::quick::about(app, row, v)),
                 Style::new().fg(Color::DarkGray),

@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
@@ -22,7 +22,7 @@ pub(crate) fn list(app: &App, f: &mut Frame<'_>, area: Rect) {
     if waiting > 0 {
         heading.spans.push(Span::styled(
             format!("  ⚠ {waiting} waiting · /approvals"),
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(crate::view::WARN),
         ));
     }
     f.render_widget(Paragraph::new(heading), head);

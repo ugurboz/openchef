@@ -36,10 +36,12 @@ pub(crate) fn shown(c: &ChefWire) -> String {
     } else {
         String::new()
     };
-    let economy = c
-        .economy
-        .as_ref()
-        .map_or_else(String::new, |e| format!(" · saving quota: {e}"));
+    let economy = c.economy.as_ref().map_or_else(String::new, |e| {
+        format!(
+            " · saving quota: {}",
+            openchef_tui::footer::economy_words(e)
+        )
+    });
     let note = c
         .note
         .as_ref()
@@ -86,7 +88,7 @@ mod tests {
         };
         assert_eq!(
             super::shown(&saving),
-            "chef     thinking (editing a.rs) · opus (claude-opus, medium) · 3 turns, 1 rotations · saving quota: slow heartbeat"
+            "chef     thinking (editing a.rs) · opus (claude-opus, medium) · 3 turns, 1 rotations · saving quota: Chef checks in less often"
         );
         let off = ChefWire {
             state: "off".into(),

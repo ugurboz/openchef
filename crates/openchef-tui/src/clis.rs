@@ -66,7 +66,7 @@ impl From<openchef_api::ClisCheckWire> for Detected {
 }
 
 /// Why the CLIs were checked here, not by the daemon.
-const NO_DAEMON: &str = "The daemon is not running";
+const NO_DAEMON: &str = "The OpenChef service is not running";
 
 /// How one CLI stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +119,7 @@ impl App {
     fn acp_standing(&self, a: &AcpAgent, checked: bool, failed: &[CliFailureWire]) -> Standing {
         let bad = |summary: &str, fix: String| Standing {
             mark: "!",
-            style: Style::new().fg(Color::Yellow),
+            style: Style::new().fg(crate::view::WARN),
             summary: summary.to_owned(),
             fix: Some(fix),
         };
@@ -176,7 +176,7 @@ impl App {
         };
         Standing {
             mark: "!",
-            style: Style::new().fg(Color::Yellow),
+            style: Style::new().fg(crate::view::WARN),
             summary: "No quota left".to_owned(),
             fix: Some(format!(
                 "Its plan has no quota left now.{when} Chef gives its steps to the others meanwhile."
@@ -187,7 +187,7 @@ impl App {
     fn standing(&self, s: &RuntimeStatus, failed: &[CliFailureWire]) -> Standing {
         let bad = |summary: String, fix: Option<String>| Standing {
             mark: "!",
-            style: Style::new().fg(Color::Yellow),
+            style: Style::new().fg(crate::view::WARN),
             summary,
             fix,
         };
@@ -370,7 +370,7 @@ fn account_failure(
     };
     Some(Standing {
         mark: "!",
-        style: Style::new().fg(Color::Yellow),
+        style: Style::new().fg(crate::view::WARN),
         summary,
         fix: Some(fix),
     })
@@ -380,7 +380,7 @@ fn account_failure(
 fn confined() -> Standing {
     Standing {
         mark: "◐",
-        style: Style::new().fg(Color::Yellow),
+        style: Style::new().fg(crate::view::WARN),
         summary: "Works only in its own copy".to_owned(),
         fix: Some(
             "It decides its own edits, so OpenChef runs it only in a separate copy and never as Chef."
@@ -476,7 +476,7 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(
             Paragraph::new(Line::styled(
                 format!(" {why} · the ACP agents' sign-in is checked when they first run"),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(crate::view::WARN),
             )),
             Rect::new(x, y, width, 1),
         );

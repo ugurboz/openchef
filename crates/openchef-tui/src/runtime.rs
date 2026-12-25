@@ -414,9 +414,10 @@ fn unchecked(e: &openchef_api::Error) -> String {
             if error.code == openchef_runtime::linerpc::CODE_METHOD_NOT_FOUND
     );
     if older {
-        "The daemon is older than this OpenChef: restart it (openchef daemon stop)".to_owned()
+        "The OpenChef service is older than this OpenChef: restart it (openchef daemon stop)"
+            .to_owned()
     } else {
-        format!("The daemon did not check them ({e})")
+        format!("The OpenChef service did not check them ({e})")
     }
 }
 
@@ -488,7 +489,7 @@ async fn connection(
         let mut hello = vec![Msg::Connected];
         if old {
             hello.push(Msg::Failed(format!(
-                "OpenChef was updated, but its {} daemon still works. When it is done, close and open openchef: the update then applies.",
+                "OpenChef was updated, but its {} service still runs. When it is done, close and open openchef: the update then applies.",
                 client.daemon.daemon_version
             )));
         }
@@ -528,7 +529,11 @@ async fn connection(
                     None => None,
                 },
                 Step::Note(n) => n.map_or_else(
-                    || Some(Msg::Disconnected("the daemon closed the connection".into())),
+                    || {
+                        Some(Msg::Disconnected(
+                            "the OpenChef service closed the connection".into(),
+                        ))
+                    },
                     |n| notification(&n.method, n.params),
                 ),
                 Step::Batch(b) => {

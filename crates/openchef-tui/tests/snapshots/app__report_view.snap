@@ -4,7 +4,7 @@ expression: "screen(&app, 120, 26)"
 ---
  ◉ OpenChef                                      Chat    Agents    Work                                      + New chat
  task aaaaaaaaa1 · report                                                           │
-● running  pipeline, team, high importance                                          │                 ○
+● running  pipeline, in parallel, high importance                                   │                 ○
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │         ╭───────┴───────╮
 add rate limiting                                                                   │         ●               ○
 Task aaaaaaaaa1 — Add rate limiting                                                 │     ╭───┴───╮       ╭───┴───╮
@@ -12,7 +12,7 @@ done · unattended                                                              
                                                                                     │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
 Steps                                                                               │   ●   ●   ●   ●   ●   ◉   ○   ○
   1 Add the limiter — verified; cargo test: passed after 2 runs; commit 1111111     │ ◉ delivery › implement › last ste…
-    opus said:                                                                      │ 8/15 stages
+    opus said:                                                                      │ 8 of 15 done
       I added the limiter and its tests; cargo test passes.                         │
       The burst size is a guess (10); change LIMIT_BURST if you need more.          │ Active
   2 Document it — done, nothing checked it; commit 2222222                          │
@@ -26,5 +26,5 @@ Quota waits                                                                     
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                 ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef —                                                                                                     CLIs ›

@@ -742,9 +742,17 @@ fn status_line_shows_chefs_model_and_economy_step() {
     })));
     let shown = screen(&app, 120, 24);
     assert!(
-        shown.contains("◉ Chef claude-opus·low idle · saving quota: lower effort"),
+        shown.contains("◉ Chef claude-opus·low idle · saving quota: Chef thinks less"),
         "{shown}"
     );
+    // The ladder's internal names never reach the screen (#704).
+    for (step, words) in [
+        ("slow heartbeat", "Chef checks in less often"),
+        ("triggers only", "Chef only reacts to events"),
+        ("cheaper model", "Chef uses a cheaper model"),
+    ] {
+        assert_eq!(openchef_tui::footer::economy_words(step), words);
+    }
 }
 
 /// #317: at 80 columns the status line, the daemon banner and the task header end
@@ -784,7 +792,7 @@ fn a_stopped_daemon_has_a_short_header() {
     ));
     let shown = screen(&app, 80, 24);
     let header = shown.lines().next().unwrap_or_default();
-    assert_eq!(header.trim_end(), "The daemon is not running");
+    assert_eq!(header.trim_end(), "The OpenChef service is not running");
 }
 
 /// #483: a daemon that could not start says why in the notice, short enough to read
@@ -819,7 +827,10 @@ fn a_stopped_daemon_starts_when_the_user_asks() {
     assert!(!cmds.contains(&Cmd::StartDaemon), "never unasked: {cmds:?}");
     let (column, row) = spot_in(&app, "Start it", 120, 24);
     assert_eq!(app.update(Msg::Click(column + 1, row)), [Cmd::StartDaemon]);
-    assert_eq!(app.notice.as_deref(), Some("starting the daemon…"));
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("starting the OpenChef service…")
+    );
     assert!(!screen(&app, 120, 24).contains("Start it"), "asked once");
     assert_eq!(typed(&mut app, "/start"), [], "already starting");
 
@@ -839,7 +850,10 @@ fn a_stopped_daemon_starts_when_the_user_asks() {
 
     // `/start` does the same, and says so when the daemon already runs.
     assert_eq!(typed(&mut app, "/start"), []);
-    assert_eq!(app.notice.as_deref(), Some("the daemon is running"));
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("the OpenChef service is running")
+    );
     app.update(Msg::Disconnected("the daemon is not running".into()));
     assert_eq!(typed(&mut app, "/start"), [Cmd::StartDaemon]);
 }
@@ -918,7 +932,7 @@ fn a_lost_daemon_takes_its_live_state_with_it() {
     );
     assert_eq!(
         app.notice.as_deref(),
-        Some("The daemon is not running · Start it")
+        Some("The OpenChef service is not running · Start it")
     );
     let cmds = app.update(Msg::Connected);
     assert!(cmds.contains(&Cmd::Chef) && cmds.contains(&Cmd::RefreshApprovals));
@@ -2433,6 +2447,39 @@ fn welcome_when_there_is_nothing_yet() {
     insta::assert_snapshot!("welcome", screen(&app, 120, 24));
 }
 
+/// #704: with no coding CLI installed the first screen says so and what to do,
+/// instead of asking what to build.
+#[test]
+fn welcome_without_any_cli_says_how_to_get_one() {
+    let mut app = App::default();
+    app.update(Msg::Connected);
+    app.update(Msg::Tasks(Vec::new()));
+    app.cwd = "/work/repo".into();
+    let missing = |runtime| openchef_config::RuntimeStatus {
+        runtime,
+        binary: "x".into(),
+        found: false,
+        path: None,
+        version: None,
+        login: openchef_config::Login::Unknown,
+        login_detail: None,
+        problem: None,
+        confined_only: false,
+    };
+    app.update(Msg::Clis(Box::new(openchef_tui::clis::Detected {
+        native: vec![
+            missing(openchef_config::Runtime::Claude),
+            missing(openchef_config::Runtime::Codex),
+        ],
+        ..openchef_tui::clis::Detected::default()
+    })));
+    let shown = screen(&app, 100, 24);
+    assert!(shown.contains("No coding CLI is installed"), "{shown}");
+    assert!(shown.contains("/clis"), "{shown}");
+    assert!(!shown.contains("What should we build"), "{shown}");
+    assert!(!shown.contains("fix the flaky login test"), "{shown}");
+}
+
 /// D-049 acceptance: the empty screen says what kind of folder new tasks run in.
 #[test]
 fn welcome_names_the_folder_kind() {
@@ -3311,7 +3358,7 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
         "Chef",
         "Agent",
         "Permissions",
-        "Mode",
+        "Steps",
         "Importance",
         "Profile",
     ] {
@@ -3365,7 +3412,8 @@ fn the_quick_panel_changes_each_row_and_explains_it() {
     app.update(key(KeyCode::Down));
     app.update(key(KeyCode::Right));
     assert_eq!(app.mode(), "team");
-    assert!(quick_row(&app, "Mode").contains("side by side"));
+    assert!(quick_row(&app, "Steps").contains("side by side"));
+    assert!(quick_row(&app, "Steps").contains("‹ in parallel ›"));
 
     // Importance: a floor, auto first.
     app.update(key(KeyCode::Down));
@@ -3405,7 +3453,7 @@ fn away_shows_its_sandbox() {
             .unwrap()
             .to_owned()
     };
-    assert!(mode(&app).contains("This Mac ▾"), "{}", mode(&app));
+    assert!(mode(&app).contains("This computer ▾"), "{}", mode(&app));
     app.update(Msg::Away(AwayWire {
         on: true,
         sandbox: true,
@@ -3425,7 +3473,7 @@ fn away_shows_its_sandbox() {
         on: true,
         sandbox: false,
     }));
-    assert!(mode(&app).contains("This Mac ▾"), "{}", mode(&app));
+    assert!(mode(&app).contains("This computer ▾"), "{}", mode(&app));
     typed(&mut app, "/quick");
     assert!(quick_row(&app, "Sandbox").contains("‹ off ›"));
 }
@@ -4438,7 +4486,7 @@ fn the_top_bar_and_the_mode_line_click() {
     assert_eq!(app.focus, openchef_tui::app::Focus::Input);
 
     // `▾` opens a small menu of values with what each means; a click picks one.
-    click(&mut app, " ▾   isolated");
+    click(&mut app, " ▾   steps in turn");
     assert!(matches!(
         app.modal,
         Some(openchef_tui::app::Modal::Menu {
@@ -4455,8 +4503,8 @@ fn the_top_bar_and_the_mode_line_click() {
     app.update(Msg::Click(column, row));
     assert_eq!(app.permissions(), "plan");
     assert!(app.modal.is_none());
-    click(&mut app, "isolated ▾");
-    let (column, row) = spot(&app, "2. team");
+    click(&mut app, "steps in turn ▾");
+    let (column, row) = spot(&app, "2. in parallel");
     app.update(Msg::Click(column, row));
     assert_eq!(app.mode(), "team");
     app.update(key(KeyCode::Esc));
@@ -4846,7 +4894,8 @@ fn the_clis_screen_works_without_the_daemons_check() {
     let mut app = connected();
     app.update(key(KeyCode::Esc));
     typed(&mut app, "/clis");
-    let older = "The daemon is older than this OpenChef: restart it (openchef daemon stop)";
+    let older =
+        "The OpenChef service is older than this OpenChef: restart it (openchef daemon stop)";
     assert_eq!(
         app.update(Msg::ClisUnchecked(older.into())),
         [Cmd::ClisHere(older.into())]
@@ -4864,7 +4913,8 @@ fn the_clis_screen_works_without_the_daemons_check() {
     );
     let shown = screen(&app, 120, 30);
     assert!(
-        shown.contains("The daemon is older") && shown.contains("checked when it first runs"),
+        shown.contains("The OpenChef service is older")
+            && shown.contains("checked when it first runs"),
         "{shown}"
     );
     assert!(app.clis_open, "the screen stays open and usable");
@@ -4874,7 +4924,7 @@ fn the_clis_screen_works_without_the_daemons_check() {
     assert_eq!(
         app.update(Msg::Click(column, row)),
         [
-            Cmd::ClisHere("The daemon is not running".into()),
+            Cmd::ClisHere("The OpenChef service is not running".into()),
             Cmd::Quota
         ]
     );
@@ -5556,4 +5606,22 @@ fn the_clis_screen_has_a_command_and_a_label() {
     let (column, row) = spot(&app, "CLIs ›");
     app.update(Msg::Click(column, row));
     assert!(app.clis_open);
+}
+
+/// Text on a filled surface brings its own colour: the terminal's own text colour is
+/// black on a light theme, and the surfaces stay dark (#702).
+#[test]
+fn text_on_a_surface_has_its_own_colour() {
+    let mut app = with_agents();
+    app.board = true;
+    for (w, h) in [(100, 30), (80, 24)] {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| openchef_tui::view::view(&app, f)).unwrap();
+        let reset = ratatui::style::Color::Reset;
+        for cell in &t.backend().buffer().content {
+            if cell.bg != reset && cell.symbol().trim() != "" {
+                assert_ne!(cell.fg, reset, "{:?} on {:?}", cell.symbol(), cell.bg);
+            }
+        }
+    }
 }
