@@ -68,7 +68,11 @@ These cannot be turned off by any mode, rule or setting (architecture §9.2):
   merge, tag or delete branches. OpenChef owns the task's git history: it commits each
   verified step and merges finished work through `openchef merge`.
 
-Your `deny` rules come right after the invariants and win over everything else.
+Your `deny` rules come right after the invariants and win over everything else. A rule for a
+file (`Read(./.env)`) also refuses a command that names it (`cat .env`, `cp .env x`), and
+allowing the command does not change that (D-138). OpenChef knows the arguments of the usual
+file commands. For another program it cannot tell which words are files, so without a rule for
+that program it asks.
 
 A known limit: Claude Code is driven in `acceptEdits` mode, where it does not ask
 OpenChef about every file edit, nor about simple file commands such as `rm a.txt` or

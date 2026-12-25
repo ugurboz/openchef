@@ -3322,3 +3322,30 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** only Chef's judgement tells a missed goal, so a task nobody hears about
   through Chef shows at most `changed no file`. A follow-up task that brings the missing part
   does not clear the note of the first.
+
+## D-138 — What changes the next command, and which files a command names
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** a command line is judged command by command. Some lines changed what a later
+  command does, or where it runs, without the judgement seeing it, and an allow rule for a
+  command hid the files it names from the user's own deny rules.
+- **Options:** (a) more programs and forms on a list of dangerous ones; (b) treat what
+  OpenChef cannot follow as known only at run time, and check named files whatever rule
+  allows the command.
+- **Challenge:** (b) asks more often. An unknown word that is no file must not make a request
+  the user's while they are away.
+- **Decision:** (b).
+  - An assignment on its own, a loop variable, arithmetic that assigns and `printf -v` make
+    the line ask. `env -C dir` does too, and `dir` is checked as a file.
+  - A file of the project named like a shell or a wrapper (`./env`) is not that program.
+  - Deny rules, the user's ask rules for files and OpenChef's own files hold also under an
+    allow rule for the command.
+  - What stays the user's while they are away is looked for from every folder the line may run
+    in, and for a program without a table each argument counts as a possible path. Such a
+    guess only leaves the request to the user; it never refuses.
+  - The folder an agent CLI says it runs a command in counts like a `cd` at the start.
+  - "Don't ask again" for a file change is stored as `Edit(./**)`, the project, and outside it
+    as that one file. A plain `Edit` in a settings file still allows every file.
+- **Consequences:** rules stored before this keep their reach: a project whose
+  `settings.local.toml` holds a plain `Edit` allows edits everywhere in a folder task until
+  the user changes it.

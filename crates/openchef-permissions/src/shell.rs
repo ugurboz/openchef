@@ -122,6 +122,32 @@ fn is_harmless(a: &Assignment) -> bool {
     matches!(&a.name, AssignmentName::VariableName(n) if HARMLESS_VARIABLES.contains(&n.as_str()))
 }
 
+/// Whether arithmetic text assigns (`x = 1`, `x += 1`, `x++`), not only compares.
+fn sets_a_variable(text: &str) -> bool {
+    let rest = ["==", "!=", "<=", ">="]
+        .iter()
+        .fold(text.replace("<<=", "=").replace(">>=", "="), |t, op| {
+            t.replace(op, " ")
+        });
+    rest.contains('=') || rest.contains("++") || rest.contains("--")
+}
+
+/// Whether `program` is a name looked up in the PATH or a file in a folder of installed
+/// programs, not a file of the project (`./env`, `tools/bash`).
+fn is_installed(program: &str) -> bool {
+    !program.contains('/')
+        || [
+            "/bin/",
+            "/usr/bin/",
+            "/usr/local/bin/",
+            "/opt/homebrew/bin/",
+            "/run/current-system/sw/bin/",
+            "/nix/store/",
+        ]
+        .iter()
+        .any(|dir| program.starts_with(dir) && !program.contains("/../"))
+}
+
 fn is_wrapper(name: &str) -> bool {
     matches!(
         name,
@@ -283,6 +309,10 @@ impl Walker {
             CompoundCommand::BraceGroup(b) => self.list(&b.list),
             CompoundCommand::Subshell(s) => self.list(&s.list),
             CompoundCommand::ForClause(f) => {
+                // `for PATH in .` sets the variable for the commands of its body.
+                if !HARMLESS_VARIABLES.contains(&f.variable_name.as_str()) {
+                    self.known_at_run_time(format!("for {}", f.variable_name));
+                }
                 for w in f.values.iter().flatten() {
                     self.word_substitutions(&w.value)?;
                 }
@@ -368,6 +398,8 @@ impl Walker {
         }
 
         if words.is_empty() {
+            // `HOME=x; git status`: the commands after it run with the new value.
+            s.dynamic |= assigns;
             if !s.writes.is_empty() || !s.reads.is_empty() || s.dynamic {
                 s.args = vec!["(assignment)".to_owned()];
                 self.out.push(s);
@@ -445,10 +477,21 @@ impl Walker {
     }
 
     fn unwrap(&self, mut s: Simple) -> Result<Vec<Simple>, Error> {
+        let program = s.args[0].clone();
         if powershell::windows_shell(&s.args[0]).is_some() {
             return self.windows_shell(s);
         }
-        let name = s.args[0].rsplit('/').next().unwrap_or("").to_owned();
+        let name = program.rsplit('/').next().unwrap_or("").to_owned();
+        if (is_shell(&name) || is_wrapper(&name)) && !is_installed(&program) {
+            // `./env ls` runs the project's own file, not env: the command it seems to
+            // wrap still meets the rules, and the line asks.
+            s.args[0] = name;
+            let mut cmds = self.unwrap(s)?;
+            for c in &mut cmds {
+                c.dynamic = true;
+            }
+            return Ok(cmds);
+        }
         if is_opaque(&name) {
             s.dynamic = true;
             return Ok(vec![s]);
@@ -468,7 +511,14 @@ impl Walker {
         }
         if is_wrapper(&name) {
             let (rest, after) = skip_wrapper_options(&name, &s.args[1..]);
-            let dynamic = s.dynamic || matches!(after, After::Unknown | After::Environment);
+            let dynamic = s.dynamic
+                || matches!(
+                    after,
+                    After::Unknown | After::Environment | After::Folder(_)
+                );
+            if let After::Folder(dir) = &after {
+                s.reads.push(dir.clone());
+            }
             if let After::Split(script) = after {
                 // `env -S 'rm -rf x' y` splits its string into the command's words.
                 let mut line = script;
@@ -499,6 +549,9 @@ impl Walker {
                 reads: s.reads,
             })?);
             return Ok(out);
+        }
+        if name == "printf" && s.args.get(1).is_some_and(|a| a.starts_with("-v")) {
+            s.dynamic = true; // `printf -v PATH .` sets a variable
         }
         if name == "find"
             && s.args.iter().any(|a| {
@@ -721,8 +774,21 @@ impl Walker {
         Ok(())
     }
 
-    /// Arithmetic text can hold `$(…)`; parse it as a word to find them.
+    /// Records something that changes what the commands after it do.
+    fn known_at_run_time(&mut self, what: String) {
+        self.out.push(Simple {
+            args: vec![what],
+            dynamic: true,
+            ..Simple::default()
+        });
+    }
+
+    /// Arithmetic text can hold `$(…)`; parse it as a word to find them. It can also set
+    /// a variable: `((HOME = 1))`.
     fn substitutions_in_text(&mut self, text: &str) -> R {
+        if sets_a_variable(text) {
+            self.known_at_run_time("(arithmetic)".to_owned());
+        }
         if text.contains("$(") || text.contains('`') {
             self.word_substitutions(text)?;
         }
@@ -776,6 +842,9 @@ enum After {
     /// `env` sets a variable that can change what the command runs: the words are
     /// known, the program is not.
     Environment,
+    /// `env -C dir`: the command runs in another folder, so its relative paths are not
+    /// the ones the words seem to name.
+    Folder(String),
 }
 
 /// The options a wrapper takes, and whether each takes a value.
@@ -861,11 +930,14 @@ fn skip_wrapper_options(name: &str, args: &[String]) -> (Vec<String>, After) {
                     .or_else(|| words.next().cloned())
                     .unwrap_or_default();
                 if name == "env" && matches!(option, "-S" | "--split-string") {
-                    if environment {
+                    if environment || matches!(after, After::Folder(_)) {
                         // Nothing static is left to check: the whole line asks.
                         return (Vec::new(), After::Environment);
                     }
                     return (words.cloned().collect(), After::Split(value));
+                }
+                if name == "env" && matches!(option, "-C" | "--chdir") {
+                    after = After::Folder(value);
                 }
             }
         }

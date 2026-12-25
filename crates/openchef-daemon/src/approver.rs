@@ -387,7 +387,7 @@ impl PolicyApprover {
             options: if req.kind == RequestKind::ModeChange {
                 Vec::new()
             } else {
-                openchef_permissions::remember::rules_for(&permission_request(req))
+                openchef_permissions::remember::rules_for(&permission_request(req), &self.eval)
             },
             raw,
             chef,
@@ -739,6 +739,10 @@ pub(crate) fn permission_request(req: &ApprovalRequest) -> Request {
     Request {
         tool: tool.to_owned(),
         command: req.command.clone(),
+        cwd: (tool == "Bash")
+            .then(|| req.folder())
+            .flatten()
+            .map(PathBuf::from),
         // A command's paths are where it runs, not what it touches.
         paths: if tool == "Bash" {
             Vec::new()
@@ -1560,7 +1564,7 @@ pub(crate) mod tests {
         );
         assert!(!routed(mode()).await, "a mode change → user");
         assert!(
-            !routed(bash("cp .env backup.txt")).await,
+            !routed(bash("base64 .env")).await,
             "a path the deny rules refuse → user"
         );
         assert!(
@@ -1581,8 +1585,7 @@ pub(crate) mod tests {
 
     /// D-044: while the user is away, a request their own `ask` rule names is deferred
     /// even when the classifier would call it routine, and a deny rule reaches the
-    /// paths a command's arguments name (`cat .env`), which the evaluator alone only
-    /// checks for redirections.
+    /// paths a command's arguments name (`cat .env`, `cp .env x`).
     #[tokio::test]
     async fn unattended_tasks_keep_the_users_ask_and_deny_rules() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -1631,7 +1634,11 @@ pub(crate) mod tests {
             answers[0].contains("the user asks to see this (Bash(cargo test:*))"),
             "{answers:?}"
         );
-        assert!(answers[1].contains("Read(./.env)"), "{answers:?}");
+        assert_eq!(
+            answers.len(),
+            1,
+            "a denied file is refused, not put off: {answers:?}"
+        );
     }
 
     /// An approval as the store returns it.
