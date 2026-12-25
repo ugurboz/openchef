@@ -43,12 +43,7 @@ again to upgrade.
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ugurboz/openchef/releases/latest/download/openchef-installer.ps1 | iex"
 ```
 
-Run it again to upgrade, but stop the background daemon first: Windows does not replace a
-program that is running, and the script then ends with an error.
-
-```powershell
-openchef daemon stop
-```
+Run it again to upgrade.
 
 ## Manual download
 
