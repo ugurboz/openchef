@@ -323,6 +323,8 @@ fn command(words: Vec<Word>) -> Option<Simple> {
         name.eq_ignore_ascii_case(&first) || aliases.contains(&first.as_str())
     });
     let cmdlet = canonical.is_some() || first.contains('-');
+    // Left as they are (see CMDLETS), but where they are cmdlets their words expand too.
+    let either = matches!(first.as_str(), "cat" | "ls");
     let name = canonical.map_or_else(|| words[0].text.clone(), |(name, _)| (*name).to_owned());
     let prints = matches!(name.as_str(), "Write-Output" | "echo");
     let mut args = vec![name.clone()];
@@ -334,6 +336,10 @@ fn command(words: Vec<Word>) -> Option<Simple> {
         dynamic |= !prints && text.contains(EXIT_CODE);
         if !cmdlet {
             dynamic |= !prints && respelled(&text);
+            dynamic |= either
+                && (text.contains(['*', '?'])
+                    || provider(&text)
+                    || (operand && text.starts_with('-')));
         } else if !std::mem::take(&mut content) {
             if text.starts_with('-') {
                 dynamic |= operand;

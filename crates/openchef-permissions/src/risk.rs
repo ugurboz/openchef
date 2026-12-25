@@ -1420,10 +1420,27 @@ mod tests {
             "rg 'x\" --pre=evil \"y' src",
             "rg -g '' -e --pre=evil src",
             "rg 'a b\\' c 'd e'",
+            // `cat` and `ls` are cmdlets there: they expand wildcards and read `env:`.
+            "cat env:TOKEN",
+            "ls env:",
+            "cat .e?v",
+            "cat a.txt,'-n',../secret.txt",
+            "ls a.txt, '-I', ../secret",
+            // `-Path` takes both files, and the word after them is the pattern.
+            "Select-String -Path a.txt, ../secret.txt pattern",
         ] {
             assert_eq!(bash(&c, &ps(script)), Risk::Critical, "{script}");
         }
-        for script in ["echo ''", "rg -n 'def add' src", "rg '-n' foo src"] {
+        for script in [
+            "echo ''",
+            "rg -n 'def add' src",
+            "rg '-n' foo src",
+            "cat a.txt, b.txt",
+            "ls -la src",
+            "Select-String -Path a.txt, b.txt -Pattern x",
+            "Select-String -Path a.txt, b.txt x",
+            "Select-String x a.txt, b.txt",
+        ] {
             assert_eq!(bash(&c, &ps(script)), Risk::Routine, "{script}");
         }
     }
