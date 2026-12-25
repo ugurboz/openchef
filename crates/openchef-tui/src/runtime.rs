@@ -123,12 +123,12 @@ where
                 return Ok(());
             };
             // Apply everything already waiting before drawing again.
-            let mut batch = vec![first];
+            let mut batch = VecDeque::from([first]);
             while let Ok(m) = messages.try_recv() {
-                batch.push(m);
+                batch.push_back(m);
             }
             app.now = Some(time::OffsetDateTime::now_utc());
-            for m in batch {
+            while let Some(m) = batch.pop_front() {
                 let tick = matches!(m, Msg::Tick);
                 let mut calls = Vec::new();
                 for c in app.update(m) {
@@ -148,7 +148,9 @@ where
                         terminal
                             .clear()
                             .map_err(|e| Error::Terminal(e.to_string()))?;
-                        drop(sender_for_observer.try_send(Msg::Edited { id, result }));
+                        // Not through the queue: events may have filled it meanwhile,
+                        // and the edit would be lost.
+                        batch.push_front(Msg::Edited { id, result });
                         continue;
                     }
                     calls.push(c);
@@ -456,12 +458,23 @@ async fn connection(
     // Started when the TUI opens; later only when the user asks, so `openchef daemon
     // stop` is not undone by an open TUI (#606).
     let mut dial = Dial::Start;
+    let mut down = false;
+    // The refresh being run, one call per turn of the loop.
+    let mut refresh = VecDeque::new();
     loop {
         let dialled = tokio::select! {
             c = connect(dial) => c,
             () = stop.cancelled() => return,
         };
         dial = Dial::Again;
+        down |= dialled.is_err();
+        if down {
+            let (reads, late) = waiting_calls(&mut inbox.calls);
+            refresh.extend(reads);
+            if !late.is_empty() && msgs.send(Msg::Unsent(late)).await.is_err() {
+                return;
+            }
+        }
         let mut client = match dialled {
             Ok(c) => c,
             Err(why) => {
@@ -482,37 +495,18 @@ async fn connection(
                 continue;
             }
         };
+        down = false;
         backoff = Duration::from_millis(250);
         // Quitting must not wait for a slow daemon's answer (#206).
         client.cancel_calls_with(stop.clone());
-        let old = client.daemon.older_than(env!("CARGO_PKG_VERSION"));
-        let mut hello = vec![Msg::Connected];
-        if old {
-            hello.push(Msg::Failed(format!(
-                "OpenChef was updated, but its {} service still runs. When it is done, close and open openchef: the update then applies.",
-                client.daemon.daemon_version
-            )));
-        }
-        for m in hello {
+        for m in hello(&client) {
             if msgs.send(m).await.is_err() {
                 client.close();
                 return;
             }
         }
-        // The refresh being run, one call per turn of the loop.
-        let mut refresh = VecDeque::new();
         loop {
-            let next = tokio::select! {
-                biased;
-                () = stop.cancelled() => Step::Stop,
-                c = inbox.calls.recv() => c.map_or(Step::Stop, Step::Call),
-                n = client.notification() => Step::Note(n),
-                () = std::future::ready(()), if !refresh.is_empty() => Step::Refresh,
-                b = inbox.refreshes.recv(), if refresh.is_empty() => {
-                    b.map_or(Step::Stop, Step::Batch)
-                }
-            };
-            let msg = match next {
+            let msg = match next_step(&mut client, &mut inbox, &refresh, &stop).await {
                 Step::Stop => {
                     client.close();
                     return;
@@ -549,6 +543,8 @@ async fn connection(
                 // Asked before this connection stood: it must not start a daemon that
                 // the user stopped since (#606). Nothing waiting is fine.
                 inbox.starts.try_recv().ok();
+                down = true;
+                refresh.clear();
             }
             if msgs.send(msg).await.is_err() {
                 client.close();
@@ -559,6 +555,53 @@ async fn connection(
             }
         }
     }
+}
+
+/// What the TUI hears first of a new connection.
+fn hello(client: &Client) -> Vec<Msg> {
+    let mut hello = vec![Msg::Connected];
+    if client.daemon.older_than(env!("CARGO_PKG_VERSION")) {
+        hello.push(Msg::Failed(format!(
+            "OpenChef was updated, but its {} service still runs. When it is done, close and open openchef: the update then applies.",
+            client.daemon.daemon_version
+        )));
+    }
+    hello
+}
+
+/// What the actor does next: a user's call and a notification go before the next call of
+/// a refresh (#206).
+async fn next_step(
+    client: &mut Client,
+    inbox: &mut Inbox,
+    refresh: &VecDeque<Cmd>,
+    stop: &CancellationToken,
+) -> Step {
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => Step::Stop,
+        c = inbox.calls.recv() => c.map_or(Step::Stop, Step::Call),
+        n = client.notification() => Step::Note(n),
+        () = std::future::ready(()), if !refresh.is_empty() => Step::Refresh,
+        b = inbox.refreshes.recv(), if refresh.is_empty() => {
+            b.map_or(Step::Stop, Step::Batch)
+        }
+    }
+}
+
+/// Takes the calls that waited while there was no connection: the reads, which go on with
+/// the next one, and what would act, which must not run late (#704). A connection asks for
+/// the lists of conversations itself, and counts their answers.
+fn waiting_calls(calls: &mut mpsc::Receiver<Cmd>) -> (Vec<Cmd>, Vec<Cmd>) {
+    let (mut reads, mut late) = (Vec::new(), Vec::new());
+    while let Ok(c) = calls.try_recv() {
+        if c.acts() {
+            late.push(c);
+        } else if !matches!(c, Cmd::ChatList { .. }) {
+            reads.push(c);
+        }
+    }
+    (reads, late)
 }
 
 /// A daemon notification as a message; `None` for methods of later API versions.
@@ -1474,6 +1517,105 @@ mod tests {
         stop.cancel();
         actor.await.unwrap();
         daemon.join().unwrap();
+    }
+
+    /// #704: what acts and still waited when the connection was gone goes back to the user
+    /// instead of running whenever the daemon is back; reads go on.
+    #[tokio::test]
+    async fn a_waiting_action_does_not_run_on_a_later_connection() {
+        let connect: Connect = Arc::new(|_| Box::pin(async { Err("no daemon".to_owned()) }));
+        let (calls, call_rx) = mpsc::channel(4);
+        let (_refreshes, refreshes) = mpsc::channel(1);
+        let (_starts, starts) = mpsc::channel(1);
+        let (msgs, mut shown) = mpsc::channel(16);
+        let stop = CancellationToken::new();
+        calls.send(Cmd::Cancel("a".into())).await.unwrap();
+        let inbox = Inbox {
+            calls: call_rx,
+            refreshes,
+            starts,
+        };
+        let actor = tokio::spawn(connection(connect, inbox, msgs, stop.clone()));
+        assert_eq!(
+            shown.recv().await,
+            Some(Msg::Unsent(vec![Cmd::Cancel("a".into())]))
+        );
+        stop.cancel();
+        actor.await.unwrap();
+
+        let (calls, mut waiting) = mpsc::channel(4);
+        let list = Cmd::ChatList {
+            dir: String::new(),
+            resume: true,
+        };
+        for c in [Cmd::GetSettings, list, Cmd::StopChef] {
+            calls.send(c).await.unwrap();
+        }
+        assert_eq!(
+            super::waiting_calls(&mut waiting),
+            (vec![Cmd::GetSettings], vec![Cmd::StopChef])
+        );
+    }
+
+    /// What the user edited reaches the plan though a busy daemon filled the message queue
+    /// while the editor had the terminal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edited_plan_survives_a_full_queue() {
+        let (sender, messages) = mpsc::channel(4);
+        let connect: Connect = Arc::new(|_| Box::pin(std::future::pending()));
+        let busy = sender.clone();
+        let editor: super::Editor = Arc::new(move |_| {
+            while busy.try_send(Msg::Tick).is_ok() {}
+            Ok("not a plan".to_owned())
+        });
+        let plan: openchef_api::PlanResult = serde_json::from_value(serde_json::json!({
+            "task": {
+                "id": "aaaaaaaaa1", "kind": "pipeline", "status": "awaiting_approval",
+                "prompt": "add rate limiting", "mode": "team", "importance": "high",
+                "repo": "/r", "permissionMode": "manual",
+                "createdAt": "2026-11-30T08:00:00Z", "updatedAt": "2026-11-30T08:00:00Z",
+            },
+            "plan": { "title": "Rate limiting", "steps": [] },
+        }))
+        .unwrap();
+        let mut app = crate::App {
+            link: crate::Link::Up,
+            ..crate::App::default()
+        };
+        app.modal = Some(crate::Modal::Plan {
+            id: "aaaaaaaaa1".to_owned(),
+            plan: Some(Box::new(plan)),
+            scroll: 0,
+            choice: 0,
+            note: crate::input::Line::default(),
+        });
+        sender
+            .send(Msg::Key(crossterm::event::KeyCode::Char('2').into()))
+            .await
+            .unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut rounds = 0;
+        let app = super::session(
+            &mut terminal,
+            app,
+            sender,
+            messages,
+            connect,
+            editor,
+            |_| {
+                rounds += 1;
+                if rounds > 2 {
+                    super::Control::Stop
+                } else {
+                    super::Control::Continue
+                }
+            },
+        )
+        .await
+        .unwrap();
+        let notice = app.notice.unwrap_or_default();
+        assert!(notice.contains("not a plan document"), "{notice}");
     }
 
     /// #206: with a daemon too slow to keep up, a hundred ticks queue one refresh, and

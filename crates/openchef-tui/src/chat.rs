@@ -188,14 +188,16 @@ impl App {
         cmds
     }
 
-    /// Chef's state arrived: a turn that ended without an answer here ends the wait.
+    /// Chef's state arrived: a turn that ended without an answer here ends the wait, and
+    /// so does an answer that came while nobody saw Chef think (a reconnect, a short turn).
     pub(crate) fn chef_seen(&mut self, state: &str) {
+        let answered = (self.chat.messages.last()).is_some_and(|m| m.role == "chef" && !m.more);
         let Some(wait) = &mut self.chat.waiting else {
             return;
         };
         match state {
             "thinking" => wait.worked = true,
-            "idle" if wait.worked => self.chat.waiting = None,
+            "idle" if wait.worked || answered => self.chat.waiting = None,
             _ => {}
         }
     }
@@ -686,9 +688,10 @@ fn buttons(
         vec![lead, Span::styled(gap, dim())]
     });
     for (a, mark) in labels {
+        // Columns, not characters: a click finds the button by where it is drawn.
         let text = crate::transcript::first_line(a, width.saturating_sub(at + 2));
         let label = format!("{pad}{text}{pad}");
-        let wide = label.chars().count();
+        let wide = Span::raw(label.as_str()).width();
         if col > at && col + wide > width {
             out.push(Line::from(std::mem::replace(&mut spans, indent())));
             col = at;

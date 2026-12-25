@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use openchef_api::QuotaResult;
 
-use crate::app::{App, Cmd, Focus, Popup};
+use crate::app::{App, Cmd, Focus, Link, Popup};
 use crate::input::{self, COMMANDS, Command, parse};
 
 /// The title of `/quota`'s box: a fresh reading replaces only that box.
@@ -149,15 +149,15 @@ impl App {
         cmds
     }
 
-    /// The opened task, or the chosen agent's while the agents are in view; a notice
-    /// when there is neither.
+    /// The chosen agent's task while the agents are in view, else the opened one; a
+    /// notice when there is neither.
     fn target(&mut self, verb: &str) -> Option<String> {
         let chosen = || {
             let agents = self.agents();
             let a = agents.get(self.cell_index(agents.len()))?;
             self.board.then(|| a.task.task.id.clone())
         };
-        let id = self.opened.as_ref().map(|o| o.id.clone()).or_else(chosen);
+        let id = chosen().or_else(|| self.opened.as_ref().map(|o| o.id.clone()));
         if id.is_none() {
             self.notice = Some(format!("open a task to {verb} it"));
         }
@@ -209,7 +209,12 @@ impl App {
         self.cwd_branch = None;
         self.cwd = dir.to_string_lossy().into_owned();
         self.notice = Some(format!("new tasks run in {}", self.cwd));
-        vec![Cmd::FolderKind(self.cwd.clone())]
+        let mut cmds = vec![Cmd::FolderKind(self.cwd.clone())];
+        // The next connection asks for itself.
+        if self.link == Link::Up {
+            cmds.push(Cmd::WatchApprovals(self.cwd.clone()));
+        }
+        cmds
     }
 
     /// The user goes to `dir`. The open conversation belongs to its project: outside it
