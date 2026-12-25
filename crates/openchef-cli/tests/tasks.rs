@@ -1615,6 +1615,13 @@ fn pipeline_plan_edit_and_approve() {
     ] {
         assert!(out.contains(want), "pipeline output lacks {want:?}:\n{out}");
     }
+    // A plan is no request, but it waits for the user as well.
+    let (code, waiting, _) = e.cli(&["approvals"]);
+    assert_eq!(code, exit::OK);
+    assert!(
+        waiting.contains(&format!("openchef plan {id}")),
+        "{waiting}"
+    );
     let (code, shown, _) = e.cli(&["plan", &id, "--json"]);
     let doc: serde_json::Value = serde_json::from_str(&shown).unwrap();
     assert!(
