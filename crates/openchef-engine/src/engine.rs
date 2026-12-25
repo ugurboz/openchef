@@ -472,6 +472,8 @@ impl<'e> Run<'e> {
             )));
         }
         self.workspace().await?;
+        self.put_back().await?;
+        self.end_verified_attempts().await?;
         // The audit appends its fix step and moves the task back to running in two
         // writes: a daemon stopped between them resumes with the fix step (#206).
         if self.task.status == TaskStatus::Reviewing
@@ -495,6 +497,27 @@ impl<'e> Run<'e> {
                 crate::auditing::AfterSteps::Parked => return Ok(()),
             }
         }
+    }
+
+    /// Ends the attempts a daemon left running when it stopped between a step becoming
+    /// verified and its attempt succeeding: no step picks them up again, and a task with
+    /// a running attempt cannot be done.
+    async fn end_verified_attempts(&self) -> Result<(), Error> {
+        for a in self.store().attempts(&self.task.id).await? {
+            let verified = self.steps.iter().any(|s| {
+                s.index == a.step_index && s.status == openchef_core::StepStatus::Verified
+            });
+            if verified
+                && a.role == openchef_core::AttemptRole::Implement
+                && a.status == openchef_core::AttemptStatus::Running
+            {
+                drop(self.settle(&a).await?);
+                self.store()
+                    .end_attempt(a.id, openchef_core::AttemptStatus::Succeeded, "verified")
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Works on every step not verified yet: in order, or side by side in `team` mode.

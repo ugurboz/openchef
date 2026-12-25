@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use openchef_api::{
     CODE_INVALID_PARAMS, ConfigWire, ListingWire, METHOD_CONFIG_GET, METHOD_CONFIG_RELOAD,
@@ -179,18 +179,49 @@ fn from_wire(
     Ok(models)
 }
 
+/// Held from reading the config file to replacing it: two clients' changes at once
+/// would lose one of them.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Replaces the config file with `text` in one step. The caller holds [`WRITING`].
+fn replace(path: &std::path::Path, text: &str) -> Result<(), RpcError> {
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| RpcError::server(format!("write {}: {e}", path.display())))
+}
+
 /// Writes `models` into the config file, keeping everything else.
 fn persist(path: &std::path::Path, models: &Models) -> Result<(), RpcError> {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let text = std::fs::read_to_string(path)
         .map_err(|e| RpcError::server(format!("read {}: {e}", path.display())))?;
     let updated =
         openchef_config::with_models(&text, models).map_err(|e| RpcError::server(e.to_string()))?;
     // Checked before it replaces the file: a broken config would stop the next start.
     Config::parse(&updated).map_err(|e| RpcError::server(format!("refusing to write: {e}")))?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, updated)
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|e| RpcError::server(format!("write {}: {e}", path.display())))
+    replace(path, &updated)
+}
+
+/// Puts `models` in force, and first into the file at `save` when one is given. The
+/// configuration in force follows the file, so a later `config/reload` sees only what
+/// changed since.
+pub(crate) async fn set_models(
+    router: &QuotaRouter,
+    models: &Models,
+    save: Option<PathBuf>,
+) -> Result<(), RpcError> {
+    if let Some(path) = save {
+        let saved = models.clone();
+        tokio::task::spawn_blocking(move || persist(&path, &saved))
+            .await
+            .map_err(|e| RpcError::server(format!("write task: {e}")))??;
+        let mut cfg = Config::clone(&router.config());
+        cfg.models = models.clone();
+        router.set_config(cfg);
+    }
+    router.set_models(models.clone());
+    Ok(())
 }
 
 /// A share (0 to 1, as the configuration checks) in whole percent.
@@ -312,6 +343,7 @@ fn config_changes(
 /// partial client does not turn a setting off (#328). A value the configuration
 /// refuses writes nothing.
 fn save_config(path: &std::path::Path, params: &serde_json::Value) -> Result<ConfigWire, RpcError> {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let text = std::fs::read_to_string(path)
         .map_err(|e| RpcError::server(format!("read {}: {e}", path.display())))?;
     let cfg = Config::parse(&text).map_err(|e| RpcError::server(e.to_string()))?;
@@ -330,10 +362,7 @@ fn save_config(path: &std::path::Path, params: &serde_json::Value) -> Result<Con
         .collect();
     let updated = openchef_config::with_values(&text, &values)
         .map_err(|e| invalid(format!("not saved: {e}")))?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, &updated)
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|e| RpcError::server(format!("write {}: {e}", path.display())))?;
+    replace(path, &updated)?;
     let saved = Config::parse(&updated).map_err(|e| RpcError::server(e.to_string()))?;
     Ok(config_wire(&saved))
 }
@@ -492,15 +521,7 @@ pub(crate) fn settings_methods(
             Box::pin(async move {
                 let p: SetSettingsParams = decode_required(params)?;
                 let models = from_wire(&p.settings, &c, &r.models(), listed_now(&cat))?;
-                if p.persist {
-                    tokio::task::spawn_blocking({
-                        let models = models.clone();
-                        move || persist(&path, &models)
-                    })
-                    .await
-                    .map_err(|e| RpcError::server(format!("write task: {e}")))??;
-                }
-                r.set_models(models.clone());
+                set_models(&r, &models, p.persist.then_some(path)).await?;
                 encode(&to_wire(&models, &c, &r, &cat))
             })
         }),
@@ -669,6 +690,34 @@ mod tests {
                 .effort,
             Some(openchef_core::Effort::High)
         );
+    }
+
+    /// Two clients save at once: neither change is lost, and neither save fails on the
+    /// other's half-written file.
+    #[test]
+    fn saves_at_once_keep_both_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CFG).unwrap();
+        let cfg = Config::parse(CFG).unwrap();
+        for n in 1..=20 {
+            let effort = if n % 2 == 0 { "high" } else { "low" };
+            let pins = SettingsWire {
+                pins: vec![pin("balanced", "claude", None, Some(effort))],
+                ..SettingsWire::default()
+            };
+            let models = from_wire(&pins, &cfg, &Models::default(), |_| Vec::new()).unwrap();
+            std::thread::scope(|s| {
+                let one = s.spawn(|| persist(&path, &models));
+                let two =
+                    s.spawn(|| save_config(&path, &serde_json::json!({ "overrule_window": n })));
+                one.join().unwrap().unwrap();
+                two.join().unwrap().unwrap();
+            });
+            let saved = Config::load(&path).unwrap();
+            assert_eq!(saved.models, models, "save {n}");
+            assert_eq!(load_config(&path).unwrap().overrule_window, n);
+        }
     }
 
     #[test]

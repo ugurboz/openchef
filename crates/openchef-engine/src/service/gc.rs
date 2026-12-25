@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use openchef_core::{Task, TaskId, Workspace};
+use openchef_core::{StateMachine as _, Task, TaskId, Workspace};
 use openchef_gitws::Repo;
 use time::Duration;
 
@@ -57,6 +57,10 @@ impl Service {
         let cfg = &self.inner.engine.cfg;
         let mut report = GcReport::default();
         for t in &tasks {
+            // Pruning many tasks takes a while; one of them may work again by now.
+            if !self.inner.store.task(&t.id).await?.status.is_terminal() {
+                continue;
+            }
             report.tasks.push(t.id.clone());
             let mut folders = vec![cfg.session_root.join(t.id.as_str())];
             if t.workspace == Workspace::Folder {
