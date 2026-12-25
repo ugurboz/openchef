@@ -226,7 +226,8 @@ fn first_run_yes_reads_the_init_answers() {
     t.send("45\r");
     wait_for_file(&home.path().join("config.toml"), "probes = true");
     // #704: the TUI of this first session knows the agents `init` just wrote.
-    t.wait_for("talk to Chef");
+    // The whole hint: `init` ends with "You talk to Chef", before the TUI reads keys.
+    t.wait_for("talk to Chef, or / for commands");
     t.send("\x13");
     t.wait_for("Quick settings");
     t.send("\x1b[B\x1b[B\x1b[B\x1b[C");
