@@ -378,6 +378,11 @@ impl Evaluator {
             }
             worst = worse(worst, v);
         }
+        // A bare `Bash` allow rule allows every command, as in Claude Code (D-056).
+        let any_command = first(&self.policy.allow, |r| {
+            r.matches_tool("Bash") && r.specifier.is_empty()
+        })
+        .is_some();
         // An allow rule for a command says nothing about the files it names: what the
         // user refused or asks to see, and OpenChef's own files, hold with it too.
         let (reads, writes) = crate::risk::named(s);
@@ -385,8 +390,15 @@ impl Evaluator {
             for p in paths {
                 let v = self.files(tool, &[abs(p)], Named::ByCommand);
                 match (v.decision, v.rule.as_deref()) {
-                    // Changing `.git` by a command asks, as before; only a file tool is
-                    // refused outright.
+                    // Changing `.git`, `.openchef` or `.claude` by a command asks, also
+                    // with "don't ask again" for that program: a hook or a permission
+                    // file gives the agent more than the user allowed. Only a file tool
+                    // is refused outright.
+                    (Decision::Deny, Some("invariant: workspace"))
+                        if !any_command && pathguard::is_protected(&self.workspace, &abs(p)) =>
+                    {
+                        worst = worse(worst, Verdict::new(Decision::Ask, v.reason));
+                    }
                     (_, None | Some("invariant: workspace")) | (Decision::Allow, _) => {}
                     (Decision::Deny, Some(_)) => return Step::Deny(v),
                     (Decision::Ask, Some(_)) => worst = worse(worst, v),
@@ -404,11 +416,6 @@ impl Evaluator {
                 by_rule: true,
             };
         }
-        // A bare `Bash` allow rule allows every command, as in Claude Code (D-056).
-        let any_command = first(&self.policy.allow, |r| {
-            r.matches_tool("Bash") && r.specifier.is_empty()
-        })
-        .is_some();
         if s.dynamic && !any_command {
             let v = Verdict::new(
                 Decision::Ask,
@@ -466,13 +473,13 @@ impl Evaluator {
     }
 
     fn private(&self, p: &Path) -> bool {
-        self.private.iter().any(|dir| within(p, dir))
+        self.private.iter().any(|dir| pathguard::is_below(dir, p))
     }
 
     /// Whether `p` is a folder that holds OpenChef's own files (the home folder, `/`):
     /// a recursive read of it reaches them although it names none of them.
     fn holds_private(&self, p: &Path) -> bool {
-        self.private.iter().any(|dir| within(dir, p))
+        self.private.iter().any(|dir| pathguard::is_below(p, dir))
     }
 
     /// File tools on their paths: invariants, then rules; inside the workspace reads are

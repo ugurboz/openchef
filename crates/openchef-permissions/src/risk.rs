@@ -891,12 +891,17 @@ fn git(args: &[String]) -> Result<args::Parsed, String> {
     }
     let mut out = args::Parsed::default();
     let mut options = true;
+    // `--no-index` compares files, whatever their names look like.
+    let files = rest.iter().any(|a| a == "--no-index");
+    let mut file_next = false;
     for a in rest {
+        let file = std::mem::take(&mut file_next);
         if options && a == "--" {
             options = false;
         } else if options && a.starts_with('-') && a != "-" {
             out.reads.extend(git_file_value(sub, a));
-        } else if !git_object(a) {
+            file_next = a == "--contents";
+        } else if files || file || !git_object(a) {
             out.reads.push(a.clone());
         }
     }
@@ -905,13 +910,14 @@ fn git(args: &[String]) -> Result<args::Parsed, String> {
 
 /// Whether an operand names an object in the repository (`HEAD:src/a.rs`, `:0:a.rs`)
 /// rather than a file: git reads it from its own store, never from the file system.
-/// A path that only contains a colon (`/tmp/a:b`, or `C:` on Windows) is a file.
+/// A path that only contains a colon (`/tmp/a:b`, or `C:` on Windows) is a file, and so
+/// is one that climbs (`a:b/../../x`).
 fn git_object(a: &str) -> bool {
     let Some((before, _)) = a.split_once(':') else {
         return false;
     };
     let drive = before.len() == 1 && before.bytes().all(|b| b.is_ascii_alphabetic());
-    !drive && !a.starts_with(['/', '\\', '~', '.'])
+    !drive && !a.starts_with(['/', '\\', '~', '.']) && !a.contains("..")
 }
 
 /// The file an option of a read-only git subcommand names in the same word

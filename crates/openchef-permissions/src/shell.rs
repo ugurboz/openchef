@@ -12,9 +12,9 @@
 use std::io::BufReader;
 
 use brush_parser::ast::{
-    AndOr, Assignment, AssignmentName, Command, CommandPrefixOrSuffixItem, CompoundCommand,
-    CompoundList, ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline,
-    SimpleCommand,
+    AndOr, Assignment, AssignmentName, BinaryPredicate, Command, CommandPrefixOrSuffixItem,
+    CompoundCommand, CompoundList, ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget,
+    IoRedirect, Pipeline, SimpleCommand, UnaryPredicate,
 };
 use brush_parser::word::{WordPiece, WordPieceWithSource};
 use brush_parser::{Parser, ParserOptions};
@@ -161,7 +161,7 @@ fn is_shell(name: &str) -> bool {
 /// known before run time (D-072).
 fn powershell_commands(s: &Simple) -> Option<Vec<Simple>> {
     let shell = powershell::windows_shell(s.args.first()?)?;
-    if shell != WinShell::PowerShell || s.dynamic {
+    if shell != WinShell::PowerShell {
         return None;
     }
     powershell::command_script(&s.args[1..]).and_then(|t| powershell::split(&t))
@@ -357,12 +357,37 @@ impl Walker {
                 self.test_expr(b)
             }
             ExtendedTestExpr::Not(a) | ExtendedTestExpr::Parenthesized(a) => self.test_expr(a),
-            ExtendedTestExpr::UnaryTest(_, w) => self.word_substitutions(&w.value),
-            ExtendedTestExpr::BinaryTest(_, a, b) => {
-                self.word_substitutions(&a.value)?;
-                self.word_substitutions(&b.value)
+            ExtendedTestExpr::UnaryTest(p, w) => {
+                let names_a_variable = matches!(
+                    p,
+                    UnaryPredicate::ShellVariableIsSetAndAssigned
+                        | UnaryPredicate::ShellVariableIsSetAndNameRef
+                );
+                self.test_operand(&w.value, names_a_variable)
+            }
+            ExtendedTestExpr::BinaryTest(p, a, b) => {
+                let arithmetic = matches!(
+                    p,
+                    BinaryPredicate::ArithmeticEqualTo
+                        | BinaryPredicate::ArithmeticNotEqualTo
+                        | BinaryPredicate::ArithmeticLessThan
+                        | BinaryPredicate::ArithmeticLessThanOrEqualTo
+                        | BinaryPredicate::ArithmeticGreaterThan
+                        | BinaryPredicate::ArithmeticGreaterThanOrEqualTo
+                );
+                self.test_operand(&a.value, arithmetic)?;
+                self.test_operand(&b.value, arithmetic)
             }
         }
+    }
+
+    /// A word tested by `[[`: where a variable or a number is `evaluated` (`-v`, `-eq`),
+    /// a quoted `a[$(cmd)]` is an array element and runs `cmd`.
+    fn test_operand(&mut self, word: &str, evaluated: bool) -> R {
+        if evaluated && hides_a_subscript(word) {
+            self.known_at_run_time("[[".to_owned());
+        }
+        self.word_substitutions(word)
     }
 
     fn simple(&mut self, cmd: &SimpleCommand) -> R {
@@ -497,13 +522,21 @@ impl Walker {
             return Ok(vec![s]);
         }
         if is_shell(&name) {
-            let Some(script) = shell_script(&s.args[1..]) else {
-                if s.args.len() > 1 {
-                    s.dynamic = true; // a script file or stdin: contents unknown
-                }
+            let (scripts, sure) = shell_scripts(&s.args[1..]);
+            if s.args.len() > 1 && (scripts.is_empty() || !sure) {
+                s.dynamic = true; // a script file, a startup file or stdin: contents unknown
+            }
+            if scripts.is_empty() {
                 return Ok(vec![s]);
-            };
-            return self.nested(&script, s);
+            }
+            let mut out = Vec::new();
+            for script in scripts {
+                out.extend(self.nested(&script, s.clone())?);
+            }
+            return Ok(out);
+        }
+        if matches!(name.as_str(), "test" | "[") && s.args.iter().any(|a| hides_a_subscript(a)) {
+            s.dynamic = true; // `test -v 'a[$(cmd)]'` runs cmd
         }
         if name == "command" && is_lookup(&s.args[1..]) {
             // `command -v x` prints how x resolves and runs nothing (#343, D-073).
@@ -567,13 +600,16 @@ impl Walker {
     }
 
     /// The commands of a script that `s` runs (`sh -c`, `env -S`), carrying `s`'s
-    /// redirections; a run-time `s` stays as it is.
+    /// redirections. What a run-time `s` runs is only known at run time as well, but its
+    /// words still meet the refusing rules.
     fn nested(&self, script: &str, s: Simple) -> Result<Vec<Simple>, Error> {
-        if s.dynamic {
-            return Ok(vec![s]);
-        }
-        let mut inner = split_depth(script, self.depth + 1)?;
+        let mut inner = match split_depth(script, self.depth + 1) {
+            Ok(inner) if !s.dynamic || !inner.is_empty() => inner,
+            Err(e) if !s.dynamic => return Err(e),
+            Ok(_) | Err(_) => return Ok(vec![s]),
+        };
         for c in &mut inner {
+            c.dynamic |= s.dynamic;
             c.writes.extend(s.writes.iter().cloned());
             c.reads.extend(s.reads.iter().cloned());
         }
@@ -590,6 +626,7 @@ impl Walker {
         };
         let mut out = Vec::new();
         for mut c in inner {
+            c.dynamic |= s.dynamic;
             c.writes.extend(s.writes.iter().cloned());
             c.reads.extend(s.reads.iter().cloned());
             if powershell::windows_shell(&c.args[0]).is_some() {
@@ -625,29 +662,26 @@ impl Walker {
                     | IoFileRedirectKind::Clobber
                     | IoFileRedirectKind::ReadAndWrite => match lit {
                         None => s.dynamic = true,
-                        Some(t)
-                            if matches!(
-                                t.as_str(),
-                                "/dev/null" | "/dev/stdout" | "/dev/stderr"
-                            ) => {}
+                        Some(t) if is_no_file(&t) => {}
                         Some(t) => s.writes.push(t),
                     },
                     IoFileRedirectKind::Read => match lit {
                         None => s.dynamic = true,
                         Some(t) => s.reads.push(t),
                     },
+                    // `>&word` writes to the file `word` when it is no descriptor.
                     IoFileRedirectKind::DuplicateInput | IoFileRedirectKind::DuplicateOutput => {
-                        if let Some(t) = lit
-                            && !is_fd(&t)
-                        {
-                            s.writes.push(t);
+                        match lit {
+                            None => s.dynamic = true,
+                            Some(t) if is_fd(&t) || is_no_file(&t) => {}
+                            Some(t) => s.writes.push(t),
                         }
                     }
                 }
             }
             IoRedirect::OutputAndError(w, _) => match self.literal(&w.value) {
                 None => s.dynamic = true,
-                Some(t) if matches!(t.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr") => {}
+                Some(t) if is_no_file(&t) => {}
                 Some(t) => s.writes.push(t),
             },
             // Here-documents and here-strings feed stdin; no file is touched.
@@ -802,10 +836,12 @@ enum WordOrProc<'a> {
 }
 
 /// The script of a shell invocation with `-c` (alone or in a cluster such as `-lc`):
-/// the first word after the options, as the shell reads it. `None` when there is no
-/// `-c` or no script after it.
-fn shell_script(args: &[String]) -> Option<String> {
+/// the first word after the options, as the shell reads it. Empty when there is no `-c`
+/// or no script after it. `false` when more runs than the script says (a startup file),
+/// or when the shells disagree which word it is: then every word that may be it.
+fn shell_scripts(args: &[String]) -> (Vec<String>, bool) {
     let mut command = false;
+    let mut sure = true;
     let mut words = args.iter();
     while let Some(a) = words.next() {
         let a = a.as_str();
@@ -815,18 +851,26 @@ fn shell_script(args: &[String]) -> Option<String> {
         if let Some(long) = a.strip_prefix("--") {
             if matches!(long, "rcfile" | "init-file") {
                 let _file = words.next(); // the option's value, not the script
+                sure = false;
             }
             continue;
         }
         let Some(cluster) = a.strip_prefix(['-', '+']) else {
-            return command.then(|| a.to_owned());
+            return (command.then(|| a.to_owned()).into_iter().collect(), sure);
         };
         command |= a.starts_with('-') && cluster.contains('c');
-        if cluster.contains(['o', 'O']) {
-            let _name = words.next(); // `-o pipefail`, `-O extglob`
+        match cluster.find(['o', 'O']) {
+            None => {}
+            Some(at) if at + 1 == cluster.len() => {
+                let _name = words.next(); // `-o pipefail`, `-O extglob`
+            }
+            // `-coo a b`: bash takes two names; `-coerrexit`: zsh takes none.
+            Some(_) if command => return (words.cloned().collect(), false),
+            Some(_) => sure = false,
         }
     }
-    words.next().filter(|_| command).cloned()
+    let script = words.next().filter(|_| command).cloned();
+    (script.into_iter().collect(), sure)
 }
 
 /// What follows a wrapper's own options.
@@ -986,6 +1030,17 @@ fn unescape(e: &str) -> &str {
         Some(c) => c,
         None => e,
     }
+}
+
+/// A device that a redirect may name without touching a file.
+fn is_no_file(s: &str) -> bool {
+    matches!(s, "/dev/null" | "/dev/stdout" | "/dev/stderr")
+}
+
+/// Whether a tested word can be an array element whose subscript the shell evaluates:
+/// a `[` beside a quote, an escape or an expansion. A pattern such as `[a-z]*` is not.
+fn hides_a_subscript(word: &str) -> bool {
+    word.contains('[') && word.contains(['$', '`', '\\', '\'', '"'])
 }
 
 fn is_fd(s: &str) -> bool {

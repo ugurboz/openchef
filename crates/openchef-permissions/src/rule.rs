@@ -239,7 +239,7 @@ pub(crate) fn host_of(raw: &str) -> Option<String> {
 
 /// A path with `/` separators.
 fn slash(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
+    crate::pathguard::without_verbatim(&p.to_string_lossy()).replace('\\', "/")
 }
 
 /// Lexically cleans a slash path (like Go's `path.Clean`).

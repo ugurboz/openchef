@@ -132,6 +132,21 @@ pub fn is_within(workspace: &Path, p: &Path) -> Result<bool, Error> {
     Ok(within(&root, &resolved).is_some())
 }
 
+/// Whether `p` is `dir` or below it, as the file system compares names.
+pub(crate) fn is_below(dir: &Path, p: &Path) -> bool {
+    within(&clean(dir), &clean(p)).is_some()
+}
+
+/// Whether `p` is in a protected directory of `workspace`, by its name or by where it
+/// leads.
+pub(crate) fn is_protected(workspace: &Path, p: &Path) -> bool {
+    let below = |root: &Path, p: &Path| {
+        within(root, p).is_some_and(|rel| rel.iter().any(|part| protected(part).is_some()))
+    };
+    below(&clean(workspace), &clean(p))
+        || matches!((resolve(None, workspace), resolve(None, p)), (Ok(root), Ok(p)) if below(&root, &p))
+}
+
 /// Removes `.` and resolves `..` lexically (like Go's `filepath.Clean`).
 fn clean(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -148,6 +163,11 @@ fn clean(p: &Path) -> PathBuf {
     out
 }
 
+/// `C:\x` for `\\?\C:\x`, the spelling Windows gives a resolved path.
+pub(crate) fn without_verbatim(p: &str) -> &str {
+    p.strip_prefix(r"\\?\").unwrap_or(p)
+}
+
 fn fold(s: &str) -> String {
     if FOLD_CASE {
         s.to_lowercase()
@@ -160,7 +180,14 @@ fn fold(s: &str) -> String {
 fn within(root: &Path, p: &Path) -> Option<Vec<String>> {
     let names = |x: &Path| -> Vec<String> {
         x.components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .map(|c| {
+                let name = c.as_os_str().to_string_lossy();
+                if matches!(c, Component::Prefix(_)) {
+                    without_verbatim(&name).to_owned()
+                } else {
+                    name.into_owned()
+                }
+            })
             .collect()
     };
     let (root, p) = (names(root), names(p));
