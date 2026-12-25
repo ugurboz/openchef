@@ -1467,6 +1467,30 @@ async fn approval_lifecycle() {
     assert_eq!(newest[0].id, q.id);
 }
 
+/// R7.2: a request deferred after it waited (Chef left it undecided) keeps the attempt
+/// that asked, as one deferred at once does, so approving it resumes that work.
+#[tokio::test]
+async fn a_request_deferred_later_keeps_its_attempt() {
+    let db = open_domain().await;
+    let (t, attempt) = start_attempt(&db).await;
+    let a = queue(&db, &t.id, ApprovalKind::Command).await;
+    let undecided = Decision {
+        decided_by: openchef_core::DecidedBy::Unattended,
+        ..decision(ApprovalStatus::Deferred, Some("later"))
+    };
+    db.decide_approval(a.id, undecided).await.unwrap();
+    db.transition_task(
+        &t.id,
+        t.status,
+        openchef_core::TaskStatus::Failed,
+        reason("stopped"),
+    )
+    .await
+    .unwrap();
+    let resumed = db.approve_deferred(a.id).await.unwrap();
+    assert_eq!(resumed.attempt, Some(attempt.id));
+}
+
 #[tokio::test]
 async fn approval_needs_active_task() {
     let db = open_domain().await;

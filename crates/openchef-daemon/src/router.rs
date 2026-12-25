@@ -655,6 +655,18 @@ impl QuotaRouter {
             .is_some_and(|p| p.billing == openchef_config::Billing::Api && !p.use_while_away)
     }
 
+    /// Why `a` may not work on `task` while the user is away: its pool is paid per use and
+    /// kept for when they are back (D-093).
+    fn kept_home(&self, task: &Task, a: &Agent) -> Option<Refusal> {
+        (task.unattended && self.paid_and_kept_home(&a.pool)).then(|| Refusal {
+            reason: format!(
+                "{}: pool {} is paid per use and not used while you are away (use_while_away)",
+                a.name, a.pool
+            ),
+            reset: None,
+        })
+    }
+
     /// Whether a model pin rules agent `a` out: its cell pins another model. An agent
     /// with no model runs any model its CLI pins (#563), as it runs Chef's pick (D-092).
     fn pinned_away(&self, a: &Agent, models: &openchef_config::Models) -> bool {
@@ -883,15 +895,11 @@ impl QuotaRouter {
             }
             let (mut c, r) = self.candidate(a, &view, now, exclude, false);
             refused.extend(r);
-            if task.unattended && !c.excluded && self.paid_and_kept_home(&a.pool) {
+            if !c.excluded
+                && let Some(home) = self.kept_home(task, a)
+            {
                 c.excluded = true;
-                refused.push(Refusal {
-                    reason: format!(
-                        "{}: pool {} is paid per use and not used while you are away (use_while_away)",
-                        a.name, a.pool
-                    ),
-                    reset: None,
-                });
+                refused.push(home);
             }
             cands.push(c);
         }
@@ -961,11 +969,16 @@ impl QuotaRouter {
         })
     }
 
+    /// The model the user pinned with `/model` on `a`'s CLI.
+    fn user_model(&self, a: &Agent) -> Option<String> {
+        self.pin_of(a, &self.models()).and_then(|p| p.model)
+    }
+
     /// `a` with the model the user pinned with `/model` on its CLI, also when Chef
     /// pinned the agent (D-097, #500); else with the model Chef chose for `task` when
     /// `a` runs on that model's CLI (D-092).
     fn with_task_model(&self, task: &Task, a: Agent) -> Agent {
-        if let Some(model) = self.pin_of(&a, &self.models()).and_then(|p| p.model) {
+        if let Some(model) = self.user_model(&a) {
             return Agent {
                 model: Some(model),
                 ..a
@@ -1049,7 +1062,7 @@ impl Router for QuotaRouter {
             return Err(why);
         }
         let (_, refused) = self.candidate(&a, &self.quota.view(), self.quota.now(), &[], false);
-        match refused {
+        match refused.or_else(|| self.kept_home(task, &a)) {
             Some(r) => Err(r.reason),
             None => Ok(self.with_task_model(task, a)),
         }
@@ -1076,9 +1089,15 @@ impl Router for QuotaRouter {
                 && !avoid.pools.contains(&a.pool)
                 && !self.pinned_away(a, &models)
         }) {
-            let (c, r) = self.candidate(a, &view, now, &[], false);
-            cands.push(c);
+            let (mut c, r) = self.candidate(a, &view, now, &[], false);
             refused.extend(r);
+            if !c.excluded
+                && let Some(home) = self.kept_home(task, a)
+            {
+                c.excluded = true;
+                refused.push(home);
+            }
+            cands.push(c);
         }
         let strategy = self
             .config()
@@ -1113,7 +1132,11 @@ impl Router for QuotaRouter {
                 false,
             ));
         };
-        Ok(self.effort(a, importance, &view, now))
+        // The user's own `/model` pin holds for reviewers too; Chef's pick for the task
+        // is about the work, not its review.
+        let a = self.effort(a, importance, &view, now);
+        let model = self.user_model(&a).or_else(|| a.model.clone());
+        Ok(Agent { model, ..a })
     }
 }
 
@@ -1404,6 +1427,13 @@ mod tests {
             Some("gpt-6-luna"),
             "the user's pin wins"
         );
+        let away_from = openchef_engine::Avoid::runtimes(["claude"]);
+        let reviewer = r.route_independent(&task, &step, &away_from).unwrap();
+        assert_eq!(
+            reviewer.model.as_deref(),
+            Some("gpt"),
+            "for a reviewer too, and never Chef's pick for the work"
+        );
     }
 
     /// D-108: a step whose CLI Chef chose goes on elsewhere when that CLI is spent or
@@ -1600,6 +1630,25 @@ mod tests {
             away.reason.contains("not used while you are away"),
             "{away}"
         );
+        // Neither as a reviewer nor when Chef names it.
+        let free = openchef_engine::Avoid {
+            runtimes: Vec::new(),
+            pools: others.to_vec(),
+        };
+        let review = r.route_independent(&task, &step, &free).unwrap_err();
+        assert!(
+            review.reason.contains("not used while you are away"),
+            "{review}"
+        );
+        let named = r.admit_named(&task, "metered").unwrap_err();
+        assert!(named.contains("not used while you are away"), "{named}");
+        task.unattended = false;
+        assert_eq!(
+            r.route_independent(&task, &step, &free).unwrap().name,
+            "metered"
+        );
+        assert_eq!(r.admit_named(&task, "metered").unwrap().name, "metered");
+        task.unattended = true;
         cfg.pools.get_mut("paid").unwrap().use_while_away = true;
         let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
         assert_eq!(r.route(&task, &step, &others).unwrap().name, "metered");
