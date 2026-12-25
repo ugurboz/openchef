@@ -282,6 +282,12 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     /// Chef handles this conversation now: its agent tools act in its project (D-089).
     /// Kitchens without agent tools ignore it.
     fn heard(&self, _acting: Acting) {}
+    /// A turn begins: what Chef changes from now on is taken back on its own (D-126).
+    fn turn_begins(&self) {}
+    /// The turn is over, before anything else is told or started.
+    fn turn_ended(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
     /// Where `conversations` left off, for a session that has not seen them (D-089):
     /// their recent messages and their projects' recent tasks. Empty by default.
     fn memory(&self, _conversations: Vec<i64>) -> BoxFuture<'static, String> {

@@ -1,6 +1,8 @@
 //! Integration (§8.1 `team`, D-041): rebasing a step branch onto the integration branch,
 //! fast-forwarding the integration branch, and `openchef merge` into the user's branch.
 
+use std::path::Path;
+
 use crate::commit::{FALLBACK_IDENTITY, TRAILER_STEP, TRAILER_TAKEN_BACK, TRAILER_TASK};
 use crate::git::Repo;
 use crate::{Error, Worktree};
@@ -259,6 +261,39 @@ impl Repo {
         Ok(out.lines().map(str::to_owned).collect())
     }
 
+    /// Which of `files` would land on a file of the user that git does not track. git
+    /// itself keeps such a file only when no ignore rule hides it.
+    async fn untracked_among(&self, files: &[String]) -> Result<Vec<String>, Error> {
+        let tracked = self.git.run(&self.root, None, &["ls-files", "-z"]).await?;
+        let tracked: std::collections::HashSet<&[u8]> = tracked.split(|b| *b == 0).collect();
+        let mut there: Vec<&str> = files
+            .iter()
+            .filter(|f| !tracked.contains(f.as_bytes()))
+            // The file itself, or a file where the task has a folder.
+            .filter_map(|f| {
+                Path::new(f).ancestors().find_map(|p| {
+                    let on_disk = std::fs::symlink_metadata(self.root.join(p)).ok()?;
+                    (p == Path::new(f) || !on_disk.is_dir()).then(|| p.to_str())?
+                })
+            })
+            .collect();
+        there.sort_unstable();
+        there.dedup();
+        let mut found = Vec::new();
+        // A command line holds only so many names.
+        for some in there.chunks(200) {
+            let mut args = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+            args.extend(some);
+            let out = self.git.run(&self.root, None, &args).await?;
+            found.extend(
+                out.split(|b| *b == 0)
+                    .filter(|f| !f.is_empty())
+                    .map(|f| String::from_utf8_lossy(f).into_owned()),
+            );
+        }
+        Ok(found)
+    }
+
     /// The arguments that name a committer when the user's git names none.
     async fn identity(&self) -> Vec<&'static str> {
         let name = self.git.line(&self.root, &["config", "user.name"]).await;
@@ -305,8 +340,16 @@ impl Repo {
                 dirty.join(", ")
             )));
         }
-        if self
-            .git
+        let hidden = self.untracked_among(&changes).await?;
+        if !hidden.is_empty() {
+            return Err(Error::Invalid(format!(
+                "the task adds {}, which your project has already and git does not track, so \
+                 the merge would write over it; move or rename it first",
+                hidden.join(", ")
+            )));
+        }
+        let git = self.git.unattended();
+        if git
             .run(&self.root, None, &["merge", "--ff-only", "--quiet", branch])
             .await
             .is_ok()
@@ -320,7 +363,7 @@ impl Repo {
             None => args.push("--no-edit"),
         }
         args.push(branch);
-        match self.git.run(&self.root, None, &args).await {
+        match git.run(&self.root, None, &args).await {
             Ok(_) => Ok(Merged::Merge(self.head().await?)),
             Err(Error::Git { args, stderr }) => {
                 let files = conflicts(&self.git, &self.root).await.unwrap_or_default();
@@ -533,14 +576,12 @@ impl Repo {
         let mut add = vec!["--literal-pathspecs", "add", "--intent-to-add", "--"];
         add.extend(names.clone());
         self.git.run(&self.root, None, &add).await?;
-        let no_hooks = format!("core.hooksPath={}", crate::git::NO_HOOKS);
         let mut args = self.identity().await;
-        // Nobody is at a terminal to unlock a signing key.
-        args.extend(["-c", "commit.gpgsign=false", "-c", &no_hooks]);
         args.extend(["--literal-pathspecs", "commit", "--quiet", "--only"]);
         args.extend(["--file=-", "--"]);
         args.extend(names);
         self.git
+            .unattended()
             .run(&self.root, Some(message.as_bytes()), &args)
             .await?;
         self.head().await

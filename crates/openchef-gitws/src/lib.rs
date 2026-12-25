@@ -27,7 +27,8 @@ pub use git::{GitDirs, Repo, linked_git_dirs};
 pub use integrate::{FileChange, Merged, Rebased, SquashCommit};
 pub use publish::{NewRemote, Published, publish};
 pub use shadow::{
-    DEFAULT_EXCLUDES, MAX_BYTES, MAX_FILES, Tracked, is_root, open_folder, track_folder,
+    DEFAULT_EXCLUDES, Inside, MAX_BYTES, MAX_FILES, TakenOut, Tracked, forget_folder, is_root,
+    open_folder, track_folder,
 };
 pub use worktree::Worktree;
 

@@ -839,7 +839,8 @@ which spends no tokens (D-128):
   shadow, its event logs, its turns and Chef's actions on it; chat messages, step costs
   (each pool keeps its newest 20), spend and Chef's moves older than the window (at
   least 31 days) and Chef's older logs go too. The task and step rows stay. A worktree
-  whose work is not merged and changes files is kept. The daemon prunes once a day;
+  whose work is not merged and changes files, or that holds work no commit has (D-139),
+  is kept. The daemon prunes once a day;
   `openchef gc` does it by hand (`--dry-run` shows it).
 
 ---

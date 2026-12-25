@@ -104,9 +104,13 @@ impl ChefTools {
         &self.policies.worktrees
     }
 
+    /// The copies kept before Chef changes a folder.
+    pub(crate) const fn copies(&self) -> &Arc<super::Copies> {
+        &self.copies
+    }
+
     /// Records the conversation the user spoke in last.
     pub(crate) fn heard(&self, acting: Acting) {
-        self.copies.heard();
         *self.acting.lock().unwrap_or_else(PoisonError::into_inner) = Some(acting);
     }
 

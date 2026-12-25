@@ -3349,3 +3349,32 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** rules stored before this keep their reach: a project whose
   `settings.local.toml` holds a plain `Edit` allows edits everywhere in a folder task until
   the user changes it.
+
+## D-139 — Undo, merge and clean-up touch only OpenChef's own work
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** taking Chef's change back put the whole folder back, with what the user did
+  since. Undo of a cancelled folder task took later tasks' files out. A merge wrote over a
+  file of the user that git ignores. Clean-up removed worktrees with uncommitted work after
+  30 days. A restore removed files that `.gitignore` hid until the change.
+- **Options:** (a) keep a copy and print how to get it back, as before; (b) change only what
+  the turn or task changed, and refuse where that cannot be told apart.
+- **Challenge:** (b) refuses more often, and a copy per turn costs a commit in the shadow.
+- **Decision:** (b); the copy and the printed command stay as the second net.
+  - Chef's copy is taken before its first change in a turn and again when the turn ends,
+    whoever started the turn. A take back restores the files that differ between the two. It
+    refuses, naming them, when one of them changed since. A turn that changed nothing leaves
+    the turn before as the one to take back.
+  - A repository inside the folder (a submodule) is left out of Chef's copy instead of
+    stopping Chef. A folder too big for a copy is measured again at the next change.
+  - `openchef undo` refuses while a later task works in the folder or has left work there.
+  - A merge refuses when the task adds a file the project has and git does not track.
+  - `openchef gc` keeps a worktree that holds work no commit has, and says so.
+  - A step that made a git repository inside its worktree waits for the user: git would
+    commit an empty link in place of the files.
+  - No hook of the project runs and no commit is signed in anything OpenChef runs, merges and
+    new worktrees included; `git push` alone runs the user's hooks (Git LFS needs them).
+  - A new repository leaves `build/`, `dist/` and `target/` out only at the top and only
+    beside the manifest of the tool that writes them.
+- **Consequences:** a worktree of a failed task stays until its folder is deleted by hand.
+  What Chef changes inside a submodule cannot be taken back by OpenChef.

@@ -154,8 +154,9 @@ impl Service {
     /// # Errors
     ///
     /// [`Error::Invalid`] for git or untracked tasks, a task still working, a task
-    /// without a shadow, a finished task's folder changed since, or a folder grown past
-    /// the size guard (the copy kept first would hash it, #105); git failures.
+    /// without a shadow, a finished task's folder changed since, a later task's work in the
+    /// folder, or a folder grown past the size guard (the copy kept first would hash it,
+    /// #105); git failures.
     pub async fn undo(&self, id: &TaskId) -> Result<Undone, Error> {
         let t = self.inner.store.task(id).await?;
         match t.workspace {
@@ -196,6 +197,7 @@ impl Service {
                 )));
             }
         };
+        self.none_since(&t).await?;
         let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
         let changed = wt.changed().await.map_err(git)?;
         if t.status == TaskStatus::Done && !changed.is_empty() {
@@ -237,6 +239,49 @@ impl Service {
             saved,
             recover,
         })
+    }
+}
+
+impl Service {
+    /// Refuses to undo folder task `t` while a later task works in its folder or has left
+    /// work there: undo puts the whole folder back, so that work would go too.
+    async fn none_since(&self, t: &Task) -> Result<(), Error> {
+        let all = openchef_store::TaskFilter {
+            active: false,
+            limit: None,
+        };
+        for later in self.inner.store.tasks(all).await? {
+            if later.id == t.id
+                || later.created_at < t.created_at
+                || later.workspace != Workspace::Folder
+                || !(later.repo_root.starts_with(&t.repo_root)
+                    || t.repo_root.starts_with(&later.repo_root))
+            {
+                continue;
+            }
+            let id = &later.id;
+            if !later.status.is_terminal() {
+                return Err(Error::Invalid(format!(
+                    "task {id} works in this folder now; wait for it or cancel it first"
+                )));
+            }
+            let shadow = crate::engine::open_shadow(&self.inner.engine.cfg, id, &later.repo_root)?;
+            let (Some(Tracked::Shadow(wt)), Some(base)) = (shadow, &later.base_commit) else {
+                continue;
+            };
+            let git = |e: openchef_gitws::Error| Error::Invalid(e.to_string());
+            // An undone task is back on its base.
+            let left = wt.changed_since(base).await.map_err(git)?
+                || (later.status != TaskStatus::Done
+                    && !wt.changed().await.map_err(git)?.is_empty());
+            if left {
+                return Err(Error::Invalid(format!(
+                    "task {id} worked in this folder later, and undo would take its work out \
+                     too; undo {id} first"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 

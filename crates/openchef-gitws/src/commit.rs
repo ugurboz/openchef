@@ -132,7 +132,7 @@ impl Worktree {
     /// Stages every change ([`Worktree::changed`]) and commits it with `message`, even
     /// when nothing changed; hooks do not run. Returns the new commit.
     async fn commit_all(&self, message: &str) -> Result<String, Error> {
-        self.stage(&self.changed_for_commit().await?).await?;
+        self.stage(&self.paths_for_commit().await?).await?;
         let mut args: Vec<&str> = Vec::new();
         if !self.has_identity().await {
             args.extend(FALLBACK_IDENTITY);
@@ -152,12 +152,18 @@ impl Worktree {
     }
 
     /// Stages exactly `paths`, as [`Worktree::changed`] lists them. Never `add -- .` with
-    /// [`CONTROL_DIR`] excluded by name: git refuses that when the directory is ignored.
-    async fn stage(&self, paths: &[String]) -> Result<(), Error> {
-        if paths.is_empty() {
+    /// [`CONTROL_DIR`] excluded by name: git refuses that when the directory is ignored. A
+    /// repository inside is left out: git would record it as a link to nowhere.
+    pub(crate) async fn stage(&self, paths: &[Vec<u8>]) -> Result<(), Error> {
+        let files: Vec<&[u8]> = paths
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|p| !p.ends_with(b"/"))
+            .collect();
+        if files.is_empty() {
             return Ok(());
         }
-        let mut spec = paths.join("\0").into_bytes();
+        let mut spec = files.join(&0);
         spec.push(0);
         self.git
             .run(
@@ -226,7 +232,7 @@ impl Worktree {
     ///
     /// Git or file system failures.
     pub async fn capture_patch(&self, file: &Path) -> Result<bool, Error> {
-        self.stage(&self.changed().await?).await?;
+        self.stage(&self.changed_paths().await?).await?;
         let patch = self
             .git
             .run(
@@ -300,7 +306,7 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn state(&self) -> Result<String, Error> {
-        self.stage(&self.changed().await?).await?;
+        self.stage(&self.changed_paths().await?).await?;
         let tree = self.git.line(&self.path, &["write-tree"]).await;
         let reset = self.git.run(&self.path, None, &["reset", "--quiet"]).await;
         let tree = tree?;

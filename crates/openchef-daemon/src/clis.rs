@@ -195,7 +195,7 @@ pub async fn check_acp(found: Vec<Found>, wait: Duration) -> Vec<AcpAgent> {
 }
 
 /// Operational messages go to the daemon log (its stderr is redirected there).
-fn eprintln_note(message: &str) {
+pub(crate) fn eprintln_note(message: &str) {
     use std::io::Write as _;
     // The log is best effort: a failed write must not take the daemon down.
     let _logged = writeln!(std::io::stderr(), "{message}");
