@@ -67,7 +67,7 @@ impl Row {
             Self::Chef => "Chef",
             Self::Agent => "Agent",
             Self::Permissions => "Permissions",
-            Self::Mode => "Mode",
+            Self::Mode => "Steps",
             Self::Importance => "Importance",
             Self::Profile => "Profile",
         }
@@ -181,8 +181,10 @@ pub fn about(app: &App, row: Row, value: &str) -> String {
         (Row::Permissions, "plan") => "you see the plan first; nothing changes until you approve",
         (Row::Permissions, "auto") => "routine requests pass on their own; risky ones ask",
         (Row::Permissions, _) => "as set; shift+tab cycles the usual modes",
-        (Row::Mode, "team") => "independent steps side by side, merged one at a time",
-        (Row::Mode, _) => "one worktree per task, its steps one after another",
+        (Row::Mode, "team") => {
+            "independent steps side by side, each in its own copy, merged one at a time"
+        }
+        (Row::Mode, _) => "one copy of the project per task, its steps one after another",
         (Row::Importance, "auto") => "the planner picks per step; sensitive files at least high",
         (Row::Importance, "low") => "fast or standard models · low effort · no review",
         (Row::Importance, "normal") => {
@@ -360,7 +362,14 @@ pub fn lines(
         let head = format!(
             "{mark}{:<LABEL$}{:<VALUE$}",
             row.label(),
-            format!("‹ {v} ›")
+            format!(
+                "‹ {} ›",
+                if *row == Row::Mode {
+                    crate::footer::mode_words(&v)
+                } else {
+                    &v
+                }
+            )
         );
         let room = width.saturating_sub(head.chars().count());
         let mut spans = vec![Span::styled(head, label_style)];

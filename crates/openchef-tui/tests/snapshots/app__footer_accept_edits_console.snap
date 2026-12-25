@@ -5,6 +5,6 @@ expression: "tail.join(\"\\n\")"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                 ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- ►► accept edits ▾   isolated ▾   This Mac ▾   Away ○─
- ◙ Chef — · grid · 3 agents                                                                                   CLIs ›
+ ►► accept edits ▾   steps in turn ▾   This computer ▾   Away ○─
+ ◙ Chef — · 3 agents                                                                                          CLIs ›
  ⎇ main · +14 −3

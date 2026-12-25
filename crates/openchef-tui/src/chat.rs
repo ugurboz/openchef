@@ -642,7 +642,7 @@ fn task_rows(
 }
 
 /// A button that does not call for attention.
-fn quiet() -> Style {
+pub(crate) fn quiet() -> Style {
     Style::new()
         .fg(Color::Indexed(252))
         .bg(crate::view::SURFACE_ON)

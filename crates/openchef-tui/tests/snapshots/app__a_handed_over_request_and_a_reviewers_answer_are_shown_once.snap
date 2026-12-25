@@ -4,7 +4,7 @@ expression: shown
 ---
  ◉ OpenChef                            Chat    Agents    Work                            + New chat
  task aaaaaaaaa1                                                │
-● running  pipeline, team, high importance                      │                 ○
+● running  pipeline, in parallel, high importance               │                 ○
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8                      │         ╭───────┴───────╮
 add rate limiting                                               │         ●               ○
   ? gpt asks Chef: Bash /bin/zsh -lc 'pytest -q'                │     ╭───┴───╮       ╭───┴───╮
@@ -12,11 +12,11 @@ add rate limiting                                               │         ● 
     -q'                                                         │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
   · decided: allowed by user: /bin/zsh -lc 'pytest -q'          │   ●   ●   ●   ●   ●   ◉   ○   ○
   ◇ review by gpt (round 1)                                     │ ◉ delivery › implement › last ste…
-  ◇ review: no blockers or majors (1 nit(s))                    │ 8/15 stages
+  ◇ review: no blockers or majors (1 nit(s))                    │ 8 of 15 done
                                                                 │
  event 00:00 aaaaaaaaa1 decided: allowed by user: /bin/zsh -lc 'pytest -q'  All events ›
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef —                                                                                 CLIs ›

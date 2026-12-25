@@ -75,8 +75,8 @@ impl Git {
 
     /// This git pinned to a linked worktree's directories, which OpenChef worked out
     /// from the repository: the agent can rewrite the worktree's `.git` file and its
-    /// admin directory's `commondir`, so git must follow neither. No hook and no file
-    /// system monitor runs, whatever the repository's configuration says.
+    /// admin directory's `commondir`, so git must follow neither. No file system monitor
+    /// runs, whatever the repository's configuration says.
     pub(crate) fn pinned(&self, dirs: &GitDirs, work_tree: &Path) -> Self {
         let mut env = self.env.clone();
         for (k, v) in [
@@ -86,18 +86,23 @@ impl Git {
         ] {
             env.push((k.into(), v.to_owned()));
         }
-        let mut options = self.options.clone();
-        for o in [
-            "core.fsmonitor=false",
-            &format!("core.hooksPath={NO_HOOKS}"),
-        ] {
-            options.extend([OsString::from("-c"), OsString::from(o)]);
+        let mut git = self.unattended();
+        git.env = env;
+        git.options
+            .extend(["-c", "core.fsmonitor=false"].map(OsString::from));
+        git
+    }
+
+    /// This git with nobody at a terminal: no hook runs (one may come from the branch
+    /// being merged, which an agent wrote) and no signing key is asked for.
+    pub(crate) fn unattended(&self) -> Self {
+        let mut git = self.clone();
+        let no_hooks = format!("core.hooksPath={NO_HOOKS}");
+        for o in [no_hooks.as_str(), "commit.gpgsign=false"] {
+            git.options
+                .extend([OsString::from("-c"), OsString::from(o)]);
         }
-        Self {
-            program: self.program.clone(),
-            env,
-            options,
-        }
+        git
     }
 
     /// Runs git in `dir` and returns stdout.

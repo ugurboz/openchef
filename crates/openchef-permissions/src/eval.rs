@@ -86,6 +86,8 @@ pub struct Request {
     pub tool: String,
     /// The shell command line, for `Bash`.
     pub command: Option<String>,
+    /// The folder the command runs in, when the agent names one; else the workspace.
+    pub cwd: Option<PathBuf>,
     /// The files concerned, for file tools.
     pub paths: Vec<PathBuf>,
     /// The address, for `WebFetch`.
@@ -111,8 +113,8 @@ pub enum Scope {
 pub struct Evaluator {
     policy: Policy,
     scope: Scope,
-    workspace: PathBuf,
-    home: PathBuf,
+    pub(crate) workspace: PathBuf,
+    pub(crate) home: PathBuf,
     /// Directories no agent may read: OpenChef's own state and secrets.
     private: Vec<PathBuf>,
     /// The built-in deny rules (history-rewriting git, protected directories).
@@ -127,6 +129,22 @@ fn worse(a: Verdict, b: Verdict) -> Verdict {
     } else {
         a
     }
+}
+
+/// The commands of `req`'s line. Started in another folder than the workspace, the line
+/// reads as if it began with `cd` there.
+pub(crate) fn commands(req: &Request, workspace: &Path) -> Result<Vec<Simple>, Error> {
+    let mut cmds = split(req.command.as_deref().unwrap_or(""))?;
+    if let Some(dir) = req.cwd.as_deref().filter(|d| !at_root(workspace, d)) {
+        cmds.insert(
+            0,
+            Simple {
+                args: vec!["cd".to_owned(), dir.to_string_lossy().into_owned()],
+                ..Simple::default()
+            },
+        );
+    }
+    Ok(cmds)
 }
 
 fn first(rules: &[Rule], matches: impl Fn(&Rule) -> bool) -> Option<&Rule> {
@@ -180,7 +198,7 @@ impl Evaluator {
     #[must_use]
     pub fn evaluate(&self, req: &Request) -> Verdict {
         let v = if req.tool == "Bash" {
-            self.bash(req.command.as_deref().unwrap_or(""))
+            self.bash(req)
         } else if is_edit(&req.tool) || is_read(&req.tool) {
             self.files(&req.tool, &req.paths, Named::ByTool)
         } else {
@@ -248,8 +266,8 @@ impl Evaluator {
 
     /// A command line: every simple command must be allowed; any denied one denies the
     /// whole line; an unparsable line asks.
-    fn bash(&self, command: &str) -> Verdict {
-        let cmds = match split(command) {
+    fn bash(&self, req: &Request) -> Verdict {
+        let cmds = match commands(req, &self.workspace) {
             Ok(c) => c,
             Err(e) => {
                 return Verdict::new(
@@ -357,6 +375,22 @@ impl Evaluator {
             let v = self.files("Read", &[abs(r)], Named::ByCommand);
             if v.decision == Decision::Deny {
                 return Step::Deny(v);
+            }
+            worst = worse(worst, v);
+        }
+        // An allow rule for a command says nothing about the files it names: what the
+        // user refused or asks to see, and OpenChef's own files, hold with it too.
+        let (reads, writes) = crate::risk::named(s);
+        for (paths, tool) in [(&reads, "Read"), (&writes, "Write")] {
+            for p in paths {
+                let v = self.files(tool, &[abs(p)], Named::ByCommand);
+                match (v.decision, v.rule.as_deref()) {
+                    // Changing `.git` by a command asks, as before; only a file tool is
+                    // refused outright.
+                    (_, None | Some("invariant: workspace")) | (Decision::Allow, _) => {}
+                    (Decision::Deny, Some(_)) => return Step::Deny(v),
+                    (Decision::Ask, Some(_)) => worst = worse(worst, v),
+                }
             }
         }
         if let Some(r) = first(&self.policy.ask, guards) {

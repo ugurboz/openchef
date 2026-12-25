@@ -44,7 +44,22 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
     ".next/",
     "Pods/",
     "DerivedData/",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    ".tox/",
+    "*.pyc",
+    "*.pyo",
 ];
+
+/// What to do with a git repository inside the folder (a submodule, a clone).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inside {
+    /// Refuse the folder: its files would be invisible to review and undo.
+    Refuse,
+    /// Track the rest and leave the repository alone.
+    Skip,
+}
 
 /// More files than this to track: the folder is too big for shadow tracking.
 pub const MAX_FILES: usize = 20_000;
@@ -158,17 +173,18 @@ pub fn is_root(folder: &Path, home: Option<&Path>) -> bool {
 ///
 /// # Errors
 ///
-/// [`Error::Invalid`] for relative paths and for a folder holding another git
-/// repository; [`Error::Cancelled`]; git and file system failures.
+/// [`Error::Invalid`] for relative paths and, with [`Inside::Refuse`], for a folder
+/// holding another git repository; [`Error::Cancelled`]; git and file system failures.
 pub async fn track_folder(
     folder: &Path,
     git_dir: &Path,
     branch: &str,
     home: Option<&Path>,
+    inside: Inside,
     cancel: &CancellationToken,
 ) -> Result<Tracked, Error> {
     let base = crate::git::git_env(std::env::vars_os());
-    track_with(&base, folder, git_dir, branch, home, cancel).await
+    track_with(&base, folder, git_dir, branch, home, inside, cancel).await
 }
 
 /// The shadow at `git_dir` if it was started and finished, without starting one (for
@@ -211,6 +227,7 @@ pub(crate) async fn track_with(
     git_dir: &Path,
     branch: &str,
     home: Option<&Path>,
+    inside: Inside,
     cancel: &CancellationToken,
 ) -> Result<Tracked, Error> {
     if !folder.is_absolute() || !git_dir.is_absolute() {
@@ -222,17 +239,18 @@ pub(crate) async fn track_with(
         return Ok(done);
     }
     // Nothing, or a start cut short: begin again from scratch.
-    remove_shadow(git_dir);
+    forget_folder(git_dir);
+    let wt = worktree(base, folder, git_dir, branch, true);
     let root = is_root(folder, home);
-    let outcome = start(base, folder, git_dir, branch, root, cancel).await;
+    let outcome = start(base, wt, git_dir, root, inside, cancel).await;
     if outcome.is_err() {
-        remove_shadow(git_dir);
+        forget_folder(git_dir);
     }
     outcome
 }
 
 /// Removes a shadow's git and control directories; what is not there is fine.
-fn remove_shadow(git_dir: &Path) {
+pub fn forget_folder(git_dir: &Path) {
     for dir in [git_dir.to_path_buf(), control_dir(git_dir)] {
         // A missing directory is the goal; any other failure surfaces when the next
         // start creates it.
@@ -244,32 +262,32 @@ fn remove_shadow(git_dir: &Path) {
 /// nothing. The ready mark comes last.
 async fn start(
     base: &[(OsString, OsString)],
-    folder: &Path,
+    wt: Worktree,
     git_dir: &Path,
-    branch: &str,
     root: bool,
+    inside: Inside,
     cancel: &CancellationToken,
 ) -> Result<Tracked, Error> {
+    let (folder, branch) = (wt.path.clone(), wt.branch.clone());
     let control = control_dir(git_dir);
     let empty = control.join(EMPTY);
     std::fs::create_dir_all(&empty)
         .map_err(|e| Error::io(format!("create {}", empty.display()), e))?;
     std::fs::write(control.join(PINS), "")
         .map_err(|e| Error::io("mark the shadow as tracking ignore files", e))?;
-    let wt = worktree(base, folder, git_dir, branch, true);
-    init(&wt, git_dir, branch).await?;
+    init(&wt, git_dir, &branch).await?;
     let reason = if root {
         Some(format!(
             "{} is a whole home or root folder; work there is not tracked",
             folder.display()
         ))
     } else {
-        too_big(&wt, cancel).await?
+        too_big(&wt, git_dir, inside, cancel).await?
     };
     let (tracked, wt) = match &reason {
         None => (Tracked::Shadow(wt.clone()), wt),
         Some(why) => {
-            let wt = worktree(base, folder, git_dir, branch, false);
+            let wt = worktree(base, &folder, git_dir, &branch, false);
             (
                 Tracked::Untracked {
                     wt: wt.clone(),
@@ -329,20 +347,51 @@ async fn init(wt: &Worktree, git_dir: &Path, branch: &str) -> Result<(), Error> 
         .map_err(|e| Error::io("write the shadow's attributes", e))
 }
 
-/// `Some(reason)` when the folder has too much to track. A git repository inside the
-/// folder is refused: its files would be invisible to review and undo. The count stops
-/// at the first limit passed, so a repository past it in a folder too big to track
-/// anyway is not looked for.
-async fn too_big(wt: &Worktree, cancel: &CancellationToken) -> Result<Option<String>, Error> {
-    match crate::size::measure(wt, Scope::Baseline, cancel).await? {
-        Size::Fits => Ok(None),
-        Size::TooBig(why) => Ok(Some(format!("{why}; work there is not tracked"))),
-        Size::Repository(repo) => Err(Error::Invalid(format!(
-            "{} holds the git repository {}; run the task inside that repository, or in a folder without one",
-            wt.path.display(),
-            repo.display()
-        ))),
+/// `Some(reason)` when the folder has too much to track. The count stops at the first
+/// limit passed, so a repository past it in a folder too big to track anyway is not
+/// looked for.
+async fn too_big(
+    wt: &Worktree,
+    git_dir: &Path,
+    inside: Inside,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, Error> {
+    let excludes = git_dir.join("info").join("exclude");
+    let mut skipped = BTreeSet::new();
+    loop {
+        match crate::size::measure(wt, Scope::Baseline, cancel).await? {
+            Size::Fits => return Ok(None),
+            Size::TooBig(why) => return Ok(Some(format!("{why}; work there is not tracked"))),
+            // Found again although excluded: a name the rule could not express.
+            Size::Repository(repo) if inside == Inside::Skip && skipped.insert(repo.clone()) => {
+                let mut rules = std::fs::read_to_string(&excludes)
+                    .map_err(|e| Error::io("read the shadow's excludes", e))?;
+                rules.push_str(&exact_rule(&repo));
+                std::fs::write(&excludes, rules)
+                    .map_err(|e| Error::io("write the shadow's excludes", e))?;
+            }
+            Size::Repository(repo) => {
+                return Err(Error::Invalid(format!(
+                    "{} holds the git repository {}; run the task inside that repository, or in a folder without one",
+                    wt.path.display(),
+                    repo.display()
+                )));
+            }
+        }
     }
+}
+
+/// The ignore rule for exactly the directory `dir` (relative).
+fn exact_rule(dir: &Path) -> String {
+    let mut rule = String::from("/");
+    for c in dir.to_string_lossy().replace('\\', "/").chars() {
+        if matches!(c, '*' | '?' | '[' | ' ') {
+            rule.push('\\');
+        }
+        rule.push(c);
+    }
+    rule.push_str("/\n");
+    rule
 }
 
 /// A path git printed with `-z` (relative, `/`-separated, unquoted), as the file system
@@ -472,6 +521,25 @@ fn restore_modes(folder: &Path, file: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// What [`Worktree::take_out`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TakenOut {
+    /// These files are back as they were.
+    Files(Vec<String>),
+    /// Nothing changed: these files were changed again since.
+    ChangedSince(Vec<String>),
+}
+
+/// Removes a file; one that is gone already is fine.
+fn remove_file(p: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::io(format!("remove {}", p.display()), e))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Whether git's `-z` path names a `.gitignore`.
 fn is_ignore_file(raw: &[u8]) -> bool {
     raw == IGNORE_FILE
@@ -552,9 +620,9 @@ impl Worktree {
 
     /// Restores a shadow-tracked folder to `commit`: tracked files are put back, and
     /// the files the task added are removed, with the directories that only held them.
-    /// Excluded and ignored files, and the folder's own empty directories, are left
-    /// alone; a `.gitignore` the task added goes first, so the files it hid count as
-    /// added. Restoring the baseline also gives back each tracked file's permissions as
+    /// Excluded files, files the commit's own `.gitignore` hides, and the folder's own empty
+    /// directories are left alone; a `.gitignore` the task added goes first, so the files it
+    /// hid count as added. Restoring the baseline also gives back each tracked file's permissions as
     /// the baseline recorded them (see the module documentation for what is not given
     /// back). A shadow that tracks nothing changes nothing.
     ///
@@ -563,41 +631,7 @@ impl Worktree {
     /// When git or the file system fails.
     pub async fn restore(&self, commit: &str) -> Result<(), Error> {
         let to_baseline = self.root_commit().await? == commit;
-        // Staged, a new `.gitignore` is removed by the reset like any tracked file the
-        // commit does not have.
-        self.pin_ignore_files().await?;
-        self.git
-            .run(&self.path, None, &["reset", "--quiet", "--hard", commit])
-            .await?;
-        let out = self
-            .git
-            .run(
-                &self.path,
-                None,
-                &["ls-files", "--others", "--exclude-standard", "-z"],
-            )
-            .await?;
-        let mut parents = BTreeSet::new();
-        let added = out
-            .split(|b| *b == 0)
-            .filter(|f| !f.is_empty())
-            // A repository the agent made in the folder is never deleted wholesale.
-            .filter(|f| !f.ends_with(b"/"))
-            .map(relative);
-        for rel in added {
-            let p = self.path.join(&rel);
-            match std::fs::remove_file(&p) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(Error::io(format!("remove {}", p.display()), e)),
-            }
-            let mut dir = rel.parent();
-            while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
-                parents.insert(d.to_path_buf());
-                dir = d.parent();
-            }
-        }
-        self.prune(parents)?;
+        self.put_back(commit, None).await?;
         if to_baseline {
             let (folder, file) = (self.path.clone(), self.control.join(MODES));
             // A stat per recorded file: on a blocking thread, not a runtime worker.
@@ -605,6 +639,109 @@ impl Worktree {
                 .await
                 .map_err(|e| Error::io("restore file modes", std::io::Error::other(e)))??;
         }
+        Ok(())
+    }
+
+    /// Puts the files that differ between `before` and `after` back as `before` has them.
+    /// Every other file stays. `now` is a snapshot of the folder as it is: when one of
+    /// those files changed again since `after`, nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// When git or the file system fails.
+    pub async fn take_out(&self, before: &str, after: &str, now: &str) -> Result<TakenOut, Error> {
+        let mine = self.between(before, after).await?;
+        let since = self.between(after, now).await?;
+        let named = |f: &Vec<u8>| relative(f).display().to_string();
+        let again: Vec<String> = mine.intersection(&since).map(named).collect();
+        if !again.is_empty() {
+            return Ok(TakenOut::ChangedSince(again));
+        }
+        self.put_back(before, Some(&mine)).await?;
+        Ok(TakenOut::Files(mine.iter().map(named).collect()))
+    }
+
+    /// The files that differ between two commits, as git's raw paths.
+    async fn between(&self, from: &str, to: &str) -> Result<BTreeSet<Vec<u8>>, Error> {
+        self.listed(&["diff", "--name-only", "--no-renames", "-z", from, to])
+            .await
+    }
+
+    /// What a git command lists with `-z`.
+    async fn listed(&self, args: &[&str]) -> Result<BTreeSet<Vec<u8>>, Error> {
+        let out = self.git.run(&self.path, None, args).await?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|f| !f.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// Makes the files of `only` (every file for `None`) what `commit` holds. A file the
+    /// commit does not have is removed only when the commit's own ignore rules show it: one
+    /// that they hide was there before and is the user's, whatever the rules became since.
+    async fn put_back(&self, commit: &str, only: Option<&BTreeSet<Vec<u8>>>) -> Result<(), Error> {
+        let ours = |f: &Vec<u8>| only.is_none_or(|o| o.contains(f));
+        self.pin_ignore_files().await?;
+        let added = self
+            .listed(&[
+                "diff",
+                "--cached",
+                "--name-only",
+                "--no-renames",
+                "--diff-filter=A",
+                "-z",
+                commit,
+            ])
+            .await?;
+        // The commit's ignore rules first: they decide which files are looked at.
+        for f in added.iter().filter(|f| is_ignore_file(f) && ours(f)) {
+            remove_file(&self.path.join(relative(f)))?;
+        }
+        self.git
+            .run(&self.path, None, &["reset", "--quiet", "--mixed", commit])
+            .await?;
+        let (rules, files): (Vec<_>, Vec<_>) = self
+            .listed(&["diff-files", "--name-only", "-z"])
+            .await?
+            .into_iter()
+            .filter(ours)
+            .partition(|f| is_ignore_file(f));
+        self.check_out(&rules).await?;
+        let mut parents = BTreeSet::new();
+        for f in self
+            .listed(&["ls-files", "--others", "--exclude-standard", "-z"])
+            .await?
+            .iter()
+            // A repository the agent made in the folder is never deleted wholesale.
+            .filter(|f| !f.ends_with(b"/") && ours(f))
+        {
+            let rel = relative(f);
+            remove_file(&self.path.join(&rel))?;
+            let mut dir = rel.parent();
+            while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+                parents.insert(d.to_path_buf());
+                dir = d.parent();
+            }
+        }
+        self.prune(parents)?;
+        self.check_out(&files).await
+    }
+
+    /// Writes `files` as the index holds them, over whatever is there.
+    async fn check_out(&self, files: &[Vec<u8>]) -> Result<(), Error> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut spec = files.join(&0);
+        spec.push(0);
+        self.git
+            .run(
+                &self.path,
+                Some(&spec),
+                &["checkout-index", "--force", "--index", "-z", "--stdin"],
+            )
+            .await?;
         Ok(())
     }
 
@@ -641,8 +778,7 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn snapshot(&self, message: &str, refs: &str) -> Result<String, Error> {
-        self.pin_ignore_files().await?;
-        self.git.run(&self.path, None, &["add", "--all"]).await?;
+        self.stage(&self.changed_paths().await?).await?;
         let message = format!("--message={message}");
         let mut args: Vec<&str> = FALLBACK_IDENTITY.to_vec();
         args.extend([
@@ -700,6 +836,7 @@ mod tests {
             git_dir,
             branch,
             home,
+            super::Inside::Refuse,
             &CancellationToken::new(),
         )
         .await
@@ -1097,8 +1234,16 @@ mod tests {
         let git_dir = shadows.path().join("t9.git");
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let got =
-            super::track_with(&base, folder.path(), &git_dir, "openchef/t9", None, &cancel).await;
+        let got = super::track_with(
+            &base,
+            folder.path(),
+            &git_dir,
+            "openchef/t9",
+            None,
+            super::Inside::Refuse,
+            &cancel,
+        )
+        .await;
         assert!(matches!(got, Err(crate::Error::Cancelled)), "{got:?}");
         assert!(!git_dir.exists(), "nothing half-made stays");
         assert!(

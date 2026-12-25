@@ -4652,6 +4652,61 @@ async fn undo_after_a_cancelled_task_keeps_a_copy() {
     stop(&s).await;
 }
 
+/// A cancelled task is not undone over the work of a later task in the same folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_never_takes_a_later_tasks_work_with_it() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let run = |prompt: &str| RunRequest {
+        dir: dir.clone(),
+        ..e.run(prompt)
+    };
+    e.claude.push([Turn {
+        fail: Some(Failure::new(FailureKind::Crashed, "boom")),
+        ..Turn::editing("", write_file)
+    }]);
+    let first = s.run(run("Add out.txt")).await.unwrap();
+    wait_for(async || dir.join("out.txt").exists()).await;
+    if !s.get(&first.id).await.unwrap().task.status.is_terminal() {
+        s.cancel(&first.id).await.unwrap();
+    }
+    wait_for(async || s.get(&first.id).await.unwrap().task.status.is_terminal()).await;
+    e.claude.push([Turn::editing("done", write_other)]);
+    let later = s.run(run("Add other.txt")).await.unwrap();
+    e.wait_status(&later.id, TaskStatus::Done).await;
+
+    let refused = s.undo(&first.id).await.unwrap_err().to_string();
+    assert!(refused.contains(later.id.as_str()), "{refused}");
+    assert!(dir.join("other.txt").exists());
+    s.undo(&later.id).await.unwrap();
+    assert!(!dir.join("other.txt").exists() && dir.join("out.txt").exists());
+    s.undo(&first.id).await.unwrap();
+    assert!(!dir.join("out.txt").exists());
+    stop(&s).await;
+}
+
+/// An agent made a repository inside the task's worktree: git would commit an empty link
+/// and the files would be lost at the merge, so the step says so instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_made_inside_the_worktree_is_not_lost() {
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([Turn::editing("done", |dir: &Path| {
+        let app = dir.join("app");
+        std::fs::create_dir(&app).map_err(|e| e.to_string())?;
+        git(&app, &["init", "--quiet"]);
+        std::fs::write(app.join("main.rs"), "fn main() {}\n").map_err(|e| e.to_string())
+    })]);
+    let t = s.run(e.run("Scaffold app")).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    let t = e.store.task(&t.id).await.unwrap();
+    let why = t.reason.unwrap_or_default();
+    assert!(why.contains("app/") && why.contains(".git"), "{why}");
+    assert!(t.worktree.unwrap().join("app/main.rs").exists());
+    stop(&s).await;
+}
+
 /// D-049 acceptance: a pipeline in a folder plans, runs and is reviewed on the shadow's
 /// diff by the other provider, all in place and without writing into the folder.
 #[tokio::test(flavor = "multi_thread")]
@@ -5305,9 +5360,30 @@ async fn gc_prunes_finished_tasks_and_keeps_unmerged_work() {
         "inside the window"
     );
 
+    // A failed task's worktree holds work no commit has.
+    e.claude.push([Turn {
+        fail: Some(Failure::new(FailureKind::Crashed, "boom")),
+        ..Turn::editing("", write_file)
+    }]);
+    let failed = s.run(e.run("Add out.txt again")).await.unwrap();
+    let failed_wt = async || e.store.task(&failed.id).await.unwrap().worktree;
+    wait_for(async || {
+        failed_wt()
+            .await
+            .is_some_and(|w| w.join("out.txt").exists())
+    })
+    .await;
+    let failed_wt = failed_wt().await.unwrap();
+    std::fs::write(failed_wt.join("half.txt"), "half\n").unwrap();
+    if !s.get(&failed.id).await.unwrap().task.status.is_terminal() {
+        s.cancel(&failed.id).await.unwrap();
+    }
+    wait_for(async || s.get(&failed.id).await.unwrap().task.status.is_terminal()).await;
+
     ahead.store(31, Ordering::SeqCst);
     let dry = gc(true).await.unwrap();
-    assert_eq!(dry.tasks.len(), 2);
+    assert_eq!(dry.tasks.len(), 3);
+    assert!(!dry.removed.contains(&failed_wt), "{dry:?}");
     assert!(dry.removed.contains(&merged_wt), "{dry:?}");
     assert!(
         merged_wt.exists() && logs(&merged.id).exists(),
@@ -5318,6 +5394,10 @@ async fn gc_prunes_finished_tasks_and_keeps_unmerged_work() {
     assert!(!merged_wt.exists(), "the merged worktree stays");
     assert!(!logs(&merged.id).exists() && !logs(&open.id).exists());
     assert!(open_wt.exists(), "unmerged work was removed");
+    assert!(
+        failed_wt.join("half.txt").exists(),
+        "unfinished work was removed"
+    );
     assert!(
         done.kept
             .iter()

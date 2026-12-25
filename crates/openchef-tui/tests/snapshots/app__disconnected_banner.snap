@@ -2,11 +2,11 @@
 source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 90, 8)"
 ---
-daemon unreachable: connection refused; retrying
+OpenChef service unreachable: connection refused; retrying
  Tasks
- The daemon is not running · Start it
+ The OpenChef service is not running · Start it
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                   ↑  │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef stopped                                                                 CLIs ›

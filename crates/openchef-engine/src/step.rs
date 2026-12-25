@@ -1009,6 +1009,18 @@ impl Run<'_> {
         if let Some(why) = self.outgrown(index).await? {
             return self.give_up(i, a, None, &why).await;
         }
+        let inside = self.worktree()?.repositories_inside().await?;
+        if !inside.is_empty() {
+            let why = format!(
+                "step {index} was not committed: {} is a git repository of its own, and git \
+                 cannot commit its files here; remove the .git folder in it (or the whole \
+                 folder) in {}, then `openchef retry {}`",
+                inside.join(", "),
+                self.worktree()?.path.display(),
+                self.task.id
+            );
+            return self.give_up(i, a, None, &why).await;
+        }
         let sha = self
             .worktree()?
             .commit_step(self.base_commit(), &step)

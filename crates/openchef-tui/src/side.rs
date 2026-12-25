@@ -55,7 +55,7 @@ fn usage_style(used: f64) -> Style {
     if used >= 0.9 {
         Style::new().fg(Color::Red)
     } else if used >= 0.7 {
-        Style::new().fg(Color::Yellow)
+        Style::new().fg(crate::view::WARN)
     } else {
         Style::new()
     }
@@ -162,7 +162,7 @@ pub fn task_lines(
         } else {
             format!("   ⏸ quota · {when}")
         };
-        return vec![Line::styled(text, Style::new().fg(Color::Yellow))];
+        return vec![Line::styled(text, Style::new().fg(crate::view::WARN))];
     }
     if t.done_note().is_some() {
         let note = crate::transcript::first_line(t.reason.as_deref().unwrap_or_default(), 100);
@@ -259,7 +259,7 @@ pub fn tree_lines(nodes: &[Node; NODES], pulse: bool) -> Vec<Line<'static>> {
     lines
 }
 
-/// The tree with its caption: the current path and `N/15 stages`.
+/// The tree with its caption: the current path and `N of 15 done`.
 #[must_use]
 pub fn stage_lines(d: &TaskDetail, pulse: bool) -> Vec<Line<'static>> {
     let nodes = tree::stages(d);
@@ -288,7 +288,7 @@ pub fn stage_lines(d: &TaskDetail, pulse: bool) -> Vec<Line<'static>> {
     };
     lines.push(caption);
     lines.push(Line::styled(
-        format!(" {}/{NODES} stages", tree::finished(&nodes)),
+        format!(" {} of {NODES} done", tree::finished(&nodes)),
         Style::new().fg(DIM),
     ));
     lines
