@@ -149,14 +149,18 @@ impl Service {
                 // deferred for them when nobody watches (D-094).
                 () = &mut handover, if with_chef => {
                     with_chef = false;
-                    if let Some(answer) = undecided.take() {
+                    // What Chef allowed in time only waits for the user's window (D-068).
+                    let held = inner.state().held.contains_key(&a.id);
+                    if let Some(answer) = undecided.take().filter(|_| !held) {
                         break deferred(answer);
                     }
                     self.hand_over(a.id).await?;
                 }
                 Ok(()) = gone.changed(), if with_chef => {
                     with_chef = false;
-                    if let Some(answer) = undecided.take() {
+                    // What Chef allowed in time only waits for the user's window (D-068).
+                    let held = inner.state().held.contains_key(&a.id);
+                    if let Some(answer) = undecided.take().filter(|_| !held) {
                         break deferred(answer);
                     }
                     self.hand_over(a.id).await?;

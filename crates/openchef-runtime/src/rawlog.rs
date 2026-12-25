@@ -113,7 +113,10 @@ impl RawLog {
     pub fn line(&self, dir: Dir, line: &[u8]) {
         let Some(inner) = &self.inner else { return };
         let (msg, text) = match serde_json::from_slice::<Value>(line) {
-            Ok(v) => (Some(v), None),
+            Ok(mut v) => {
+                hide_env(&mut v);
+                (Some(v), None)
+            }
             Err(_) => (None, Some(String::from_utf8_lossy(line).into_owned())),
         };
         Self::write(
@@ -173,6 +176,30 @@ impl RawLog {
     }
 }
 
+/// Hides the values of every `env` in a message: a CLI is told the environment of its MCP
+/// servers in the protocol, OpenChef's own token with it, and the log outlives the session.
+/// An object of names (Codex) or a list of `{name, value}` (ACP).
+fn hide_env(v: &mut Value) {
+    if let Some(items) = v.as_array_mut() {
+        items.iter_mut().for_each(hide_env);
+        return;
+    }
+    let Some(fields) = v.as_object_mut() else {
+        return;
+    };
+    for (key, value) in fields {
+        if key != "env" {
+            hide_env(value);
+        } else if let Some(vars) = value.as_object_mut() {
+            vars.values_mut().for_each(|v| *v = "(hidden)".into());
+        } else if let Some(vars) = value.as_array_mut() {
+            for value in vars.iter_mut().filter_map(|var| var.get_mut("value")) {
+                *value = "(hidden)".into();
+            }
+        }
+    }
+}
+
 fn elapsed_ms(inner: &Inner) -> u64 {
     u64::try_from(inner.start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -195,4 +222,35 @@ pub fn read_file(path: &Path) -> io::Result<Vec<Record>> {
         out.push(record);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use serde_json::json;
+
+    use super::{Dir, RawLog, read_file};
+
+    /// The log keeps the protocol and outlives the session: no token in it.
+    #[test]
+    fn a_servers_environment_is_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raw.jsonl");
+        let log = RawLog::open(&path).unwrap();
+        let codex = json!({ "params": { "config": { "mcp_servers": { "openchef": {
+            "command": "openchef", "env": { "OPENCHEF_CHEF_TOKEN": "t0ken" }
+        } } } } });
+        let acp = json!({ "params": { "mcpServers": [
+            { "name": "openchef", "env": [{ "name": "OPENCHEF_ASK_TOKEN", "value": "t0ken" }] }
+        ] } });
+        for msg in [&codex, &acp] {
+            log.line(Dir::Send, msg.to_string().as_bytes());
+        }
+        assert!(log.error().is_none());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("t0ken"), "{text}");
+        assert!(text.contains("OPENCHEF_CHEF_TOKEN") && text.contains("OPENCHEF_ASK_TOKEN"));
+        assert_eq!(read_file(&path).unwrap().len(), 2);
+    }
 }

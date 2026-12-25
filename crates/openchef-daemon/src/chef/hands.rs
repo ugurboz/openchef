@@ -180,11 +180,10 @@ impl Hands {
     /// `start_task`: the user's choices, Chef's model and what the work needs, checked
     /// before the task exists (D-097, D-096).
     async fn start(&self, s: &Service, me: &str, a: &Args) -> Result<String, String> {
-        let chosen = self
-            .chat
-            .as_ref()
-            .zip(a.conversation)
-            .map_or_default(|(c, id)| c.choices(id));
+        let chosen = match (&self.chat, a.conversation) {
+            (Some(c), Some(id)) => c.choices(id).await.map_err(|e| e.to_string())?,
+            _ => crate::chat::Choices::default(),
+        };
         let sandbox = self.sandbox_mode().await;
         let model = self.chef_model(a, chosen.agent.as_deref()).await?;
         // D-097: Chef chooses every task's model (or agent), not the router.
@@ -532,24 +531,21 @@ impl Hands {
                 dir.display()
             ));
         }
-        let (to, folder) = chat.moved(from, &dir).await.map_err(|e| e.to_string())?;
-        self.chef
-            .moved(Acting {
-                conversation: to,
-                folder: folder.clone(),
-                permissions: chat.choices(to).permissions,
-            })
-            .await;
-        Ok(if to == from {
-            format!("conversation {from} already works in {}", folder.display())
-        } else {
-            format!(
-                "moved to {}: end this turn now, without reading or running anything; \
-                 your next turn runs in that project, in conversation {to}, and continues \
-                 the user's request there",
+        let (folder, carried) = chat.moved(from, &dir).await.map_err(|e| e.to_string())?;
+        let Some(said) = carried else {
+            return Ok(format!(
+                "conversation {from} already works in {}: go on here",
                 folder.display()
-            )
-        })
+            ));
+        };
+        let to = said.conversation;
+        self.chef.moved(said).await;
+        Ok(format!(
+            "moved to {}: end this turn now, without reading or running anything; \
+             your next turn runs in that project, in conversation {to}, and continues \
+             the user's request there",
+            folder.display()
+        ))
     }
 }
 
@@ -615,6 +611,7 @@ impl Hands {
             )
             .await
             .map_err(|e| e.to_string())?;
+        self.chef.spoke(conversation).await;
         if let Some(id) = &about {
             let note = format!("said in conversation {conversation}: {}", one_line(text));
             record(s.chef_action(id, me, "say", &note).await);
@@ -815,8 +812,9 @@ impl Hands {
         let auto_start = self.chef.settings().await.is_some_and(|c| c.auto_start);
         let yes = if auto_start {
             "auto_start".to_owned()
-        } else if self.user_away() && !chef_started(s, &id).await? {
-            // D-079: while away Chef lets the user's own tasks go on.
+        } else if self.user_away() {
+            // D-079: while the user is away Chef decides, also on the task they asked it
+            // for before they left; nobody else could until they are back.
             "the user is away".to_owned()
         } else {
             consent(s, &id, a.consent).await?

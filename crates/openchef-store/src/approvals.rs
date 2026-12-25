@@ -341,7 +341,12 @@ impl Store {
             }
             d.validate(a.kind)?;
             let _ = tx.execute(
-                "UPDATE approvals SET status = ?1, answer = ?2, decided_by = ?3, decided_at = ?4 \
+                // A deferred request keeps the attempt that asked, so approving it resumes
+                // that work (R7.2).
+                "UPDATE approvals SET status = ?1, answer = ?2, decided_by = ?3, decided_at = ?4, \
+                 attempt_id = CASE WHEN ?1 = 'deferred' THEN (SELECT MAX(t.id) FROM attempts t \
+                 WHERE t.task_id = approvals.task_id AND t.agent = approvals.agent \
+                 AND t.status = 'running') ELSE attempt_id END \
                  WHERE id = ?5 AND status = 'pending'",
                 params![
                     d.status.as_str(),

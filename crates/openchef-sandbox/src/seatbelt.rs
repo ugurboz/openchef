@@ -34,15 +34,16 @@ const WRITABLE_FIXED: &str = r#"  (literal "/dev/null")
 "#;
 
 /// The profile for a policy with `w` writable, `r` readable, `x` private and `prot`
-/// protected paths.
-pub(crate) fn profile(w: usize, r: usize, x: usize, prot: usize) -> String {
-    let rules = |prefix: &str, n: usize| -> String {
+/// protected paths, which `held` directories hold.
+pub(crate) fn profile(w: usize, r: usize, x: usize, prot: usize, held: usize) -> String {
+    let named = |filter: &str, prefix: &str, n: usize| -> String {
         (0..n).fold(String::new(), |mut s, i| {
             // Writing to a String cannot fail.
-            let _written = writeln!(s, "  (subpath (param \"{prefix}{i}\"))");
+            let _written = writeln!(s, "  ({filter} (param \"{prefix}{i}\"))");
             s
         })
     };
+    let rules = |prefix: &str, n: usize| named("subpath", prefix, n);
     let mut p = String::from(
         ";; OpenChef sandbox profile (architecture §21.3).\n(version 1)\n(allow default)\n",
     );
@@ -55,6 +56,9 @@ pub(crate) fn profile(w: usize, r: usize, x: usize, prot: usize) -> String {
         // creating a protected path that does not exist yet.
         p.push_str("(deny file-write*\n");
         p.push_str(&rules("P", prot));
+        // The directories themselves, not what is in them: one that is moved away or made
+        // as a link takes the protected paths with it.
+        p.push_str(&named("literal", "H", held));
         p.push_str(")\n");
     }
     // Metadata (stat, realpath) stays readable everywhere: git and toolchains resolve
@@ -80,6 +84,7 @@ fn define(name: &str, path: &Path) -> [OsString; 2] {
 
 /// `spec` started by `sandbox-exec` under the policy's profile.
 pub(crate) fn wrap(policy: &Policy, spec: Spec) -> Spec {
+    let holders = crate::policy::holders(&policy.writable, &policy.protected);
     let mut args: Vec<OsString> = vec![
         "-p".into(),
         profile(
@@ -87,6 +92,7 @@ pub(crate) fn wrap(policy: &Policy, spec: Spec) -> Spec {
             policy.readable.len(),
             policy.private.len(),
             policy.protected.len(),
+            holders.len(),
         )
         .into(),
     ];
@@ -96,6 +102,7 @@ pub(crate) fn wrap(policy: &Policy, spec: Spec) -> Spec {
         ("R", &policy.readable),
         ("X", &policy.private),
         ("P", &policy.protected),
+        ("H", &holders),
     ] {
         for (i, p) in paths.iter().enumerate() {
             args.extend(define(&format!("{prefix}{i}"), p));
@@ -143,13 +150,13 @@ mod tests {
 
     #[test]
     fn profile_names_parameters_only() {
-        let p = profile(2, 1, 1, 1);
+        let p = profile(2, 1, 1, 1, 1);
         for want in [
             "(allow default)",
             "(deny file-write*)",
             "(subpath (param \"W1\"))",
             "(subpath (param \"R0\"))",
-            "(deny file-write*\n  (subpath (param \"P0\"))",
+            "(deny file-write*\n  (subpath (param \"P0\"))\n  (literal (param \"H0\"))",
             "(deny file-read* (subpath (param \"HOME\")))\n(allow file-read-metadata)",
             "(deny file-read* file-write*\n  (subpath (param \"X0\"))",
         ] {
@@ -159,8 +166,8 @@ mod tests {
         assert!(p.rfind("X0") > p.rfind("R0"));
         // Protected paths are denied after the writable allow, so they win inside it.
         assert!(p.find("P0") > p.find("W1"));
-        assert!(!profile(1, 0, 0, 0).contains("X0"));
-        assert!(!profile(1, 0, 0, 0).contains("P0"));
+        assert!(!profile(1, 0, 0, 0, 0).contains("X0"));
+        assert!(!profile(1, 0, 0, 0, 0).contains("P0"));
     }
 
     #[test]

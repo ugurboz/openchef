@@ -125,7 +125,8 @@ async fn services(
     // Recovered tasks resume without a status change.
     awake.recount().await;
     let mut methods = service_methods(service.clone());
-    methods.extend(approval_methods(&service, &paths, &router, &away));
+    let ready = chef.ready();
+    methods.extend(approval_methods(&service, &paths, &router, &away, ready));
     let reserve_of = Arc::clone(&router);
     methods.extend(quota_methods(
         quota.clone(),
@@ -400,11 +401,13 @@ fn approval_methods(
     paths: &Paths,
     router: &Arc<QuotaRouter>,
     away: &Arc<crate::away::Away>,
+    chef_ready: Arc<std::sync::atomic::AtomicBool>,
 ) -> std::collections::HashMap<String, crate::Method> {
     let attached = crate::approvals::Attached::default();
     let router = Arc::clone(router);
     service.set_overrule_window(crate::approvals::overrule_window(
         attached.clone(),
+        Arc::clone(away),
         move || router.config().chef.overrule_window,
     ));
     crate::approvals::approval_methods_with(
@@ -412,6 +415,7 @@ fn approval_methods(
         Some(paths.settings.clone()),
         attached,
         Some(Arc::clone(away)),
+        chef_ready,
     )
 }
 

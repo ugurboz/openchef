@@ -318,6 +318,19 @@ fn init_offers_never_asking() {
     let policy = openchef_permissions::load(Some(&env.paths.settings), None).unwrap();
     let allowed: Vec<&str> = policy.allow.iter().map(|r| r.raw.as_str()).collect();
     assert_eq!(allowed, openchef_permissions::remember::EVERYTHING);
+
+    // Set up again: nobody chose, so the earlier answer stays and is said; asked for
+    // "ask", only the rules of "never" go.
+    let (_, out, _) = run_with(&env, &["init", "--force"]);
+    assert!(out.contains("Approvals: never ask"), "{out}");
+    let own = ["Bash(make:*)".to_owned()];
+    openchef_permissions::remember::allow(&env.paths.settings, &own).unwrap();
+    let (code, out, _) = run_with(&env, &["init", "--force", "--approvals", "ask"]);
+    assert_eq!(code, exit::OK);
+    assert!(out.contains("Approvals: ask"), "{out}");
+    let policy = openchef_permissions::load(Some(&env.paths.settings), None).unwrap();
+    let allowed: Vec<&str> = policy.allow.iter().map(|r| r.raw.as_str()).collect();
+    assert_eq!(allowed, own);
 }
 
 #[test]
