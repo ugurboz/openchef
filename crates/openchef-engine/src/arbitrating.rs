@@ -31,6 +31,28 @@ pub(crate) enum Ruled {
     Exhausted(Failure),
 }
 
+/// A dispute the arbiter upheld.
+struct Upheld<'d> {
+    /// Its id in the arbitration.
+    id: String,
+    round: u32,
+    dispute: &'d Dispute,
+    reason: String,
+}
+
+/// The ids the disputes have in the arbitration: the reviewer's own, with the round where
+/// two rounds gave the same one (each round numbers its findings anew).
+fn ids_of(disputes: &[(u32, Dispute)]) -> Vec<String> {
+    let shared = |id: &str| disputes.iter().filter(|(_, d)| d.finding.id == id).count() > 1;
+    disputes
+        .iter()
+        .map(|(round, d)| match &d.finding.id {
+            id if shared(id) => format!("R{round}-{id}"),
+            id => id.clone(),
+        })
+        .collect()
+}
+
 impl Run<'_> {
     /// Rules on step `i`'s disputes (with the round each was raised in) and runs the
     /// fix turn for upheld ones. A missing or failing arbiter, or a used-up budget,
@@ -78,11 +100,15 @@ impl Run<'_> {
             return Ok(Ruled::Done); // upheld findings without a fix turn stay open
         }
         let Some(l) = live.as_mut() else {
-            return Err(Error::Session("the attempt has no session".into()));
+            return Ok(Ruled::Done); // a fix turn had to be stopped for good
         };
         let fix: Vec<(review::Finding, String)> = upheld
             .iter()
-            .map(|(_, d, reason)| (d.finding.clone(), reason.clone()))
+            .map(|u| {
+                let id = u.id.clone();
+                let finding = u.dispute.finding.clone();
+                (review::Finding { id, ..finding }, u.reason.clone())
+            })
             .collect();
         let msg = arbiter::upheld_prompt(&arbiter.name, &fix);
         let answer = match self
@@ -91,7 +117,11 @@ impl Run<'_> {
         {
             TurnEnd::Completed(r) => r.final_text,
             TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Ruled::Exhausted(f)),
-            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
+            broken @ (TurnEnd::Failed(_)
+            | TurnEnd::Loop
+            | TurnEnd::Stall(_)
+            | TurnEnd::Steered(_)) => {
+                self.close_broken(&broken, live, index, a.id).await;
                 self.notice(
                     index,
                     Some(a.id),
@@ -109,14 +139,11 @@ impl Run<'_> {
         // No review is left to confirm these fixes: the implementer's FIXED claims stand.
         let claimed = review::fixed_claims(&answer);
         let mut by_round: BTreeMap<u32, Vec<(String, Option<String>)>> = BTreeMap::new();
-        for (round, d, _) in upheld
-            .iter()
-            .filter(|(_, d, _)| claimed.contains(&d.finding.id))
-        {
+        for u in upheld.iter().filter(|u| claimed.contains(&u.id)) {
             by_round
-                .entry(*round)
+                .entry(u.round)
                 .or_default()
-                .push((d.finding.id.clone(), None));
+                .push((u.dispute.finding.id.clone(), None));
         }
         for (round, ids) in by_round {
             self.store()
@@ -170,7 +197,11 @@ impl Run<'_> {
         ev.message = Some(format!("{} disputed finding(s)", disputes.len()));
         self.publish(ev);
         let diff = self.worktree()?.diff(review::MAX_DIFF + 1).await?;
-        let list: Vec<Dispute> = disputes.iter().map(|(_, d)| d.clone()).collect();
+        let ids = ids_of(disputes);
+        let mut list: Vec<Dispute> = disputes.iter().map(|(_, d)| d.clone()).collect();
+        for (d, id) in list.iter_mut().zip(&ids) {
+            d.finding.id.clone_from(id);
+        }
         let request = self.store().task(&self.task.id).await?.prompt;
         let prompt = arbiter::prompt(
             &request,
@@ -196,7 +227,6 @@ impl Run<'_> {
                 return Ok(None);
             }
         };
-        let ids: Vec<String> = list.iter().map(|d| d.finding.id.clone()).collect();
         let parse = move |structured: Option<&serde_json::Value>, text: &str| {
             arbiter::parse(structured, text, &ids)
         };
@@ -242,19 +272,20 @@ impl Run<'_> {
     }
 
     /// Records the verdicts: dismissed findings are `dismissed`, upheld ones `open`
-    /// again, both noting the rebuttal and the arbiter's reason. Returns the upheld
-    /// disputes with their round and the reason.
+    /// again, both noting the rebuttal and the arbiter's reason. Returns the upheld ones.
     async fn apply_rulings<'d>(
         &self,
         index: u32,
         disputes: &'d [(u32, Dispute)],
         verdicts: &Verdicts,
-    ) -> Result<Vec<(u32, &'d Dispute, String)>, Error> {
+    ) -> Result<Vec<Upheld<'d>>, Error> {
         let mut upheld = Vec::new();
+        let ids = ids_of(disputes);
         for v in &verdicts.verdicts {
-            let Some((round, d)) = disputes.iter().find(|(_, d)| d.finding.id == v.id) else {
+            let Some(at) = ids.iter().position(|id| *id == v.id) else {
                 continue; // parse accepts only the disputed ids
             };
+            let (round, d) = &disputes[at];
             let to = match v.verdict {
                 Ruling::Uphold => "open",
                 Ruling::Dismiss => "dismissed",
@@ -265,13 +296,18 @@ impl Run<'_> {
                     &self.task.id,
                     index,
                     *round,
-                    vec![(v.id.clone(), Some(note))],
+                    vec![(d.finding.id.clone(), Some(note))],
                     "disputed",
                     to,
                 )
                 .await?;
             if v.verdict == Ruling::Uphold {
-                upheld.push((*round, d, v.reason.clone()));
+                upheld.push(Upheld {
+                    id: v.id.clone(),
+                    round: *round,
+                    dispute: d,
+                    reason: v.reason.clone(),
+                });
             }
         }
         Ok(upheld)

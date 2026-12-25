@@ -268,6 +268,8 @@ pub struct Detail {
 #[derive(Default)]
 struct State {
     running: HashMap<TaskId, CancellationToken>,
+    /// Tasks to run once more when their run ends: it was asked for while they ran.
+    again: std::collections::HashSet<TaskId>,
     /// Pipelines whose plan runs without waiting for approval (`pipeline --yes`).
     auto_approve: std::collections::HashSet<TaskId>,
     /// Wake-ups of `waiting_quota` tasks: a generation, so a replaced timer is ignored.
@@ -714,20 +716,18 @@ impl Service {
         Ok(got)
     }
 
-    /// Stores Chef's pick for `t` and leaves its advice for the step that stopped.
+    /// Stores Chef's pick for `t` and leaves its advice for the step that stopped. A
+    /// refused rescue stores nothing.
     async fn prepare_rescue(&self, t: &Task, r: Rescue) -> Result<(), Error> {
-        if let Some((agent, model)) = r.pick {
+        if let Some((agent, model)) = &r.pick {
             let mut moved = t.clone();
-            moved.model_pin.clone_from(&model);
+            moved.model_pin.clone_from(model);
             self.inner
                 .engine
                 .cfg
                 .router
-                .admit_named(&moved, &agent)
+                .admit_named(&moved, agent)
                 .map_err(|why| Error::Invalid(format!("cannot retry on {agent}: {why}")))?;
-            // A model names its CLI, so the user's `/model` pin there still wins (#484).
-            let agent = model.is_none().then_some(agent);
-            self.inner.store.set_chef_pick(&t.id, agent, model).await?;
         }
         let steps = self.inner.store.steps(&t.id).await?;
         let stopped = steps
@@ -745,6 +745,11 @@ impl Service {
                 Error::Invalid(format!("task {} did not stop on a check to replace", t.id))
             })?;
             let _changed = self.inner.store.replace_verify(&t.id, old, new).await?;
+        }
+        if let Some((agent, model)) = r.pick {
+            // A model names its CLI, so the user's `/model` pin there still wins (#484).
+            let agent = model.is_none().then_some(agent);
+            self.inner.store.set_chef_pick(&t.id, agent, model).await?;
         }
         if let Some(s) = stopped {
             let why = t.reason.as_deref().unwrap_or("it did not finish");

@@ -31,6 +31,10 @@ impl Actor {
         if p.update.kind == "usage_update"
             && let Some(usd) = p.update.cost_usd()
         {
+            // A killed process may still report the cost of the session it had.
+            if self.generations.get(&generation).is_some_and(|g| g.killed) {
+                return;
+            }
             // A new process (after a crash) counts from zero again.
             if usd < self.cost
                 && let Some(t) = self.turn.as_mut()

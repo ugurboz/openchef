@@ -81,9 +81,10 @@ impl Runtime for GenericRuntime {
         self.begin(spec, None).await
     }
 
-    /// Loads a session in a new process (`session/load`).
+    /// Loads a session in a new process (`session/load`). `session` carries the registry
+    /// id the engine knows the agent by, which this runtime does not know.
     async fn resume(&self, session: SessionRef, spec: SessionSpec) -> Result<AcpSession, Error> {
-        if session.runtime != NAME || session.id.is_empty() {
+        if session.id.is_empty() {
             return Err(Error::Start {
                 runtime: NAME,
                 message: format!("cannot resume {session:?}"),

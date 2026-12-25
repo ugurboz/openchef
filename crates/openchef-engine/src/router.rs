@@ -178,10 +178,14 @@ impl std::fmt::Debug for Ordered {
 impl Router for Ordered {
     fn route(&self, task: &Task, _step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
         let mut earliest: Option<OffsetDateTime> = None;
+        // Chef's pick is let go once it cannot run; the user's pin never is.
+        let lost = |pin: &&String| {
+            let out = |a: &Agent| a.name == **pin && exclude.contains(&a.pool);
+            task.chef_pick && self.agents.iter().any(out)
+        };
+        let pinned = task.agent_pin.as_ref().filter(|pin| !lost(pin));
         for a in &self.agents {
-            if task.agent_pin.as_ref().is_some_and(|pin| *pin != a.name)
-                || exclude.contains(&a.pool)
-            {
+            if pinned.is_some_and(|pin| *pin != a.name) || exclude.contains(&a.pool) {
                 continue;
             }
             if let Some(until) = self.cooldown.as_ref().and_then(|c| c(&a.pool)) {
@@ -190,7 +194,7 @@ impl Router for Ordered {
             }
             return Ok(a.clone());
         }
-        let reason = match &task.agent_pin {
+        let reason = match pinned {
             Some(pin) => format!("pinned agent {pin:?} is unavailable"),
             None => "every configured agent's pool is exhausted".to_owned(),
         };

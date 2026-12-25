@@ -234,6 +234,20 @@ impl Worktree {
             .await
     }
 
+    /// When the worktree's current commit was made, in seconds since the epoch.
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn committed_at(&self) -> Result<i64, Error> {
+        let at = self
+            .git
+            .line(&self.path, &["show", "--no-patch", "--format=%ct", "HEAD"])
+            .await?;
+        at.parse()
+            .map_err(|_| Error::Invalid(format!("HEAD has no commit time: {at:?}")))
+    }
+
     /// Paths with uncommitted changes (modified, added, deleted, untracked; renames as
     /// both sides), excluding ignored files and [`CONTROL_DIR`]. In a shadow-tracked
     /// folder a `.gitignore` counts even when it ignores itself (#105).

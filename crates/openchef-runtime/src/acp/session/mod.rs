@@ -71,10 +71,11 @@ enum Cmd {
 /// How a `session/prompt` call ended.
 pub(crate) enum Prompted {
     Answered(PromptResult),
-    /// The process went away (`closed`), or the CLI answered with an error.
+    /// The call failed; `kind` as [`failure_of`] tells it, `None` for an error the CLI
+    /// answered with.
     Failed {
         message: String,
-        closed: bool,
+        kind: Option<FailureKind>,
     },
 }
 
@@ -357,6 +358,7 @@ impl Actor {
                 if self.current == Some(generation) && !self.closed {
                     self.respawn = true; // an unexpected exit is recovered on the next turn
                 }
+                self.drop_ended();
             }
             Internal::Permission {
                 generation,
@@ -436,6 +438,12 @@ impl Actor {
     }
 
     // --- replay support ------------------------------------------------------------
+
+    /// The generations still kept (replay tests).
+    #[cfg(test)]
+    pub(crate) fn generation_ids(&self) -> Vec<u64> {
+        self.generations.keys().copied().collect()
+    }
 
     /// Adds a generation without a process (replay tests).
     #[cfg(test)]

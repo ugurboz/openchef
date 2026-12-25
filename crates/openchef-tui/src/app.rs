@@ -124,6 +124,8 @@ pub enum Msg {
         /// The reason, for the user.
         why: String,
     },
+    /// Calls that waited when the connection was gone and must not run later.
+    Unsent(Vec<Cmd>),
     /// A daemon call failed; the message is for the user.
     Failed(String),
     /// A task action finished; what to tell the user.
@@ -279,7 +281,7 @@ pub enum Cmd {
 impl Cmd {
     /// A call that changes something for the user (says, decides, cancels, switches),
     /// as opposed to a read that the next connection makes again.
-    fn acts(&self) -> bool {
+    pub(crate) fn acts(&self) -> bool {
         matches!(
             self,
             Self::ChatSend { .. }
@@ -1026,6 +1028,7 @@ impl App {
                 Vec::new()
             }
             Msg::ChatRefused { text, why } => self.chat_refused(&text, why),
+            Msg::Unsent(cmds) => self.hold_back(cmds),
             Msg::Failed(told) | Msg::Copied(told) => {
                 self.notice = Some(told);
                 Vec::new()

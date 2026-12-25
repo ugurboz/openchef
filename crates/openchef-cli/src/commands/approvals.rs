@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use openchef_api::{ApprovalListParams, DecideParams, Verdict, friendly};
+use openchef_api::{ApprovalListParams, DecideParams, ListParams, Verdict, friendly};
 use openchef_config::Paths;
 use time::OffsetDateTime;
 
@@ -31,19 +31,34 @@ pub(crate) fn list(
             limit: Some(args.limit),
         };
         let result = c.approvals(&params).await;
+        let active = ListParams {
+            active: true,
+            limit: None,
+        };
+        let tasks = c.list(&active).await;
         c.close();
         let list = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
         if args.json {
             report(out, true, &list, "")?;
             return Ok(exit::OK);
         }
+        // A plan is no request, but its task waits for the user all the same.
+        let plans: Vec<_> = tasks
+            .map_err(|e| anyhow::anyhow!(friendly(&e)))?
+            .into_iter()
+            .filter(|t| t.status == "awaiting_approval")
+            .filter(|t| args.task.as_ref().is_none_or(|id| *id == t.id))
+            .collect();
+        for t in &plans {
+            let prompt = first_line(&t.prompt, 60);
+            writeln!(out, "a plan is waiting: openchef plan {} ({prompt})", t.id)?;
+        }
         if list.is_empty() {
-            let msg = if args.all {
-                "no requests yet"
-            } else {
-                "nothing is waiting for you"
-            };
-            writeln!(out, "{msg}")?;
+            if args.all {
+                writeln!(out, "no requests yet")?;
+            } else if plans.is_empty() {
+                writeln!(out, "nothing is waiting for you")?;
+            }
             return Ok(exit::OK);
         }
         let now = OffsetDateTime::now_utc();

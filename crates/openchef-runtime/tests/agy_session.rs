@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use openchef_core::{Effort, PermissionMode};
 use openchef_procs::{Identity, alive};
 use openchef_runtime::agy::{AgyOptions, AgyRuntime, AgySession};
+use openchef_runtime::generic::{GenericOptions, GenericRuntime};
 use openchef_runtime::{
     ApprovalRequest, Approver, ApproverError, BoxFuture, Decision, Error, Event, EventBody,
     Failure, FailureKind, McpServer, OnSpawn, Question, RequestKind, Runtime as _, Session as _,
@@ -808,6 +809,59 @@ async fn close_in_flight_is_fast() {
     events.extend(drain(&mut rx).await);
     must_fail(&terminal(&events), FailureKind::Interrupted);
     assert!(!alive(&id).unwrap(), "process survived close");
+}
+
+/// A turn that timed out waits long for the CLI to stop; closing the session does not
+/// wait for that too.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_after_a_timeout_is_fast() {
+    let mut h = harness("1");
+    h.runtime = AgyRuntime::new(AgyOptions {
+        interrupt_wait: Duration::from_mins(1),
+        close_wait: Duration::from_secs(3),
+        ..options(h.settings.clone())
+    });
+    let mut s = h.open().await;
+    let cancel = CancellationToken::new();
+    let mut rx = s
+        .turn(TurnInput::text("stubborn"), cancel.clone())
+        .await
+        .unwrap();
+    let mut events = started(&mut rx).await;
+    cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let start = Instant::now();
+    s.close().await.unwrap();
+    // Without its own limit the close waits twice as long and a second more.
+    assert!(
+        start.elapsed() < Duration::from_secs(6),
+        "close took {:?}",
+        start.elapsed()
+    );
+    events.extend(drain(&mut rx).await);
+    must_fail(&terminal(&events), FailureKind::Timeout);
+}
+
+/// D-095: the engine keeps an agent's sessions under its registry id, and resumes them
+/// after a restart with that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registry_agent_resumes_under_its_own_id() {
+    let h = harness("1");
+    let runtime = GenericRuntime::new(GenericOptions::new(
+        env!("CARGO_BIN_EXE_fake-agy").into(),
+        Vec::new(),
+        "1".into(),
+    ));
+    let s = runtime.open(h.spec.clone()).await.unwrap();
+    let id = s.session_ref().id.clone();
+    s.close().await.unwrap();
+    let kept = SessionRef {
+        runtime: "qwen-code".into(),
+        id,
+    };
+    let s = runtime.resume(kept, h.spec.clone()).await.unwrap();
+    s.close().await.unwrap();
+    assert_eq!(h.requests("session/load").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

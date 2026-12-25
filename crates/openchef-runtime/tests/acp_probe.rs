@@ -67,6 +67,25 @@ async fn an_agent_without_a_login_says_why() {
     );
 }
 
+/// An agent that hides the reason behind "Internal error" is quoted with its details.
+#[tokio::test]
+async fn a_problem_keeps_the_agents_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let got = probe(
+        env!("CARGO_BIN_EXE_fake-agy").as_ref(),
+        &[],
+        dir.path(),
+        env("membership", dir.path()),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        got.problem.as_deref(),
+        Some("Internal error (membership required: upgrade your plan)")
+    );
+}
+
 #[tokio::test]
 async fn a_program_that_is_not_an_acp_agent_fails() {
     let dir = tempfile::tempdir().unwrap();

@@ -116,6 +116,11 @@ impl Fake {
                 "agentInfo": {"name": "fake-agy", "version": "0.0.1"},
                 "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true, "audio": true}}})),
             "session/new" if self.scenario == "noauth" => self.fail(id, "Authentication required"),
+            // Qwen Code: what to do is only in the details.
+            "session/new" if self.scenario == "membership" => self.send(&json!({
+                "jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "Internal error",
+                    "data": {"details": "membership required: upgrade your plan"}}
+            })),
             "session/new" => {
                 let sid = format!("sess-{}", std::process::id());
                 self.st.lock().unwrap().session.clone_from(&sid);

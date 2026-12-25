@@ -118,19 +118,24 @@ impl Run<'_> {
         }
     }
 
-    /// The configured agent of an attempt, or one rebuilt from its record.
+    /// The configured agent of an attempt, or one rebuilt from its record; with the
+    /// model the attempt ran on, which the task or Chef may have named.
     pub(crate) fn agent_of(&self, a: &Attempt) -> Agent {
-        self.e
-            .cfg
-            .router
-            .agent_named(&a.agent)
-            .unwrap_or_else(|| Agent {
+        let ran = (!a.model.is_empty()).then(|| a.model.clone());
+        match self.e.cfg.router.agent_named(&a.agent) {
+            Some(named) if named.runtime == a.runtime => Agent {
+                model: ran.or(named.model),
+                ..named
+            },
+            Some(named) => named,
+            None => Agent {
                 name: a.agent.clone(),
                 runtime: a.runtime.clone(),
-                model: (!a.model.is_empty()).then(|| a.model.clone()),
+                model: ran,
                 pool: a.pool.clone(),
                 effort: None,
-            })
+            },
+        }
     }
 
     /// The newest conversation of `agent` on the asking attempt's step, from the

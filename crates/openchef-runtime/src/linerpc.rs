@@ -60,6 +60,12 @@ fn details(data: Option<&Value>) -> String {
 }
 
 impl RpcError {
+    /// What the agent said, without the code: the message and its details.
+    #[must_use]
+    pub fn said(&self) -> String {
+        format!("{}{}", self.message, details(self.data.as_ref()))
+    }
+
     /// A server error with a message.
     #[must_use]
     pub fn server(message: impl Into<String>) -> Self {

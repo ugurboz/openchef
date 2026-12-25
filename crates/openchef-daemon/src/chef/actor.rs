@@ -65,13 +65,14 @@ pub(super) fn wakes(ev: &Event) -> bool {
         })
 }
 
-/// Whether a task's new status is final: none of its attempts runs any more, whether
-/// or not each reported its end (a cancel, a deferred turn stopped, #245).
+/// Whether a task's new status leaves none of its attempts running, whether or not each
+/// reported its end (a cancel, a deferred turn stopped, #245; a task parked after an
+/// error of the engine's own).
 fn ends(ev: &Event) -> bool {
     ev.status
         .as_deref()
         .and_then(|s| s.parse::<TaskStatus>().ok())
-        .is_some_and(StateMachine::is_terminal)
+        .is_some_and(|s| s.is_terminal() || s == TaskStatus::NeedsAttention)
 }
 
 /// Whether the user stopped a request Chef allowed (D-068).
@@ -593,18 +594,20 @@ impl Actor {
             .agent
             .as_ref()
             .map_or_else(String::new, |a| a.pool.clone());
-        if let Some(why) = self.leaving()
-            && !self.take_over(&why)
-        {
-            return;
-        }
         // One conversation per turn: the others' messages wait for their own session.
         let first = self.said.first().map(|m| m.conversation);
         let (said, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.said)
             .into_iter()
             .partition(|m| Some(m.conversation) == first);
         self.said = later;
+        // Before a successor opens, so it opens in this conversation's project.
         self.follow(&said);
+        if let Some(why) = self.leaving()
+            && !self.take_over(&why)
+        {
+            self.said.splice(0..0, said);
+            return;
+        }
         self.last_turn = Some(Instant::now());
         let session = match (self.successor_open.take(), self.session.take()) {
             (Some(open), Some(old)) => Session::Move(old, before, open),
@@ -752,7 +755,8 @@ impl Actor {
                     self.kitchen
                         .moved(ChefMoveKind::Successor, from, &agent, why);
                 }
-                if self.summary.is_none() {
+                // The last note is about the conversation Chef just handled.
+                if self.summary.is_none() && self.session_for == self.conversation() {
                     self.summary = self.status.note.clone();
                 }
                 self.successor_open = Some(open);

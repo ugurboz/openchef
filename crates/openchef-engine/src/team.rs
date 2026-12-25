@@ -440,6 +440,13 @@ impl Run<'_> {
         let n = board.rejections.entry(j).or_insert(0);
         *n += 1;
         let n = *n;
+        // Off the branch in either case: a refused commit left there would be queued again
+        // when the task is retried.
+        let (abs, rel) =
+            crate::step::patch_path(wt, &format!("step-{index}-integration-{n}.patch"));
+        self.ensure_active().await?;
+        let saved = wt.save_head_patch(&abs).await?;
+        wt.reset_to(tip).await?;
         let max = self.e.cfg.limits.max_retries;
         if n > max {
             let reason = match r {
@@ -454,11 +461,6 @@ impl Run<'_> {
             };
             return self.fail_step(j, board, reason).await;
         }
-        let (abs, rel) =
-            crate::step::patch_path(wt, &format!("step-{index}-integration-{n}.patch"));
-        self.ensure_active().await?;
-        let saved = wt.save_head_patch(&abs).await?;
-        wt.reset_to(tip).await?;
         self.step_to(
             j,
             StepStatus::Running,

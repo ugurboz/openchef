@@ -28,11 +28,11 @@ impl App {
         if quit_key {
             return self.quit_key();
         }
-        if self.clis_open && k.code == KeyCode::Esc {
-            self.clis_open = false;
-            return Vec::new();
-        }
         if self.clis_open && self.modal.is_none() && self.popup.is_none() {
+            if k.code == KeyCode::Esc {
+                self.clis_open = false;
+                return Vec::new();
+            }
             // Typed text still goes to the input.
             if self.input.text().is_empty() {
                 match k.code {

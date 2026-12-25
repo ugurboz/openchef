@@ -378,16 +378,7 @@ async fn replay_final_text_is_the_last_message() {
 /// agent why: the turn goes on with the reason, up to a limit, then fails (D-090).
 #[tokio::test]
 async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
-    let approver = Arc::new(ReplayApprover::default());
-    let mut actor = Actor::new(
-        Arc::new(Cli::OpenCode(OpenCodeOptions::default())),
-        fixture_spec(PermissionMode::AcceptEdits, approver),
-        RawLog::discard(),
-        SessionRef {
-            runtime: crate::opencode::NAME.into(),
-            id: "ses".into(),
-        },
-    );
+    let mut actor = opencode();
     let generation = actor.attach_detached();
     let mut rx = actor.open_turn(generation, None);
     let turn = actor.turn_id().unwrap();
@@ -437,16 +428,7 @@ async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
 /// it added, so an API pool's budget counts it once.
 #[tokio::test]
 async fn a_turn_costs_what_the_session_cost_grew_by() {
-    let approver = Arc::new(ReplayApprover::default());
-    let mut actor = Actor::new(
-        Arc::new(Cli::OpenCode(OpenCodeOptions::default())),
-        fixture_spec(PermissionMode::AcceptEdits, approver),
-        RawLog::discard(),
-        SessionRef {
-            runtime: crate::opencode::NAME.into(),
-            id: "ses".into(),
-        },
-    );
+    let mut actor = opencode();
     let generation = actor.attach_detached();
     let cost = |usd: f64| {
         serde_json::json!({"sessionId": "ses", "update": {"sessionUpdate": "usage_update",
@@ -467,6 +449,84 @@ async fn a_turn_costs_what_the_session_cost_grew_by() {
         }
     }
     assert_eq!(spent, [Some(0.25), Some(0.5)]);
+}
+
+/// The dying process of a turn that was killed still reports the old session's cost: it
+/// is not the cost of the turn that runs in the new process.
+#[tokio::test]
+async fn a_killed_process_does_not_change_the_next_turns_cost() {
+    let mut actor = opencode();
+    let cost = |usd: f64| {
+        serde_json::json!({"sessionId": "ses", "update": {"sessionUpdate": "usage_update",
+            "cost": {"amount": usd, "currency": "USD"}, "size": 200_000, "used": 9958}})
+    };
+    let old = actor.attach_detached();
+    actor.on_update(old, &cost(0.5));
+    actor.kill(old);
+    let new = actor.attach_detached();
+    let mut rx = actor.open_turn(new, None);
+    let turn = actor.turn_id().unwrap();
+    actor.on_update(new, &cost(0.1));
+    actor.on_update(old, &cost(0.55));
+    let done: PromptResult =
+        serde_json::from_value(serde_json::json!({"stopReason": "end_turn"})).unwrap();
+    actor.prompt_done(turn, Prompted::Answered(done));
+    match terminal(&collect(&mut rx).await) {
+        EventBody::TurnCompleted(r) => assert_eq!(r.usage.cost_usd, Some(0.1)),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A turn stopped just as the CLI ends it with an answer that is not the document asked
+/// for is over: nothing is asked again.
+#[tokio::test]
+async fn a_stopped_turn_asks_for_no_repair() {
+    let mut actor = opencode();
+    let generation = actor.attach_detached();
+    let schema = crate::schema::Schema::compile(&serde_json::json!({
+        "type": "object", "required": ["ok"]
+    }))
+    .unwrap();
+    let mut rx = actor.open_turn(generation, Some(schema));
+    let turn = actor.turn_id().unwrap();
+    actor.handle(Internal::TurnCancelled { turn });
+    let done: PromptResult =
+        serde_json::from_value(serde_json::json!({"stopReason": "end_turn"})).unwrap();
+    actor.prompt_done(turn, Prompted::Answered(done));
+    assert_eq!(actor.turn_id(), None, "the turn went on");
+    match terminal(&collect(&mut rx).await) {
+        EventBody::TurnFailed(f) => assert_eq!(f.kind, FailureKind::Timeout),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A long session keeps no process that ended, only the one in use.
+#[tokio::test]
+async fn ended_processes_are_forgotten() {
+    let mut actor = opencode();
+    for _ in 0..3 {
+        let generation = actor.attach_detached();
+        actor.handle(Internal::Routed { generation });
+    }
+    let last = actor.attach_detached();
+    actor.drop_ended();
+    assert_eq!(actor.generation_ids(), [last]);
+}
+
+/// An `OpenCode` session without a process.
+fn opencode() -> Actor {
+    Actor::new(
+        Arc::new(Cli::OpenCode(OpenCodeOptions::default())),
+        fixture_spec(
+            PermissionMode::AcceptEdits,
+            Arc::new(ReplayApprover::default()),
+        ),
+        RawLog::discard(),
+        SessionRef {
+            runtime: crate::opencode::NAME.into(),
+            id: "ses".into(),
+        },
+    )
 }
 
 /// #538, D-102: a registry agent is set to its asking mode when it has one; without one

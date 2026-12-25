@@ -796,6 +796,29 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     r.chef.stop().await;
 }
 
+/// A task the engine parked after an error of its own says nothing of its attempt: it
+/// runs no more, so no stall is reported and no heartbeat goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_task_leaves_no_stalled_attempt() {
+    let r = rig(settings(1, 1));
+    r.fake
+        .push((0..9).map(|i| Turn::completed(format!("note {i}"))));
+    r.publish(EventKind::AttemptStarted, Some(8));
+    r.ends("needs_attention");
+    r.until("a turn", |s| s.turns >= 1 && s.state == "idle")
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let whys = r.whys.lock().unwrap().clone();
+    assert!(
+        !whys
+            .iter()
+            .flatten()
+            .any(|w| w.starts_with("stall:") || w == "heartbeat"),
+        "{whys:?}"
+    );
+    r.chef.stop().await;
+}
+
 /// D-089, D-113: each conversation has its own session, in its project: a message in
 /// another conversation, of the same project too, or `set_project` opens one; each
 /// session is told where its conversation left off.
@@ -881,6 +904,26 @@ async fn an_empty_pool_hands_chef_to_its_successor() {
         *r.moves.lock().unwrap(),
         [(ChefMoveKind::Successor, "chef".into(), "gem".into())]
     );
+    r.chef.stop().await;
+}
+
+/// The successor that takes over for a message in another project works there, not in
+/// the project Chef leaves, and is not told the other conversation's summary.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_successor_opens_in_the_project_of_the_message() {
+    let r = rig(settings(60, 60));
+    r.fake
+        .push([Turn::completed("about project a"), Turn::completed("b")]);
+    r.chef.said(said(41, 1, "/p/a", "hello")).await;
+    r.until("first turn", |s| s.turns == 1).await;
+    *r.heir.lock().unwrap() = Ok(chef_agent("gem", "gemini"));
+    *r.empty.lock().unwrap() = Some("claude-max".into());
+    r.chef.said(said(42, 2, "/p/b", "and here?")).await;
+    r.until("second turn", |s| s.turns == 2).await;
+    let dirs = ["/p/a", "/p/b"].map(|d| Some(std::path::PathBuf::from(d)));
+    assert_eq!(*r.specs.lock().unwrap(), dirs);
+    let sent = r.fake.turns();
+    assert!(!sent[1].contains("about project a"), "{}", sent[1]);
     r.chef.stop().await;
 }
 

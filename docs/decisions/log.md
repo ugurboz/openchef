@@ -3461,3 +3461,18 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   wait for each other, and the configuration in force follows a saved `/model`.
 - **Consequences:** a task can show "not merged" again after a deferred turn. A deferred
   request nobody answers keeps its worktree on disk; `openchef deferred` lists it.
+
+## D-143 — A plan put aside by typing comes back
+*2026-12-25 · maintainer · amends D-047 for plans*
+
+- **Context:** in a live run the user wrote one more wish while a plan's box was open. The
+  box stepped aside (D-047) and never returned, no count named it, and `openchef approvals`
+  said that nothing waits. The task stood still for 21 minutes.
+- **Options:** (a) name the waiting plan on the status line, as requests are; (b) let the
+  box open again once the input is empty; (c) the same for requests.
+- **Challenge:** (a) alone leaves a stopped task to one line at the bottom. (c) brings a box
+  back after every message, and a message that begins with a digit would answer it: for a
+  request that can allow a command, for a plan it starts work in the task's own worktree.
+- **Decision:** (a) and (b). `esc` still puts a plan away until `/plan`. `/approvals` opens
+  the waiting plan when no request waits, and `openchef approvals` names it.
+- **Consequences:** a request still waits behind its count and its card after a letter.
