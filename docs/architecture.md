@@ -765,14 +765,14 @@ to its next request.
 native deny rules because the host is not consulted outside `manual` (M1 findings §3);
 for Codex and agy, the evaluator sees every request. Built-in invariants that cannot be
 expressed as Claude rules (e.g. "no writes outside the workspace") rely on Claude's own
-working-directory boundary in `acceptEdits`, which is why `bypassPermissions` is only
-allowed in worktrees or the sandbox; in `auto` they rely on Claude's classifier. This is
+working-directory boundary in `acceptEdits`, which is why `bypassPermissions` is refused
+in team mode and, in a folder task on the host, reaches as far as the user does; in `auto` they rely on Claude's classifier. This is
 a known limitation of driving Claude in non-`manual` modes, measured in the Go M2 with
 out-of-workspace write attempts and documented for users.
 
 Where a runtime has no equivalent, OpenChef chooses the **stricter** behaviour and
-documents it. `bypassPermissions` requires an explicit flag per task and is refused when
-the task runs outside a worktree; unattended, it also requires `--sandbox`.
+documents it. `bypassPermissions` requires an explicit flag per task and is refused in
+team mode; unattended, it also requires `--sandbox`.
 
 ---
 

@@ -186,6 +186,28 @@ impl Worktree {
         self.in_place
     }
 
+    /// Points `HEAD` back at the task's branch. The agent can write a task worktree's own
+    /// `HEAD`: pointed at the user's branch, the next commit or reset would move that one,
+    /// and pointed at a commit of its own, a review would not see its work.
+    pub(crate) async fn on_its_branch(&self) -> Result<(), Error> {
+        if self.in_place {
+            return Ok(());
+        }
+        let want = format!("refs/heads/{}", self.branch);
+        let now = self
+            .git
+            .line(&self.path, &["symbolic-ref", "--quiet", "HEAD"])
+            .await;
+        // An error is an answer here: a detached or broken HEAD.
+        if now.is_ok_and(|now| now == want) {
+            return Ok(());
+        }
+        self.git
+            .run(&self.path, None, &["symbolic-ref", "HEAD", &want])
+            .await
+            .map(drop)
+    }
+
     /// Whether any file differs between `base` and `HEAD`: step commits are made even
     /// for a step that changed nothing, so the commit count does not say.
     ///
@@ -273,6 +295,7 @@ impl Worktree {
 
     /// `(untracked, path)` of every uncommitted change, as [`Self::changed`] lists them.
     async fn status_entries(&self) -> Result<Vec<(bool, Vec<u8>)>, Error> {
+        self.on_its_branch().await?;
         self.pin_ignore_files().await?;
         let out = self
             .git
@@ -336,6 +359,7 @@ impl Worktree {
     ///
     /// When git fails.
     pub async fn diff(&self, limit: usize) -> Result<String, Error> {
+        self.on_its_branch().await?;
         self.pin_ignore_files().await?;
         let tracked = self
             .git
@@ -374,12 +398,7 @@ impl Worktree {
             if rel == CONTROL_DIR || rel.starts_with(&control) || is_build_output(&rel) {
                 continue;
             }
-            let body = std::fs::read(self.path.join(&rel)).unwrap_or_default();
-            let text = if body.contains(&0) {
-                "(binary file)".to_owned()
-            } else {
-                String::from_utf8_lossy(&body).into_owned()
-            };
+            let text = shown(&self.path.join(&rel), limit - out.len());
             out.push_str("new file: ");
             out.push_str(&rel);
             out.push('\n');
@@ -414,6 +433,33 @@ impl Worktree {
             )
             .await?;
         Ok(out.iter().any(|b| *b != 0))
+    }
+}
+
+/// What a review sees of the new file `p`, at most a little over `limit` bytes. It is read
+/// outside the agent's sandbox, so a link is named and never followed, and nothing but a
+/// regular file is opened (a pipe would never end).
+fn shown(p: &Path, limit: usize) -> String {
+    use std::io::Read as _;
+    let kind = match std::fs::symlink_metadata(p) {
+        Ok(m) => m.file_type(),
+        Err(e) => return format!("(not readable: {e})"),
+    };
+    if kind.is_symlink() {
+        return std::fs::read_link(p).map_or_else(
+            |e| format!("(not readable: {e})"),
+            |to| format!("(a link to {})", to.display()),
+        );
+    }
+    if !kind.is_file() {
+        return "(not a regular file)".to_owned();
+    }
+    let mut body = Vec::new();
+    let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    match std::fs::File::open(p).and_then(|f| f.take(most).read_to_end(&mut body)) {
+        Ok(_) if body.contains(&0) => "(binary file)".to_owned(),
+        Ok(_) => String::from_utf8_lossy(&body).into_owned(),
+        Err(e) => format!("(not readable: {e})"),
     }
 }
 

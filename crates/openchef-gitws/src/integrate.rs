@@ -66,6 +66,7 @@ impl Worktree {
     ///
     /// Git failures other than a conflict.
     pub async fn rebase_onto(&self, onto: &str) -> Result<Rebased, Error> {
+        self.on_its_branch().await?;
         let mut args: Vec<&str> = Vec::new();
         if !self.has_identity().await {
             args.extend(FALLBACK_IDENTITY);
@@ -93,6 +94,7 @@ impl Worktree {
     ///
     /// When `to` does not descend from the branch, or git fails.
     pub async fn fast_forward(&self, to: &str) -> Result<String, Error> {
+        self.on_its_branch().await?;
         self.git
             .run(&self.path, None, &["merge", "--ff-only", "--quiet", to])
             .await?;

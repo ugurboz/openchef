@@ -160,3 +160,64 @@ fn protected_paths_stay_read_only() {
     );
     assert!(!cli.join("hooks").exists());
 }
+
+/// Moving a folder that holds a protected file away, and putting another in its place,
+/// would replace the file without writing it; a hard link would write it by another name.
+#[test]
+fn protected_paths_cannot_be_swapped() {
+    match check() {
+        Ok(_) => {}
+        // As in `kernel_enforces_the_policy`: only Linux without Landlock may skip.
+        Err(e) if cfg!(target_os = "linux") => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        Err(e) => panic!("sandbox unavailable: {e}"),
+    }
+    let f = fixture();
+    let state = f.home.join(".gemini");
+    let cli = state.join("cli");
+    std::fs::create_dir_all(cli.join("log")).unwrap();
+    std::fs::write(cli.join("settings.json"), "{}").unwrap();
+    let mut p = policy(&f);
+    p.writable.push(state.clone());
+    p.protected = vec![
+        cli.join("settings.json"),
+        cli.join("own").join("settings.json"),
+    ];
+    let (s, c, ws) = (state.display(), cli.display(), f.ws.display());
+    let (ok, err) = confined_with(&f, &p, &format!("echo x > '{c}/log/t'"));
+    assert!(ok, "session state must stay writable: {err}");
+    for denied in [
+        format!("mv '{c}' '{s}/gone'"),
+        format!("mv '{c}' '{ws}/gone'"),
+        format!("mv '{s}' '{ws}/gone'"),
+        format!("ln -s '{ws}' '{c}/own'"),
+        format!("mkdir '{c}/own'"),
+        format!("ln '{c}/settings.json' '{ws}/s' && echo x > '{ws}/s'"),
+    ] {
+        let (ok, _) = confined_with(&f, &p, &denied);
+        assert!(!ok, "allowed: {denied}");
+    }
+    let kept = std::fs::read_to_string(cli.join("settings.json")).unwrap();
+    assert_eq!(kept, "{}");
+}
+
+/// A confined agent runs as the same user as OpenChef, whose environment holds the
+/// user's keys: the kernel must not show it (Landlock's rule about other processes).
+#[cfg(target_os = "linux")]
+#[test]
+fn other_processes_environments_are_closed() {
+    if let Err(e) = check() {
+        eprintln!("skipped: {e}");
+        return;
+    }
+    let f = fixture();
+    let me = std::process::id();
+    let (ok, err) = confined(&f, "cat /proc/self/environ > /dev/null");
+    assert!(ok, "its own must stay readable: {err}");
+    for file in ["environ", "mem", "maps"] {
+        let (ok, _) = confined(&f, &format!("head -c 1 /proc/{me}/{file}"));
+        assert!(!ok, "read the {file} of the process outside");
+    }
+}

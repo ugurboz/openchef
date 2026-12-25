@@ -3378,3 +3378,27 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     beside the manifest of the tool that writes them.
 - **Consequences:** a worktree of a failed task stays until its folder is deleted by hand.
   What Chef changes inside a submodule cannot be taken back by OpenChef.
+
+## D-140 — What an agent can write never decides for the user
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** some things a confined agent may write were read by OpenChef, or by a later
+  session outside the sandbox, as if the user had written them.
+- **Options:** (a) forbid the writes; (b) stop trusting what was written.
+- **Challenge:** a git worktree needs its own index and `HEAD` writable, so (a) breaks git
+  inside the sandbox on Linux.
+- **Decision:** (a) for an agent CLI's settings, (b) for the rest.
+  - OpenChef points a task worktree's `HEAD` back at the task's branch before it commits,
+    resets, rebases or shows a diff, so the user's branch never moves.
+  - The review diff names a new link and reads regular files only, up to its limit.
+  - On macOS a directory that holds a protected file cannot be moved or made as a link. The
+    settings of agy's confined sessions are protected as well.
+  - A verification command the user's own ask rule names, or that reaches a file their rules
+    refuse, does not run, also when it is routine or the user took full responsibility.
+  - A plan whose check Chef replaces no longer counts as approved by the user.
+  - The raw protocol logs keep the names in an MCP server's environment, not the values.
+  - Codex's approval requests from before its thread API are refused as unknown: OpenChef
+    never opens such a session, and the old form was judged without its command.
+- **Consequences:** an ask rule on a test command stops a task whose check it names, until
+  the user runs it or changes the rule. `bypassPermissions` in a folder task on the host is
+  bounded only by deny rules and the invariants; the documentation says so now.

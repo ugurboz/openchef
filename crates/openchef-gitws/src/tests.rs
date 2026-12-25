@@ -886,6 +886,67 @@ async fn no_signing_and_no_project_hooks() {
     assert!(!root.join(".git/ran").exists(), "a hook ran");
 }
 
+/// The review diff is read outside the sandbox: it shows where a new link points, never
+/// what is there, and does not wait on a pipe.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_diff_never_follows_a_link() {
+    let mut f = new_repo().await;
+    let (wt, _) = new_worktree(&mut f).await;
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("key");
+    write(&secret, "s3cret\n");
+    std::os::unix::fs::symlink(&secret, wt.path.join("leak.txt")).unwrap();
+    let fifo = std::process::Command::new("mkfifo")
+        .arg(wt.path.join("pipe"))
+        .status();
+    assert!(fifo.unwrap().success());
+    write(&wt.path.join("ok.txt"), "fine\n");
+    let diff = wt.diff(10_000);
+    let diff = tokio::time::timeout(std::time::Duration::from_secs(10), diff);
+    let diff = diff.await.expect("the diff hangs").unwrap();
+    assert!(!diff.contains("s3cret"), "{diff}");
+    assert!(
+        diff.contains("leak.txt") && diff.contains(secret.to_str().unwrap()),
+        "{diff}"
+    );
+    assert!(diff.contains("fine"), "{diff}");
+}
+
+/// The worktree's own `HEAD` is writable for the agent: OpenChef commits and resets the
+/// task's branch, wherever `HEAD` was pointed, and the user's branch never moves.
+#[tokio::test]
+async fn a_moved_head_never_reaches_the_users_branch() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let root = f.repo.root.clone();
+    let main = must(&f.git, &root, &["symbolic-ref", "HEAD"]).await;
+    write(&root.join("mine.txt"), "m\n");
+    must(&f.git, &root, &["add", "mine.txt"]).await;
+    must(&f.git, &root, &["commit", "--quiet", "-m", "mine"]).await;
+    let mine = f.repo.head().await.unwrap();
+    let head = crate::linked_git_dirs(&root, &wt.path)
+        .unwrap()
+        .admin
+        .join("HEAD");
+    for to in [format!("ref: {main}\n"), format!("{mine}\n")] {
+        write(&head, &to);
+        write(&wt.path.join("a.txt"), &to);
+        let sha = wt.commit_step(&base, &step(1, "opus", &to)).await.unwrap();
+        let branch = must(&f.git, &root, &["rev-parse", &wt.branch]).await;
+        assert_eq!(branch, sha, "committed on the task's branch");
+        write(&head, &to);
+        wt.reset_to(&base).await.unwrap();
+        let branch = must(&f.git, &root, &["rev-parse", &wt.branch]).await;
+        assert_eq!(branch, base);
+        assert_eq!(
+            f.repo.head().await.unwrap(),
+            mine,
+            "the user's branch moved"
+        );
+    }
+}
+
 /// D-110: the user's unfinished edit of another file does not hold the merge up; one of
 /// a file the task changed does, and stays.
 #[tokio::test]

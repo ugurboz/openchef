@@ -66,18 +66,16 @@ rules and OpenChef's own protections still apply.
   1. Ask me (recommended)
   2. Never ask";
 
-/// The flag, else the user's answer on a terminal (default ask), else ask.
+/// The flag, else the user's answer on a terminal (default ask); `None` when nobody chose,
+/// so what the user's settings allow already stays.
 fn approvals_choice(
     out: &mut dyn Write,
     deps: &Deps,
     flag: Option<Approvals>,
     dry_run: bool,
-) -> anyhow::Result<Approvals> {
-    if let Some(choice) = flag {
-        return Ok(choice);
-    }
-    if dry_run || !deps.interactive {
-        return Ok(Approvals::Ask);
+) -> anyhow::Result<Option<Approvals>> {
+    if flag.is_some() || dry_run || !deps.interactive {
+        return Ok(flag);
     }
     writeln!(out, "\n{APPROVALS_EXPLAINED}")?;
     ask_until(out, &mut stdin_line, "Choose [1]: ", |a| {
@@ -86,6 +84,29 @@ fn approvals_choice(
             "2" | "never" => Ok(Approvals::Never),
             _ => Err("Please answer 1 or 2.".to_owned()),
         }
+    })
+    .map(Some)
+}
+
+/// Puts `choice` into the user's settings and returns what holds now: rules that allow
+/// everything, from an earlier answer, would make "ask" untrue.
+fn set_approvals(
+    settings: &std::path::Path,
+    choice: Option<Approvals>,
+) -> anyhow::Result<Approvals> {
+    use openchef_permissions::remember::{EVERYTHING, allow, forget};
+    let everything: Vec<String> = EVERYTHING.iter().map(|r| (*r).to_owned()).collect();
+    match choice {
+        Some(Approvals::Never) => allow(settings, &everything)?,
+        Some(Approvals::Ask) => forget(settings, &everything)?,
+        None => {}
+    }
+    let policy = openchef_permissions::load(Some(settings), None)?;
+    let allowed = |rule: &String| policy.allow.iter().any(|r| r.raw == *rule);
+    Ok(if everything.iter().all(allowed) {
+        Approvals::Never
+    } else {
+        Approvals::Ask
     })
 }
 
@@ -351,13 +372,7 @@ pub(crate) fn run(
     }
     paths.ensure_dirs()?;
     config.save_framed(&paths.config, HEADER, UNATTENDED)?;
-    if approvals == Approvals::Never {
-        let rules: Vec<String> = openchef_permissions::remember::EVERYTHING
-            .iter()
-            .map(|r| (*r).to_owned())
-            .collect();
-        openchef_permissions::remember::allow(&paths.settings, &rules)?;
-    }
+    let approvals = set_approvals(&paths.settings, approvals)?;
 
     writeln!(out, "Wrote {}", paths.config.display())?;
     writeln!(out, "Runtimes: {}", set_up(&runtimes, &config))?;
