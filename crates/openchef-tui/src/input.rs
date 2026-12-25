@@ -316,7 +316,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "[cli|auto]",
         "Chef, the lead: its state, or the CLI it runs on",
     ),
-    ("/start", "", "start the daemon when it is not running"),
+    (
+        "/start",
+        "",
+        "start the OpenChef service when it is not running",
+    ),
     ("/cancel", "", "cancel the opened task"),
     ("/retry", "", "retry the opened task"),
     ("/merge", "", "bring the opened task into your branch"),

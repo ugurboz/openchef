@@ -4,7 +4,7 @@ expression: "screen(&app, 120, 26)"
 ---
  ◉ OpenChef                                      Chat    Agents    Work                                      + New chat
  task aaaaaaaaa1 · debate                                                           │
-● running  pipeline, team, high importance                                          │                 ○
+● running  pipeline, in parallel, high importance                                   │                 ○
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8                                          │         ╭───────┴───────╮
 add rate limiting                                                                   │         ●               ○
 debate turns 2 of 8                                                                 │     ╭───┴───╮       ╭───┴───╮
@@ -12,7 +12,7 @@ debate turns 2 of 8                                                             
 Plan council                                                                        │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
   round 1 · gpt (chatgpt-plus)                                                      │   ●   ●   ●   ●   ●   ◉   ○   ○
     gpt/F1 [major] src/limit.rs:12  gpt/F1 is wrong  → fixed                        │ ◉ delivery › implement › last ste…
-                                                                                    │ 8/15 stages
+                                                                                    │ 8 of 15 done
 Step 1 · one · review                                                               │
   round 1 · gpt (chatgpt-plus)                                                      │ Active
     F1 [blocker] src/limit.rs:12  F1 is wrong  → fixed                              │
@@ -26,5 +26,5 @@ Integration audit                                                               
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                 ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef —                                                                                                     CLIs ›

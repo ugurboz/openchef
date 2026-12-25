@@ -4,7 +4,7 @@ expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                            Chat    Agents    Work                            + New chat
  task aaa┌ plan · aaaaaaaaa1 — ↑↓ enter · esc later ──┐         │
-⏸ awaitin│ Rate limiting                              │         │                 ○
+⏸ awaitin│ Rate limiting                              │ance     │                 ○
 /plan to │                                            │2  debat…│         ╭───────┴───────╮
 add rate │ 1. middleware  [high]                      │         │         ●               ○
 waiting f│    files   src/limit.rs                    │         │     ╭───┴───╮       ╭───┴───╮
@@ -12,7 +12,7 @@ waiting f│    files   src/limit.rs                    │         │     ╭�
          │    why     the core of it                  │         │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
          │                                            │         │   ●   ●   ●   ●   ●   ◉   ○   ○
          │ Open council findings:                     │         │ ◉ delivery › implement › last ste…
-         │   gpt/F1 [major] no burst limit            │         │ 8/15 stages
+         │   gpt/F1 [major] no burst limit            │         │ 8 of 15 done
          │                                            │         │
          │ Would you like to proceed?                 │         │ Active
          │ ❯ 1. Yes, start the work                   │         │
@@ -24,5 +24,5 @@ waiting f│    files   src/limit.rs                    │         │     ╭�
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef —                                                                                 CLIs ›

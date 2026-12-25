@@ -15,7 +15,7 @@ expression: "screen(&app, 120, 30)"
          │   Chef         ‹ auto ›         the router picks Chef's agent                                     │
          │   Agent        ‹ auto ›         OpenChef routes each step to the best ready agent                 │
          │   Permissions  ‹ manual ›       agents ask before edits and commands                              │
-         │   Mode         ‹ isolated ›     one worktree per task, its steps one after another                │
+         │   Steps        ‹ in turn ›      one copy of the project per task, its steps one after another     │
          │   Importance   ‹ auto ›         the planner picks per step; sensitive files at least high         │
          │   Profile      ‹ auto ›         starts by plan (economy on entry plans), then follows the quota   │
          └───────────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -30,5 +30,5 @@ expression: "screen(&app, 120, 30)"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                 ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef —                                                                                                     CLIs ›

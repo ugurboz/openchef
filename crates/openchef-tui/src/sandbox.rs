@@ -172,7 +172,7 @@ pub fn lines(app: &App, check: Option<&SandboxCheckWire>, choice: usize) -> Vec<
         let why = check.reason.as_deref().unwrap_or("no reason given");
         out.push(Line::styled(
             format!("The sandbox does not work here: {why}"),
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(crate::view::WARN),
         ));
         out.push(Line::styled("esc close", dim()));
         return out;
@@ -184,7 +184,7 @@ pub fn lines(app: &App, check: Option<&SandboxCheckWire>, choice: usize) -> Vec<
                 "{running} running task(s) keep {} mode until they finish.",
                 name(now)
             ),
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(crate::view::WARN),
         ));
         out.push(Line::raw(""));
     }

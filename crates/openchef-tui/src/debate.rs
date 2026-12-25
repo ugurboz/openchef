@@ -31,7 +31,9 @@ fn outcome(f: &FindingWire) -> Span<'static> {
     match f.status.as_str() {
         "open" => Span::styled(
             "open",
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
         ),
         "fixed" => Span::styled("fixed", Style::new().fg(Color::Green)),
         "disputed" => Span::styled(format!("disputed{note}"), Style::new().fg(Color::Magenta)),
@@ -83,7 +85,7 @@ fn section(
                     format!("[{}] ", f.severity),
                     match f.severity.as_str() {
                         "blocker" => Style::new().fg(Color::Red),
-                        "major" => Style::new().fg(Color::Yellow),
+                        "major" => Style::new().fg(crate::view::WARN),
                         _ => dim(),
                     },
                 ),

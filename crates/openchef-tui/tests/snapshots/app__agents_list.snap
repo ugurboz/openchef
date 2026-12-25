@@ -12,7 +12,7 @@ expression: "screen(&app, 140, 24)"
    aaaaaaaaa1 › plan › …││                                                                             ││   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
                         ││                                                                             ││   ●   ●   ●   ●   ●   ◉   ○   ○
                         ││                                                                             ││ ◉ delivery › implement › last ste…
-                        ││                                                                             ││ 8/15 stages
+                        ││                                                                             ││ 8 of 15 done
                         ││                                                                             ││
                         ││                                                                             ││ Active
                         ││                                                                             ││
@@ -24,5 +24,5 @@ expression: "screen(&app, 140, 24)"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                                     ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · list · 3 agents                                                                                                       CLIs ›
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
+ ◉ Chef — · 3 agents                                                                                                              CLIs ›

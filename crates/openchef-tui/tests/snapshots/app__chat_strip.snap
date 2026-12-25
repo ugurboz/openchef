@@ -12,7 +12,7 @@ expression: "screen(&app, 120, 24)"
                                                                                     │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
                                                                                     │   ●   ●   ●   ●   ●   ◉   ○   ○
                                                                                     │ ◉ delivery › implement › last ste…
-                                                                                    │ 8/15 stages
+                                                                                    │ 8 of 15 done
  you  › add rate limiting                                                           │
                                                                                     │ Active
  chef › Started: three agents are on it.  Copy                                      │
@@ -24,5 +24,5 @@ expression: "screen(&app, 120, 24)"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                 ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · grid · 3 agents   ↓ view                                                                          CLIs ›
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
+ ◉ Chef — · 3 agents   ↓ view                                                                                 CLIs ›

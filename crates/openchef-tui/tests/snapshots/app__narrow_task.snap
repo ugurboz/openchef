@@ -4,7 +4,7 @@ expression: "screen(&app, 60, 12)"
 ---
  ◉ OpenChef        Chat    Agents    Work        + New chat
  task aaaaaaaaa1
-● running  pipeline, team, high importance
+● running  pipeline, in parallel, high importance
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8
 add rate limiting
   Done
@@ -12,5 +12,5 @@ add rate limiting
 ╭──────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                     ↑  │
 ╰──────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef —                                         CLIs ›

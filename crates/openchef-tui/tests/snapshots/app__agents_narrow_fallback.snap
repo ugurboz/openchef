@@ -16,5 +16,5 @@ expression: "screen(&app, 90, 16)"
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                   ↑  │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · grid · 3 agents                                                     CLIs ›
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
+ ◉ Chef — · 3 agents                                                            CLIs ›

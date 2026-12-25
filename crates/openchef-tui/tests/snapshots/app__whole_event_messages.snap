@@ -4,7 +4,7 @@ expression: shown
 ---
  ◉ OpenChef                  Chat    Agents    Work                  + New chat
  task aaaaaaaaa1
-● running  pipeline, team, high importance
+● running  pipeline, in parallel, high importance
 openchef/aaaaaaaaa1  steps 1/2  debate 2/8
 add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown cod…
   · integration audit review skipped: no provider that implemented none of the
@@ -24,5 +24,5 @@ add a discount code to the cart: SAVE10 takes 10% off the subtotal, unknown cod�
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                         ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef —                                                             CLIs ›

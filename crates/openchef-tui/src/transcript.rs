@@ -189,7 +189,7 @@ impl Transcript {
             EventKind::AttemptEnded if status == "succeeded" => 0,
             EventKind::AttemptEnded => self.text(
                 &format!("  agent {agent} stopped: {}", first_line(msg, MESSAGE)),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(crate::view::WARN),
             ),
             EventKind::StepFinished if status == "verified" => self.text(
                 &format!("  ✓ step {step} done ({})", short_sha(msg)),
@@ -223,7 +223,7 @@ impl Transcript {
             EventKind::ArbitrationFinished => self.debate("arbiter", status, msg),
             EventKind::Stagnated => self.text(
                 &format!("  ! step {step} stagnated: {}", first_line(msg, MESSAGE)),
-                bold(Color::Yellow),
+                bold(crate::view::WARN),
             ),
             EventKind::StepIntegrated => self.integrated(step, status, msg),
             EventKind::AuditStarted => self.debater(ev).text(
@@ -265,7 +265,7 @@ impl Transcript {
         };
         self.text(
             &format!("  ? {agent} {to}: {}", first_line(&asked(ev, msg), MESSAGE)),
-            bold(Color::Yellow),
+            bold(crate::view::WARN),
         )
     }
 
@@ -305,10 +305,13 @@ impl Transcript {
             "running" => (format!("◆ running ({msg})"), dim()),
             "done" if !msg.is_empty() => (format!("✔ done · {msg}"), bold(Color::Green)),
             "done" => ("✔ done".to_owned(), bold(Color::Green)),
-            "awaiting_approval" => (format!("⏸ awaiting approval {msg}"), bold(Color::Yellow)),
+            "awaiting_approval" => (
+                format!("⏸ awaiting approval {msg}"),
+                bold(crate::view::WARN),
+            ),
             "waiting_quota" => (
                 format!("⏸ {}: {msg}", openchef_api::wait_label(msg)),
-                bold(Color::Yellow),
+                bold(crate::view::WARN),
             ),
             "needs_attention" => (format!("! needs attention: {msg}"), bold(Color::Red)),
             "failed" => (format!("✖ failed: {msg}"), bold(Color::Red)),
@@ -334,7 +337,7 @@ impl Transcript {
                 Style::new().fg(Color::Red),
             ),
             EventBody::Quota(q) if q.exhausted => {
-                self.text("  · quota exhausted", Style::new().fg(Color::Yellow))
+                self.text("  · quota exhausted", Style::new().fg(crate::view::WARN))
             }
             EventBody::TurnFailed(f) => self.text(
                 &format!(
@@ -342,7 +345,7 @@ impl Transcript {
                     f.kind.as_str(),
                     first_line(&f.message, MESSAGE)
                 ),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(crate::view::WARN),
             ),
             EventBody::Text(_)
             | EventBody::ToolResult(_)
@@ -429,7 +432,7 @@ impl Transcript {
             ),
             "fixing" => (
                 format!("  ! {what}: {}", first_line(msg, MESSAGE)),
-                bold(Color::Yellow),
+                bold(crate::view::WARN),
             ),
             _ => (
                 format!("  ◇ {what}: {}", first_line(msg, MESSAGE)),
@@ -447,13 +450,13 @@ impl Transcript {
             ),
             "conflict" => self.text(
                 &format!("  ! step {step} conflicts in {msg}; sent back"),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(crate::view::WARN),
             ),
             _ => self.text(
                 &format!(
                     "  ! step {step} fails verification on the integrated work ({msg}); sent back"
                 ),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(crate::view::WARN),
             ),
         }
     }

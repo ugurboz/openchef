@@ -34,12 +34,16 @@ fn permission_badge(mode: &str) -> (&'static str, String, Style) {
             "bypass permissions".to_owned(),
             Style::new().fg(Color::Red),
         ),
-        "dontAsk" => ("⊘ ", "don't ask".to_owned(), Style::new().fg(Color::Yellow)),
+        "dontAsk" => (
+            "⊘ ",
+            "don't ask".to_owned(),
+            Style::new().fg(crate::view::WARN),
+        ),
         other => ("", other.to_owned(), Style::new()),
     }
 }
 
-/// `⏵⏵ accept edits ▾   isolated ▾   This Mac ▾   Away ○─`: each one clicks
+/// `⏵⏵ accept edits ▾   steps in turn ▾   This computer ▾   Away ○─`: each one clicks
 /// (shift+tab, ctrl+t, /sandbox and /away still work, unshown).
 #[must_use]
 pub fn mode_line(app: &App, area: ratatui::layout::Rect) -> Line<'static> {
@@ -58,7 +62,8 @@ pub fn mode_line(app: &App, area: ratatui::layout::Rect) -> Line<'static> {
             Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
         )
     } else {
-        Span::styled("This Mac ▾", dim)
+        // Not "This Mac": the same words on Windows and Linux (#704).
+        Span::styled("This computer ▾", dim)
     };
     let gap = || (Span::raw("   "), None);
     crate::click::line(
@@ -69,7 +74,7 @@ pub fn mode_line(app: &App, area: ratatui::layout::Rect) -> Line<'static> {
             ),
             gap(),
             (
-                Span::styled(format!("{} ▾", app.mode()), dim),
+                Span::styled(format!("steps {} ▾", mode_words(app.mode())), dim),
                 Some(Target::Mode),
             ),
             gap(),
@@ -119,15 +124,37 @@ fn chef(app: &App) -> String {
         (Some(m), None) => format!(" {m}"),
         (None, _) => String::new(),
     };
-    let economy = c
-        .economy
-        .as_ref()
-        .map_or_else(String::new, |e| format!(" · saving quota: {e}"));
+    let economy = c.economy.as_ref().map_or_else(String::new, |e| {
+        format!(" · saving quota: {}", economy_words(e))
+    });
     format!("{who} {}{economy}", app.chef_state())
 }
 
-/// `◉ Chef <model·effort> <state> · <layout> · N agents · ⚠ N waiting` (D-046); the
-/// layout and the count only while agents run.
+/// A workspace mode (`isolated`, `team`) as people read it (#704).
+#[must_use]
+pub fn mode_words(mode: &str) -> &str {
+    match mode {
+        "isolated" => "in turn",
+        "team" => "in parallel",
+        other => other,
+    }
+}
+
+/// What a step of Chef's economy ladder (D-063) means, for people: the daemon sends its
+/// internal name (#704).
+#[must_use]
+pub fn economy_words(step: &str) -> &str {
+    match step {
+        "slow heartbeat" => "Chef checks in less often",
+        "triggers only" => "Chef only reacts to events",
+        "lower effort" => "Chef thinks less",
+        "cheaper model" => "Chef uses a cheaper model",
+        other => other,
+    }
+}
+
+/// `◉ Chef <model·effort> <state> · N agents · ⚠ N waiting` (D-046); the count only
+/// while agents run.
 #[must_use]
 pub fn status_line(app: &App) -> Line<'static> {
     let dim = Style::new().fg(DIM);
@@ -138,9 +165,6 @@ pub fn status_line(app: &App) -> Line<'static> {
         Span::styled(chef(app), dim),
     ];
     if agents > 0 {
-        // The layout arranges running agents: it says nothing without one.
-        spans.push(sep());
-        spans.push(Span::styled(app.layout.to_string(), dim));
         spans.push(sep());
         spans.push(Span::styled(
             format!("{agents} agent{}", if agents == 1 { "" } else { "s" }),
@@ -177,7 +201,9 @@ pub fn status_line(app: &App) -> Line<'static> {
         spans.push(sep());
         spans.push(Span::styled(
             format!("⚠ {waiting} waiting · /approvals"),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
         ));
     }
     let deciding = app.chef_deciding();
