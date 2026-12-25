@@ -1496,6 +1496,8 @@ fn away_sets_the_switch_and_shows_a_badge() {
         sandbox: true,
     };
     assert!(sent(&mut app, "/away").contains(&Cmd::SetAway(on)));
+    // As on the command line: `openchef away on`, with `--no-sandbox`.
+    assert!(sent(&mut app, "/away on").contains(&Cmd::SetAway(on)));
     assert!(
         sent(&mut app, "/away nosandbox").contains(&Cmd::SetAway(AwayWire {
             on: true,
@@ -1520,7 +1522,7 @@ fn away_sets_the_switch_and_shows_a_badge() {
     assert!(!screen(&app, 100, 24).contains("AWAY"));
 
     sent(&mut app, "/away later");
-    assert!(screen(&app, 100, 24).contains("/away takes nothing, off or nosandbox"));
+    assert!(screen(&app, 100, 24).contains("/away takes on, off or nosandbox"));
 }
 
 /// The first message to Chef while away asks whether to turn it off and never turns it
