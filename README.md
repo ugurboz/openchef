@@ -107,7 +107,8 @@ the [architecture](docs/architecture.md).
   Switch with `/sandbox`; `openchef doctor` says whether your machine supports it.
 - **Platforms:** macOS and Linux. Windows works and is tested on every change; in its
   sandbox Codex cannot ask you questions yet
-  ([#407](https://github.com/ugurboz/openchef/issues/407)).
+  ([#407](https://github.com/ugurboz/openchef/issues/407)), and agy cannot work there at
+  all: its login is in Windows Credential Manager, which the sandbox cannot reach.
 - **The providers' rules apply.** OpenChef drives their unmodified CLIs under your own
   account. Their limits are meant for one person's ordinary use, and their terms can
   change: read them before you run it around the clock.
