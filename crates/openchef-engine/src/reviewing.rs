@@ -314,7 +314,7 @@ impl Run<'_> {
     /// `disputed` and returns its answer with those disputes.
     #[allow(clippy::too_many_arguments, reason = "the step's attempt context")]
     async fn fix_turn(
-        &self,
+        &mut self,
         i: usize,
         a: &Attempt,
         agent: &Agent,
@@ -327,12 +327,12 @@ impl Run<'_> {
         if !self.spend_debate_turn(index).await? {
             return Ok(Fix::NotRun);
         }
-        let Some(l) = live.as_mut() else {
+        if live.is_none() {
             return Ok(Fix::NotRun);
-        };
+        }
         let msg = review::fix_prompt(reviewer, blocking);
         let answer = match self
-            .run_turn(l, a, agent, TurnKind::Retry, &msg, None)
+            .late_turn(live, a, agent, TurnKind::Retry, &msg)
             .await?
         {
             TurnEnd::Completed(r) => r.final_text,
@@ -408,12 +408,12 @@ impl Run<'_> {
             {
                 return Ok(Reverified::Exhausted);
             }
-            let Some(l) = live.as_mut() else {
+            if live.is_none() {
                 return Ok(Reverified::Exhausted); // its fix turn had to be stopped
-            };
+            }
             let msg = retry_prompt(&self.task, &self.steps[i], self.total(), &outcome);
             match self
-                .run_turn(l, a, agent, TurnKind::Retry, &msg, None)
+                .late_turn(live, a, agent, TurnKind::Retry, &msg)
                 .await?
             {
                 TurnEnd::Completed(_) => {}

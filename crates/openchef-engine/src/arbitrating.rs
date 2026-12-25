@@ -99,9 +99,9 @@ impl Run<'_> {
         if upheld.is_empty() || !self.spend_debate_turn(index).await? {
             return Ok(Ruled::Done); // upheld findings without a fix turn stay open
         }
-        let Some(l) = live.as_mut() else {
+        if live.is_none() {
             return Ok(Ruled::Done); // a fix turn had to be stopped for good
-        };
+        }
         let fix: Vec<(review::Finding, String)> = upheld
             .iter()
             .map(|u| {
@@ -112,7 +112,7 @@ impl Run<'_> {
             .collect();
         let msg = arbiter::upheld_prompt(&arbiter.name, &fix);
         let answer = match self
-            .run_turn(l, a, implementer, TurnKind::Retry, &msg, None)
+            .late_turn(live, a, implementer, TurnKind::Retry, &msg)
             .await?
         {
             TurnEnd::Completed(r) => r.final_text,

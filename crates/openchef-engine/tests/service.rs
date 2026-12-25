@@ -3332,6 +3332,34 @@ async fn stagnant_verification_escalates_to_another_pool() {
     stop(&s).await;
 }
 
+/// A change the user makes while another agent has taken the step over reaches that
+/// agent; it does not end its only turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_request_reaches_the_escalation() {
+    let e = env().await;
+    let s = e.three_providers_with(check_done);
+    let id = checked_pipeline(&e, &s, "normal").await;
+    e.claude
+        .push([Turn::completed("tried"), Turn::completed("tried again")]);
+    e.codex.push([
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+        Turn::editing("found it", write_done),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 1).await;
+    assert_eq!(s.change_request(&id, "in blue").await.unwrap(), 1);
+    e.wait_status(&id, TaskStatus::Done).await;
+    let again = e.codex.turns()[1].clone();
+    assert!(
+        again.contains("taking over this step from another agent") && again.contains("in blue"),
+        "{again}"
+    );
+    stop(&s).await;
+}
+
 /// D-108: a stopped task goes on with Chef's advice, on the agent Chef names; the
 /// user's own pin is not Chef's to change.
 #[tokio::test(flavor = "multi_thread")]
@@ -6147,6 +6175,59 @@ async fn a_running_task_moves_into_the_sandbox_one_way() {
         plain.sandbox_task(&id, "x").await.is_err(),
         "no sandbox on this machine: refused, never run unconfined"
     );
+}
+
+/// D-085: a task that moves into the sandbox while its step is reviewed fixes the
+/// findings there: the implementer's open session does not go on unconfined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_moved_during_its_review_is_fixed_in_the_sandbox() {
+    use openchef_core::{AttemptRole, Backend};
+    let e = env().await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(AttemptRole, Backend)>::new()));
+    let s = e.service_deps(|d| {
+        d.sandbox_check = Some(Arc::new(|| Ok(())));
+        d.engine.confine_verify = Some(Arc::new(|_: &Task| Ok((Arc::new(Ok), Vec::new()))));
+        let (inner, seen) = (Arc::clone(&d.engine.spec_for), Arc::clone(&seen));
+        d.engine.spec_for = Arc::new(
+            move |t: &Task,
+                  a: &Agent,
+                  role: AttemptRole,
+                  granted: Option<&openchef_store::Resume>,
+                  approved: Option<&str>| {
+                seen.lock().unwrap().push((role, t.backend));
+                inner(t, a, role, granted, approved)
+            },
+        );
+    });
+    let id = approved_pipeline(&e, &s, "normal").await;
+    e.claude.push([
+        Turn::editing("first try", write_file),
+        Turn::completed("fixed it\nFIXED F1"),
+    ]);
+    let gate = e.dir.path().join("go");
+    let until = opened(&gate);
+    let found = review_answer(&[("F1", "blocker", Some("out.txt"))]);
+    e.codex.push([Turn::editing(&found, move |_| until())]);
+    let _approved = s.approve(&id).await.unwrap();
+    wait_for(async || e.codex.turns().len() == 1).await;
+    assert!(s.sandbox_task(&id, "a risky request").await.unwrap());
+    std::fs::write(&gate, "").unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let sessions: Vec<Backend> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(role, _)| *role == AttemptRole::Implement)
+        .map(|(_, backend)| *backend)
+        .collect();
+    assert_eq!(sessions, [Backend::Local, Backend::Sandbox]);
+    let turns = e.claude.turns();
+    let fix = turns.last().unwrap();
+    assert!(
+        fix.contains("A reviewer (gpt, another provider)") && fix.contains("sandbox"),
+        "{fix}"
+    );
+    stop(&s).await;
 }
 
 /// #252: `gc` prunes finished tasks older than the window: their event logs always,

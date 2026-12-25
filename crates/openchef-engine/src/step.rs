@@ -15,8 +15,8 @@ use crate::breakers::Progress;
 use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
-    chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, rescue_prompt,
-    resume_prompt, retry_prompt, stall_prompt, step_prompt, unchanged_prompt,
+    chef_note, chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt,
+    rescue_prompt, resume_prompt, retry_prompt, stall_prompt, step_prompt, unchanged_prompt,
 };
 use crate::router::{Agent, NoAgent};
 use crate::session::Live;
@@ -277,9 +277,7 @@ impl Run<'_> {
             return Ok((None, TurnKind::Prompt, fresh));
         };
         let agent = self.agent_of(&a);
-        let seq = u32::try_from(self.store().sessions(a.id).await?.len())
-            .unwrap_or(u32::MAX)
-            .saturating_add(1);
+        let seq = self.next_session(a.id).await?;
         let mut ev = self.event(EventKind::Notice);
         ev.step = Some(self.steps[i].index);
         ev.attempt = Some(a.id);
@@ -838,7 +836,55 @@ impl Run<'_> {
         Ok(true)
     }
 
-    /// Closes the crashed session and continues its conversation in a new process.
+    /// As [`Run::run_turn`] once the step's implementing is over (a fix, an escalation):
+    /// Chef's word and the move into the sandbox (D-085) join the prompt, which is sent
+    /// again, in the sandbox after a move.
+    pub(crate) async fn late_turn(
+        &mut self,
+        live: &mut Option<Live>,
+        a: &Attempt,
+        agent: &Agent,
+        kind: TurnKind,
+        msg: &str,
+    ) -> Result<TurnEnd, Error> {
+        let mut msg = msg.to_owned();
+        loop {
+            let Some(l) = live.as_mut() else {
+                return Err(Error::Session("the attempt has no session".into()));
+            };
+            match self.run_turn(l, a, agent, kind, &msg, None).await? {
+                TurnEnd::Steered(Order::Message(text)) => msg = chef_note(&msg, &text),
+                TurnEnd::Steered(Order::Confine(reason)) => {
+                    let seq = self.next_session(a.id).await?;
+                    match self.confine(a, agent, live, seq, &reason).await {
+                        Ok(()) => msg = chef_note(&msg, &confined_note(&reason)),
+                        Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                        Err(e) => {
+                            return Ok(TurnEnd::Failed(Failure::new(
+                                FailureKind::Crashed,
+                                format!("could not resume in the sandbox: {e}"),
+                            )));
+                        }
+                    }
+                }
+                end @ (TurnEnd::Completed(_)
+                | TurnEnd::Failed(_)
+                | TurnEnd::Loop
+                | TurnEnd::Stall(_)
+                | TurnEnd::Steered(Order::Restart(_) | Order::Reassign { .. })) => {
+                    return Ok(end);
+                }
+            }
+        }
+    }
+
+    /// The number of the attempt's next session.
+    async fn next_session(&self, attempt: i64) -> Result<u32, Error> {
+        Ok(u32::try_from(self.store().sessions(attempt).await?.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(1))
+    }
+
     /// Moves the attempt's session into the OS sandbox (D-085): the task row already
     /// says so; this run follows and the session resumes there with its work.
     pub(crate) async fn confine(
@@ -869,6 +915,7 @@ impl Run<'_> {
         Ok(out)
     }
 
+    /// Closes the crashed session and continues its conversation in a new process.
     pub(crate) async fn resume(
         &self,
         a: &Attempt,

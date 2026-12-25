@@ -902,7 +902,7 @@ impl Service {
             a.status == openchef_core::AttemptStatus::Running
                 && a.role == openchef_core::AttemptRole::Implement
         }) {
-            // An attempt in review takes no order; its next session follows the row.
+            // The one order an attempt in review takes too: its session is still open.
             let _posted = self
                 .inner
                 .engine
