@@ -295,6 +295,22 @@ impl Kitchen for DaemonKitchen {
         }));
     }
 
+    fn homes(&self, tasks: Vec<TaskId>) -> BoxFuture<'static, HashMap<TaskId, i64>> {
+        let service = self.service.get().cloned();
+        Box::pin(async move {
+            let mut out = HashMap::new();
+            for t in tasks {
+                if let Some(s) = &service
+                    && let Ok(d) = s.get(&t).await
+                    && let Some(c) = d.task.conversation
+                {
+                    let _new = out.insert(t, c);
+                }
+            }
+            out
+        })
+    }
+
     fn release(&self) {
         if let Some(s) = self.service.get() {
             s.release_chef_all();

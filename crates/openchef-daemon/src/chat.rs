@@ -68,10 +68,7 @@ pub(crate) async fn unanswered(
             conversation: conv.id,
             folder: conv.folder.display().to_string(),
             text: msg.text,
-            choices: serde_json::from_str(&conv.choices)
-                .ok()
-                .and_then(|c| Choices::from_wire(c).ok())
-                .unwrap_or_default(),
+            choices: Choices::stored(&conv.choices),
             name: conv.name,
         })
         .collect())
@@ -100,6 +97,15 @@ impl Choices {
             importance: parse_opt(c.importance.as_deref())?,
             permissions: parse_opt(c.permission_mode.as_deref())?,
         })
+    }
+
+    /// The choices as a conversation keeps them; one from an older vocabulary is none,
+    /// until the next message sets it.
+    fn stored(json: &str) -> Self {
+        serde_json::from_str(json)
+            .ok()
+            .and_then(|c| Self::from_wire(c).ok())
+            .unwrap_or_default()
     }
 
     /// The choices set, as `agent opus, mode team`; empty when none is.
@@ -138,9 +144,6 @@ struct Watches {
 pub struct Chat {
     service: Service,
     live: broadcast::Sender<MessageWire>,
-    /// The user's latest choices per conversation, for Chef's `start_task` (D-070). A
-    /// small leaf value, never held across `.await` (D-030).
-    choices: Arc<Mutex<HashMap<i64, Choices>>>,
 }
 
 impl Chat {
@@ -148,44 +151,21 @@ impl Chat {
     #[must_use]
     pub fn new(service: Service) -> Self {
         let (live, _) = broadcast::channel(LIVE_BUFFER);
-        Self {
-            service,
-            live,
-            choices: Arc::default(),
-        }
+        Self { service, live }
     }
 
-    /// The user's latest choices in `conversation` (D-070).
-    #[must_use]
-    pub fn choices(&self, conversation: i64) -> Choices {
-        self.chosen()
-            .get(&conversation)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Keeps `choices` as the user's latest in `conversation`; none set forgets them.
-    fn chose(&self, conversation: i64, choices: Choices) {
-        let mut chosen = self.chosen();
-        if choices == Choices::default() {
-            drop(chosen.remove(&conversation));
-        } else {
-            drop(chosen.insert(conversation, choices));
-        }
-    }
-
-    /// Takes the stored `choices` of `conversation` unless the user chose since.
-    fn remember(&self, conversation: i64, choices: &ChatChoices) {
-        let Ok(choices) = Choices::from_wire(choices.clone()) else {
-            return; // a stored value from an older vocabulary: the next message sets it
-        };
-        if choices != Choices::default() {
-            let _ = self.chosen().entry(conversation).or_insert(choices);
-        }
-    }
-
-    fn chosen(&self) -> MutexGuard<'_, HashMap<i64, Choices>> {
-        self.choices.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The user's latest choices in `conversation` (D-070), for Chef's `start_task`: read
+    /// from the store, so a restart changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// An unknown conversation, store failures.
+    pub async fn choices(
+        &self,
+        conversation: i64,
+    ) -> Result<Choices, openchef_engine::service::Error> {
+        let (conv, _) = self.service.conversation(conversation, 1).await?;
+        Ok(Choices::stored(&conv.choices))
     }
 
     /// Records what Chef said in `conversation`, about `tasks`, and shows it.
@@ -245,8 +225,9 @@ impl Chat {
     /// continues in a new conversation there (D-113); Chef is told what the project's
     /// earlier conversations did, and asks before it goes on with any of it. The user's last
     /// message in `from` comes along; a Chef line in `from` says where the work went and
-    /// carries [`MovedWire`] so its watchers follow. Returns the conversation and its
-    /// project; `from` itself when it is already that project's.
+    /// carries [`MovedWire`] so its watchers follow, and the user's choices hold there too.
+    /// Returns the project and the message to go on with there; `None` when `from` is
+    /// already that project's.
     ///
     /// # Errors
     ///
@@ -256,12 +237,12 @@ impl Chat {
         &self,
         from: i64,
         dir: &Path,
-    ) -> Result<(i64, PathBuf), openchef_engine::service::Error> {
+    ) -> Result<(PathBuf, Option<Said>), openchef_engine::service::Error> {
         use openchef_engine::service::Error;
         let (old, messages) = self.service.conversation(from, MOVE_LOOKBACK).await?;
         let project = self.service.project_of(dir).await?;
         if old.folder == project {
-            return Ok((from, project));
+            return Ok((project, None));
         }
         let last = messages
             .iter()
@@ -269,22 +250,27 @@ impl Chat {
             .find(|m| m.role == Role::User)
             .ok_or_else(|| Error::Invalid(format!("conversation {from} has no message to move")))?;
         let (to, carried) = self.service.user_said(&project, None, &last.text).await?;
+        self.service.conversation_chose(to.id, &old.choices).await?;
         self.publish(&message_wire(&carried));
-        let choices = self.choices(from);
-        if self.choices(to.id) == Choices::default() {
-            self.chose(to.id, choices);
-        }
         let folder = project.to_string_lossy().into_owned();
         let text = format!("Moved to {folder}: the work continues there.");
         let note = self.service.chef_said(from, &text, Vec::new()).await?;
         self.publish(&MessageWire {
             moved_to: Some(MovedWire {
                 conversation: to.id,
-                folder,
+                folder: folder.clone(),
             }),
             ..message_wire(&note)
         });
-        Ok((to.id, project))
+        let said = Said {
+            id: carried.id,
+            conversation: to.id,
+            folder,
+            text: carried.text,
+            choices: Choices::stored(&old.choices),
+            name: to.name,
+        };
+        Ok((project, Some(said)))
     }
 
     fn publish(&self, message: &MessageWire) {
@@ -374,7 +360,6 @@ impl Hub {
             .map_err(|e| rpc_err(&e))?;
         let message = message_wire(&msg);
         self.chat.publish(&message);
-        self.chat.chose(conv.id, choices.clone());
         (self.on_said)(Said {
             id: msg.id,
             conversation: conv.id,
@@ -408,11 +393,8 @@ impl Hub {
             .conversation(p.id, p.limit.unwrap_or(DEFAULT_MESSAGES))
             .await
             .map_err(|e| rpc_err(&e))?;
-        let conversation = conversation_wire(&conv);
-        // After a daemon restart Chef's copy is empty: the stored choices fill it.
-        self.chat.remember(conv.id, &conversation.choices);
         Ok(ChatWire {
-            conversation,
+            conversation: conversation_wire(&conv),
             messages: messages.iter().map(message_wire).collect(),
         })
     }

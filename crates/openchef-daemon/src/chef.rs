@@ -37,7 +37,7 @@ mod waits;
 
 #[cfg(test)]
 use actor::NoTools;
-use actor::{Actor, ask, triggers};
+use actor::{Actor, Taken, ask, triggers};
 pub(crate) use copies::Copies;
 pub(crate) use hands::*;
 pub(crate) use kitchen::*;
@@ -335,6 +335,10 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
             self.announce(c, text.clone());
         }
     }
+    /// The conversations `tasks` were started from; a task without one is left out.
+    fn homes(&self, _tasks: Vec<TaskId>) -> BoxFuture<'static, HashMap<TaskId, i64>> {
+        Box::pin(async { HashMap::new() })
+    }
     /// Records what Chef's session on `pool` reported for quota tracking: quota signals,
     /// a turn's cost, a quota failure (#206).
     fn metered(&self, pool: &str, ev: &openchef_runtime::Event);
@@ -459,8 +463,9 @@ enum Command {
     /// What the user said that the daemon before this one did not answer (D-122).
     Unanswered(Vec<crate::chat::Said>),
     Nominate(String, String),
-    /// Chef moved a conversation's work to another project (`set_project`, D-089).
-    Moved(Acting),
+    /// Chef moved a conversation's work to another project (`set_project`, D-089): the
+    /// user's message, in the conversation it goes on in.
+    Moved(crate::chat::Said),
     /// The user chose Chef's runtime: the next turn checks where Chef should work.
     Recheck,
     /// What a call with this key did in the turn under way, or in the failed turns it
@@ -471,6 +476,8 @@ enum Command {
     Answers(i64, TaskId, oneshot::Sender<bool>),
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
+    /// Chef said something in this conversation.
+    Spoke(i64),
     Status(oneshot::Sender<Status>),
     /// The user stops the turn under way; answered once Chef was told.
     Interrupt(oneshot::Sender<()>),
@@ -550,6 +557,8 @@ struct Done {
     /// The state summary when the session was rotated.
     summary: Option<String>,
     reached: Reached,
+    /// The conversation of each task whose end this turn had to tell.
+    homes: HashMap<TaskId, i64>,
 }
 
 /// What reaches Chef while its turn runs (D-134).
@@ -624,6 +633,7 @@ impl Chef {
             pending: BTreeSet::new(),
             said: Vec::new(),
             in_flight: Vec::new(),
+            taken: Taken::default(),
             acted: BTreeMap::new(),
             leave: None,
             successor_open: None,
@@ -651,7 +661,7 @@ impl Chef {
             briefed: BTreeSet::new(),
             stop: CancellationToken::new(),
             speak: None,
-            last_say: None,
+            spoke: HashMap::new(),
             doing: Doing::default(),
             status: Status {
                 state: idle(),
@@ -729,11 +739,17 @@ impl Chef {
         let _sent = self.tx.send(Command::Nominate(agent, reason)).await;
     }
 
-    /// Chef moved the work to `acting`'s conversation and project (`set_project`,
-    /// D-089): its tools act there now, and its next turn works in that folder.
-    pub(crate) async fn moved(&self, acting: Acting) {
+    /// Chef moved the work to `said`'s conversation and project (`set_project`, D-089):
+    /// its tools act there now, and its next turn answers it in that folder.
+    pub(crate) async fn moved(&self, said: crate::chat::Said) {
         // A stopped actor has no tools to point anywhere.
-        let _sent = self.tx.send(Command::Moved(acting)).await;
+        let _sent = self.tx.send(Command::Moved(said)).await;
+    }
+
+    /// Records that Chef said something in `conversation`.
+    pub(crate) async fn spoke(&self, conversation: i64) {
+        // A stopped actor has no turn to count it for.
+        let _sent = self.tx.send(Command::Spoke(conversation)).await;
     }
 
     /// Chef checks before its next turn which agent it should work on (`chef/set`).
